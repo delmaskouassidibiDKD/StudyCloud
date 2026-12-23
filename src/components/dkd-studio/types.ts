@@ -216,7 +216,13 @@ export interface StudioModelOption {
   id: string;
   name: string;
   badge?: string;
+  provider?: string;
+  isDefault?: boolean;
   description?: string;
+  supportsPowerLevels?: boolean;
+  directFileMode?: boolean;
+  paidCreditsOnly?: boolean;
+  supportsVision?: boolean;
 }
 
 export interface StudioCreditsState {

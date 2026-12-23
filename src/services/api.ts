@@ -346,6 +346,7 @@ export async function sendChatMessageToAi(params: {
   file_name?: string;
   fileName?: string;
   powerMode?: boolean;
+  powerLevel?: 'standard' | 'puissant' | 'ultra';
   delmasMode?: 'standard' | 'powerful';
   engine?: 'gemini' | 'standard' | string;
   geminiApiKey?: string;
@@ -434,6 +435,7 @@ export async function sendChatMessageToAi(params: {
     aiMsgId: params.aiMsgId || undefined,
     perceptionReport: params.perceptionReport || undefined,
     delmasMode: params.delmasMode || undefined,
+    powerLevel: params.powerLevel || undefined,
     model:
       params.delmasMode === 'powerful'
         ? params.model && params.model.includes('/') && !params.model.startsWith('@cf/')
@@ -444,8 +446,8 @@ export async function sendChatMessageToAi(params: {
         : !params.model || params.model.includes('gemini')
         ? 'agent-delmas'
         : params.model || params.selectedModel,
-    powerMode: params.delmasMode === 'powerful',
-    isPowerMode: params.delmasMode === 'powerful',
+    powerMode: params.delmasMode === 'powerful' || params.powerLevel === 'puissant' || params.powerLevel === 'ultra',
+    isPowerMode: params.delmasMode === 'powerful' || params.powerLevel === 'puissant' || params.powerLevel === 'ultra',
     engine: params.delmasMode === 'powerful' ? 'openrouter' : 'standard',
     geminiApiKey: undefined,
     apiKey: cleanExplicitKey || undefined,

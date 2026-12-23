@@ -32,6 +32,8 @@ import {
 } from './types';
 import { ActiveSandboxJobSummary } from './sandboxClient';
 import { StudioExpandControls } from './StudioExpandControls';
+import { AiModelPowerSelector } from '../AiModelPowerSelector';
+import type { AiPowerLevel, AppAiModelOption } from '../../services/appAiModelsService';
 
 interface StudioHomeScreenProps {
   projects: StudioProjectSummary[];
@@ -40,6 +42,9 @@ interface StudioHomeScreenProps {
   models: StudioModelOption[];
   selectedModel: string;
   onSelectModel: (id: string) => void;
+  powerLevel?: AiPowerLevel;
+  onSelectPowerLevel?: (level: AiPowerLevel) => void;
+  onRequirePaidCredits?: (model: AppAiModelOption) => void;
   credits: StudioCreditsState | null;
   onBackToStudyCloud: () => void;
   onStartFromPrompt: (params: {
@@ -112,6 +117,9 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
   models,
   selectedModel,
   onSelectModel,
+  powerLevel = 'standard',
+  onSelectPowerLevel,
+  onRequirePaidCredits,
   credits,
   onBackToStudyCloud,
   onStartFromPrompt,
@@ -502,43 +510,29 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
                     Cahier
                   </button>
 
-                  {/* Sélecteur de modèle */}
-                  <div className="relative" ref={modelMenuRef}>
-                    <button
-                      type="button"
-                      onClick={() => setModelMenuOpen((o) => !o)}
-                      className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-neutral-300 bg-[#27272b] hover:bg-[#323236] rounded-xl transition-colors border border-[#3f3f46] cursor-pointer max-w-[180px]"
-                    >
-                      <span className="truncate">{currentModel.name}</span>
-                      <ChevronDown className="h-3 w-3 text-neutral-400 shrink-0" />
-                    </button>
-
-                    {modelMenuOpen && (
-                      <div className="absolute left-0 bottom-full mb-1.5 w-72 max-h-72 overflow-y-auto rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-1.5 space-y-0.5">
-                        {models.map((m) => (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => {
-                              onSelectModel(m.id);
-                              setModelMenuOpen(false);
-                            }}
-                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs cursor-pointer ${
-                              m.id === selectedModel
-                                ? 'bg-neutral-800 text-white font-semibold'
-                                : 'text-neutral-300 hover:bg-neutral-800/60'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate">{m.name}</div>
-                              {m.badge && <div className="text-[10px] text-neutral-500">{m.badge}</div>}
-                            </div>
-                            {m.id === selectedModel && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  {/* Sélecteur unifié multi-modèles & niveaux de puissance */}
+                  <AiModelPowerSelector
+                    models={models.map((m) => ({
+                      id: m.id,
+                      model_id: m.id,
+                      source: m.provider || 'openrouter',
+                      provider: m.provider || 'openrouter',
+                      name: m.name,
+                      is_primary: Boolean(m.isDefault || m.id === 'agent-delmas'),
+                      supports_power_levels: Boolean(m.supportsPowerLevels),
+                      direct_file_mode: m.directFileMode !== undefined ? Boolean(m.directFileMode) : Boolean(m.supportsVision ?? true),
+                      paid_credits_only: Boolean(m.paidCreditsOnly),
+                    }))}
+                    selectedModelId={selectedModel}
+                    powerLevel={powerLevel}
+                    hasPurchasedCredits={(credits?.purchasedRemaining ?? 0) > 0}
+                    direction="up"
+                    theme="dark"
+                    compact
+                    onSelectModel={(model) => onSelectModel(model.id)}
+                    onSelectPowerLevel={(lvl) => onSelectPowerLevel?.(lvl)}
+                    onRequirePaidCredits={(model) => onRequirePaidCredits?.(model)}
+                  />
 
                   <button
                     type="button"

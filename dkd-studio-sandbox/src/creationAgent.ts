@@ -35,6 +35,7 @@ import {
   convertToModelMessages,
   createUIMessageStream,
   createUIMessageStreamResponse,
+  generateText,
   pruneMessages,
   stepCountIs,
   streamText,
@@ -498,24 +499,187 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     return this.state;
   }
 
+  private normalizeVisualDataUrl(raw?: string, fallbackMime = "image/jpeg"): string | null {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed || trimmed.length < 60 || trimmed.length > 8_000_000) return null;
+    if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+      return trimmed.replace(/\s+/g, "");
+    }
+    if (/^[A-Za-z0-9+/=\s]{60,}$/.test(trimmed)) {
+      const safeMime = /^image\/(?:jpeg|jpg|png|webp|gif)$/i.test(fallbackMime)
+        ? fallbackMime.toLowerCase()
+        : "image/jpeg";
+      return `data:${safeMime};base64,${trimmed.replace(/\s+/g, "")}`;
+    }
+    return null;
+  }
+
+  private async extractVisualContentWithActiveModel(params: {
+    fileName: string;
+    imageDataUrls: string[];
+  }): Promise<{ text: string; analyzedBy?: string; error?: string }> {
+    const validImages = params.imageDataUrls.slice(0, 4);
+    if (validImages.length === 0) {
+      return { text: "", error: "Aucune image exploitable reçue." };
+    }
+
+    const promptText = `Analyse fidèlement et en détail ${validImages.length > 1 ? `ces ${validImages.length} images/pages` : `cette image`} du fichier « ${params.fileName} » :
+1. TEXTE COMPLET (s'il y en a) : titres, paragraphes, consignes, exercices, tableaux, chiffres et unités.
+2. FORMULES : transcris les équations mathématiques/physiques/chimiques en LaTeX ($...$ ou $$...$$).
+3. ÉLÉMENTS VISUELS : décris clairement ce qui est visible (schémas, graphes, objets, scènes, personnes, couleurs, mise en page) même s'il n'y a pas de texte.
+Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
+
+    const candidates: Array<{ label: string; model: any; timeoutMs: number }> = [];
+    try {
+      const active = await resolveStudioLanguageModel(this.env, this.state.activeModelId || "auto", {
+        sessionAffinity: this.sessionAffinity,
+        appId: "creation-ia",
+        fallbackAppIds: ["assistant-delmas"],
+        strictDashboardOnly: true,
+      });
+      if (active?.model && active.config.supportsVision !== false) {
+        candidates.push({
+          label: active.displayName || active.config.modelId,
+          model: active.model,
+          timeoutMs: 24_000,
+        });
+      }
+      if (active?.fallbackModel && active.fallbackConfig?.supportsVision) {
+        candidates.push({
+          label: active.fallbackConfig.name || "Vision Secours",
+          model: active.fallbackModel,
+          timeoutMs: 18_000,
+        });
+      }
+    } catch {}
+
+    if (this.env.AI) {
+      const hasCfFallback = candidates.some((c) => c.label.includes("Secours") || c.label.includes("Gemma"));
+      if (!hasCfFallback) {
+        try {
+          const cfVision = instantiateLanguageModelFromConfig(
+            this.env,
+            {
+              id: WORKERS_AI_MODELS.TUTOR_VISION,
+              modelId: WORKERS_AI_MODELS.TUTOR_VISION,
+              name: "Agent Delmas Vision",
+              provider: "cloudflare",
+              apiUrl: "",
+              apiToken: "",
+              accountId: this.env.CF_ACCOUNT_ID || "",
+              contextWindow: 128000,
+              outputLimit: 4096,
+              tokensPerCredit: 2000,
+              supportsVision: true,
+              supportsTools: false,
+            },
+            { sessionAffinity: this.sessionAffinity }
+          );
+          candidates.push({ label: "Agent Delmas Vision", model: cfVision, timeoutMs: 18_000 });
+        } catch {}
+      }
+    }
+
+    let lastErr = "";
+    for (const cand of candidates) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), cand.timeoutMs);
+      try {
+        const res = await generateText({
+          model: cand.model,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: promptText },
+                ...validImages.map((imgUrl) => ({ type: "image" as const, image: imgUrl })),
+              ],
+            },
+          ],
+          maxOutputTokens: 2048,
+          abortSignal: controller.signal,
+        });
+        const out = String(res.text || "").trim();
+        if (out.length >= 12) {
+          return { text: out, analyzedBy: cand.label };
+        }
+        lastErr = "Réponse visuelle vide.";
+      } catch (err: any) {
+        lastErr = String(err?.message || "Erreur d'analyse visuelle").slice(0, 180);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    return {
+      text: "",
+      error: lastErr || "Impossible d'analyser cette image pour le moment.",
+    };
+  }
+
   @callable()
   async upsertFile(input: {
     fileId: string;
     fileName: string;
     mimeType?: string;
     extractedText?: string;
+    imageBase64?: string;
+    documentImages?: Array<{ base64: string; mimeType?: string; name?: string }>;
     pageCount?: number;
     setAsPriority?: boolean;
-  }): Promise<{ ok: boolean; files: CreationFileSummary[]; priorityFileId: string | null }> {
+  }): Promise<{
+    ok: boolean;
+    files: CreationFileSummary[];
+    priorityFileId: string | null;
+    extractedText?: string;
+    analyzedBy?: string;
+    error?: string;
+  }> {
     this.ensureTables();
     const fileId = String(input?.fileId || "").trim().slice(0, 160);
     const fileName = String(input?.fileName || "Document").trim().slice(0, 200);
     if (!fileId) {
-      return { ok: false, files: this.loadFileSummaries(), priorityFileId: this.state.priorityFileId };
+      return {
+        ok: false,
+        files: this.loadFileSummaries(),
+        priorityFileId: this.state.priorityFileId,
+        error: "Identifiant de fichier manquant.",
+      };
     }
 
     const mimeType = String(input?.mimeType || "").trim().slice(0, 100);
-    const fullText = String(input?.extractedText || "").slice(0, 350_000);
+    let fullText = String(input?.extractedText || "").trim().slice(0, 350_000);
+    let analyzedBy: string | undefined;
+
+    const visualDataUrls: string[] = [];
+    const mainImg = this.normalizeVisualDataUrl(input?.imageBase64, mimeType || "image/jpeg");
+    if (mainImg) visualDataUrls.push(mainImg);
+    if (Array.isArray(input?.documentImages)) {
+      for (const p of input.documentImages.slice(0, 4)) {
+        if (visualDataUrls.length >= 4) break;
+        const norm = this.normalizeVisualDataUrl(p?.base64, p?.mimeType || "image/jpeg");
+        if (norm) visualDataUrls.push(norm);
+      }
+    }
+
+    if (fullText.length < 60 && visualDataUrls.length > 0) {
+      const visionRes = await this.extractVisualContentWithActiveModel({
+        fileName,
+        imageDataUrls: visualDataUrls,
+      });
+      if (visionRes.text) {
+        fullText = `[CONTENU VISUEL ANALYSÉ — ${fileName}]\n${visionRes.text}`.slice(0, 350_000);
+        analyzedBy = visionRes.analyzedBy;
+      } else if (!fullText) {
+        return {
+          ok: false,
+          files: this.loadFileSummaries(),
+          priorityFileId: this.state.priorityFileId,
+          error: visionRes.error || "Impossible de lire le contenu de cette image.",
+        };
+      }
+    }
+
     const charCount = fullText.length;
     const pageCount = Math.max(0, Math.trunc(Number(input?.pageCount || 0)));
     const now = Date.now();
@@ -549,7 +713,13 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
 
     const files = this.syncFilesIntoState();
     const priority = files.find((f) => f.isPriority) || files[0] || null;
-    return { ok: true, files, priorityFileId: priority ? priority.fileId : null };
+    return {
+      ok: true,
+      files,
+      priorityFileId: priority ? priority.fileId : null,
+      extractedText: fullText,
+      analyzedBy,
+    };
   }
 
   @callable()
@@ -927,22 +1097,31 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     let extraToolCredits = 0;
     let billingFinalized = false;
 
-    const [resolvedModel, resv] = await Promise.all([
-      resolveStudioLanguageModel(this.env, requestedModelId, {
-        sessionAffinity: this.sessionAffinity,
-        appId: "creation-ia",
-        fallbackAppIds: ["assistant-delmas"],
-        strictDashboardOnly: true,
-      }),
-      reserveCreditsAtomically({
-        db: this.env.DB,
-        userId,
-        projectId: conversationId,
-        actionType: "creation_ia_agent",
-        targetHold: 0.5,
-        minRequiredBalance: 0.1,
-      }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const })),
-    ]);
+    const requestedPowerRaw = String(body.powerLevel || "standard").trim().toLowerCase();
+    const powerLevel: "standard" | "puissant" | "ultra" =
+      requestedPowerRaw === "ultra" || requestedPowerRaw === "high"
+        ? "ultra"
+        : requestedPowerRaw === "puissant" || requestedPowerRaw === "medium"
+          ? "puissant"
+          : "standard";
+
+    const resolvedModel = await resolveStudioLanguageModel(this.env, requestedModelId, {
+      sessionAffinity: this.sessionAffinity,
+      appId: "creation-ia",
+      fallbackAppIds: ["assistant-delmas"],
+      strictDashboardOnly: true,
+      powerLevel,
+    });
+
+    const resv = await reserveCreditsAtomically({
+      db: this.env.DB,
+      userId,
+      projectId: conversationId,
+      actionType: "creation_ia_agent",
+      targetHold: 0.5,
+      minRequiredBalance: 0.1,
+      purchasedOnly: Boolean(resolvedModel.config.paidCreditsOnly),
+    }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const }));
 
     const finalizeBilling = async (status: "completed" | "error") => {
       if (billingFinalized) return;
@@ -1012,9 +1191,11 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
       // Fail-closed strict : impossible de lancer un tour IA sans réservation atomique validée
       if (!resv || !resv.ok || !resv.reservation) {
         return buildStaticTextStreamResponse(
-          resv?.reason === "INSUFFICIENT_CREDITS"
-            ? "Crédits IA insuffisants ou compte suspendu. Rechargez votre compte StudyCloud pour continuer."
-            : "Service de facturation IA temporairement indisponible. Réessayez dans un instant."
+          resv?.reason === "PURCHASED_CREDITS_REQUIRED"
+            ? "Ce modèle est réservé aux crédits achetés. Achetez des crédits IA ou sélectionnez un modèle compatible avec les crédits gratuits."
+            : resv?.reason === "INSUFFICIENT_CREDITS"
+              ? "Crédits IA insuffisants ou compte suspendu. Rechargez votre compte StudyCloud pour continuer."
+              : "Service de facturation IA temporairement indisponible. Réessayez dans un instant."
         );
       }
       reservation = resv.reservation;
@@ -1937,14 +2118,57 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
           )
         : null;
 
-      const preferInstantVoiceModel = isVoiceMode && !wantsCreation && Boolean(cfFastFallbackModel);
-      const attemptChain: Array<{ label: string; model: any; tools?: ToolSet }> = [];
+      const turnVisualDataUrls: string[] = [];
+      if (typeof body.imageBase64 === "string") {
+        const norm = this.normalizeVisualDataUrl(
+          body.imageBase64,
+          typeof body.mimeType === "string" ? body.mimeType : "image/jpeg"
+        );
+        if (norm) turnVisualDataUrls.push(norm);
+      }
+      if (Array.isArray(body.documentImages)) {
+        for (const p of (body.documentImages as any[]).slice(0, 4)) {
+          if (turnVisualDataUrls.length >= 4) break;
+          const norm = this.normalizeVisualDataUrl(p?.base64, p?.mimeType || "image/jpeg");
+          if (norm) turnVisualDataUrls.push(norm);
+        }
+      }
+
+      const buildMessagesForAttempt = (supportsVision: boolean) => {
+        if (!supportsVision || turnVisualDataUrls.length === 0 || prunedMessages.length === 0) {
+          return prunedMessages;
+        }
+        let lastUserIdx = -1;
+        for (let i = prunedMessages.length - 1; i >= 0; i--) {
+          if (prunedMessages[i]?.role === "user") {
+            lastUserIdx = i;
+            break;
+          }
+        }
+        if (lastUserIdx < 0) return prunedMessages;
+        const target = prunedMessages[lastUserIdx] as any;
+        const existingParts: any[] = Array.isArray(target.content)
+          ? [...target.content]
+          : [{ type: "text", text: String(target.content || userPrompt || "Analyse cette image.") }];
+        const multimodalParts = [
+          ...existingParts,
+          ...turnVisualDataUrls.map((imgUrl) => ({ type: "image" as const, image: imgUrl })),
+        ];
+        return prunedMessages.map((msg, i) =>
+          i === lastUserIdx ? ({ ...msg, content: multimodalParts } as any) : msg
+        );
+      };
+
+      const preferInstantVoiceModel =
+        isVoiceMode && !wantsCreation && turnVisualDataUrls.length === 0 && Boolean(cfFastFallbackModel);
+      const attemptChain: Array<{ label: string; model: any; tools?: ToolSet; supportsVision: boolean }> = [];
 
       if (preferInstantVoiceModel && cfFastFallbackModel) {
         attemptChain.push({
           label: resolvedModel.displayName,
           model: cfFastFallbackModel,
           tools: undefined,
+          supportsVision: false,
         });
       }
 
@@ -1952,18 +2176,24 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
         label: resolvedModel.displayName,
         model: resolvedModel.model,
         tools: activeToolsForTurn,
+        supportsVision:
+          resolvedModel.config.directFileMode !== undefined
+            ? Boolean(resolvedModel.config.directFileMode)
+            : resolvedModel.config.supportsVision !== false,
       });
       if (resolvedModel.fallbackModel) {
         attemptChain.push({
           label: resolvedModel.fallbackConfig?.name || "Agent Delmas",
           model: resolvedModel.fallbackModel,
           tools: activeToolsForTurn,
+          supportsVision: Boolean(resolvedModel.fallbackConfig?.supportsVision),
         });
       } else if (cfGemmaFallbackModel && resolvedModel.config.modelId !== WORKERS_AI_MODELS.TUTOR_VISION) {
         attemptChain.push({
           label: "Agent Delmas",
           model: cfGemmaFallbackModel,
           tools: activeToolsForTurn,
+          supportsVision: true,
         });
       }
       if (cfFastFallbackModel && !preferInstantVoiceModel) {
@@ -1971,12 +2201,14 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
           label: "Agent Delmas",
           model: cfFastFallbackModel,
           tools: wantsCreation ? activeToolsForTurn : undefined,
+          supportsVision: false,
         });
         if (wantsCreation) {
           attemptChain.push({
             label: "Agent Delmas",
             model: cfFastFallbackModel,
             tools: undefined,
+            supportsVision: false,
           });
         }
       }
@@ -2001,7 +2233,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
               const res = streamText({
                 model: attempt.model,
                 system: systemPrompt,
-                messages: prunedMessages,
+                messages: buildMessagesForAttempt(attempt.supportsVision),
                 ...(isVoiceMode && !wantsCreation ? { maxOutputTokens: 360, temperature: 0.65 } : {}),
                 ...(attempt.tools && Object.keys(attempt.tools).length > 0
                   ? { tools: attempt.tools, stopWhen: stepCountIs(5) }

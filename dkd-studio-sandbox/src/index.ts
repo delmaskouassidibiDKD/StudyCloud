@@ -2053,16 +2053,31 @@ export default {
         const cleanFileName = String(body.fileName || body.name || "Document").trim().slice(0, 180) || "Document";
         const cleanMime = String(body.mimeType || body.type || "").trim().slice(0, 100);
         const cleanExtractedText = String(body.extractedText || body.text || "").slice(0, 250_000);
+        const cleanImageBase64 = typeof body.imageBase64 === "string" && body.imageBase64.length <= 8_000_000
+          ? body.imageBase64
+          : undefined;
+        const cleanDocumentImages = Array.isArray(body.documentImages)
+          ? body.documentImages
+              .filter((p: any) => p && typeof p.base64 === "string" && p.base64.length <= 8_000_000)
+              .slice(0, 4)
+              .map((p: any) => ({
+                base64: String(p.base64),
+                mimeType: typeof p.mimeType === "string" ? p.mimeType.slice(0, 64) : undefined,
+                name: typeof p.name === "string" ? p.name.slice(0, 120) : undefined,
+              }))
+          : undefined;
         const cleanPageCount = Math.max(0, Math.min(5000, Math.floor(Number(body.pageCount || 0) || 0)));
         const res = await stub.upsertFile({
           fileId: cleanFileId,
           fileName: cleanFileName,
           mimeType: cleanMime,
           extractedText: cleanExtractedText,
+          imageBase64: cleanImageBase64,
+          documentImages: cleanDocumentImages,
           pageCount: cleanPageCount,
           setAsPriority: body.setAsPriority !== false,
         });
-        return json({ success: res.ok, ...res }, 200, cors);
+        return json({ success: res.ok, ...res }, res.ok ? 200 : 422, cors);
       }
 
       // POST /api/creation-agent/:conversationId/priority -> épingler un fichier en tête
@@ -2403,7 +2418,8 @@ export default {
     // ------------------------------------------------------------------------
     if (url.pathname === "/api/models" && request.method === "GET") {
       const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
-      const { models, maintenance } = await resolveStudioCatalog(env);
+      const requestedApp = String(url.searchParams.get("app") || "dkd-studio").trim() || "dkd-studio";
+      const { models, maintenance } = await resolveStudioCatalog(env, requestedApp);
       const credits = auth.verified ? await getUserCreditsSnapshot(env.DB, auth.userId) : null;
 
       const publicModels = [
@@ -2412,6 +2428,10 @@ export default {
           name: "Agent Delmas (Auto Code & Linux)",
           badge: "Recommandé",
           description: "Orchestre automatiquement le meilleur moteur IA actif + machine Linux isolée.",
+          supportsPowerLevels: models.some((m) => m.isDefault && m.supportsPowerLevels) || Boolean(models[0]?.supportsPowerLevels),
+          directFileMode: models.some((m) => m.isDefault && m.directFileMode) || Boolean(models[0]?.directFileMode),
+          paidCreditsOnly: models.some((m) => m.isDefault && m.paidCreditsOnly) || false,
+          supportsVision: models.some((m) => m.isDefault && m.supportsVision) || Boolean(models[0]?.supportsVision),
         },
         ...models.map((m) => ({
           id: m.id,
@@ -2420,6 +2440,10 @@ export default {
           provider: m.provider,
           isDefault: Boolean(m.isDefault),
           description: m.description,
+          supportsPowerLevels: Boolean(m.supportsPowerLevels),
+          directFileMode: Boolean(m.directFileMode),
+          paidCreditsOnly: Boolean(m.paidCreditsOnly),
+          supportsVision: Boolean(m.supportsVision),
         })),
       ];
 

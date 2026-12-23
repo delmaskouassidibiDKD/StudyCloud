@@ -24,10 +24,20 @@ import {
   isDocumentReadyInSession,
   resolveItemStableFileId,
   getCachedSessionExtractedText,
+  setCachedSessionExtractedText,
+  markSessionDocumentReadyLocally,
   clearSessionDocumentsForConversation,
   type ClientSessionDocument,
 } from '../services/sessionDocumentService';
 import { CreationAgentBridge, type CreationAgentController } from './CreationAgentBridge';
+import { AiModelPowerSelector } from './AiModelPowerSelector';
+import {
+  fetchAppAiModels,
+  resolveInitialAppAiSelection,
+  saveAppAiSelection,
+  type AiPowerLevel,
+  type AppAiModelOption,
+} from '../services/appAiModelsService';
 import { LiveVoiceOverlay } from './LiveVoiceOverlay';
 import { generateStudyImage, generateStudyInfographicPoster, stripSandboxImageToken, unlockMobileVoiceAudio, transcribeAudioBlobWithCloudflare, proofreadDictatedText, isNativeSpeechRecognitionSupported } from '../services/liveVoiceEngine';
 import { registerImageCreation } from '../services/imageCreationStore';
@@ -4297,7 +4307,51 @@ export function AssistantChat({
 
   const isWaitingServer = Boolean(waitingConvIds[currentConversationId]);
   const isTyping = Boolean(typingConvIds[currentConversationId]);
+  const isAiBusy = Boolean(isWaitingServer || isTyping);
   const aiActivityText = aiActivityByConv[currentConversationId] || 'Je réfléchis à votre question...';
+
+  const [importFeedback, setImportFeedback] = useState<{
+    type: 'success' | 'error' | 'info';
+    message: string;
+    fileName?: string;
+    retryItem?: any;
+    isPrimary?: boolean;
+  } | null>(null);
+  const importFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showImportFeedback = useCallback(
+    (
+      next: {
+        type: 'success' | 'error' | 'info';
+        message: string;
+        fileName?: string;
+        retryItem?: any;
+        isPrimary?: boolean;
+      } | null,
+      autoHideMs?: number
+    ) => {
+      if (importFeedbackTimerRef.current) {
+        clearTimeout(importFeedbackTimerRef.current);
+        importFeedbackTimerRef.current = null;
+      }
+      setImportFeedback(next);
+      if (next && autoHideMs && autoHideMs > 0) {
+        importFeedbackTimerRef.current = setTimeout(() => {
+          setImportFeedback((curr) => (curr?.message === next.message ? null : curr));
+          importFeedbackTimerRef.current = null;
+        }, autoHideMs);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (importFeedbackTimerRef.current) {
+        clearTimeout(importFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const setConversationWaiting = useCallback((convId: string, waiting: boolean) => {
     if (!convId) return;
@@ -4741,6 +4795,7 @@ export function AssistantChat({
     if (!it || !convId) return false;
     const stableId = resolveItemStableFileId(it);
     if (!stableId) return false;
+    const fileName = String(it.name || it.title || it.fileName || 'Fichier').trim();
 
     const runToken = (importRunTokenRef.current[stableId] || 0) + 1;
     importRunTokenRef.current[stableId] = runToken;
@@ -4761,70 +4816,246 @@ export function AssistantChat({
       const name = String(item.name || item.title || item.fileName || '').toLowerCase();
       const type = String(item.type || item.mimeType || '').toLowerCase();
       const ext = String(item.extension || '').toLowerCase();
-      return Boolean(item.isImage || type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|svg)$/i.test(name) || ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg'].includes(ext));
+      const category = String(item.category || item.fileType || item.file_category || '').toLowerCase();
+      return Boolean(
+        item.isImage ||
+        category.includes('image') ||
+        category.includes('photo') ||
+        type.startsWith('image/') ||
+        /\.(jpe?g|png|webp|gif|bmp|svg)$/i.test(name) ||
+        ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg'].includes(ext)
+      );
     };
 
     const isHead = Boolean(options?.isHead);
     const force = Boolean(options?.force);
+    const itemIsImage = isImgItem(it);
 
     setImportingFileIds((prev) => ({ ...prev, [stableId]: true }));
     setIsPreparingAttachment(true);
+    showImportFeedback({
+      type: 'info',
+      message: itemIsImage
+        ? `Analyse visuelle de « ${fileName} » en cours…`
+        : `Préparation et envoi de « ${fileName} » vers l'IA…`,
+      fileName,
+    });
+
     try {
-      if (isImgItem(it) && !(it as any)._preparedImage) {
-        await extractImageBase64FromItem(it);
-      }
-      if (isCancelled()) {
-        await cleanupCancelled();
-        return false;
+      let preparedImg: { base64: string; mimeType: string } | null = null;
+      if (itemIsImage) {
+        preparedImg =
+          (it as any)._preparedImage && typeof (it as any)._preparedImage?.base64 === 'string'
+            ? (it as any)._preparedImage
+            : await extractImageBase64FromItem(it);
+        if (isCancelled()) {
+          await cleanupCancelled();
+          return false;
+        }
+        if (!preparedImg?.base64) {
+          showImportFeedback({
+            type: 'error',
+            message: `Impossible de lire l'image « ${fileName} » depuis votre espace. Réessayez ou réimportez-la.`,
+            fileName,
+            retryItem: it,
+            isPrimary: isHead,
+          });
+          return false;
+        }
       }
 
-      if (force || !isDocumentReadyInSession(convId, it)) {
-        await ingestFileIntoSession({
-          conversationId: convId,
-          userId: currentUserId,
-          item: it,
-          isSelected: true,
-          force,
-        });
-      }
-      if (isCancelled()) {
-        await cleanupCancelled();
-        return false;
-      }
+      const syncKey = `${convId}::${stableId}`;
+      const canUseAgent = Boolean(currentUserId && currentUserId !== 'default-user');
+      let extractedText =
+        getCachedSessionExtractedText(convId, stableId) ||
+        String((it as any)?.textContent || (it as any)?.content || (it as any)?.rawText || '').trim();
+      let documentImagesPayload: Array<{ base64: string; mimeType?: string; name?: string }> | undefined;
+      let agentVisionSucceeded = false;
+      let agentVisionError = '';
 
-      if (currentUserId && currentUserId !== 'default-user') {
-        const syncKey = `${convId}::${stableId}`;
-        if (force || !syncedAgentFilesRef.current.has(syncKey)) {
-          let text =
-            getCachedSessionExtractedText(convId, stableId) ||
-            String((it as any)?.textContent || (it as any)?.content || (it as any)?.rawText || '').trim();
-          if (!text && !isImgItem(it)) {
-            try {
-              const details = await extractDocumentDetails(it);
-              const candidate = String(details?.textContent || '').trim();
-              if (candidate && !isPlaceholderExtractedText(candidate)) {
-                text = candidate;
+      // 1. VOIE RAPIDE VISION DIRECTE VIA CREATIONAGENT (uniquement si "Envoi direct fichiers & vision" est activé pour ce modèle dans le Tableau de Bord)
+      const allowDirectFileVision = activeModelDirectFileModeRef.current;
+      if (itemIsImage && preparedImg?.base64 && canUseAgent && allowDirectFileVision) {
+        const visionPayload = {
+          fileId: stableId,
+          fileName,
+          mimeType: preparedImg.mimeType || String(it.type || it.mimeType || 'image/jpeg'),
+          extractedText: extractedText || '',
+          imageBase64: preparedImg.base64,
+          pageCount: 1,
+          setAsPriority: isHead,
+        };
+        try {
+          let agentRes: any = null;
+          if (creationAgentCtrlRef.current?.isConnected()) {
+            agentRes = await creationAgentCtrlRef.current.upsertFile(visionPayload);
+            if (agentRes?.ok) {
+              agentVisionSucceeded = true;
+              if (typeof agentRes.extractedText === 'string' && agentRes.extractedText.trim()) {
+                extractedText = agentRes.extractedText.trim();
               }
+              if (Array.isArray(agentRes.files) && !isCancelled()) {
+                setCreationAgentFiles(agentRes.files);
+              }
+            } else if (typeof agentRes?.error === 'string') {
+              agentVisionError = agentRes.error;
+            }
+          } else {
+            agentRes = await syncFileToCreationAgent(convId, visionPayload);
+            if (agentRes?.success) {
+              agentVisionSucceeded = true;
+              if (typeof agentRes.extractedText === 'string' && agentRes.extractedText.trim()) {
+                extractedText = agentRes.extractedText.trim();
+              }
+              if (Array.isArray(agentRes.files) && !isCancelled()) {
+                setCreationAgentFiles(agentRes.files);
+              }
+            } else if (typeof agentRes?.error === 'string') {
+              agentVisionError = agentRes.error;
+            }
+          }
+        } catch (visionErr: any) {
+          agentVisionError = visionErr?.message || 'Erreur lors de la lecture visuelle';
+        }
+
+        if (isCancelled()) {
+          await cleanupCancelled();
+          return false;
+        }
+
+        if (agentVisionSucceeded) {
+          syncedAgentFilesRef.current.add(syncKey);
+          if (extractedText) {
+            setCachedSessionExtractedText(convId, stableId, extractedText);
+            try {
+              (it as any).textContent = extractedText;
             } catch {}
           }
-          if (isCancelled()) {
-            await cleanupCancelled();
-            return false;
-          }
-          if (text) {
+          markSessionDocumentReadyLocally({
+            conversationId: convId,
+            userId: currentUserId,
+            item: it,
+            extractedText: extractedText || `[Image visuelle prête : ${fileName}]`,
+            isSelected: true,
+          });
+          // Synchroniser D1 en arrière-plan SANS bloquer sur l'OCR Cloudflare lent
+          ingestFileIntoSession({
+            conversationId: convId,
+            userId: currentUserId,
+            item: extractedText ? { ...it, textContent: extractedText } : it,
+            isSelected: true,
+            force,
+          }).catch(() => {});
+        }
+      }
+
+      // 2. VOIE STANDARD / REPLI (documents PDF/Word/texte OU repli si Vision CreationAgent indisponible)
+      if (!agentVisionSucceeded) {
+        if (!itemIsImage && (!extractedText || extractedText.length < 60)) {
+          try {
+            (it as any)._needsCanvas = true;
+            const details = await extractDocumentDetails(it);
+            const candidate = String(details?.textContent || '').trim();
+            if (candidate && !isPlaceholderExtractedText(candidate)) {
+              extractedText = candidate;
+            }
+            if (Array.isArray(details?.documentImages) && details.documentImages.length > 0) {
+              documentImagesPayload = details.documentImages.slice(0, 4).map((img: any, idx: number) => ({
+                base64: String(img?.base64 || ''),
+                mimeType: String(img?.mimeType || 'image/jpeg'),
+                name: String(img?.name || `${fileName} - page ${idx + 1}`),
+              })).filter((img) => img.base64.length > 50);
+            }
+          } catch {}
+        }
+
+        if (isCancelled()) {
+          await cleanupCancelled();
+          return false;
+        }
+
+        // Si PDF scanné avec images de pages et peu de texte, passer par CreationAgent Vision d'abord UNIQUEMENT si Envoi direct est coché
+        if (!itemIsImage && extractedText.length < 60 && documentImagesPayload && documentImagesPayload.length > 0 && canUseAgent && allowDirectFileVision) {
+          const docVisionPayload = {
+            fileId: stableId,
+            fileName,
+            mimeType: String(it.type || it.mimeType || 'application/pdf'),
+            extractedText: extractedText || '',
+            documentImages: documentImagesPayload,
+            pageCount: Number((it as any)?.pageCount || (it as any)?.totalPages || documentImagesPayload.length),
+            setAsPriority: isHead,
+          };
+          try {
+            const res = creationAgentCtrlRef.current?.isConnected()
+              ? await creationAgentCtrlRef.current.upsertFile(docVisionPayload)
+              : await syncFileToCreationAgent(convId, docVisionPayload);
+            if (res?.ok || res?.success) {
+              syncedAgentFilesRef.current.add(syncKey);
+              if (typeof res.extractedText === 'string' && res.extractedText.trim()) {
+                extractedText = res.extractedText.trim();
+                setCachedSessionExtractedText(convId, stableId, extractedText);
+              }
+              if (Array.isArray(res.files) && !isCancelled()) {
+                setCreationAgentFiles(res.files);
+              }
+            }
+          } catch {}
+        }
+
+        let ingestedDoc: ClientSessionDocument | null = null;
+        if (force || !isDocumentReadyInSession(convId, it)) {
+          ingestedDoc = await ingestFileIntoSession({
+            conversationId: convId,
+            userId: currentUserId,
+            item: extractedText ? { ...it, textContent: extractedText } : it,
+            isSelected: true,
+            force,
+          });
+        }
+        if (isCancelled()) {
+          await cleanupCancelled();
+          return false;
+        }
+
+        if (ingestedDoc && ingestedDoc.status === 'error') {
+          const errDetail =
+            agentVisionError ||
+            ingestedDoc.errorMessage ||
+            `Impossible d'analyser « ${fileName} ». Vérifiez le fichier ou réessayez.`;
+          showImportFeedback({
+            type: 'error',
+            message: errDetail,
+            fileName,
+            retryItem: it,
+            isPrimary: isHead,
+          });
+          return false;
+        }
+
+        if (canUseAgent && (force || !syncedAgentFilesRef.current.has(syncKey))) {
+          const finalText =
+            getCachedSessionExtractedText(convId, stableId) ||
+            extractedText ||
+            String((it as any)?.textContent || (it as any)?.content || (it as any)?.rawText || '').trim();
+          if (finalText || preparedImg?.base64 || (documentImagesPayload && documentImagesPayload.length > 0)) {
             syncedAgentFilesRef.current.add(syncKey);
             const payload = {
               fileId: stableId,
-              fileName: String(it.name || it.title || it.fileName || 'Document'),
-              mimeType: String(it.type || it.mimeType || ''),
-              extractedText: text,
+              fileName,
+              mimeType: String(preparedImg?.mimeType || it.type || it.mimeType || ''),
+              extractedText: finalText,
+              imageBase64: allowDirectFileVision ? preparedImg?.base64 : undefined,
+              documentImages: allowDirectFileVision ? documentImagesPayload : undefined,
               pageCount: Number((it as any)?.pageCount || (it as any)?.totalPages || 0),
               setAsPriority: isHead,
             };
             if (creationAgentCtrlRef.current?.isConnected()) {
-              await creationAgentCtrlRef.current.upsertFile(payload).catch(() => {
+              const upRes = await creationAgentCtrlRef.current.upsertFile(payload).catch(() => null);
+              if (!upRes?.ok) {
                 syncedAgentFilesRef.current.delete(syncKey);
-              });
+              } else if (Array.isArray(upRes.files) && !isCancelled()) {
+                setCreationAgentFiles(upRes.files);
+              }
             } else {
               const ok = await syncFileToCreationAgent(convId, payload);
               if (!ok.success) {
@@ -4863,21 +5094,37 @@ export function AssistantChat({
         setAgentPriorityFileId(stableId);
         if (creationAgentCtrlRef.current?.isConnected()) {
           creationAgentCtrlRef.current.setPriorityFile(stableId).catch(() => {});
-        } else if (currentUserId && currentUserId !== 'default-user') {
+        } else if (canUseAgent) {
           setPriorityFileInCreationAgent(convId, stableId).catch(() => {});
         }
       }
 
-      const lowerSentName = String(it.name || it.title || it.fileName || '').trim().toLowerCase();
+      const lowerSentName = fileName.toLowerCase();
       setRecentlySentFileIds((prev) => ({
         ...prev,
         [stableId]: true,
         ...(lowerSentName ? { [`name:${lowerSentName}`]: true } : {}),
       }));
 
+      showImportFeedback(
+        {
+          type: 'success',
+          message: `« ${fileName} » prêt pour l'IA — posez votre question ou appuyez sur Envoyer.`,
+          fileName,
+        },
+        5500
+      );
+
       return true;
-    } catch (err) {
+    } catch (err: any) {
       console.warn('[AssistantChat] Manual file import/sync error:', err);
+      showImportFeedback({
+        type: 'error',
+        message: err?.message || `Échec de l'envoi de « ${fileName} ». Réessayez.`,
+        fileName,
+        retryItem: it,
+        isPrimary: isHead,
+      });
       return false;
     } finally {
       setImportingFileIds((prev) => {
@@ -4889,7 +5136,7 @@ export function AssistantChat({
         return next;
       });
     }
-  }, [currentConversationId, currentUserId, agentPriorityFileId]);
+  }, [currentConversationId, currentUserId, agentPriorityFileId, showImportFeedback]);
 
   const handleImportSingleFileToAi = useCallback(async (
     item: any,
@@ -4899,9 +5146,9 @@ export function AssistantChat({
   ) => {
     e?.preventDefault();
     e?.stopPropagation();
-    if (!item) return;
+    if (!item || isAiBusy) return;
     await importAndSyncFileToAi(item, { isHead, force });
-  }, [importAndSyncFileToAi]);
+  }, [importAndSyncFileToAi, isAiBusy]);
   // Barre de propositions collée au clavier
   const [showProposalBar, setShowProposalBar] = useState(true);
 
@@ -5236,12 +5483,87 @@ export function AssistantChat({
     return modelId.includes('/') && !modelId.startsWith('@cf/') && !modelId.startsWith('@hf/');
   };
 
-  // Agent Delmas est l'unique agent exposé dans le Menu de création
-  const [selectedModel] = useState<string>(AGENT_DELMAS_MODEL_ID);
+  const [creationAppModels, setCreationAppModels] = useState<AppAiModelOption[]>([]);
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    const saved = safeGetItem('studycloud_selected_ai_model');
+    return saved && saved.trim() ? saved.trim() : AGENT_DELMAS_MODEL_ID;
+  });
+  const [powerLevel, setPowerLevel] = useState<AiPowerLevel>('standard');
+  const [livePurchasedCredits, setLivePurchasedCredits] = useState<number>(0);
+  const [liveGiftCredits, setLiveGiftCredits] = useState<number | null>(null);
+
+  const activeCreationModelObj = useMemo(() => {
+    if (!creationAppModels.length) return null;
+    return (
+      creationAppModels.find((m) => m.id === selectedModel || m.model_id === selectedModel) ||
+      creationAppModels.find((m) => m.is_primary) ||
+      creationAppModels[0] ||
+      null
+    );
+  }, [creationAppModels, selectedModel]);
+
+  const activeModelDirectFileMode = useMemo(() => {
+    if (activeCreationModelObj) return Boolean(activeCreationModelObj.direct_file_mode);
+    return true;
+  }, [activeCreationModelObj]);
+
+  const activeModelDirectFileModeRef = useRef<boolean>(true);
+  activeModelDirectFileModeRef.current = activeModelDirectFileMode;
+
+  const activeModelPaidOnly = useMemo(() => {
+    if (activeCreationModelObj) return Boolean(activeCreationModelObj.paid_credits_only);
+    return false;
+  }, [activeCreationModelObj]);
 
   useEffect(() => {
-    safeSetItem('studycloud_selected_ai_model', AGENT_DELMAS_MODEL_ID);
+    safeSetItem('studycloud_selected_ai_model', selectedModel || AGENT_DELMAS_MODEL_ID);
+  }, [selectedModel]);
+
+  // Charger le catalogue dédié de l'application "creation-ia" depuis le Tableau de Bord (multi-modèles + options puissance/vision/crédits)
+  useEffect(() => {
+    let cancelled = false;
+    fetchAppAiModels('creation-ia')
+      .then((res) => {
+        if (cancelled) return;
+        if (res.models && res.models.length > 0) {
+          setCreationAppModels(res.models);
+          const resolved = resolveInitialAppAiSelection('creation-ia', res.models, res.primaryModelId);
+          if (resolved.modelId) setSelectedModel(resolved.modelId);
+          setPowerLevel(resolved.powerLevel);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  // Synchroniser le solde live (crédits achetés vs gratuits) pour afficher correctement le cadenas sur les modèles réservés aux crédits payants
+  useEffect(() => {
+    if (!currentUserId || currentUserId === 'default-user') return;
+    let cancelled = false;
+    const syncLiveBal = () => {
+      getUserAiCreditsLive(currentUserId)
+        .then((liveRes) => {
+          if (cancelled || !liveRes?.success || !liveRes.credits) return;
+          const paid = Math.max(0, Number(liveRes.credits.purchased_remaining ?? 0));
+          const rawGift = liveRes.credits.gift_remaining;
+          const gift = typeof rawGift === 'number'
+            ? Math.max(0, rawGift)
+            : Math.max(0, computeEffectiveAiCreditBalance(liveRes.credits) - paid);
+          setLivePurchasedCredits(paid);
+          setLiveGiftCredits(gift);
+        })
+        .catch(() => {});
+    };
+    syncLiveBal();
+    const onCreditsChanged = () => syncLiveBal();
+    window.addEventListener('studycloud-credits-updated', onCreditsChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('studycloud-credits-updated', onCreditsChanged);
+    };
+  }, [currentUserId]);
 
   // Chargement silencieux du pool de modèles actifs en arrière-plan (orchestration interne)
   useEffect(() => {
@@ -5280,7 +5602,6 @@ export function AssistantChat({
                 fixed_credits_per_call: m.fixed_credits_per_call,
               };
             });
-            // Déduplication intelligente : conserve le surnom personnalisé si un doublon en possède un
             const dedupedCleaned: any[] = [];
             for (const item of cleaned) {
               const existingIdx = dedupedCleaned.findIndex((x: any) => x.id === item.id);
@@ -5307,13 +5628,16 @@ export function AssistantChat({
       });
   }, []);
 
-  // Nom d'affichage unifié : toujours "Agent Delmas" (jamais de modèle technique brut exposé)
+  // Nom d'affichage dynamique du modèle sélectionné (ou Agent Delmas par défaut)
   const currentModelDisplay = useMemo(() => {
+    if (activeCreationModelObj?.name) {
+      return activeCreationModelObj.name;
+    }
     const agentEntry = availableModels.find(
-      (m) => (m.id === AGENT_DELMAS_MODEL_ID || m.model_id === AGENT_DELMAS_MODEL_ID) && m.nickname && m.nickname.trim() !== ''
+      (m) => (m.id === selectedModel || m.model_id === selectedModel) && (m.nickname || m.name)
     );
-    if (agentEntry?.nickname) {
-      const nick = stripWorkerAi(agentEntry.nickname)
+    if (agentEntry?.nickname || agentEntry?.name) {
+      const nick = stripWorkerAi(agentEntry.nickname || agentEntry.name)
         .replace(/\(?\s*chef\s+multi[- ]?ia\s*\)?/gi, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
@@ -5321,7 +5645,7 @@ export function AssistantChat({
       if (nick.length > 0) return nick;
     }
     return 'Agent Delmas';
-  }, [availableModels]);
+  }, [activeCreationModelObj, availableModels, selectedModel]);
 
   // Message d'accueil spontané et dynamique envoyé de manière instantanée et fluide par l'IA sélectionnée
   const [welcomeGreeting, setWelcomeGreeting] = useState<{ title: string; subtitle: string }>(() =>
@@ -7130,6 +7454,7 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       creationTitle: params.creationTitle,
       model: params.selectedModel,
       selectedModel: params.selectedModel,
+      powerLevel,
       delmasMode: isOpenRouterModelId(params.selectedModel) ? 'powerful' : 'standard',
       apiKey: getGeminiApiKey() || undefined,
       requested_type: normTypeEarly,
@@ -7560,10 +7885,10 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
     const targetConvId = currentConversationIdRef.current;
     const targetUserId = currentUserId;
 
-    // RÈGLE STRICTE : Un modèle OpenRouter (Mode Puissant) ne fonctionne qu'avec du crédit IA ACHETÉ (jamais le crédit gratuit)
-    if (isOpenRouterModelId(selectedModel)) {
-      let paidBal = 0;
-      let giftBal: number | null = null;
+    // RÈGLE CONFIGURABLE PAR MODÈLE (Tableau de Bord -> Applications IA -> "Crédits payants uniquement")
+    if (activeModelPaidOnly) {
+      let paidBal = livePurchasedCredits;
+      let giftBal: number | null = liveGiftCredits;
       let verifiedLiveCredits = false;
       if (targetUserId && targetUserId !== 'default-user') {
         try {
@@ -7575,17 +7900,18 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
             giftBal = typeof rawGift === 'number'
               ? Math.max(0, rawGift)
               : Math.max(0, computeEffectiveAiCreditBalance(liveRes.credits) - paidBal);
+            setLivePurchasedCredits(paidBal);
+            setLiveGiftCredits(giftBal);
           }
         } catch {}
       }
       if (verifiedLiveCredits && paidBal <= 0) {
-        const selectedObj = availableModels.find((m) => m.id === selectedModel || m.model_id === selectedModel);
         setPaidCreditsModal({
           open: true,
           purchasedRemaining: paidBal,
           giftRemaining: giftBal,
-          modelName: selectedObj?.name || currentModelDisplay,
-          message: "Vous n'avez pas de crédit acheté. Le Mode Puissant ne fonctionne pas avec le crédit gratuit.",
+          modelName: activeCreationModelObj?.name || currentModelDisplay,
+          message: `Le modèle « ${activeCreationModelObj?.name || currentModelDisplay} » nécessite des crédits IA payants. Votre solde acheté est actuellement à 0.`,
         });
         return;
       }
@@ -8661,7 +8987,6 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
       // Utilisé automatiquement dès que connecté et hors média binaire brut (image/audio/vidéo).
       // ══════════════════════════════════════════════════════════════════════════
       const hasRawBinaryMediaNeedingVision = Boolean(
-        activeImageInfo?.base64 ||
         activeVideoInfo?.videoBase64 ||
         (activeVideoInfo && activeVideoInfo.videoFrames.length > 0) ||
         activeAudioInfo?.audioBase64 ||
@@ -8681,19 +9006,34 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         try {
           // 1. Synchroniser le fichier actif (orange) OU les fichiers en mémoire (émeraude) dans SQLite DO
           let effectivePriorityId = primaryDocStableId || agentPriorityFileId || '';
+          const normalizedDocImages = Array.isArray(activeDocumentInfo?.documentImages)
+            ? activeDocumentInfo.documentImages
+                .filter((img: any) => typeof img?.base64 === 'string' && img.base64.length > 50)
+                .slice(0, 4)
+                .map((img: any, idx: number) => ({
+                  base64: String(img.base64),
+                  mimeType: String(img.mimeType || 'image/jpeg'),
+                  name: String(img.name || `${mainDocName || 'Image'} ${idx + 1}`),
+                }))
+            : undefined;
 
-          if (primaryDoc && primaryDocStableId && resolvedAttachedText) {
+          if (primaryDoc && primaryDocStableId && (resolvedAttachedText || activeImageInfo?.base64 || (normalizedDocImages && normalizedDocImages.length > 0))) {
             const syncKey = `${targetConvId}::${primaryDocStableId}`;
             if (!syncedAgentFilesRef.current.has(syncKey)) {
               syncedAgentFilesRef.current.add(syncKey);
-              await agentCtrl.upsertFile({
+              const upsertRes = await agentCtrl.upsertFile({
                 fileId: primaryDocStableId,
                 fileName: mainDocName || 'Document',
-                mimeType: String(primaryDoc.type || primaryDoc.mimeType || ''),
-                extractedText: resolvedAttachedText,
+                mimeType: String(activeImageInfo?.mimeType || primaryDoc.type || primaryDoc.mimeType || ''),
+                extractedText: resolvedAttachedText || '',
+                imageBase64: activeModelDirectFileModeRef.current ? activeImageInfo?.base64 : undefined,
+                documentImages: activeModelDirectFileModeRef.current ? normalizedDocImages : undefined,
                 pageCount: Number((primaryDoc as any)?.pageCount || (primaryDoc as any)?.totalPages || 0),
                 setAsPriority: true,
               });
+              if (upsertRes?.ok && typeof upsertRes.extractedText === 'string' && upsertRes.extractedText.trim()) {
+                setCachedSessionExtractedText(targetConvId, primaryDocStableId, upsertRes.extractedText.trim());
+              }
             }
             effectivePriorityId = primaryDocStableId;
           } else if (sessionDocs.length > 0) {
@@ -8757,14 +9097,18 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             aiMsgId,
             userText,
           };
-          setAiActivityText('Réflexion en cours…');
+          setAiActivityText(activeImageInfo?.base64 ? "Analyse de l'image en cours…" : 'Réflexion en cours…');
           const explicitChatTargetId = docChoice?.targetedDoc ? resolveItemStableFileId(docChoice.targetedDoc) : '';
           await agentCtrl.sendPrompt({
             prompt: userText,
             modelId: effectiveModelToSend,
+            powerLevel: activeCreationModelObj?.supports_power_levels ? powerLevel : 'standard',
             language: options?.voiceLanguage || chatLanguage || 'fr',
             priorityFileId: explicitChatTargetId || effectivePriorityId || undefined,
             voiceMode: options?.source === 'live-voice',
+            imageBase64: activeModelDirectFileModeRef.current ? activeImageInfo?.base64 : undefined,
+            mimeType: activeModelDirectFileModeRef.current ? activeImageInfo?.mimeType : undefined,
+            documentImages: activeModelDirectFileModeRef.current ? normalizedDocImages : undefined,
           });
           return;
         } catch (agentErr) {
@@ -8822,6 +9166,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         creationId,
         model: effectiveModelToSend,
         selectedModel: effectiveModelToSend,
+        powerLevel: activeCreationModelObj?.supports_power_levels ? powerLevel : 'standard',
         delmasMode: isOpenRouterModelId(effectiveModelToSend) ? 'powerful' : 'standard',
         isContinuation,
         is_continuation: isContinuation,
@@ -9843,6 +10188,16 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
   }, []);
 
   const handleSend = async () => {
+    const activeConvId = currentConversationIdRef.current;
+    if (
+      isAiBusy ||
+      isPreparingAttachment ||
+      inFlightConvsRef.current[activeConvId] ||
+      waitingConvIds[activeConvId] ||
+      typingConvIds[activeConvId]
+    ) {
+      return;
+    }
     if (isDictating) {
       stopDictation();
     }
@@ -9854,14 +10209,29 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         return;
       }
     }
-    const activeConvId = currentConversationIdRef.current;
-    if (!inputValue.trim() || inFlightConvsRef.current[activeConvId] || waitingConvIds[activeConvId]) return;
-    sendMessage(inputValue);
+    const trimmedInput = inputValue.trim();
+    const stagedTarget = resolvedActiveItem || (Array.isArray(attachedResources) && attachedResources.length > 0 ? attachedResources[0] : null);
+    if (!trimmedInput) {
+      if (!stagedTarget) return;
+      const targetName = String(stagedTarget?.name || stagedTarget?.title || stagedTarget?.fileName || '').toLowerCase();
+      const targetType = String(stagedTarget?.type || stagedTarget?.mimeType || '').toLowerCase();
+      const targetExt = String(stagedTarget?.extension || '').toLowerCase();
+      const targetIsImg = Boolean(
+        stagedTarget?.isImage ||
+        targetType.startsWith('image/') ||
+        /\.(jpe?g|png|webp|gif|bmp|svg)$/i.test(targetName) ||
+        ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg'].includes(targetExt)
+      );
+      sendMessage(targetIsImg ? "Analyse cette image en détail." : "Analyse ce document en détail.");
+      return;
+    }
+    sendMessage(trimmedInput);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      if (isAiBusy || isPreparingAttachment) return;
       handleSend();
     }
   };
@@ -10554,7 +10924,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       </div>
                     ) : (
                       <div className="text-[15px] sm:text-[16px] md:text-[17px] leading-[1.8] font-normal text-zinc-100 pl-1 select-text chat-selectable cursor-text">
-                        <ChatMessageText text={msg.text} isUser={false} isStreaming={msg.isStreaming} onSelectSuggestion={(q) => sendMessage(q)} />
+                        <ChatMessageText text={msg.text} isUser={false} isStreaming={msg.isStreaming} onSelectSuggestion={(q) => { if (!isAiBusy) sendMessage(q); }} />
                       </div>
                     )}
 
@@ -10583,8 +10953,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                         <div className="mt-3.5 mb-1 pl-1 flex items-center gap-2 flex-wrap animate-fadeIn">
                           <button
                             type="button"
-                            onClick={() => sendMessage(continuePrompt, undefined, { isContinuation: true })}
-                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 via-amber-500 to-yellow-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs sm:text-sm font-extrabold shadow-lg shadow-orange-500/30 active:scale-95 transition-all cursor-pointer border border-amber-300/40 group"
+                            disabled={isAiBusy}
+                            onClick={() => { if (!isAiBusy) sendMessage(continuePrompt, undefined, { isContinuation: true }); }}
+                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 via-amber-500 to-yellow-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs sm:text-sm font-extrabold shadow-lg shadow-orange-500/30 active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none border border-amber-300/40 group"
                           >
                             <span>Poursuivre la suite exacte</span>
                             <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
@@ -10751,8 +11122,57 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               e.preventDefault();
               handleSend();
             }}
-            className="relative flex flex-col gap-2 bg-[#282a2f] rounded-[20px] sm:rounded-[22.5px] p-2.5 sm:p-3.5 transition-all w-full h-full max-w-full box-border"
+            className={`relative flex flex-col gap-2 rounded-[20px] sm:rounded-[22.5px] p-2.5 sm:p-3.5 transition-all w-full h-full max-w-full box-border ${
+              isAiBusy ? 'bg-[#282a2f]/80' : 'bg-[#282a2f]'
+            }`}
           >
+            {importFeedback && (
+              <div
+                role="status"
+                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] sm:text-xs animate-fadeIn ${
+                  importFeedback.type === 'error'
+                    ? 'bg-rose-950/80 border-rose-500/50 text-rose-200'
+                    : importFeedback.type === 'success'
+                      ? 'bg-emerald-950/75 border-emerald-500/45 text-emerald-200'
+                      : 'bg-sky-950/75 border-sky-500/45 text-sky-200'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {importFeedback.type === 'info' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-sky-300" />
+                  ) : importFeedback.type === 'success' ? (
+                    <Check className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                  )}
+                  <span className="font-medium truncate">{importFeedback.message}</span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {importFeedback.type === 'error' && importFeedback.retryItem && (
+                    <button
+                      type="button"
+                      disabled={isAiBusy || isPreparingAttachment}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleImportSingleFileToAi(importFeedback.retryItem, undefined, Boolean(importFeedback.isPrimary), true);
+                      }}
+                      className="px-2 py-0.5 rounded bg-rose-500/30 hover:bg-rose-500 text-white text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      Réessayer
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => showImportFeedback(null)}
+                    className="p-0.5 rounded hover:bg-white/10 text-current opacity-80 hover:opacity-100 cursor-pointer"
+                    aria-label="Fermer la notification"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            )}
             {(isDictating || isTranscribingDictation || dictationError) && (
               <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-zinc-900/80 border border-zinc-700/70 text-[11px]">
                 {dictationError ? (
@@ -10773,11 +11193,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             <textarea
               ref={textareaRef}
               value={inputValue}
+              disabled={isAiBusy}
               onChange={(e) => {
+                if (isAiBusy) return;
                 setInputValue(e.target.value);
                 if (preProofreadText !== null) setPreProofreadText(null);
               }}
               onFocus={() => {
+                if (isAiBusy) return;
                 setIsKeyboardOpen(true);
                 window.scrollTo(0, 0);
                 document.body.scrollTop = 0;
@@ -10795,9 +11218,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                 window.scrollTo(0, 0);
               }}
               onKeyDown={handleKeyDown}
-              placeholder={tStudy("chat_placeholder", "Posez votre question ou collez votre cours...")}
+              placeholder={
+                isAiBusy
+                  ? "L'IA est en train de répondre… veuillez patienter"
+                  : tStudy("chat_placeholder", "Posez votre question ou collez votre cours...")
+              }
               rows={2}
-              className="w-full bg-transparent text-white placeholder-zinc-400 text-xs sm:text-sm outline-none resize-none overflow-y-auto select-text"
+              className="w-full bg-transparent text-white placeholder-zinc-400 text-xs sm:text-sm outline-none resize-none overflow-y-auto select-text transition-opacity disabled:opacity-40 disabled:cursor-not-allowed disabled:select-none"
             />
 
             {(() => {
@@ -10962,9 +11389,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       >
                         <button
                           type="button"
+                          disabled={isAiBusy}
                           onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
+                            if (isAiBusy) return;
                             activeBubbleTargets.forEach((target) => {
                               handleImportSingleFileToAi(
                                 target.item,
@@ -10974,7 +11403,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                               );
                             });
                           }}
-                          className="flex items-center gap-1.5 text-left text-[11px] sm:text-xs font-extrabold leading-tight cursor-pointer hover:opacity-90"
+                          className="flex items-center gap-1.5 text-left text-[11px] sm:text-xs font-extrabold leading-tight cursor-pointer hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
                           title={
                             isDuplicateWarningMode
                               ? "Ce fichier existe déjà dans la conversation — cliquez pour l'importer quand même"
@@ -11030,7 +11459,40 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between pt-0.5">
+                  <div className="flex items-center justify-between pt-0.5 gap-2">
+                    {creationAppModels.length > 0 && (
+                      <div className="shrink-0">
+                        <AiModelPowerSelector
+                          models={creationAppModels}
+                          selectedModelId={selectedModel}
+                          powerLevel={powerLevel}
+                          hasPurchasedCredits={livePurchasedCredits > 0}
+                          disabled={isAiBusy}
+                          direction="up"
+                          theme="dark"
+                          compact
+                          onSelectModel={(model) => {
+                            setSelectedModel(model.id);
+                            const nextPower: AiPowerLevel = model.supports_power_levels ? powerLevel : 'standard';
+                            if (!model.supports_power_levels) setPowerLevel('standard');
+                            saveAppAiSelection('creation-ia', model.id, nextPower);
+                          }}
+                          onSelectPowerLevel={(level) => {
+                            setPowerLevel(level);
+                            saveAppAiSelection('creation-ia', selectedModel, level);
+                          }}
+                          onRequirePaidCredits={(model) => {
+                            setPaidCreditsModal({
+                              open: true,
+                              purchasedRemaining: livePurchasedCredits,
+                              giftRemaining: liveGiftCredits,
+                              modelName: model.name,
+                              message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
+                            });
+                          }}
+                        />
+                      </div>
+                    )}
                     <div className="flex items-center gap-2 overflow-x-auto flex-1 mr-2 custom-scrollbar pb-1">
                       {!hasAnyContextChip && (
                         <div className="flex items-center gap-1.5 px-2.5 py-1 bg-zinc-800/60 border border-zinc-700/60 rounded-lg text-zinc-400 text-[10px] sm:text-[11px] font-medium shrink-0 select-none" title="Aucun fichier d'étude n'est actuellement sélectionné">
@@ -11082,9 +11544,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             )}
                             <button
                               type="button"
-                              disabled={isDocProcessing}
+                              disabled={isDocProcessing || isAiBusy}
                               onClick={(e) => handleImportSingleFileToAi(resolvedActiveItem, e, true, isDocError || isDocDuplicateWarn)}
-                              className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
+                              className={`p-1 rounded transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0 ${
                                 isDocReady
                                   ? 'text-emerald-400 hover:bg-emerald-600/25'
                                   : isDocDuplicateWarn
@@ -11185,9 +11647,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             </span>
                             <button
                               type="button"
-                              disabled={isResProcessing}
+                              disabled={isResProcessing || isAiBusy}
                               onClick={(e) => handleImportSingleFileToAi(res, e, false, isResError || isResDuplicateWarn)}
-                              className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
+                              className={`p-1 rounded transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0 ${
                                 isResReady
                                   ? 'text-emerald-400 hover:bg-emerald-600/25'
                                   : isResDuplicateWarn
@@ -11333,19 +11795,22 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       {/* Bouton Micro : Dictée vocale directe dans le champ de saisie */}
                       <button
                         type="button"
-                        disabled={isTranscribingDictation || isProofreadingInput}
+                        disabled={isAiBusy || isTranscribingDictation || isProofreadingInput}
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
+                          if (isAiBusy) return;
                           toggleDictation();
                         }}
-                        className={`p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 border ${
+                        className={`p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:pointer-events-none shrink-0 border ${
                           isDictating
                             ? 'bg-rose-500/25 border-rose-400 text-rose-300 shadow-[0_0_12px_rgba(244,63,94,0.35)] animate-pulse'
                             : 'bg-zinc-800 hover:bg-amber-500/20 text-zinc-200 hover:text-amber-300 border-zinc-700 hover:border-amber-500/40'
                         }`}
                         title={
-                          isDictating
+                          isAiBusy
+                            ? "Veuillez attendre la fin de la réponse de l'IA"
+                            : isDictating
                             ? "Arrêter la dictée vocale"
                             : isTranscribingDictation
                             ? "Transcription en cours…"
@@ -11365,9 +11830,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       {/* Bouton Discussion Vocale en Direct (Option 1 gratuite avec choix de voix) */}
                       <button
                         type="button"
+                        disabled={isAiBusy}
                         onClick={async (e) => {
                           e.preventDefault();
                           e.stopPropagation();
+                          if (isAiBusy) return;
                           if (isDictating) stopDictation();
                           // Déverrouiller l'audio (<audio> + speechSynthesis) dans le geste tactile synchrone (iOS Safari / Android)
                           unlockMobileVoiceAudio();
@@ -11380,44 +11847,62 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           }
                           setIsLiveVoiceOpen(true);
                         }}
-                        className="p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 bg-zinc-800 hover:bg-sky-500/20 text-sky-400 hover:text-sky-300 border border-zinc-700 hover:border-sky-500/40"
-                        title="Discussion vocale en direct (parler à voix haute avec l'IA)"
+                        className="p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:pointer-events-none shrink-0 bg-zinc-800 hover:bg-sky-500/20 text-sky-400 hover:text-sky-300 border border-zinc-700 hover:border-sky-500/40"
+                        title={isAiBusy ? "Veuillez attendre la fin de la réponse de l'IA" : "Discussion vocale en direct (parler à voix haute avec l'IA)"}
                         aria-label="Ouvrir la discussion vocale en direct"
                       >
                         <AudioLines className="w-4 h-4" />
                       </button>
 
-                {isWaitingServer || isTyping ? (
-                  /* Pendant que l'IA réfléchit, répond ou analyse : SEUL le bouton Arrêter est affiché */
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (Date.now() - lastSendTimestampRef.current < 800) {
-                        return;
-                      }
-                      handleCancelTask();
-                    }}
-                    className="px-3 py-2 font-bold rounded-full flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-xs shrink-0"
-                    title={tStudy("stop_button_title", "Arrêter la réponse en cours")}
-                  >
-                    <Square className="w-3.5 h-3.5 fill-current text-rose-400" />
-                    <span>{tStudy("stop_button", "Arrêter")}</span>
-                  </button>
+                {isAiBusy ? (
+                  /* Pendant que l'IA réfléchit, répond ou analyse : bouton Arrêter actif + bouton Envoyer verrouillé et transparent */
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (Date.now() - lastSendTimestampRef.current < 800) {
+                          return;
+                        }
+                        handleCancelTask();
+                      }}
+                      className="px-3 py-2 font-bold rounded-full flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-xs shrink-0"
+                      title={tStudy("stop_button_title", "Arrêter la réponse en cours")}
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current text-rose-400" />
+                      <span>{tStudy("stop_button", "Arrêter")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled
+                      aria-disabled="true"
+                      className="p-2.5 font-bold rounded-full flex items-center justify-center transition-all shrink-0 bg-zinc-700/60 text-zinc-500 opacity-35 cursor-not-allowed pointer-events-none"
+                      title="L'IA est en train de répondre — envoi désactivé"
+                      aria-label="Envoi désactivé pendant la réponse de l'IA"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </>
                 ) : (
-                  /* Dès que l'IA a fini ou est disponible : SEUL le bouton Envoyer est affiché */
+                  /* Dès que l'IA a fini ou est disponible : bouton Envoyer actif dès qu'il y a du texte OU un fichier sélectionné */
                   <button
                     type="submit"
-                    disabled={!inputValue.trim() || isPreparingAttachment}
+                    disabled={(!inputValue.trim() && !hasExplicitSelection) || isPreparingAttachment}
                     onClick={(e) => {
-                      if (inputValue.trim() && !isPreparingAttachment) {
+                      if ((inputValue.trim() || hasExplicitSelection) && !isPreparingAttachment) {
                         e.preventDefault();
                         handleSend();
                       }
                     }}
-                    className="p-2.5 font-bold rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 cursor-pointer disabled:cursor-not-allowed shrink-0 bg-[#70a5ff] hover:bg-blue-400 disabled:bg-zinc-700 disabled:text-zinc-500 text-slate-950"
-                    title={isPreparingAttachment ? "Traitement et optimisation de l'image en cours..." : tStudy("send_button_title", "Envoyer")}
+                    className="p-2.5 font-bold rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 shrink-0 bg-[#70a5ff] hover:bg-blue-400 disabled:bg-zinc-700 disabled:text-zinc-500 text-slate-950"
+                    title={
+                      isPreparingAttachment
+                        ? "Traitement et optimisation du fichier en cours..."
+                        : !inputValue.trim() && hasExplicitSelection
+                          ? "Envoyer le fichier sélectionné pour analyse"
+                          : tStudy("send_button_title", "Envoyer")
+                    }
                   >
                     {isPreparingAttachment ? (
                       <Loader2 className="w-4 h-4 animate-spin text-zinc-400" />
@@ -11721,6 +12206,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           key={currentConversationId}
           conversationId={currentConversationId}
           selectedModel={selectedModel}
+          powerLevel={activeCreationModelObj?.supports_power_levels ? powerLevel : 'standard'}
           language={chatLanguage || 'fr'}
           onControllerChange={handleCreationAgentController}
           onConnectionChange={setCreationAgentConnected}

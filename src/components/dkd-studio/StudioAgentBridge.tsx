@@ -29,6 +29,7 @@ export interface StudioAgentSendPayload {
   projectName: string;
   template: string;
   modelId: string;
+  powerLevel?: 'standard' | 'puissant' | 'ultra';
   permissionMode: StudioPermissionMode;
   designPresetId?: string | null;
   imageDataUrl?: string | null;
@@ -70,6 +71,7 @@ interface StudioAgentBridgeProps {
   projectName: string;
   template: string;
   selectedModel: string;
+  powerLevel?: 'standard' | 'puissant' | 'ultra';
   permissionMode: StudioPermissionMode;
   designPresetId?: string;
   onControllerChange: (controller: StudioAgentController | null) => void;
@@ -90,6 +92,7 @@ export const StudioAgentBridge: React.FC<StudioAgentBridgeProps> = ({
   projectName,
   template,
   selectedModel,
+  powerLevel = 'standard',
   permissionMode,
   designPresetId = 'auto',
   onControllerChange,
@@ -108,6 +111,7 @@ export const StudioAgentBridge: React.FC<StudioAgentBridgeProps> = ({
     projectName,
     template,
     modelId: selectedModel,
+    powerLevel,
     permissionMode,
     designPresetId,
     mode: 'agent',
@@ -121,11 +125,12 @@ export const StudioAgentBridge: React.FC<StudioAgentBridgeProps> = ({
       projectName,
       template,
       modelId: selectedModel,
+      powerLevel,
       permissionMode,
       designPresetId,
       workerOrigin: SANDBOX_WORKER_URL,
     };
-  }, [projectName, template, selectedModel, permissionMode, designPresetId]);
+  }, [projectName, template, selectedModel, powerLevel, permissionMode, designPresetId]);
 
   const onFilesRevRef = useRef(onFilesRevisionChange);
   onFilesRevRef.current = onFilesRevisionChange;
@@ -238,6 +243,7 @@ export const StudioAgentBridge: React.FC<StudioAgentBridgeProps> = ({
           projectName: payload.projectName,
           template: payload.template,
           modelId: payload.modelId,
+          powerLevel: payload.powerLevel || powerLevel || 'standard',
           permissionMode: payload.mode === 'plan' ? 'plan' : payload.permissionMode,
           designPresetId: payload.designPresetId || 'auto',
           mode: payload.mode,

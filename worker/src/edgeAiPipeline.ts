@@ -46,11 +46,16 @@ export interface DashboardAiModelSpec {
   provider: string;
   name?: string;
   nickname?: string;
+  supports_power_levels?: boolean;
+  direct_file_mode?: boolean;
+  paid_credits_only?: boolean;
   _apiUrl?: string;
   _apiToken?: string;
   _supportsVision?: boolean;
   _viaWorkshopBackend?: boolean;
 }
+
+export type EdgePowerLevel = 'standard' | 'puissant' | 'ultra';
 
 export interface EdgeVisualInput {
   base64: string;
@@ -197,6 +202,8 @@ function isVisionRefusalText(text: string): boolean {
 }
 
 export function isModelVisionCapable(model: DashboardAiModelSpec): boolean {
+  if (model.direct_file_mode === true) return true;
+  if (model.direct_file_mode === false) return false;
   if (model._supportsVision === true) return true;
   if (model._supportsVision === false) return false;
   const id = String(model.model_id || '').toLowerCase();
@@ -938,7 +945,8 @@ function createDeduplicatedWorkersAiBinding(rawBinding: any): any {
 
 export function createDashboardLanguageModel(
   model: DashboardAiModelSpec,
-  rawEnv: any
+  rawEnv: any,
+  powerLevel?: EdgePowerLevel
 ): LanguageModel | null {
   const provider = String(model.provider || 'cloudflare').toLowerCase();
   const modelId = String(model.model_id || '').trim();
@@ -978,16 +986,39 @@ export function createDashboardLanguageModel(
 
   const baseURL = resolveOpenAiCompatibleBaseUrl(model);
   if (!baseURL) return null;
+  const isOpenRouter = provider === 'openrouter' || baseURL.includes('openrouter.ai');
   const headers: Record<string, string> = {};
-  if (provider === 'openrouter' || baseURL.includes('openrouter.ai')) {
+  if (isOpenRouter) {
     headers['HTTP-Referer'] = 'https://studycloud.app';
     headers['X-Title'] = 'StudyCloud AI';
   }
+  const shouldInjectReasoning = Boolean(isOpenRouter && model.supports_power_levels && powerLevel);
+  const openRouterReasoningFetch: typeof fetch | undefined = shouldInjectReasoning
+    ? async (input, init) => {
+        if (init && typeof init.body === 'string') {
+          try {
+            const parsed = JSON.parse(init.body);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              if (powerLevel === 'ultra') {
+                parsed.reasoning = { effort: 'high' };
+              } else if (powerLevel === 'puissant') {
+                parsed.reasoning = { effort: 'medium' };
+              } else {
+                parsed.reasoning = { enabled: false };
+              }
+              return fetch(input, { ...init, body: JSON.stringify(parsed) });
+            }
+          } catch {}
+        }
+        return fetch(input, init);
+      }
+    : undefined;
   const compat = createOpenAICompatible({
     name: provider || 'openai-compatible',
     baseURL,
     apiKey,
     headers,
+    ...(openRouterReasoningFetch ? { fetch: openRouterReasoningFetch } : {}),
   });
   return compat(modelId);
 }
@@ -1472,6 +1503,7 @@ async function extractVisualMarkdownWithWorkersAiSdk(params: {
 export async function generateWithEdgeAiSdk(params: {
   rawEnv: any;
   selectedModel: DashboardAiModelSpec;
+  powerLevel?: EdgePowerLevel;
   assistantApp: 'maintpro' | 'axio';
   systemPrompt: string;
   userPrompt: string;
@@ -1510,7 +1542,7 @@ export async function generateWithEdgeAiSdk(params: {
   let lastError = '';
   const selectedIsVision = isModelVisionCapable(params.selectedModel);
   const primaryLanguageModel = !params.selectedModel._viaWorkshopBackend
-    ? createDashboardLanguageModel(params.selectedModel, params.rawEnv)
+    ? createDashboardLanguageModel(params.selectedModel, params.rawEnv, params.powerLevel)
     : null;
 
   const invokeModel = async (opts: {

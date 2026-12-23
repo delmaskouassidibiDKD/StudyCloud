@@ -741,6 +741,7 @@ export const MaintProAPI = {
       mode?: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT';
       conversationId?: string;
       modelId?: string;
+      powerLevel?: 'standard' | 'puissant' | 'ultra';
       language?: string;
       webSearch?: boolean;
       attachments?: MaintAiAttachmentInput[];

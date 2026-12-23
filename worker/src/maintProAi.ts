@@ -104,6 +104,9 @@ export interface ResolvedMaintAiModel {
   provider_input_price_per_1m: number;
   provider_output_price_per_1m: number;
   cost_margin_multiplier: number;
+  supports_power_levels?: boolean;
+  direct_file_mode?: boolean;
+  paid_credits_only?: boolean;
   _apiUrl: string;
   _apiToken: string;
   _supportsVision?: boolean;
@@ -123,6 +126,9 @@ export interface PublicMaintAiModel {
   tokens_per_credit: number;
   min_credits_per_call: number;
   fixed_credits_per_call: number;
+  supports_power_levels: boolean;
+  direct_file_mode: boolean;
+  paid_credits_only: boolean;
 }
 
 /**
@@ -257,6 +263,9 @@ function toPublicModel(m: ResolvedMaintAiModel): PublicMaintAiModel {
     tokens_per_credit: m.tokens_per_credit,
     min_credits_per_call: m.min_credits_per_call,
     fixed_credits_per_call: m.fixed_credits_per_call,
+    supports_power_levels: Boolean(m.supports_power_levels),
+    direct_file_mode: m.direct_file_mode !== undefined ? Boolean(m.direct_file_mode) : Boolean(m._supportsVision),
+    paid_credits_only: Boolean(m.paid_credits_only),
   };
 }
 
@@ -455,6 +464,10 @@ export async function resolveMaintProAiModels(
         if (!cat) continue;
         const displayNick = String(a.custom_nickname || '').trim() || cat.nickname || cat.name;
         const customMode = String(a.custom_billing_mode || '').trim();
+        const assignDirectFileMode =
+          a.direct_file_mode !== undefined && a.direct_file_mode !== null
+            ? Number(a.direct_file_mode) === 1
+            : Boolean(cat._supportsVision);
         resolved.push({
           ...cat,
           name: displayNick,
@@ -466,6 +479,10 @@ export async function resolveMaintProAiModels(
           tokens_per_credit: Number(a.custom_tokens_per_credit || 0) > 0 ? Number(a.custom_tokens_per_credit) : cat.tokens_per_credit,
           min_credits_per_call: Number(a.custom_min_credits || 0) > 0 ? Number(a.custom_min_credits) : cat.min_credits_per_call,
           fixed_credits_per_call: Number(a.custom_fixed_credits || 0) > 0 ? Number(a.custom_fixed_credits) : cat.fixed_credits_per_call,
+          supports_power_levels: Number(a.supports_power_levels || 0) === 1,
+          direct_file_mode: assignDirectFileMode,
+          paid_credits_only: Number(a.paid_credits_only || 0) === 1,
+          _supportsVision: assignDirectFileMode,
         });
       }
       if (resolved.length > 0) {
@@ -892,40 +909,59 @@ async function deductUserAiCreditsAtomic(
       .run()
       .catch(() => {});
 
-    const updated: any = await db
-      .prepare(
-        `UPDATE user_ai_credits
-         SET
-           gift_remaining = CASE
-             WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN ROUND(MAX(0, COALESCE(gift_remaining, 0)) - ?, 2)
-             ELSE 0
-           END,
-           purchased_remaining = CASE
-             WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN MAX(0, COALESCE(purchased_remaining, 0))
-             ELSE MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - (? - MAX(0, COALESCE(gift_remaining, 0))), 2))
-           END,
-           credits_balance = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
-           remaining_credits = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
-           total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
-           total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
-           last_usage_at = CURRENT_TIMESTAMP,
-           updated_at = CURRENT_TIMESTAMP
-         WHERE user_id = ?
-         RETURNING credits_balance`
-      )
-      .bind(
-        creditsDeducted,
-        creditsDeducted,
-        creditsDeducted,
-        creditsDeducted,
-        creditsDeducted,
-        creditsDeducted,
-        totalTokens,
-        creditsDeducted,
-        userId
-      )
-      .first()
-      .catch(() => null);
+    const paidOnlyDeduction = Boolean(model.paid_credits_only);
+    const updated: any = paidOnlyDeduction
+      ? await db
+          .prepare(
+            `UPDATE user_ai_credits
+             SET
+               purchased_remaining = MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+               credits_balance = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0) - ?), 2)),
+               remaining_credits = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0) - ?), 2)),
+               total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+               total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+               last_usage_at = CURRENT_TIMESTAMP,
+               updated_at = CURRENT_TIMESTAMP
+             WHERE user_id = ?
+             RETURNING credits_balance`
+          )
+          .bind(creditsDeducted, creditsDeducted, creditsDeducted, totalTokens, creditsDeducted, userId)
+          .first()
+          .catch(() => null)
+      : await db
+          .prepare(
+            `UPDATE user_ai_credits
+             SET
+               gift_remaining = CASE
+                 WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN ROUND(MAX(0, COALESCE(gift_remaining, 0)) - ?, 2)
+                 ELSE 0
+               END,
+               purchased_remaining = CASE
+                 WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN MAX(0, COALESCE(purchased_remaining, 0))
+                 ELSE MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - (? - MAX(0, COALESCE(gift_remaining, 0))), 2))
+               END,
+               credits_balance = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+               remaining_credits = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+               total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+               total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+               last_usage_at = CURRENT_TIMESTAMP,
+               updated_at = CURRENT_TIMESTAMP
+             WHERE user_id = ?
+             RETURNING credits_balance`
+          )
+          .bind(
+            creditsDeducted,
+            creditsDeducted,
+            creditsDeducted,
+            creditsDeducted,
+            creditsDeducted,
+            creditsDeducted,
+            totalTokens,
+            creditsDeducted,
+            userId
+          )
+          .first()
+          .catch(() => null);
 
     const remainingAfter =
       updated?.credits_balance !== undefined ? Number(updated.credits_balance) : await ensureAndGetUserAiCredits(db, userId);
@@ -2074,6 +2110,9 @@ export async function handleMaintProAiRoutes(
     const body = parsed.data;
     const prompt = cleanStr(body.prompt, 8500);
     const requestedModelId = cleanStr(body.modelId || body.model_id || '', 140);
+    const rawPowerLevel = cleanStr(body.powerLevel || '', 24).toLowerCase();
+    const requestedPowerLevel: 'standard' | 'puissant' | 'ultra' =
+      rawPowerLevel === 'ultra' ? 'ultra' : rawPowerLevel === 'puissant' || rawPowerLevel === 'powerful' ? 'puissant' : 'standard';
     const requestedConvId = cleanStr(body.conversationId || '', 100);
     const forceWebSearch = Boolean(body.webSearch);
     const lang = resolveMaintAiLanguage(body.language);
@@ -2666,9 +2705,32 @@ export async function handleMaintProAiRoutes(
       );
     }
 
-    // 2b. Vérification stricte du solde de crédits IA (bloque systématiquement à 0 crédit, même pour SMALL_TALK)
+    // 2b. Vérification stricte du solde de crédits IA (et restriction crédits payants si coché dans le Tableau de Bord)
     const currentCredits = await ensureAndGetUserAiCredits(db, userId);
     const minNeeded = Math.max(0.01, selectedModel.min_credits_per_call || 0.01);
+    if (selectedModel.paid_credits_only) {
+      const creditRow: any = await db
+        .prepare('SELECT COALESCE(purchased_remaining, 0) AS purchased_remaining, COALESCE(gift_remaining, 0) AS gift_remaining FROM user_ai_credits WHERE user_id = ? LIMIT 1')
+        .bind(userId)
+        .first()
+        .catch(() => null);
+      const paidRemaining = Math.max(0, Number(creditRow?.purchased_remaining || 0));
+      const giftRemaining = Math.max(0, Number(creditRow?.gift_remaining || 0));
+      if (paidRemaining < minNeeded) {
+        return jsonResponse(
+          {
+            success: false,
+            code: 'PURCHASED_CREDITS_REQUIRED',
+            creditsBalance: currentCredits,
+            purchasedRemaining: paidRemaining,
+            giftRemaining,
+            error: `Le modèle « ${selectedDisplayLabel} » est réservé aux crédits IA payants. Votre solde de crédits achetés est actuellement à ${paidRemaining}.`,
+          },
+          402,
+          origin
+        );
+      }
+    }
     if (currentCredits < minNeeded) {
       return jsonResponse(
         {
@@ -2708,6 +2770,7 @@ export async function handleMaintProAiRoutes(
         const sdkSmallTalk = await generateWithEdgeAiSdk({
           rawEnv,
           selectedModel,
+          powerLevel: selectedModel.supports_power_levels ? requestedPowerLevel : 'standard',
           assistantApp: 'maintpro',
           systemPrompt: fastPrompt,
           userPrompt: effectivePrompt,
@@ -3085,6 +3148,7 @@ export async function handleMaintProAiRoutes(
       const pipelineRes = await generateWithEdgeAiSdk({
         rawEnv,
         selectedModel,
+        powerLevel: selectedModel.supports_power_levels ? requestedPowerLevel : 'standard',
         assistantApp: 'maintpro',
         systemPrompt,
         userPrompt: combinedUserText,

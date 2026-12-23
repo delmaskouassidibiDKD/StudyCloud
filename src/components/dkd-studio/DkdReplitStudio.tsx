@@ -14,6 +14,7 @@ import {
   Home,
   KeyRound,
   Loader2,
+  Lock,
   Menu,
   Play,
   Plug,
@@ -82,6 +83,12 @@ import {
   type StudioAgentController,
   type StudioAgentSendPayload,
 } from './StudioAgentBridge';
+import {
+  loadSavedAppAiSelection,
+  saveAppAiSelection,
+  type AiPowerLevel,
+  type AppAiModelOption,
+} from '../../services/appAiModelsService';
 import { getTemplateById } from './templates';
 import { bundleProjectToHtml } from './previewBundler';
 import {
@@ -272,7 +279,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [models, setModels] = useState<StudioModelOption[]>([
     { id: 'agent-delmas', name: 'Agent Delmas (Auto Code & Linux)' },
   ]);
-  const [selectedModel, setSelectedModel] = useState<string>('agent-delmas');
+  const [selectedModel, setSelectedModel] = useState<string>(() => loadSavedAppAiSelection('dkd-studio').modelId || 'agent-delmas');
+  const [powerLevel, setPowerLevel] = useState<AiPowerLevel>(() => loadSavedAppAiSelection('dkd-studio').powerLevel);
+  const [paidCreditsAlert, setPaidCreditsAlert] = useState<{ open: boolean; modelName: string; message?: string }>({
+    open: false,
+    modelName: '',
+  });
   const [credits, setCredits] = useState<StudioCreditsState | null>(null);
   const [isAgentRunning, setIsAgentRunning] = useState(false);
   const [agentStatusNote, setAgentStatusNote] = useState<string>('');
@@ -539,7 +551,24 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   const handleSelectModel = useCallback((nextModelId: string) => {
     setSelectedModel(nextModelId);
+    const chosen = models.find((m) => m.id === nextModelId);
+    const nextPower: AiPowerLevel = chosen?.supportsPowerLevels ? powerLevel : 'standard';
+    if (!chosen?.supportsPowerLevels) setPowerLevel('standard');
+    saveAppAiSelection('dkd-studio', nextModelId, nextPower);
     void studioAgentCtrlRef.current?.syncConfig({ modelId: nextModelId });
+  }, [models, powerLevel]);
+
+  const handleSelectPowerLevel = useCallback((nextLevel: AiPowerLevel) => {
+    setPowerLevel(nextLevel);
+    saveAppAiSelection('dkd-studio', selectedModel, nextLevel);
+  }, [selectedModel]);
+
+  const handleRequirePaidCredits = useCallback((model: AppAiModelOption) => {
+    setPaidCreditsAlert({
+      open: true,
+      modelName: model.name,
+      message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser dans DKD Studio.`,
+    });
   }, []);
 
   const handleOpenMcpModal = useCallback(async () => {
@@ -1490,6 +1519,16 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     ) => {
       if (isAgentRunning) return;
 
+      const activeModelObj = models.find((m) => m.id === selectedModel);
+      if (activeModelObj?.paidCreditsOnly && (credits?.purchasedRemaining ?? 0) <= 0) {
+        setPaidCreditsAlert({
+          open: true,
+          modelName: activeModelObj.name,
+          message: `Le modèle « ${activeModelObj.name} » est réservé aux crédits IA payants. Rechargez votre compte pour continuer.`,
+        });
+        return;
+      }
+
       const snapshotBefore = { ...targetProj.files };
       if (isSnapshotSafeForRollback(snapshotBefore)) {
         pendingSnapshotByProjectRef.current[targetProj.id] = snapshotBefore;
@@ -1531,6 +1570,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         projectName: targetProj.name,
         template: String(targetProj.template || 'web-react'),
         modelId: selectedModel,
+        powerLevel: activeModelObj?.supportsPowerLevels ? powerLevel : 'standard',
         permissionMode: params.mode === 'plan' ? 'plan' : permissionMode,
         designPresetId: params.designPresetId || 'auto',
         imageDataUrl: params.imageDataUrl || null,
@@ -1553,7 +1593,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         pendingInitialSendRef.current = { projectId: targetProj.id, payload: sendPayload };
       }
     },
-    [isAgentRunning, selectedModel, permissionMode, notify]
+    [isAgentRunning, selectedModel, models, powerLevel, credits, permissionMode, notify]
   );
 
   // Démarrage depuis la Page d'Accueil (enregistre immédiatement le projet + lance Agent Delmas en arrière-plan)
@@ -2450,7 +2490,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           isLoadingProjects={isLoadingProjects}
           models={models}
           selectedModel={selectedModel}
-          onSelectModel={setSelectedModel}
+          onSelectModel={handleSelectModel}
+          powerLevel={powerLevel}
+          onSelectPowerLevel={handleSelectPowerLevel}
+          onRequirePaidCredits={handleRequirePaidCredits}
           credits={credits}
           onBackToStudyCloud={() => {
             resetViewerExpand();
@@ -2478,6 +2521,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 projectName={project.name}
                 template={String(project.template || 'web-react')}
                 selectedModel={selectedModel}
+                powerLevel={models.find((m) => m.id === selectedModel)?.supportsPowerLevels ? powerLevel : 'standard'}
                 permissionMode={permissionMode}
                 onControllerChange={handleStudioAgentControllerChange}
                 onSnapshot={handleStudioAgentSnapshot}
@@ -2842,6 +2886,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                     models={models}
                     selectedModel={selectedModel}
                     onSelectModel={handleSelectModel}
+                    powerLevel={powerLevel}
+                    onSelectPowerLevel={handleSelectPowerLevel}
+                    onRequirePaidCredits={handleRequirePaidCredits}
                     credits={credits}
                     onOpenCredits={() => openStudyCloudPricing('ai')}
                     onSendPrompt={({ prompt, mode, imageDataUrl }) =>
@@ -3352,6 +3399,71 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   Enregistrer &amp; Tester
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {paidCreditsAlert.open && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={() => setPaidCreditsAlert({ open: false, modelName: '', message: '' })}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#18181c] border border-amber-500/40 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400">
+                  <Lock className="w-4.5 h-4.5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Crédits IA payants requis</h3>
+                  {paidCreditsAlert.modelName && (
+                    <p className="text-[11px] text-amber-300/90 font-medium">{paidCreditsAlert.modelName}</p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaidCreditsAlert({ open: false, modelName: '', message: '' })}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="px-5 py-4 space-y-3">
+              <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
+                {paidCreditsAlert.message ||
+                  'Ce modèle est réservé aux crédits IA payants. Les crédits gratuits ne permettent pas son utilisation.'}
+              </p>
+              <div className="rounded-xl bg-[#121215] border border-neutral-800 px-3.5 py-2.5 flex items-center justify-between text-xs">
+                <span className="text-neutral-400">Crédits payants disponibles</span>
+                <span className="font-bold text-amber-400">
+                  {(credits?.purchasedRemaining ?? 0).toLocaleString('fr-FR')} crédits
+                </span>
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-neutral-800 bg-[#141417] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPaidCreditsAlert({ open: false, modelName: '', message: '' })}
+                className="px-3.5 py-1.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-medium text-neutral-200 cursor-pointer"
+              >
+                Fermer
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPaidCreditsAlert({ open: false, modelName: '', message: '' });
+                  openStudyCloudPricing('ai');
+                }}
+                className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-bold text-neutral-950 cursor-pointer"
+              >
+                Recharger mes crédits
+              </button>
             </div>
           </div>
         </div>

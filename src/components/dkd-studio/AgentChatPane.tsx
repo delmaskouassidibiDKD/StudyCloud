@@ -43,6 +43,9 @@ import {
   StudioQaReport,
 } from './types';
 
+import { AiModelPowerSelector } from '../AiModelPowerSelector';
+import type { AiPowerLevel, AppAiModelOption } from '../../services/appAiModelsService';
+
 interface AgentChatPaneProps {
   messages: StudioChatMessage[];
   isRunning: boolean;
@@ -52,6 +55,9 @@ interface AgentChatPaneProps {
   models: StudioModelOption[];
   selectedModel: string;
   onSelectModel: (id: string) => void;
+  powerLevel?: AiPowerLevel;
+  onSelectPowerLevel?: (level: AiPowerLevel) => void;
+  onRequirePaidCredits?: (model: AppAiModelOption) => void;
   credits: StudioCreditsState | null;
   onOpenCredits: () => void;
   onSendPrompt: (params: {
@@ -125,6 +131,9 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   models,
   selectedModel,
   onSelectModel,
+  powerLevel = 'standard',
+  onSelectPowerLevel,
+  onRequirePaidCredits,
   credits,
   onOpenCredits,
   onSendPrompt,
@@ -457,41 +466,30 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
     <div className="flex flex-col h-full w-full min-h-0 bg-[#121212] text-neutral-100">
       {/* Barre modèle & crédits sombre #161618 */}
       <div className="px-3 py-2 border-b border-neutral-800/80 bg-[#161618] flex items-center justify-between gap-2 shrink-0 relative">
-        <div className="relative min-w-0 flex-1" ref={modelMenuRef}>
-          <button
-            type="button"
-            onClick={() => setModelMenuOpen((o) => !o)}
-            className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1e1e22] hover:bg-[#27272c] border border-[#2d2d35] text-xs font-medium text-neutral-200 max-w-full cursor-pointer transition-colors"
-          >
-            <span className="truncate">{currentModelObj.name}</span>
-            <ChevronDown className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-          </button>
-
-          {modelMenuOpen && (
-            <div className="absolute left-0 top-full mt-1.5 w-72 max-w-[85vw] max-h-72 overflow-y-auto rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-1 space-y-0.5">
-              {models.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectModel(m.id);
-                    setModelMenuOpen(false);
-                  }}
-                  className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer flex items-center justify-between gap-2 text-xs ${
-                    m.id === selectedModel
-                      ? 'bg-neutral-800 text-white font-semibold'
-                      : 'hover:bg-neutral-800/60 text-neutral-300'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="truncate">{m.name}</div>
-                    {m.badge && <div className="text-[10px] text-neutral-500">{m.badge}</div>}
-                  </div>
-                  {m.id === selectedModel && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                </button>
-              ))}
-            </div>
-          )}
+        <div className="min-w-0 flex-1">
+          <AiModelPowerSelector
+            models={models.map((m) => ({
+              id: m.id,
+              model_id: m.id,
+              source: m.provider || 'openrouter',
+              provider: m.provider || 'openrouter',
+              name: m.name,
+              is_primary: Boolean(m.isDefault || m.id === 'agent-delmas'),
+              supports_power_levels: Boolean(m.supportsPowerLevels),
+              direct_file_mode: m.directFileMode !== undefined ? Boolean(m.directFileMode) : Boolean(m.supportsVision ?? true),
+              paid_credits_only: Boolean(m.paidCreditsOnly),
+            }))}
+            selectedModelId={selectedModel}
+            powerLevel={powerLevel}
+            hasPurchasedCredits={(credits?.purchasedRemaining ?? 0) > 0}
+            disabled={isRunning}
+            direction="down"
+            theme="dark"
+            compact
+            onSelectModel={(model) => onSelectModel(model.id)}
+            onSelectPowerLevel={(lvl) => onSelectPowerLevel?.(lvl)}
+            onRequirePaidCredits={(model) => onRequirePaidCredits?.(model)}
+          />
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

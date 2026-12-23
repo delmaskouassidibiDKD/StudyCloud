@@ -488,24 +488,44 @@ export class StudioAgent extends AIChatAgent<Env, StudioAgentState, StudioAgentP
     const designPresetId = String(body.designPresetId || this.state.designPresetId || "auto");
     const latestUserPrompt = extractLatestUserPromptFromMessages(this.messages);
 
-    // 1. Pré-réservation atomique des Crédits IA StudyCloud
+    const requestedPowerRaw = String(body.powerLevel || "standard").trim().toLowerCase();
+    const powerLevel: "standard" | "puissant" | "ultra" =
+      requestedPowerRaw === "ultra" || requestedPowerRaw === "high"
+        ? "ultra"
+        : requestedPowerRaw === "puissant" || requestedPowerRaw === "medium"
+          ? "puissant"
+          : "standard";
+
+    const resolveModel = await resolveStudioLanguageModel(this.env, requestedModelId, {
+      sessionAffinity: this.sessionAffinity,
+      appId: "dkd-studio",
+      powerLevel,
+    });
+
+    // 1. Pré-réservation atomique des Crédits IA StudyCloud (respecte Crédits payants uniquement si coché)
     const reserveRes = await reserveCreditsAtomically({
       db: this.env.DB,
       userId,
       projectId,
       targetHold: 1.2,
       minRequiredBalance: 0.25,
+      purchasedOnly: Boolean(resolveModel.config.paidCreditsOnly),
     });
 
     if (!reserveRes.ok || !reserveRes.reservation) {
       const rem = Number(reserveRes.remainingBalance ?? 0).toFixed(2);
+      const isPaidOnlyErr = reserveRes.reason === "PURCHASED_CREDITS_REQUIRED";
       this.patchState({
         status: "idle",
         creditsRemaining: Number(reserveRes.remainingBalance ?? 0),
-        lastError: "Crédits IA StudyCloud insuffisants.",
+        lastError: isPaidOnlyErr
+          ? "Ce modèle est réservé aux crédits achetés."
+          : "Crédits IA StudyCloud insuffisants.",
       });
       return buildStaticTextStreamResponse(
-        `Crédits IA insuffisants (solde disponible : ${rem} cr.). Rechargez vos Crédits IA StudyCloud pour continuer sur DKD Studio.`
+        isPaidOnlyErr
+          ? "Ce modèle est réservé aux crédits achetés. Achetez des crédits IA ou choisissez un modèle compatible avec les crédits gratuits."
+          : `Crédits IA insuffisants (solde disponible : ${rem} cr.). Rechargez vos Crédits IA StudyCloud pour continuer sur DKD Studio.`
       );
     }
 
@@ -516,10 +536,6 @@ export class StudioAgent extends AIChatAgent<Env, StudioAgentState, StudioAgentP
     let extraToolCredits = 0;
     let hadMutatingWrites = false;
     const deletedPaths: string[] = [];
-
-    const resolveModel = await resolveStudioLanguageModel(this.env, requestedModelId, {
-      sessionAffinity: this.sessionAffinity,
-    });
 
     this.patchState({
       projectId,

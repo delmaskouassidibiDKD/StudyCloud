@@ -31,6 +31,14 @@ import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { DelmasRobot } from '../DelmasRobot';
 import { AiBreathingLoader } from '../AiBreathingLoader';
+import { AiModelPowerSelector } from '../AiModelPowerSelector';
+import {
+  loadSavedAppAiSelection,
+  saveAppAiSelection,
+  type AiPowerLevel,
+  type AppAiModelOption,
+} from '../../services/appAiModelsService';
+import { getUserAiCreditsLive } from '../../services/api';
 import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
 import {
   buildUserScopedAiKey,
@@ -515,6 +523,12 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   }, [scopeKey]);
 
   const [models, setModels] = useState<MaintAiModelOption[]>([]);
+  const [powerLevel, setPowerLevel] = useState<AiPowerLevel>(() => loadSavedAppAiSelection('maintpro').powerLevel);
+  const [purchasedCredits, setPurchasedCredits] = useState<number>(0);
+  const [paidCreditsAlert, setPaidCreditsAlert] = useState<{ open: boolean; modelName: string; message?: string }>({
+    open: false,
+    modelName: '',
+  });
   const selectedModelId = scopeState.selectedModelId;
   const setSelectedModelId = useCallback(
     (valOrUpdater: string | ((prev: string) => string)) => {
@@ -526,6 +540,54 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     },
     [scopeKey]
   );
+
+  const selectorModels = useMemo<AppAiModelOption[]>(
+    () =>
+      models.map((m) => ({
+        id: m.model_id || m.id,
+        model_id: m.model_id || m.id,
+        source: m.source || 'robot_rouge',
+        provider: m.provider || 'cloudflare',
+        name: m.nickname || m.name || m.model_id,
+        nickname: m.nickname || m.name || '',
+        technical_name: m.technical_name || m.model_id,
+        is_primary: m.is_default === 1,
+        is_default: m.is_default,
+        supports_power_levels: Boolean(m.supports_power_levels),
+        direct_file_mode: m.direct_file_mode !== undefined ? Boolean(m.direct_file_mode) : true,
+        paid_credits_only: Boolean(m.paid_credits_only),
+        billing_mode: m.billing_mode,
+        tokens_per_credit: m.tokens_per_credit,
+        min_credits_per_call: m.min_credits_per_call,
+        fixed_credits_per_call: m.fixed_credits_per_call,
+      })),
+    [models]
+  );
+
+  useEffect(() => {
+    const uid =
+      (typeof window !== 'undefined' &&
+        (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id'))) ||
+      '';
+    if (!uid || uid === 'default-user') return;
+    let cancelled = false;
+    const refreshPaid = () => {
+      getUserAiCreditsLive(uid)
+        .then((res) => {
+          if (cancelled || !res?.success || !res.credits) return;
+          setPurchasedCredits(Math.max(0, Number(res.credits.purchased_remaining ?? 0)));
+        })
+        .catch(() => {});
+    };
+    refreshPaid();
+    window.addEventListener('studycloud_user_credits_updated', refreshPaid);
+    window.addEventListener('studycloud-credits-updated', refreshPaid);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('studycloud_user_credits_updated', refreshPaid);
+      window.removeEventListener('studycloud-credits-updated', refreshPaid);
+    };
+  }, []);
 
   const conversations = scopeState.conversations;
   const activeConvId = scopeState.activeConvKey;
@@ -1187,6 +1249,16 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       return;
     }
 
+    const activeRunModelPre = selectorModels.find((m) => m.id === selectedModelId || m.model_id === selectedModelId);
+    if (activeRunModelPre?.paid_credits_only && purchasedCredits <= 0) {
+      setPaidCreditsAlert({
+        open: true,
+        modelName: activeRunModelPre.name,
+        message: `Le modèle « ${activeRunModelPre.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
+      });
+      return;
+    }
+
     const targetConvKey = existingActiveKey || createDraftConvKey();
     const serverConvIdForApi = isDraftConvKey(targetConvKey) ? undefined : targetConvKey;
     const liveLabel = resolveHonestThinkingLabel(text, attsToSend, webSearchEnabled);
@@ -1251,6 +1323,8 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     scrollToBottom();
 
     const runModelId = selectedModelId || undefined;
+    const activeRunModel = selectorModels.find((m) => m.id === runModelId || m.model_id === runModelId);
+    const runPowerLevel: AiPowerLevel = activeRunModel?.supports_power_levels ? powerLevel : 'standard';
     const runLanguage = selectedLanguage;
     const runWebSearch = webSearchEnabled;
 
@@ -1265,6 +1339,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
             prompt: text,
             conversationId: serverConvIdForApi,
             modelId: runModelId,
+            powerLevel: runPowerLevel,
             language: runLanguage,
             webSearch: runWebSearch,
             attachments: attsToSend.map((a) => ({
@@ -1469,6 +1544,15 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           };
         });
 
+        if (err instanceof MaintProApiError && err.code === 'PURCHASED_CREDITS_REQUIRED') {
+          setPaidCreditsAlert({
+            open: true,
+            modelName: activeModelLabel,
+            message:
+              err.message ||
+              `Le modèle « ${activeModelLabel} » nécessite des crédits IA payants. Rechargez votre compte pour l'utiliser.`,
+          });
+        }
         if (isCreditErr && (err.status === 402 || err.code === 'INSUFFICIENT_AI_CREDITS')) {
           try {
             window.dispatchEvent(
@@ -2469,33 +2553,44 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     <span className="hidden sm:inline">Internet</span>
                   </button>
 
-                  {/* Modèle IA actif directement dans la barre d'envoi */}
-                  <div
-                    className="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-blue-200/80 dark:border-blue-500/35 bg-[#EFF4FF]/70 dark:bg-blue-500/15 text-xs font-semibold text-[#1D46B3] dark:text-blue-200 max-w-[165px] sm:max-w-[200px]"
-                    title={`Modèle actif : ${activeModelLabel}`}
-                  >
-                    <Bot className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
-                    {models.length > 1 ? (
-                      <select
-                        value={selectedModelId}
-                        onChange={(e) => setSelectedModelId(e.target.value)}
-                        aria-label="Modèle actif dans la barre d'envoi"
-                        className="bg-transparent text-xs font-semibold text-[#1D46B3] dark:text-blue-200 outline-none cursor-pointer truncate max-w-[130px] sm:max-w-[165px]"
-                      >
-                        {models.map((m) => (
-                          <option
-                            key={`bar:${m.source}:${m.model_id}`}
-                            value={m.model_id}
-                            className="bg-white dark:bg-[#1B2632] text-slate-900 dark:text-[#E7EDF2]"
-                          >
-                            {m.nickname || m.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
+                  {/* Sélecteur unifié multi-modèles & niveaux de puissance */}
+                  {selectorModels.length > 0 ? (
+                    <AiModelPowerSelector
+                      models={selectorModels}
+                      selectedModelId={selectedModelId}
+                      powerLevel={powerLevel}
+                      hasPurchasedCredits={purchasedCredits > 0}
+                      disabled={sending}
+                      direction="up"
+                      theme="adaptive"
+                      compact
+                      onSelectModel={(model) => {
+                        setSelectedModelId(model.id);
+                        const nextPower: AiPowerLevel = model.supports_power_levels ? powerLevel : 'standard';
+                        if (!model.supports_power_levels) setPowerLevel('standard');
+                        saveAppAiSelection('maintpro', model.id, nextPower);
+                      }}
+                      onSelectPowerLevel={(level) => {
+                        setPowerLevel(level);
+                        saveAppAiSelection('maintpro', selectedModelId, level);
+                      }}
+                      onRequirePaidCredits={(model) => {
+                        setPaidCreditsAlert({
+                          open: true,
+                          modelName: model.name,
+                          message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
+                        });
+                      }}
+                    />
+                  ) : (
+                    <div
+                      className="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-blue-200/80 dark:border-blue-500/35 bg-[#EFF4FF]/70 dark:bg-blue-500/15 text-xs font-semibold text-[#1D46B3] dark:text-blue-200 max-w-[165px] sm:max-w-[200px]"
+                      title={`Modèle actif : ${activeModelLabel}`}
+                    >
+                      <Bot className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
                       <span className="truncate">{activeModelLabel}</span>
-                    )}
-                  </div>
+                    </div>
+                  )}
 
                   {wordCount > 800 && (
                     <span
@@ -2554,6 +2649,58 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           </div>
         </div>
       </div>
+
+      {paidCreditsAlert.open && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-amber-500/40 bg-white dark:bg-[#141E27] p-5 shadow-2xl space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-sm">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Crédits IA payants requis</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-[#B9C8D5]">
+              {paidCreditsAlert.message ||
+                `Le modèle « ${paidCreditsAlert.modelName} » nécessite des crédits IA payants (les crédits gratuits ne sont pas acceptés pour ce modèle).`}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1F2D3A] cursor-pointer"
+              >
+                Fermer
+              </button>
+              {onOpenAiCredits && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaidCreditsAlert({ open: false, modelName: '' });
+                    onOpenAiCredits();
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                >
+                  Recharger mes crédits
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -456,8 +456,10 @@ export async function checkOpenRouterGuardrails(params: {
   userPurchasedCredits: number;
   globalCfg: OpenRouterGlobalConfig;
   modelCfg: OpenRouterModelConfig;
+  paidCreditsOnly?: boolean;
 }): Promise<OpenRouterGuardrailCheck> {
-  const { db, env, userId, userPurchasedCredits, globalCfg, modelCfg } = params;
+  const { db, env, userId, userCreditsBalance, userPurchasedCredits, globalCfg, modelCfg } = params;
+  const enforcePaidOnly = params.paidCreditsOnly !== undefined ? Boolean(params.paidCreditsOnly) : true;
   const fallback = globalCfg.auto_fallback_to_standard === 1;
 
   if (globalCfg.is_power_mode_enabled !== 1) {
@@ -486,25 +488,39 @@ export async function checkOpenRouterGuardrails(params: {
     };
   }
 
-  // RÈGLE STRICTE : OpenRouter / Mode Puissant utilise UNIQUEMENT le crédit IA acheté (jamais le crédit gratuit)
   const paidBal = Math.max(0, Number(userPurchasedCredits || 0));
-  const minPaidRequired = Math.max(
+  const totalBal = Math.max(0, Number(userCreditsBalance || 0));
+  const minRequired = Math.max(
     0.01,
     Number(globalCfg.min_user_credits_required || 0),
     Number(modelCfg.min_credits_per_call || 0.01)
   );
-  if (!userId || userId === "default-user" || paidBal <= 0 || paidBal < minPaidRequired) {
+  if (enforcePaidOnly) {
+    if (!userId || userId === "default-user" || paidBal <= 0 || paidBal < minRequired) {
+      return {
+        allowed: false,
+        blockCode: "purchased_credits_required",
+        reasonFr:
+          "Vous n'avez pas de crédit acheté. Ce modèle IA est réservé aux crédits payants.",
+        shouldFallbackToStandard: false,
+        todayCostUsd: 0,
+        monthCostUsd: 0,
+        userTodayCalls: 0,
+        userTodayCostUsd: 0,
+        minPaidCreditsRequired: minRequired,
+      };
+    }
+  } else if (userId && userId !== "default-user" && totalBal <= 0) {
     return {
       allowed: false,
-      blockCode: "purchased_credits_required",
-      reasonFr:
-        "Vous n'avez pas de crédit acheté. Le Mode Puissant ne fonctionne pas avec le crédit gratuit.",
+      blockCode: "insufficient_user_credits",
+      reasonFr: "Votre solde de crédits IA est épuisé. Rechargez vos crédits pour continuer.",
       shouldFallbackToStandard: false,
       todayCostUsd: 0,
       monthCostUsd: 0,
       userTodayCalls: 0,
       userTodayCostUsd: 0,
-      minPaidCreditsRequired: minPaidRequired,
+      minPaidCreditsRequired: minRequired,
     };
   }
 
@@ -843,8 +859,10 @@ export function createOpenRouterRequester(params: {
   modelCfg: OpenRouterModelConfig;
   globalCfg: OpenRouterGlobalConfig;
   usageAcc: OpenRouterUsageAccumulator;
+  powerLevel?: "standard" | "puissant" | "ultra" | null;
+  supportsPowerLevels?: boolean;
 }): ChatCompletionRequester {
-  const { apiKey, modelCfg, globalCfg, usageAcc } = params;
+  const { apiKey, modelCfg, globalCfg, usageAcc, powerLevel, supportsPowerLevels } = params;
 
   const prepareMessagesForOpenRouter = (messages: any[], useCacheControl: boolean): any[] => {
     if (!useCacheControl) return messages;
@@ -868,7 +886,7 @@ export function createOpenRouterRequester(params: {
   return async ({ model, messages, tools, toolChoice, maxTokens }) => {
     const cappedMaxTokens = Math.min(maxTokens || 4096, globalCfg.max_output_tokens || 4096);
     const useCaching = globalCfg.enable_prompt_caching === 1;
-    const useReasoning = modelCfg.supports_reasoning === 1;
+    const useReasoning = Boolean(supportsPowerLevels && powerLevel) || modelCfg.supports_reasoning === 1;
 
     const hasNativePdfPart = messages.some(
       (m: any) => Array.isArray(m?.content) && m.content.some((p: any) => p?.type === "file")
@@ -894,8 +912,16 @@ export function createOpenRouterRequester(params: {
       }
 
       if (opts.includeReasoning && useReasoning) {
-        if (globalCfg.reasoning_effort === "none") {
-          bodyObj.reasoning = { effort: "none" };
+        if (supportsPowerLevels && powerLevel) {
+          if (powerLevel === "ultra") {
+            bodyObj.reasoning = { effort: "high" };
+          } else if (powerLevel === "puissant") {
+            bodyObj.reasoning = { effort: "medium" };
+          } else {
+            bodyObj.reasoning = { enabled: false };
+          }
+        } else if (globalCfg.reasoning_effort === "none") {
+          bodyObj.reasoning = { enabled: false };
         } else {
           bodyObj.reasoning = { effort: globalCfg.reasoning_effort || "low" };
         }

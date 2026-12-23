@@ -418,6 +418,9 @@ export interface MaintAiModelOption {
   tokens_per_credit: number;
   min_credits_per_call: number;
   fixed_credits_per_call: number;
+  supports_power_levels?: boolean;
+  direct_file_mode?: boolean;
+  paid_credits_only?: boolean;
 }
 
 export interface MaintAiConversation {

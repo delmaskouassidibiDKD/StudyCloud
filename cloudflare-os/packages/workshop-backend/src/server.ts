@@ -2329,10 +2329,89 @@ export default {
           }
         }
 
+        if (!isOpenRouterRequested && !isTeacherGradebookTop && !isSellerCenterTop && db) {
+          try {
+            const assignedCreationRow: any = await db
+              .prepare(
+                `SELECT a.model_id, a.source
+                 FROM ai_app_model_assignments a
+                 WHERE a.app_id = 'creation-ia'
+                   AND a.source = 'openrouter'
+                   AND a.is_enabled = 1
+                 ORDER BY a.is_default DESC, a.updated_at DESC
+                 LIMIT 1`
+              )
+              .first()
+              .catch(() => null);
+            const assignedModelId = String(assignedCreationRow?.model_id || "").trim();
+            if (assignedModelId) {
+              if (!orGlobalCfg || orGlobalCfg === DEFAULT_GLOBAL_CONFIG) {
+                orGlobalCfg = await getOpenRouterGlobalConfig(db);
+              }
+              const assignedOrCfg = await getOpenRouterModelConfig(db, assignedModelId);
+              if (assignedOrCfg && assignedOrCfg.is_enabled) {
+                const resolvedAssignedKey = resolveOpenRouterApiKey(env as any, assignedOrCfg.secret_env_name, [
+                  assignedOrCfg.api_token,
+                  orGlobalCfg.openrouter_api_key,
+                ]);
+                if (resolvedAssignedKey.apiKey) {
+                  orModelCfg = assignedOrCfg;
+                  resolvedOpenRouterKey = resolvedAssignedKey.apiKey;
+                  resolvedOpenRouterSecretName = resolvedAssignedKey.secretNameUsed;
+                  useOpenRouterPowerPath = true;
+                  targetModel = assignedOrCfg.model_id;
+                }
+              }
+            }
+          } catch {
+            // Repli fluide sur le modèle Cloudflare standard
+          }
+        }
+
+        const rawPowerLevel = String(body.powerLevel || "").trim().toLowerCase();
+        const requestedPowerLevel: "standard" | "puissant" | "ultra" | null =
+          rawPowerLevel === "ultra"
+            ? "ultra"
+            : rawPowerLevel === "puissant" || rawPowerLevel === "powerful"
+            ? "puissant"
+            : rawPowerLevel === "standard"
+            ? "standard"
+            : null;
+        const resolvedAppIdForFlags = isTeacherGradebookTop
+          ? "moyennes"
+          : isSellerCenterTop
+          ? "seller-center"
+          : "creation-ia";
+        let appModelSupportsPowerLevels = false;
+        let appModelDirectFileMode = true;
+        let appModelPaidCreditsOnly: boolean | undefined = undefined;
+
+        const readAppAssignmentFlags = async (appId: string, modelIdToCheck: string) => {
+          if (!db || !modelIdToCheck) return;
+          try {
+            const flagRow: any = await db
+              .prepare(
+                `SELECT supports_power_levels, direct_file_mode, paid_credits_only
+                 FROM ai_app_model_assignments
+                 WHERE app_id = ? AND model_id = ? AND is_enabled = 1
+                 LIMIT 1`
+              )
+              .bind(appId, modelIdToCheck)
+              .first()
+              .catch(() => null);
+            if (flagRow) {
+              appModelSupportsPowerLevels = Number(flagRow.supports_power_levels || 0) === 1;
+              appModelDirectFileMode = Number(flagRow.direct_file_mode ?? 1) === 1;
+              appModelPaidCreditsOnly = Number(flagRow.paid_credits_only || 0) === 1;
+            }
+          } catch {}
+        };
+
         if (isOpenRouterRequested) {
           const desiredOrModelId = isExplicitOpenRouterModel
             ? targetModel
             : orGlobalCfg.active_power_model_id || DEFAULT_OPENROUTER_MODEL_ID;
+          await readAppAssignmentFlags(resolvedAppIdForFlags, desiredOrModelId);
           orModelCfg = await getOpenRouterModelConfig(db, desiredOrModelId);
           const userPaidCredits = Math.max(0, Number(userBilling?.purchased_remaining || 0));
           const userGiftCredits = Math.max(
@@ -2351,6 +2430,7 @@ export default {
             userPurchasedCredits: userPaidCredits,
             globalCfg: orGlobalCfg,
             modelCfg: orModelCfg,
+            paidCreditsOnly: appModelPaidCreditsOnly !== undefined ? appModelPaidCreditsOnly : true,
           });
 
           if (!guardCheck.allowed) {
@@ -2493,22 +2573,26 @@ export default {
 
         // Réservation atomique de crédits AVANT toute exécution IA (zéro solde négatif / zéro course sur 3 créations parallèles)
         if (db && userId && userId !== "default-user") {
+          const enforcePaidOnlyReserve =
+            appModelPaidCreditsOnly !== undefined
+              ? appModelPaidCreditsOnly
+              : Boolean(useOpenRouterPowerPath && isOpenRouterRequested);
           const reserveRes = await reserveCreditsAtomically({
             db,
             userId,
             creationId: creationId || null,
             actionType: isTeacherGradebookTop ? "assistant_delmas" : (body.requested_type || requestedType || "chat"),
             isAgentCreationTask,
-            purchasedOnly: useOpenRouterPowerPath,
+            purchasedOnly: enforcePaidOnlyReserve,
           });
           if (!reserveRes.ok && reserveRes.reason === "INSUFFICIENT_CREDITS") {
             return new Response(
               JSON.stringify({
                 success: false,
-                error: useOpenRouterPowerPath
-                  ? "Votre solde de crédits IA achetés est insuffisant pour lancer cette requête en parallèle."
+                error: enforcePaidOnlyReserve
+                  ? "Votre solde de crédits IA achetés est insuffisant pour utiliser ce modèle réservé aux crédits payants."
                   : "Votre solde de crédits IA est insuffisant pour lancer cette requête (une autre génération utilise déjà vos derniers crédits).",
-                code: useOpenRouterPowerPath ? "PURCHASED_CREDITS_REQUIRED" : "INSUFFICIENT_CREDITS",
+                code: enforcePaidOnlyReserve ? "PURCHASED_CREDITS_REQUIRED" : "INSUFFICIENT_CREDITS",
                 credits_balance: reserveRes.remainingBalance ?? 0,
                 remaining_credits: reserveRes.remainingBalance ?? 0,
               }),
@@ -3148,6 +3232,8 @@ CONSIGNES STRICTES DE CONTINUATION :
                 modelCfg: orModelCfg,
                 globalCfg: orGlobalCfg,
                 usageAcc: orUsageAcc,
+                powerLevel: requestedPowerLevel,
+                supportsPowerLevels: appModelSupportsPowerLevels,
               });
 
               const maxCtxChars = orGlobalCfg.max_context_chars || 80000;
@@ -3172,7 +3258,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                   isLastUser && orDocSource && !orDocAlreadyInSystem
                     ? `[CONTENU DU DOCUMENT SOURCE : « ${docName || "Document d'étude"} »]\n${orDocSource}\n\n[DEMANDE DE L'ÉTUDIANT]\n${m.content}`
                     : m.content;
-                if (isLastUser && orGlobalCfg.enable_native_multimodal === 1) {
+                if (isLastUser && orGlobalCfg.enable_native_multimodal === 1 && appModelDirectFileMode) {
                   const mmContent = buildOpenRouterMultimodalUserContent({
                     textContent: userTextWithDoc,
                     docName,

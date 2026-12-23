@@ -436,6 +436,16 @@ async function loadStudioCatalogFromD1(
           fixedCreditsPerCall: customFixed > 0 ? customFixed : cleanFound.fixedCreditsPerCall,
           minCreditsPerCall: customMin > 0 ? customMin : cleanFound.minCreditsPerCall,
           isDefault: Number(a.is_default || 0) === 1,
+          supportsPowerLevels: Number(a.supports_power_levels || 0) === 1,
+          directFileMode:
+            a.direct_file_mode !== undefined && a.direct_file_mode !== null
+              ? Number(a.direct_file_mode) === 1
+              : Boolean(cleanFound.supportsVision),
+          paidCreditsOnly: Number(a.paid_credits_only || 0) === 1,
+          supportsVision:
+            a.direct_file_mode !== undefined && a.direct_file_mode !== null
+              ? Number(a.direct_file_mode) === 1
+              : cleanFound.supportsVision,
         });
       }
     } else {

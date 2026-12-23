@@ -44,16 +44,22 @@ export interface CreationAgentController {
   sendPrompt: (payload: {
     prompt: string;
     modelId?: string;
+    powerLevel?: 'standard' | 'puissant' | 'ultra';
     language?: string;
     priorityFileId?: string;
     voiceMode?: boolean;
+    imageBase64?: string;
+    mimeType?: string;
+    documentImages?: Array<{ base64: string; mimeType?: string; name?: string }>;
   }) => Promise<void>;
   stop: () => Promise<void>;
   upsertFile: (input: {
     fileId: string;
     fileName: string;
     mimeType?: string;
-    extractedText: string;
+    extractedText?: string;
+    imageBase64?: string;
+    documentImages?: Array<{ base64: string; mimeType?: string; name?: string }>;
     pageCount?: number;
     setAsPriority?: boolean;
   }) => Promise<any>;
@@ -65,6 +71,7 @@ export interface CreationAgentController {
 interface CreationAgentBridgeProps {
   conversationId: string;
   selectedModel: string;
+  powerLevel?: 'standard' | 'puissant' | 'ultra';
   language: string;
   onControllerChange: (controller: CreationAgentController | null) => void;
   onConnectionChange?: (connected: boolean) => void;
@@ -138,6 +145,7 @@ function extractNewTurnAssistantTextAndTool(
 export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
   conversationId,
   selectedModel,
+  powerLevel = 'standard',
   language,
   onControllerChange,
   onConnectionChange,
@@ -158,6 +166,7 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
 
   const pendingBodyRef = useRef<Record<string, unknown>>({
     modelId: selectedModel || 'auto',
+    powerLevel: powerLevel || 'standard',
     language: language || 'fr',
   });
 
@@ -165,9 +174,10 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
     pendingBodyRef.current = {
       ...pendingBodyRef.current,
       modelId: selectedModel || 'auto',
+      powerLevel: powerLevel || 'standard',
       language: language || 'fr',
     };
-  }, [selectedModel, language]);
+  }, [selectedModel, powerLevel, language]);
 
   const onConnectionRef = useRef(onConnectionChange);
   onConnectionRef.current = onConnectionChange;
@@ -315,10 +325,16 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
         activeTurnRef.current = true;
         pendingBodyRef.current = {
           modelId: payload.modelId || selectedModel || 'auto',
+          powerLevel: payload.powerLevel || powerLevel || 'standard',
           language: payload.language || language || 'fr',
           timeZone: detectedTimeZone,
           ...(payload.priorityFileId ? { priorityFileId: payload.priorityFileId } : {}),
           ...(payload.voiceMode ? { voiceMode: true } : {}),
+          ...(payload.imageBase64 ? { imageBase64: payload.imageBase64 } : {}),
+          ...(payload.mimeType ? { mimeType: payload.mimeType } : {}),
+          ...(Array.isArray(payload.documentImages) && payload.documentImages.length > 0
+            ? { documentImages: payload.documentImages.slice(0, 4) }
+            : {}),
         };
         await sendMessageRef.current(
           { text: String(payload.prompt || '').trim() },

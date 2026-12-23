@@ -846,6 +846,9 @@ async function ensureStorageTables(db) {
         custom_tokens_per_credit INTEGER DEFAULT 0,
         custom_min_credits REAL DEFAULT 0,
         custom_fixed_credits REAL DEFAULT 0,
+        supports_power_levels INTEGER DEFAULT 0,
+        direct_file_mode INTEGER DEFAULT 0,
+        paid_credits_only INTEGER DEFAULT 0,
         sort_order INTEGER DEFAULT 0,
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(app_id, source, model_id)
@@ -853,6 +856,9 @@ async function ensureStorageTables(db) {
     `).run().catch(() => {});
     try { await db.prepare("ALTER TABLE ai_app_model_assignments ADD COLUMN custom_billing_mode TEXT DEFAULT ''").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE ai_app_model_assignments ADD COLUMN custom_fixed_credits REAL DEFAULT 0").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE ai_app_model_assignments ADD COLUMN supports_power_levels INTEGER DEFAULT 0").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE ai_app_model_assignments ADD COLUMN direct_file_mode INTEGER DEFAULT 0").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE ai_app_model_assignments ADD COLUMN paid_credits_only INTEGER DEFAULT 0").run(); } catch (e) {}
 
     try {
       await db.batch([
@@ -20647,6 +20653,9 @@ function formatBytes(bytes, decimals = 2) {
           custom_tokens_per_credit: ex ? Number(ex.custom_tokens_per_credit || 0) : 0,
           custom_min_credits: ex ? Number(ex.custom_min_credits || 0) : 0,
           custom_fixed_credits: ex ? Number(ex.custom_fixed_credits || 0) : 0,
+          supports_power_levels: ex ? Number(ex.supports_power_levels || 0) === 1 : false,
+          direct_file_mode: ex ? Number(ex.direct_file_mode || 0) === 1 : Boolean(c.detected_vision),
+          paid_credits_only: ex ? Number(ex.paid_credits_only || 0) === 1 : false,
           sort_order: ex ? Number(ex.sort_order ?? idx) : idx
         };
       });
@@ -20721,7 +20730,10 @@ function formatBytes(bytes, decimals = 2) {
           custom_billing_mode: '',
           custom_tokens_per_credit: 0,
           custom_min_credits: 0,
-          custom_fixed_credits: 0
+          custom_fixed_credits: 0,
+          supports_power_levels: false,
+          direct_file_mode: Boolean(c.detected_vision),
+          paid_credits_only: false
         };
         const safeKey = escapeHtml(key);
         const safeSrc = escapeHtml(c.source);
@@ -20738,6 +20750,9 @@ function formatBytes(bytes, decimals = 2) {
           ? ('Défaut : Fixe ' + Number(c.fixed_credits_per_call || c.min_credits_per_call || 0).toFixed(2) + ' cr/appel')
           : ('Défaut : ' + c.tokens_per_credit + ' tok/cr • min ' + Number(c.min_credits_per_call || 0).toFixed(2) + ' cr');
         const effectiveMode = draft.custom_billing_mode || c.billing_mode || 'sum_tokens';
+        const visionHint = c.detected_vision
+          ? '<span class="text-[9.5px] text-emerald-400/90 font-normal">Vision détectée</span>'
+          : '<span class="text-[9.5px] text-slate-400 font-normal">Texte / OCR auto</span>';
 
         return '<div class="p-3 rounded-xl border ' + (draft.is_enabled ? 'bg-slate-900/90 border-sky-500/40' : 'bg-slate-950/60 border-slate-800 opacity-75') + ' flex flex-col gap-2.5">' +
           '<div class="flex items-center justify-between gap-2.5 flex-wrap">' +
@@ -20781,6 +20796,24 @@ function formatBytes(bytes, decimals = 2) {
               '<label class="block text-[9.5px] text-slate-400 mb-0.5">Plancher min (cr)</label>' +
               '<input type="number" min="0" step="0.05" value="' + (draft.custom_min_credits || 0) + '" data-key="' + safeKey + '" data-field="custom_min_credits" oninput="updateAppDraftField(this.dataset.key, this.dataset.field, Number(this.value || 0))" placeholder="0 = défaut" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono outline-none" title="Plancher minimum de crédits par appel (0 = hériter du modèle)" />' +
             '</div>' +
+          '</div>' +
+          '<div class="flex flex-wrap items-center gap-x-4 gap-y-2 pl-6 pt-2 border-t border-slate-800/60 text-[11px]">' +
+            '<label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-200 hover:text-white" title="Affiche les 3 niveaux de puissance (Standard, Puissant, Ultra) sur ce modèle dans le menu de l&#39;application">' +
+              '<input type="checkbox" ' + (draft.supports_power_levels ? 'checked' : '') + ' data-key="' + safeKey + '" data-field="supports_power_levels" onchange="updateAppDraftField(this.dataset.key, this.dataset.field, !!this.checked); renderManageAiAppRows();" class="w-3.5 h-3.5 accent-amber-400 cursor-pointer" />' +
+              '<span class="font-semibold">Niveaux de puissance</span>' +
+              '<span class="text-[9.5px] text-slate-400">(Standard · Puissant · Ultra)</span>' +
+            '</label>' +
+            '<label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-200 hover:text-white" title="Coché : images et fichiers envoyés directement à ce modèle. Décoché : passe par le moteur OCR interne StudyCloud.">' +
+              '<input type="checkbox" ' + (draft.direct_file_mode ? 'checked' : '') + ' data-key="' + safeKey + '" data-field="direct_file_mode" onchange="updateAppDraftField(this.dataset.key, this.dataset.field, !!this.checked); renderManageAiAppRows();" class="w-3.5 h-3.5 accent-emerald-400 cursor-pointer" />' +
+              '<span class="font-semibold">Fichiers &amp; Vision directs</span>' +
+              '<span class="text-slate-600">·</span>' +
+              visionHint +
+            '</label>' +
+            '<label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-200 hover:text-white" title="Coché : accessible uniquement avec des crédits achetés (cadenas + alerte). Décoché : fonctionne avec crédits gratuits ET payants.">' +
+              '<input type="checkbox" ' + (draft.paid_credits_only ? 'checked' : '') + ' data-key="' + safeKey + '" data-field="paid_credits_only" onchange="updateAppDraftField(this.dataset.key, this.dataset.field, !!this.checked); renderManageAiAppRows();" class="w-3.5 h-3.5 accent-rose-400 cursor-pointer" />' +
+              '<span class="font-semibold ' + (draft.paid_credits_only ? 'text-rose-300' : 'text-slate-200') + '">Crédits payants uniquement</span>' +
+              '<span class="text-[9.5px] text-slate-400">(' + (draft.paid_credits_only ? 'Payant seul' : 'Gratuit + Payant') + ')</span>' +
+            '</label>' +
           '</div>' +
         '</div>';
       }).join('');
@@ -20861,6 +20894,9 @@ function formatBytes(bytes, decimals = 2) {
             custom_tokens_per_credit: Number(d.custom_tokens_per_credit || 0),
             custom_min_credits: Number(d.custom_min_credits || 0),
             custom_fixed_credits: Number(d.custom_fixed_credits || 0),
+            supports_power_levels: d.supports_power_levels ? 1 : 0,
+            direct_file_mode: d.direct_file_mode ? 1 : 0,
+            paid_credits_only: d.paid_credits_only ? 1 : 0,
             sort_order: idx
           };
         });
@@ -30933,6 +30969,11 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
   await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN nickname TEXT DEFAULT ''");
   await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN api_token TEXT DEFAULT ''");
 
+  const detectModelVisionCapability = (modelId, name) => {
+    const low = (String(modelId || '') + ' ' + String(name || '')).toLowerCase();
+    return /(gemini|gemma-4|llama-4-scout|llama-4-maverick|llama-3\.2.*vision|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|claude-sonnet|claude-opus|vision|pixtral|qwen.*vl|omni|multimodal)/i.test(low);
+  };
+
   const buildUnifiedCatalog = async () => {
     const [rrCfg, rrModelsRes, orCfg, orModelsRes] = await Promise.all([
       safeFirst(db, "SELECT * FROM robot_rouge_global_config WHERE id = 'default'").catch(() => null),
@@ -30977,6 +31018,8 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
         min_credits_per_call: Number(m.min_credits_per_call ?? 0.01),
         fixed_credits_per_call: Number(m.fixed_credits_per_call ?? 0),
         api_url: String(m.api_url || ''),
+        detected_vision: detectModelVisionCapability(modelId, baseName),
+        detected_reasoning: /(o1|o3|o4|r1|reasoning|thinking|gpt-oss|gemini-2\.5|claude-3\.7|claude-4|sonnet-4|opus-4)/i.test(modelId),
       });
     }
 
@@ -31007,6 +31050,8 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
         fixed_credits_per_call: Number(m.fixed_credits_per_call ?? 0),
         secret_env_name: String(m.secret_env_name || ''),
         show_in_app: Number(m.show_in_app ?? 0),
+        detected_vision: Number(m.supports_vision ?? 1) === 1 || detectModelVisionCapability(modelId, baseName),
+        detected_reasoning: Number(m.supports_reasoning ?? 1) === 1,
       });
     }
 
@@ -31115,15 +31160,20 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
           const tpc = Math.max(0, parseInt(item.custom_tokens_per_credit || 0, 10) || 0);
           const minCr = Math.max(0, Number(item.custom_min_credits || 0) || 0);
           const fixedCr = Math.max(0, Number(item.custom_fixed_credits || 0) || 0);
+          const supportsPower = item.supports_power_levels ? 1 : 0;
+          const directFile = item.direct_file_mode ? 1 : 0;
+          const paidOnly = item.paid_credits_only ? 1 : 0;
           const sortOrder = Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : idx;
           const rowId = appId + '::' + source + '::' + modelId;
           stmts.push(
             db.prepare(`
               INSERT INTO ai_app_model_assignments (
                 id, app_id, source, model_id, is_enabled, is_default,
-                custom_nickname, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits, sort_order, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            `).bind(rowId, appId, source, modelId, isEnabled, isDef, nick, bMode, tpc, minCr, fixedCr, sortOrder)
+                custom_nickname, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits,
+                supports_power_levels, direct_file_mode, paid_credits_only,
+                sort_order, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            `).bind(rowId, appId, source, modelId, isEnabled, isDef, nick, bMode, tpc, minCr, fixedCr, supportsPower, directFile, paidOnly, sortOrder)
           );
         });
         await db.batch(stmts);
@@ -31142,8 +31192,10 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
         await db.prepare(`
           INSERT INTO ai_app_model_assignments (
             id, app_id, source, model_id, is_enabled, is_default,
-            custom_nickname, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits, sort_order, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            custom_nickname, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits,
+            supports_power_levels, direct_file_mode, paid_credits_only,
+            sort_order, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           ON CONFLICT(app_id, source, model_id) DO UPDATE SET
             is_enabled = excluded.is_enabled,
             is_default = excluded.is_default,
@@ -31152,6 +31204,9 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
             custom_tokens_per_credit = excluded.custom_tokens_per_credit,
             custom_min_credits = excluded.custom_min_credits,
             custom_fixed_credits = excluded.custom_fixed_credits,
+            supports_power_levels = excluded.supports_power_levels,
+            direct_file_mode = excluded.direct_file_mode,
+            paid_credits_only = excluded.paid_credits_only,
             sort_order = excluded.sort_order,
             updated_at = CURRENT_TIMESTAMP
         `).bind(
@@ -31161,6 +31216,9 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
           Math.max(0, parseInt(b.custom_tokens_per_credit || 0, 10) || 0),
           Math.max(0, Number(b.custom_min_credits || 0) || 0),
           Math.max(0, Number(b.custom_fixed_credits || 0) || 0),
+          b.supports_power_levels ? 1 : 0,
+          b.direct_file_mode ? 1 : 0,
+          b.paid_credits_only ? 1 : 0,
           Number(b.sort_order || 0)
         ).run();
       }
@@ -31468,6 +31526,10 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
             tokens_per_credit: Number(a.custom_tokens_per_credit || 0) > 0 ? Number(a.custom_tokens_per_credit) : cat.tokens_per_credit,
             min_credits_per_call: Number(a.custom_min_credits || 0) > 0 ? Number(a.custom_min_credits) : cat.min_credits_per_call,
             fixed_credits_per_call: Number(a.custom_fixed_credits || 0) > 0 ? Number(a.custom_fixed_credits) : Number(cat.fixed_credits_per_call || 0),
+            supports_power_levels: Number(a.supports_power_levels || 0) === 1,
+            direct_file_mode: Number(a.direct_file_mode || 0) === 1,
+            paid_credits_only: Number(a.paid_credits_only || 0) === 1,
+            detected_vision: Boolean(cat.detected_vision),
           });
         }
       } else {
@@ -31487,6 +31549,10 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
             tokens_per_credit: c.tokens_per_credit,
             min_credits_per_call: c.min_credits_per_call,
             fixed_credits_per_call: Number(c.fixed_credits_per_call || 0),
+            supports_power_levels: false,
+            direct_file_mode: Boolean(c.detected_vision),
+            paid_credits_only: false,
+            detected_vision: Boolean(c.detected_vision),
           }));
       }
 

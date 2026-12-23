@@ -33,6 +33,14 @@ import {
 import { DelmasRobot } from '../DelmasRobot';
 import { DnaLogo } from '../DnaLogo';
 import { MathText } from '../MathText';
+import { AiModelPowerSelector } from '../AiModelPowerSelector';
+import {
+  fetchAppAiModels,
+  resolveInitialAppAiSelection,
+  saveAppAiSelection,
+  type AiPowerLevel,
+  type AppAiModelOption,
+} from '../../services/appAiModelsService';
 import {
   StudyCloudAPI,
   deductUserAiCredits,
@@ -662,6 +670,15 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
   const [powerModeNotice, setPowerModeNotice] = useState<string | null>(null);
   const [workspaceSnapshot, setWorkspaceSnapshot] =
     useState<TeacherDelmasWorkspaceSnapshot | null>(null);
+  const [moyennesAppModels, setMoyennesAppModels] = useState<AppAiModelOption[]>([]);
+  const [selectedMoyennesModelId, setSelectedMoyennesModelId] = useState<string>('');
+  const [moyennesPowerLevel, setMoyennesPowerLevel] = useState<AiPowerLevel>('standard');
+
+  const activeMoyennesModel =
+    moyennesAppModels.find((m) => m.id === selectedMoyennesModelId || m.model_id === selectedMoyennesModelId) ||
+    moyennesAppModels.find((m) => m.is_primary) ||
+    moyennesAppModels[0] ||
+    null;
 
   const handleSelectDelmasMode = (mode: 'standard' | 'powerful') => {
     if (mode === 'powerful' && !powerModeStatus.powerModeEnabled) {
@@ -759,6 +776,16 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
   // Contrôle en direct du solde D1 (user_ai_credits : payé vs gratuit) + statut Mode Puissant à chaque ouverture du panneau
   useEffect(() => {
     if (!isOpen) return;
+    fetchAppAiModels('moyennes')
+      .then((res) => {
+        if (res.models && res.models.length > 0) {
+          setMoyennesAppModels(res.models);
+          const resolved = resolveInitialAppAiSelection('moyennes', res.models, res.primaryModelId);
+          setSelectedMoyennesModelId(resolved.modelId);
+          setMoyennesPowerLevel(resolved.powerLevel);
+        }
+      })
+      .catch(() => {});
     getOpenRouterPublicStatus()
       .then((st) => {
         setPowerModeStatus(st);
@@ -1763,9 +1790,12 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
       return;
     }
 
-    // Garde stricte Mode Puissant : OpenRouter utilise UNIQUEMENT le crédit acheté (jamais le crédit gratuit)
-    // Si l'utilisateur n'a pas de crédit acheté, le message ne part PAS et la carte modale carrée s'affiche au centre.
-    if (delmasMode === 'powerful' && powerModeStatus.powerModeEnabled) {
+    // Garde crédits payants : vérifie soit la case "Crédits payants uniquement" du modèle assigné dans Moyennes, soit le Mode Puissant legacy
+    const requiresPaidForThisSend = activeMoyennesModel
+      ? Boolean(activeMoyennesModel.paid_credits_only)
+      : delmasMode === 'powerful' && powerModeStatus.powerModeEnabled;
+
+    if (requiresPaidForThisSend) {
       const uid = resolveActiveUserId();
       if (!uid) {
         purchasedCreditsRef.current = 0;
@@ -2014,8 +2044,18 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
       })),
     });
 
-    const activeSendMode: 'standard' | 'powerful' =
-      delmasMode === 'powerful' && powerModeStatus.powerModeEnabled ? 'powerful' : 'standard';
+    const activeModelIsOpenRouter = activeMoyennesModel
+      ? activeMoyennesModel.provider === 'openrouter' ||
+        (activeMoyennesModel.id.includes('/') && !activeMoyennesModel.id.startsWith('@cf/'))
+      : delmasMode === 'powerful' && powerModeStatus.powerModeEnabled;
+    const activeSendMode: 'standard' | 'powerful' = activeModelIsOpenRouter ? 'powerful' : 'standard';
+    const effectiveMoyennesPowerLevel: AiPowerLevel =
+      activeMoyennesModel?.supports_power_levels ? moyennesPowerLevel : 'standard';
+    const effectiveMoyennesModelId = activeMoyennesModel
+      ? activeMoyennesModel.id
+      : activeSendMode === 'powerful'
+      ? powerModeStatus.activeModelId || 'google/gemini-4-neon'
+      : resolvedKimiModelRef.current.modelId;
 
     setConvRunningLabel(
       targetConversationId,
@@ -2288,8 +2328,9 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         userId: activeUserId,
         conversationId: targetConversationId,
         delmasMode: activeSendMode,
-        model: activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId,
-        selectedModel: activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId,
+        powerLevel: effectiveMoyennesPowerLevel,
+        model: activeMoyennesModel ? effectiveMoyennesModelId : (activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId),
+        selectedModel: activeMoyennesModel ? effectiveMoyennesModelId : (activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId),
         apiKey: configuredToken || getGeminiApiKey() || undefined,
         apiToken: configuredToken,
         isOrchestratorChat: false,
@@ -2472,7 +2513,9 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
               message: recoveryPrompt,
               history: recoveryHistory,
               delmasMode: activeSendMode,
-              model: activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : resolvedKimiModelRef.current.modelId,
+              powerLevel: effectiveMoyennesPowerLevel,
+              model: effectiveMoyennesModelId,
+              selectedModel: effectiveMoyennesModelId,
               apiKey: resolvedKimiModelRef.current.apiToken || getGeminiApiKey() || undefined,
               userId: resolveActiveUserId(),
               assistantContext: 'teacher_gradebook',
@@ -4101,53 +4144,79 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                   )}
                 </div>
 
-                {/* Droite : Sélecteur Mode Standard / Puissant ⚡ + Bouton Envoyer ou Arrêter */}
+                {/* Droite : Sélecteur multi-modèles & niveaux de puissance + Bouton Envoyer ou Arrêter */}
                 <div className="flex items-center gap-1.5 shrink-0 self-end">
-                  {/* Sélecteur compact Standard vs Puissant (OpenRouter) */}
-                  <div
-                    className="inline-flex items-center p-0.5 rounded-xl bg-zinc-900/95 border border-zinc-700/80 shrink-0"
-                    role="group"
-                    aria-label="Choix de la puissance de l'assistant"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectDelmasMode('standard')}
-                      className={`px-2 py-1 rounded-[9px] text-[10px] sm:text-[10.5px] font-extrabold transition-all cursor-pointer active:scale-95 ${
-                        delmasMode === 'standard'
-                          ? 'bg-zinc-700 text-white shadow-xs'
-                          : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                      title="Mode Moyen (Workers AI) — Rapide & économique"
+                  {moyennesAppModels.length > 0 ? (
+                    <AiModelPowerSelector
+                      models={moyennesAppModels}
+                      selectedModelId={activeMoyennesModel?.id || selectedMoyennesModelId}
+                      powerLevel={moyennesPowerLevel}
+                      hasPurchasedCredits={(purchasedCredits ?? 0) > 0}
+                      disabled={isGenerating}
+                      direction="up"
+                      theme="dark"
+                      compact
+                      onSelectModel={(model) => {
+                        setSelectedMoyennesModelId(model.id);
+                        const nextPower: AiPowerLevel = model.supports_power_levels ? moyennesPowerLevel : 'standard';
+                        if (!model.supports_power_levels) setMoyennesPowerLevel('standard');
+                        saveAppAiSelection('moyennes', model.id, nextPower);
+                        setPowerModeNotice(null);
+                      }}
+                      onSelectPowerLevel={(level) => {
+                        setMoyennesPowerLevel(level);
+                        saveAppAiSelection('moyennes', activeMoyennesModel?.id || selectedMoyennesModelId, level);
+                      }}
+                      onRequirePaidCredits={() => {
+                        setShowPaidCreditsModal(true);
+                      }}
+                    />
+                  ) : (
+                    <div
+                      className="inline-flex items-center p-0.5 rounded-xl bg-zinc-900/95 border border-zinc-700/80 shrink-0"
+                      role="group"
+                      aria-label="Choix de la puissance de l'assistant"
                     >
-                      Moyen
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectDelmasMode('powerful')}
-                      disabled={!powerModeStatus.powerModeEnabled}
-                      className={`px-2 py-1 rounded-[9px] text-[10px] sm:text-[10.5px] font-extrabold flex items-center gap-1 transition-all cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
-                        delmasMode === 'powerful' && powerModeStatus.powerModeEnabled
-                          ? 'bg-gradient-to-r from-violet-600 via-fuchsia-600 to-orange-500 text-white shadow-[0_2px_10px_-2px_rgba(168,85,247,0.75)]'
-                          : 'text-zinc-400 hover:text-amber-300'
-                      }`}
-                      title={
-                        !powerModeStatus.powerModeEnabled
-                          ? "Mode Puissant temporairement désactivé par l'administrateur"
-                          : !powerModeStatus.isBudgetAvailable
-                          ? 'Mode Puissant (quota temporairement atteint — repli auto sur Standard)'
-                          : 'Mode Puissant — Lecture haute précision images/PDF/audio et actions avancées'
-                      }
-                    >
-                      <Zap
-                        className={`w-3 h-3 shrink-0 ${
-                          delmasMode === 'powerful' && powerModeStatus.powerModeEnabled
-                            ? 'fill-amber-300 text-amber-300'
-                            : 'text-amber-400'
+                      <button
+                        type="button"
+                        onClick={() => handleSelectDelmasMode('standard')}
+                        className={`px-2 py-1 rounded-[9px] text-[10px] sm:text-[10.5px] font-extrabold transition-all cursor-pointer active:scale-95 ${
+                          delmasMode === 'standard'
+                            ? 'bg-zinc-700 text-white shadow-xs'
+                            : 'text-zinc-400 hover:text-zinc-200'
                         }`}
-                      />
-                      <span>Puissant</span>
-                    </button>
-                  </div>
+                        title="Mode Moyen (Workers AI) — Rapide & économique"
+                      >
+                        Moyen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectDelmasMode('powerful')}
+                        disabled={!powerModeStatus.powerModeEnabled}
+                        className={`px-2 py-1 rounded-[9px] text-[10px] sm:text-[10.5px] font-extrabold flex items-center gap-1 transition-all cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
+                          delmasMode === 'powerful' && powerModeStatus.powerModeEnabled
+                            ? 'bg-gradient-to-r from-violet-600 via-fuchsia-600 to-orange-500 text-white shadow-[0_2px_10px_-2px_rgba(168,85,247,0.75)]'
+                            : 'text-zinc-400 hover:text-amber-300'
+                        }`}
+                        title={
+                          !powerModeStatus.powerModeEnabled
+                            ? "Mode Puissant temporairement désactivé par l'administrateur"
+                            : !powerModeStatus.isBudgetAvailable
+                            ? 'Mode Puissant (quota temporairement atteint — repli auto sur Standard)'
+                            : 'Mode Puissant — Lecture haute précision images/PDF/audio et actions avancées'
+                        }
+                      >
+                        <Zap
+                          className={`w-3 h-3 shrink-0 ${
+                            delmasMode === 'powerful' && powerModeStatus.powerModeEnabled
+                              ? 'fill-amber-300 text-amber-300'
+                              : 'text-amber-400'
+                          }`}
+                        />
+                        <span>Puissant</span>
+                      </button>
+                    </div>
+                  )}
 
                   {isGenerating ? (
                     <button

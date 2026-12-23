@@ -20,6 +20,15 @@ import { Env, StudioModelConfig } from "./types";
 import { resolveStudioCatalog, WORKERS_AI_MODELS } from "./llmProvider";
 import { resolveProviderBaseUrl } from "./studioAgentPolicy";
 
+export type StudioPowerLevel = "standard" | "puissant" | "ultra";
+
+export function normalizeStudioPowerLevel(raw: unknown): StudioPowerLevel {
+  const val = String(raw || "").trim().toLowerCase();
+  if (val === "ultra" || val === "high" || val === "max" || val === "3") return "ultra";
+  if (val === "puissant" || val === "powerful" || val === "medium" || val === "2") return "puissant";
+  return "standard";
+}
+
 export interface ResolvedStudioModel {
   model: LanguageModelV4;
   config: StudioModelConfig;
@@ -34,7 +43,7 @@ export interface ResolvedStudioModel {
 export function instantiateLanguageModelFromConfig(
   env: Env,
   config: StudioModelConfig,
-  options?: { sessionAffinity?: string }
+  options?: { sessionAffinity?: string; powerLevel?: StudioPowerLevel }
 ): LanguageModelV4 {
   if (config.provider === "cloudflare") {
     const cfAi = createAI({ binding: env.AI });
@@ -68,12 +77,38 @@ export function instantiateLanguageModelFromConfig(
     extraHeaders["X-Title"] = "StudyCloud DKD Studio";
   }
 
+  const shouldInjectOpenRouterReasoning =
+    config.provider === "openrouter" && Boolean(config.supportsPowerLevels) && Boolean(options?.powerLevel);
+
+  const openRouterReasoningFetch: typeof fetch | undefined = shouldInjectOpenRouterReasoning
+    ? async (input, init) => {
+        if (init && typeof init.body === "string") {
+          try {
+            const parsed = JSON.parse(init.body);
+            const lvl = normalizeStudioPowerLevel(options?.powerLevel);
+            if (lvl === "ultra") {
+              parsed.reasoning = { effort: "high" };
+            } else if (lvl === "puissant") {
+              parsed.reasoning = { effort: "medium" };
+            } else {
+              parsed.reasoning = { enabled: false };
+            }
+            return fetch(input, { ...init, body: JSON.stringify(parsed) });
+          } catch {
+            // Repli sûr si body non-JSON
+          }
+        }
+        return fetch(input, init);
+      }
+    : undefined;
+
   const provider = createOpenAICompatible({
     name: config.provider,
     baseURL,
     apiKey,
     headers: Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined,
     includeUsage: true,
+    ...(openRouterReasoningFetch ? { fetch: openRouterReasoningFetch } : {}),
   });
 
   return provider.chatModel(config.modelId);
@@ -86,7 +121,13 @@ export function instantiateLanguageModelFromConfig(
 export async function resolveStudioLanguageModel(
   env: Env,
   requestedModelId?: string | null,
-  options?: { sessionAffinity?: string; appId?: string; fallbackAppIds?: string[]; strictDashboardOnly?: boolean }
+  options?: {
+    sessionAffinity?: string;
+    appId?: string;
+    fallbackAppIds?: string[];
+    strictDashboardOnly?: boolean;
+    powerLevel?: StudioPowerLevel;
+  }
 ): Promise<ResolvedStudioModel> {
   const catalog = await resolveStudioCatalog(env, {
     appId: options?.appId,

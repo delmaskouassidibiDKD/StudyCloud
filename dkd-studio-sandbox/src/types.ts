@@ -59,6 +59,9 @@ export interface StudioModelConfig {
   description?: string;
   supportsVision?: boolean;
   supportsTools?: boolean;
+  supportsPowerLevels?: boolean;
+  directFileMode?: boolean;
+  paidCreditsOnly?: boolean;
 }
 
 export interface AgentPlanStep {

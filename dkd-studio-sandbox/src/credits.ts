@@ -18,7 +18,7 @@ export interface ReserveResult {
   ok: boolean;
   reservation?: CreditReservation;
   remainingBalance?: number;
-  reason?: "INSUFFICIENT_CREDITS" | "DB_UNAVAILABLE";
+  reason?: "INSUFFICIENT_CREDITS" | "PURCHASED_CREDITS_REQUIRED" | "DB_UNAVAILABLE";
 }
 
 export interface SettleResult {
@@ -500,6 +500,7 @@ export async function reserveCreditsAtomically(params: {
   actionType?: string;
   targetHold?: number;
   minRequiredBalance?: number;
+  purchasedOnly?: boolean;
 }): Promise<ReserveResult> {
   const {
     db,
@@ -508,6 +509,7 @@ export async function reserveCreditsAtomically(params: {
     actionType = "dkd_studio_agent",
     targetHold = 1.2,
     minRequiredBalance = 0.25,
+    purchasedOnly = false,
   } = params;
   const safeActionType = String(actionType || "dkd_studio_agent").trim().slice(0, 64) || "dkd_studio_agent";
   if (!db || !userId || userId === "default-user") {
@@ -557,9 +559,13 @@ export async function reserveCreditsAtomically(params: {
       ? round2(Math.max(0, rawTotal - paidAvail))
       : round2(Math.max(storedGift, rawTotal - paidAvail));
     const totalAvail = round2(Math.max(rawTotal, giftAvail + paidAvail));
-    const eligibleAvail = round2(giftAvail + paidAvail);
+    const eligibleAvail = purchasedOnly ? paidAvail : round2(giftAvail + paidAvail);
     if (eligibleAvail < safeMinRequired) {
-      return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: totalAvail };
+      return {
+        ok: false,
+        reason: purchasedOnly ? "PURCHASED_CREDITS_REQUIRED" : "INSUFFICIENT_CREDITS",
+        remainingBalance: purchasedOnly ? paidAvail : totalAvail,
+      };
     }
 
     // Auto-réparation atomique protégée par verrou optimiste (évite d'écraser un débit concurrent)
@@ -584,8 +590,10 @@ export async function reserveCreditsAtomically(params: {
     }
 
     const actualHold = round2(Math.min(targetHold, eligibleAvail));
-    const holdFromGift = giftAvail >= actualHold ? actualHold : giftAvail;
-    const holdFromPurchased = giftAvail >= actualHold ? 0 : round2(actualHold - giftAvail);
+    const holdFromGift = purchasedOnly ? 0 : (giftAvail >= actualHold ? actualHold : giftAvail);
+    const holdFromPurchased = purchasedOnly
+      ? actualHold
+      : (giftAvail >= actualHold ? 0 : round2(actualHold - giftAvail));
 
     const upd: any = await db
       .prepare(`
