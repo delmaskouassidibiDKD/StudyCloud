@@ -35,6 +35,7 @@ import { MaintAiRichContent } from '../maintpro/MaintAiRichContent';
 import { isNativeSpeechRecognitionSupported, transcribeAudioBlobWithCloudflare } from '../../services/liveVoiceEngine';
 import { studyHrApi } from '../../services/studyHrApi';
 import {
+  buildUserScopedAiKey,
   createDraftConvKey,
   getAiScopeState,
   isDraftConvKey,
@@ -296,7 +297,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   onOpenPricing,
   onToast,
 }) => {
-  const scopeKey = `axio:${tenantId}`;
+  const scopeKey = buildUserScopedAiKey(`axio:${tenantId}`);
   const [, setStoreTick] = useState(0);
   useEffect(() => subscribeAiScope(scopeKey, () => setStoreTick((t) => t + 1)), [scopeKey]);
   const scopeState = getAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey);

@@ -100,6 +100,8 @@ export interface ResolvedMaintAiModel {
   cost_margin_multiplier: number;
   _apiUrl: string;
   _apiToken: string;
+  _supportsVision?: boolean;
+  _viaWorkshopBackend?: boolean;
 }
 
 export interface PublicMaintAiModel {
@@ -172,12 +174,14 @@ export function classifyMaintAiIntent(params: {
   return 'WORKSHOP_ANALYSIS';
 }
 
-function normalizeProvider(rawProvider: unknown, modelId: string, apiUrl = ''): string {
+function normalizeProvider(rawProvider: unknown, modelId: string, apiUrl = '', apiToken = ''): string {
   const p = String(rawProvider || '').trim().toLowerCase();
   const mid = String(modelId || '').trim().toLowerCase();
   const u = String(apiUrl || '').trim().toLowerCase();
+  const tok = String(apiToken || '').trim();
   if (p === 'cloudflare' || p === 'workers-ai' || p === 'workers_ai' || mid.startsWith('@cf/')) return 'cloudflare';
-  if (p === 'openrouter' || u.includes('openrouter.ai')) return 'openrouter';
+  if (p === 'openrouter' || u.includes('openrouter.ai') || tok.startsWith('sk-or-')) return 'openrouter';
+  if ((p === 'custom' || !p) && !u && mid.includes('/')) return 'openrouter';
   if (p === 'openai' || u.includes('api.openai.com')) return 'openai';
   if (p === 'anthropic' || u.includes('api.anthropic.com')) return 'anthropic';
   if (p === 'google' || p === 'gemini' || u.includes('generativelanguage.googleapis.com')) return 'google';
@@ -206,13 +210,15 @@ function isNonChatModel(modelId: string): boolean {
 }
 
 function isVisionCapableModel(model: ResolvedMaintAiModel): boolean {
+  if (model._supportsVision === true || model._viaWorkshopBackend === true) return true;
+  if (model._supportsVision === false) return false;
   const id = model.model_id.toLowerCase();
   if (model.provider === 'cloudflare') {
     return id.includes('gemma-4') || id.includes('llama-4') || id.includes('qwen3.8') || id.includes('vision');
   }
   if (model.provider === 'openai' || model.provider === 'anthropic' || model.provider === 'google') return true;
   if (model.provider === 'openrouter') {
-    return /gemini|claude|gpt-4|gpt-5|qwen.*vl|llama-4|gemma-4|pixtral|vision/i.test(id);
+    return /gemini|claude|gpt-4|gpt-5|qwen.*vl|llama-4|gemma-4|pixtral|vision|muse-ember|sonar|mistral-large/i.test(id);
   }
   return false;
 }
@@ -281,7 +287,7 @@ export async function resolveMaintProAiModels(
         .first()
         .catch(() => null),
       db
-        .prepare('SELECT * FROM openrouter_models_config ORDER BY is_default DESC, sort_order ASC')
+        .prepare('SELECT * FROM openrouter_models_config ORDER BY created_at ASC')
         .all()
         .catch(() => ({ results: [] })),
       db
@@ -289,6 +295,15 @@ export async function resolveMaintProAiModels(
         .first()
         .catch(() => null),
     ]);
+
+    const hasWorkshopBinding = Boolean(
+      rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
+    );
+    const orVisionMap = new Map<string, boolean>();
+    for (const o of orRes?.results || []) {
+      const mid = String(o.model_id || '').trim();
+      if (mid) orVisionMap.set(mid, Number(o.supports_vision) !== 0);
+    }
 
     const catalog: ResolvedMaintAiModel[] = [];
     const catalogMap = new Map<string, ResolvedMaintAiModel>();
@@ -305,9 +320,9 @@ export async function resolveMaintProAiModels(
     for (const r of rrRes?.results || []) {
       const modelId = String(r.model_id || r.id || '').trim();
       if (!modelId) continue;
-      const apiUrl = String(r.api_url || '').trim();
-      const provider = normalizeProvider(r.provider, modelId, apiUrl);
+      let apiUrl = String(r.api_url || '').trim();
       let apiToken = String(r.api_token || '').trim();
+      const provider = normalizeProvider(r.provider, modelId, apiUrl, apiToken);
       if (!apiToken && rrGlobal) {
         if (provider === 'openai') apiToken = String(rrGlobal.openai_api_key || '').trim();
         else if (provider === 'anthropic') apiToken = String(rrGlobal.anthropic_api_key || '').trim();
@@ -317,7 +332,11 @@ export async function resolveMaintProAiModels(
       if (!apiToken && provider === 'openrouter') {
         apiToken = String(orGlobal?.openrouter_api_key || rawEnv?.OPENROUTER_API_KEY || '').trim();
       }
-      const hasKey = provider === 'cloudflare' || Boolean(apiToken);
+      if (provider === 'openrouter' && !apiUrl) {
+        apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
+      }
+      const viaWorkshop = provider === 'openrouter' && !apiToken && hasWorkshopBinding;
+      const hasKey = provider === 'cloudflare' || Boolean(apiToken) || viaWorkshop;
       const isActive = Number(r.is_active) === 1;
       const nick = String(r.nickname || '').trim() || String(r.name || '').trim() || modelId;
       registerCatalogItem(
@@ -341,6 +360,8 @@ export async function resolveMaintProAiModels(
           cost_margin_multiplier: 3.0,
           _apiUrl: apiUrl,
           _apiToken: apiToken,
+          _supportsVision: orVisionMap.has(modelId) ? orVisionMap.get(modelId) : undefined,
+          _viaWorkshopBackend: viaWorkshop || undefined,
         },
         isActive,
         hasKey
@@ -351,15 +372,19 @@ export async function resolveMaintProAiModels(
       const modelId = String(o.model_id || '').trim();
       if (!modelId) continue;
       const secretEnvName = String(o.secret_env_name || '').trim();
+      const directSecretToken = /^sk-/i.test(secretEnvName) ? secretEnvName : '';
+      const envSecretToken = secretEnvName && !directSecretToken ? String(rawEnv?.[secretEnvName] || '').trim() : '';
       const apiToken = String(
         o.api_token ||
+          directSecretToken ||
+          envSecretToken ||
           orGlobal?.openrouter_api_key ||
-          (secretEnvName ? rawEnv?.[secretEnvName] : '') ||
           rawEnv?.OPENROUTER_API_KEY ||
           ''
       ).trim();
       const isActive = Number(o.is_enabled) === 1;
-      const hasKey = Boolean(apiToken);
+      const viaWorkshop = !apiToken && hasWorkshopBinding;
+      const hasKey = Boolean(apiToken) || viaWorkshop;
       const nick = String(o.nickname || '').trim() || String(o.display_name || '').trim() || modelId;
       registerCatalogItem(
         {
@@ -370,7 +395,7 @@ export async function resolveMaintProAiModels(
           name: nick,
           nickname: nick,
           technical_name: String(o.display_name || modelId),
-          is_default: Number(o.is_default) === 1 ? 1 : 0,
+          is_default: 0,
           billing_mode: String(o.billing_mode || 'sum_tokens'),
           tokens_per_credit: Math.max(1, Number(o.tokens_per_credit || 1000)),
           min_credits_per_call: Math.max(0.01, Number(o.min_credits_per_call || 0.01)),
@@ -382,6 +407,8 @@ export async function resolveMaintProAiModels(
           cost_margin_multiplier: Math.max(1.0, Number(o.cost_margin_multiplier || 3.0)),
           _apiUrl: 'https://openrouter.ai/api/v1/chat/completions',
           _apiToken: apiToken,
+          _supportsVision: Number(o.supports_vision) !== 0,
+          _viaWorkshopBackend: viaWorkshop || undefined,
         },
         isActive,
         hasKey
@@ -1445,7 +1472,7 @@ export async function buildFullWorkshopReadOnlySummary(
 
   const workboardsSummary = summarizeWorkboardsCompact(String(wbRow?.payload_json || ''));
   const compactDocumentPayload = {
-    atelier: contextPayload.atelier,
+    atelier: contextPayload.organisation.atelier,
     date: todayIso,
     tableauxDeSuivi: {
       sheets: (workboardsSummary.sheets || []).map((s: any) => ({
@@ -1634,7 +1661,7 @@ async function invokeMaintProLlm(
           max_tokens: maxTokens,
           temperature,
         }),
-        signal: AbortSignal.timeout(22000),
+        signal: AbortSignal.timeout(26000),
       });
     }
 
@@ -2169,8 +2196,12 @@ export async function handleMaintProAiRoutes(
       allowedModels.find((m) => m.is_default === 1) ||
       allowedModels[0];
 
-    // Si une image est jointe et que le modèle choisi ne gère pas la vision, basculer sur Agent Delmas (Gemma 4 Vision)
-    if (validImages.length > 0 && !isVisionCapableModel(selectedModel)) {
+    // Si une image est jointe et que le modèle choisi ne gère pas la vision (et pas de Service Binding Workshop),
+    // basculer vers un modèle vision configuré sans écraser les modèles OpenRouter / DKD déjà compatibles vision.
+    const hasWorkshopBinding = Boolean(
+      rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
+    );
+    if (validImages.length > 0 && !isVisionCapableModel(selectedModel) && !hasWorkshopBinding) {
       const visionCandidate = allowedModels.find((m) => isVisionCapableModel(m));
       if (visionCandidate) {
         selectedModel = visionCandidate;
@@ -2508,17 +2539,42 @@ export async function handleMaintProAiRoutes(
       let pTok = 0;
       let cTok = 0;
 
-      const fastRes = await invokeMaintProLlm(selectedModel, fastMessages, rawEnv, {
-        maxTokens: 360,
-        temperature: 0.4,
-      });
+      const fastRes =
+        !selectedModel._viaWorkshopBackend
+          ? await invokeMaintProLlm(selectedModel, fastMessages, rawEnv, {
+              maxTokens: 360,
+              temperature: 0.4,
+            })
+          : { ok: false, text: '', promptTokens: 0, completionTokens: 0 };
       if (fastRes.ok && fastRes.text) {
         rawSmallTalk = fastRes.text;
         pTok = fastRes.promptTokens;
         cTok = fastRes.completionTokens;
       } else {
-        rawSmallTalk =
-          'Bonjour ! Je suis **Agent Delmas**, votre assistant technique **StudyCloud Maintenance**. Comment puis-je vous aider aujourd’hui ? Je peux analyser vos équipements, pannes, stocks et coûts, tracer des tableaux ou graphiques, rechercher une information technique sur Internet, lire un devis ou une fiche importée, et préparer vos enregistrements avec votre accord.';
+        const fallbackSmallTalk = await invokeFastMultimodalPipeline({
+          rawEnv,
+          authHeader: request.headers.get('Authorization'),
+          userId,
+          conversationId,
+          assistantApp: 'maintpro',
+          systemPrompt: fastPrompt,
+          userPrompt: effectivePrompt,
+          history: [],
+          llmMessages: fastMessages,
+          hasExternalConfiguredModel: false,
+          workshopPreferredModel: selectedModel._viaWorkshopBackend ? selectedModel.model_id : undefined,
+          preferWorkshopBackend: Boolean(selectedModel._viaWorkshopBackend),
+          maxTokens: 360,
+          temperature: 0.4,
+        });
+        if (fallbackSmallTalk.ok && fallbackSmallTalk.text) {
+          rawSmallTalk = fallbackSmallTalk.text;
+          pTok = fallbackSmallTalk.promptTokens;
+          cTok = fallbackSmallTalk.completionTokens;
+        } else {
+          rawSmallTalk =
+            'Bonjour ! Je suis **Agent Delmas**, votre assistant technique **StudyCloud Maintenance**. Comment puis-je vous aider aujourd’hui ? Je peux analyser vos équipements, pannes, stocks et coûts, tracer des tableaux ou graphiques, rechercher une information technique sur Internet, lire un devis ou une fiche importée, et préparer vos enregistrements avec votre accord.';
+        }
       }
 
       const parsedSmallTalk = extractStructuredBlocks(rawSmallTalk, {
@@ -2641,20 +2697,20 @@ export async function handleMaintProAiRoutes(
     }
 
     const maintActionsSchemaDoc = [
-      '  • CREATE_WORKBOARD_SHEET : { "title": "Activités Décembre", "kind": "daily|weekly|monthly", "monthKey": "2026-12", "columns": ["N°","DATE","ZON./MAC.","PROBLEME","ACTION","EQUIPE","DELAI","S"], "rows": [["1","15-12","Schnell 2","Palan HS","Réparer","Akessé","15-12","OK"]] }',
-      '  • ADD_WORKBOARD_ROWS : { "sheetName": "Travaux Journaliers", "syncToMonth": true, "rows": [{"DATE":"15-12","ZON./MAC.":"Compresseur","PROBLEME":"Fuite air","ACTION":"Changer joint","EQUIPE":"Kouassi","DELAI":"16-12","S":"OK","PRIX (FCFA)":"35000","LIEU / ZONE":"Yopougon Zone ind.","done":true,"costFcfa":35000,"location":"Yopougon Zone ind.","rowBg":"#dcfce7"}] }',
-      '  • UPDATE_WORKBOARD_CELLS : { "sheetName": "Travaux Journaliers", "updates": [{"rowNumber": 1, "done": true, "costFcfa": 25000, "location": "Abidjan - Marcory", "cells": {"S": "OK", "ACTION": "Moteur réparé", "PRIX (FCFA)": "25000", "LIEU / ZONE": "Abidjan - Marcory"}}] }',
+      '  • CREATE_WORKBOARD_SHEET : { "title": "<titre feuille>", "kind": "daily|weekly|monthly", "monthKey": "YYYY-MM", "columns": ["N°","DATE","ZON./MAC.","PROBLEME","ACTION","EQUIPE","DELAI","S"], "rows": [["1","<date>","<zone_ou_machine>","<probleme>","<action>","<equipe>","<delai>","<statut>"]] }',
+      '  • ADD_WORKBOARD_ROWS : { "sheetName": "Travaux Journaliers", "syncToMonth": true, "rows": [{"DATE":"<date>","ZON./MAC.":"<zone_ou_machine>","PROBLEME":"<probleme>","ACTION":"<action>","EQUIPE":"<equipe>","DELAI":"<delai>","S":"<statut>","PRIX (FCFA)":"<montant_optionnel>","LIEU / ZONE":"<lieu_optionnel>","done":false,"costFcfa":0,"location":"<lieu_optionnel>"}] }',
+      '  • UPDATE_WORKBOARD_CELLS : { "sheetName": "Travaux Journaliers", "updates": [{"rowNumber": 1, "done": true, "costFcfa": 0, "location": "<lieu>", "cells": {"S": "OK", "ACTION": "<action>", "PRIX (FCFA)": "<montant>", "LIEU / ZONE": "<lieu>"}}] }',
       '  • FORMAT_WORKBOARD : { "sheetName": "Travaux Journaliers", "target": "cell|row|column", "rowNumber": 1, "columnName": "PROBLEME", "style": {"bold":true,"color":"#dc2626","bgColor":"#fee2e2","align":"center","fontSize":13}, "width": 240, "height": 48 }',
       '  • ADD_WORKBOARD_COLUMN : { "sheetName": "Travaux Journaliers", "label": "COÛT (FCFA)", "width": 120, "headerColor": "#1d4ed8" }',
-      '  • SYNC_WORKBOARD_MONTH : { "monthKey": "2026-12", "autoComputePercentages": true }',
-      '  • CREATE_TASK : { "title": "...", "assetName": "...", "maintenanceType": "CORRECTIF|PREVENTIF|INSPECTION", "priority": "NORMALE|HAUTE|URGENTE", "scheduledDate": "YYYY-MM-DD", "dueDate": "YYYY-MM-DD", "description": "..." }',
-      '  • CREATE_REQUEST : { "title": "...", "assetName": "...", "location": "...", "priority": "NORMALE|HAUTE|URGENTE", "description": "..." }',
-      '  • CREATE_TEAM_MEMBER : { "name": "...", "role": "CHEF|TECHNICIEN|MAGASINIER|OPERATEUR", "specialty": "...", "phone": "...", "hourlyRateFcfa": 0, "certifications": [{"name":"Habilitation B2V","expiresAt":"2027-06-30"}] }',
-      '  • CREATE_ASSET : { "code": "EQ-01", "name": "...", "category": "...", "location": "...", "criticality": "A|B|C", "notes": "..." }',
-      '  • CREATE_BILLING_DOC : { "type": "DEVIS|FACTURE", "clientOrService": "...", "subject": "...", "date": "YYYY-MM-DD", "applyVat": true, "vatRate": 18, "lines": [{"description":"...","kind":"PIECE|MAIN_DOEUVRE|PRESTATION","quantity":1,"unitPriceFcfa":25000}] }',
-      '  • CREATE_STOCK_PART : { "reference": "...", "name": "...", "quantity": 5, "minQuantity": 2, "unit": "unité", "unitCostFcfa": 0, "location": "..." }',
-      '  • CREATE_MISSING_PART : { "name": "...", "quantity": 1, "assetName": "...", "urgency": "NORMALE|HAUTE|URGENTE", "supplier": "..." }',
-      '  • CREATE_PM_PLAN : { "title": "...", "assetName": "...", "intervalDays": 30, "checklist": ["Vérifier huile"] }',
+      '  • SYNC_WORKBOARD_MONTH : { "monthKey": "YYYY-MM", "autoComputePercentages": true }',
+      '  • CREATE_TASK : { "title": "<titre>", "assetName": "<machine>", "maintenanceType": "CORRECTIF|PREVENTIF|INSPECTION", "priority": "NORMALE|HAUTE|URGENTE", "scheduledDate": "YYYY-MM-DD", "dueDate": "YYYY-MM-DD", "description": "<details>" }',
+      '  • CREATE_REQUEST : { "title": "<titre>", "assetName": "<machine>", "location": "<lieu>", "priority": "NORMALE|HAUTE|URGENTE", "description": "<details>" }',
+      '  • CREATE_TEAM_MEMBER : { "name": "<nom>", "role": "CHEF|TECHNICIEN|MAGASINIER|OPERATEUR", "specialty": "<specialite>", "phone": "<telephone>", "hourlyRateFcfa": 0, "certifications": [{"name":"<certification>","expiresAt":"YYYY-MM-DD"}] }',
+      '  • CREATE_ASSET : { "code": "<code_equipement>", "name": "<nom_equipement>", "category": "<categorie>", "location": "<lieu>", "criticality": "A|B|C", "notes": "<notes>" }',
+      '  • CREATE_BILLING_DOC : { "type": "DEVIS|FACTURE", "clientOrService": "<client>", "subject": "<objet>", "date": "YYYY-MM-DD", "applyVat": true, "vatRate": 18, "lines": [{"description":"<libelle>","kind":"PIECE|MAIN_DOEUVRE|PRESTATION","quantity":1,"unitPriceFcfa":0}] }',
+      '  • CREATE_STOCK_PART : { "reference": "<reference>", "name": "<designation>", "quantity": 1, "minQuantity": 1, "unit": "unité", "unitCostFcfa": 0, "location": "<emplacement>" }',
+      '  • CREATE_MISSING_PART : { "name": "<designation>", "quantity": 1, "assetName": "<machine>", "urgency": "NORMALE|HAUTE|URGENTE", "supplier": "<fournisseur>" }',
+      '  • CREATE_PM_PLAN : { "title": "<titre>", "assetName": "<machine>", "intervalDays": 30, "checklist": ["<point_controle>"] }',
     ].join('\n');
 
     const hasUserAttachments = attachmentMetas.length > 0;
@@ -2770,7 +2826,10 @@ export async function handleMaintProAiRoutes(
     ];
 
     const hasExternalConfiguredModel = Boolean(
-      selectedModel.provider !== 'cloudflare' && selectedModel._apiToken
+      selectedModel.provider !== 'cloudflare' &&
+        selectedModel._apiToken &&
+        !selectedModel._viaWorkshopBackend &&
+        (!hasVisualAttachments || isVisionCapableModel(selectedModel))
     );
 
     const pipelineRes = await invokeFastMultimodalPipeline({
@@ -2791,11 +2850,13 @@ export async function handleMaintProAiRoutes(
       videoFrames: validVideoFrames,
       audioClips: validAudioClips,
       hasExternalConfiguredModel,
+      workshopPreferredModel: selectedModel._viaWorkshopBackend ? selectedModel.model_id : undefined,
+      preferWorkshopBackend: Boolean(selectedModel._viaWorkshopBackend),
       externalInvoke: hasExternalConfiguredModel
-        ? () => invokeMaintProLlm(selectedModel, llmMessages, rawEnv, { maxTokens: 3200, temperature: 0.22 })
+        ? () => invokeMaintProLlm(selectedModel, llmMessages, rawEnv, { maxTokens: 3200, temperature: 0.2 })
         : undefined,
       maxTokens: 3000,
-      temperature: 0.22,
+      temperature: 0.2,
     });
 
     let rawAnswer = '';

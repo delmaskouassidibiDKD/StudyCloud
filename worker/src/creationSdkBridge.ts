@@ -1,17 +1,20 @@
 /**
- * StudyCloud — Pont SDK Multimodal Rapide (« Noyau du Menu de Création »)
+ * StudyCloud — Pont SDK Multimodal (« Noyau du Menu de Création »)
  *
  * Connecte directement les assistants métiers (MaintPro, Axio / StudyHR, etc.)
- * au moteur IA multimodal rapide du Menu de Création (`workshop-backend.../api/ai/chat`)
- * avec :
- * - Routage prioritaire vers le SDK multimodal rapide (Vision, PDF scannés/illustrés, Audio, Vidéo)
+ * au moteur IA multimodal du Menu de Création (`workshop-backend` via Cloudflare Service Binding
+ * `WORKSHOP_BACKEND`, zéro erreur 1042) ainsi qu'aux modèles externes configurés (OpenRouter / Gemini / etc.) :
+ * - Routage prioritaire :
+ *   1. Modèle externe explicitement sélectionné avec sa clé (ex. DKD / OpenRouter / Gemini / Anthropic / OpenAI)
+ *   2. Service Binding `WORKSHOP_BACKEND` (`/api/ai/chat`) pour Vision / PDF / Audio / Vidéo et modèles hébergés
+ *      (ex. Google Gemini 4 Neon via le même moteur que le Menu de Création)
+ *   3. Repli propre Cloudflare Workers AI (Qwen 3.8 27B / Llama 4 Scout / Llama 3.3 70B FP8 Fast)
  * - Transcription audio / vidéo ultra-rapide via Cloudflare Whisper (`whisper-large-v3-turbo`)
- * - Appels Workers AI strictement bornés dans le temps (anti-blocage Gemma-4 / timeout garanti)
- * - Repli instantané Vision (`@cf/meta/llama-4-scout-17b-16e-instruct`) et Texte rapide (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`)
  * - Passe automatique de récupération d'actions structurées (```actions```) pour exécution rapide sur tous les menus
  */
 
 export const DEFAULT_CREATION_SDK_URL = 'https://workshop-backend.delmaskouassidibi.workers.dev';
+export const DEFAULT_WORKSHOP_VISION_MODEL = 'google/gemini-4-neon';
 export const QWEN_VISION_MODEL_ID = '@cf/qwen/qwen3.8-27b';
 export const FAST_VISION_MODEL_ID = '@cf/meta/llama-4-scout-17b-16e-instruct';
 export const BACKUP_VISION_MODEL_ID = '@cf/meta/llama-3.2-11b-vision-instruct';
@@ -73,7 +76,7 @@ export function resolveCreationSdkUrl(rawEnv: any): string {
 
 /**
  * Encapsule un appel Cloudflare Workers AI avec un délai strict (Promise.race)
- * pour garantir qu'aucun modèle ne bloque jamais la requête pendant des minutes.
+ * pour garantir qu'aucun modèle ne bloque jamais la requête.
  */
 export async function runWorkersAiBounded(
   aiBinding: any,
@@ -137,11 +140,11 @@ export function extractWorkersAiText(raw: any): string {
   return '';
 }
 
-function isVisionRefusalText(text: string): boolean {
+export function isVisionRefusalText(text: string): boolean {
   if (!text) return false;
   const trimmed = text.trim();
   if (trimmed.length < 8) return true;
-  return /\b(je ne peux pas voir|je n['’]ai pas acc[èe]s [àa] l['’]image|je n['’]ai pas pu lire l['’]image|je ne peux pas traiter ou analyser des images|je ne peux pas analyser d['’]images|impossible de voir l['’]image|je ne vois pas l['’]image|aucune image n['’]a [ée]t[ée] fournie|je suis d[ée]sol[ée],? mais je ne peux pas r[ée]pondre|cannot view images|cannot see the image|unable to view the image|unable to read the image|don['’]t have the ability to view images|no image was provided|i['’]m sorry,? i can['’]t assist)\b/i.test(
+  return /\b(je ne peux pas voir|je n['’]ai pas acc[èe]s [àa] l['’]image|je n['’]ai pas pu lire l['’]image|je ne peux pas traiter ou analyser des images|je ne peux pas analyser d['’]images|impossible de voir l['’]image|je ne vois pas l['’]image|aucune image n['’]a [ée]t[ée] fournie|je suis d[ée]sol[ée],? mais je ne peux pas r[ée]pondre|indisponibilit[ée] temporaire du moteur|cannot view images|cannot see the image|unable to view the image|unable to read the image|don['’]t have the ability to view images|no image was provided|i['’]m sorry,? i can['’]t assist)\b/i.test(
     trimmed
   );
 }
@@ -207,7 +210,6 @@ export async function transcribeAudioFast(
     return { ok: false, text: '', error: 'Fichier audio invalide ou trop volumineux (max 4 Mo).' };
   }
 
-  // 1. Whisper Large v3 Turbo (format base64 attendu par Cloudflare)
   const commaIdx = audioDataUrl.indexOf(',');
   const base64Clean = (commaIdx >= 0 ? audioDataUrl.slice(commaIdx + 1) : audioDataUrl).replace(/\s+/g, '');
   const turboRes = await runWorkersAiBounded(
@@ -225,7 +227,6 @@ export async function transcribeAudioFast(
     if (txt) return { ok: true, text: txt };
   }
 
-  // 2. Repli Whisper standard (format tableau d'octets)
   const stdRes = await runWorkersAiBounded(
     aiBinding,
     '@cf/openai/whisper',
@@ -245,9 +246,9 @@ function approxTokens(text: string, visualCount: number): number {
 }
 
 /**
- * Appelle le SDK Multimodal Rapide du Menu de Création (`workshop-backend.../api/ai/chat`).
- * Transmet la consigne système métier, l'historique, les images, pages PDF rendues,
- * keyframes vidéo, audio et documents texte en une seule requête bornée (timeout 20s).
+ * Appelle le moteur IA multimodal du Menu de Création (`workshop-backend/api/ai/chat`)
+ * directement via le Cloudflare Service Binding `WORKSHOP_BACKEND` (RPC interne, zéro Error 1042),
+ * avec repli HTTP uniquement si le Service Binding n'est pas configuré.
  */
 export async function callCreationMenuSdkFast(params: {
   rawEnv: any;
@@ -264,33 +265,44 @@ export async function callCreationMenuSdkFast(params: {
   videoFrames?: CreationSdkVisualFrame[];
   audioClips?: CreationSdkAudioClip[];
   preferredModel?: string;
+  powerMode?: boolean;
   timeoutMs?: number;
 }): Promise<CreationSdkCallResult> {
+  const serviceBinding = params.rawEnv?.WORKSHOP_BACKEND;
+  const hasServiceBinding = Boolean(serviceBinding && typeof serviceBinding.fetch === 'function');
   const sdkUrl = resolveCreationSdkUrl(params.rawEnv);
   const visuals = Array.isArray(params.visualImages) ? params.visualImages.slice(0, 6) : [];
   const vFrames = Array.isArray(params.videoFrames) ? params.videoFrames.slice(0, 6) : [];
   const audios = Array.isArray(params.audioClips) ? params.audioClips.slice(0, 2) : [];
 
-  const primaryVisual = visuals[0] || vFrames[0] || null;
-  const documentImages = visuals.length > 0
-    ? visuals.map((v, idx) => ({
-        base64: v.base64,
-        mimeType: v.mimeType || 'image/jpeg',
-        name: v.name || `visual_${idx + 1}.jpg`,
-      }))
-    : undefined;
-  const videoFramesPayload = vFrames.length > 0
-    ? vFrames.map((f, idx) => ({
-        base64: f.base64,
-        mimeType: f.mimeType || 'image/jpeg',
-        timestamp: typeof f.timestamp === 'number' ? f.timestamp : idx * 2,
-      }))
-    : undefined;
+  const normalizedVisuals = visuals
+    .map((v, idx) => ({
+      base64: normalizeImageDataUrl(v.base64, v.mimeType || 'image/jpeg'),
+      mimeType: v.mimeType || 'image/jpeg',
+      name: v.name || `visual_${idx + 1}.jpg`,
+    }))
+    .filter((v) => Boolean(v.base64));
+
+  const normalizedVideoFrames = vFrames
+    .map((f, idx) => ({
+      base64: normalizeImageDataUrl(f.base64, f.mimeType || 'image/jpeg'),
+      mimeType: f.mimeType || 'image/jpeg',
+      timestamp: typeof f.timestamp === 'number' ? f.timestamp : idx * 2,
+    }))
+    .filter((f) => Boolean(f.base64));
+
+  const primaryVisual = normalizedVisuals[0] || normalizedVideoFrames[0] || null;
+  const documentImages = normalizedVisuals.length > 0 ? normalizedVisuals : undefined;
+  const videoFramesPayload = normalizedVideoFrames.length > 0 ? normalizedVideoFrames : undefined;
 
   const estPromptTokens = approxTokens(
     params.systemPrompt + '\n' + params.userPrompt + '\n' + (params.attachedFileContent || ''),
-    visuals.length + vFrames.length
+    normalizedVisuals.length + normalizedVideoFrames.length
   );
+
+  const requestedModel = String(params.preferredModel || '').trim();
+  const isOpenRouterModel = Boolean(requestedModel && requestedModel.includes('/') && !requestedModel.startsWith('@cf/'));
+  const usePowerMode = Boolean(params.powerMode || isOpenRouterModel);
 
   const payload: Record<string, any> = {
     system: params.systemPrompt,
@@ -305,9 +317,12 @@ export async function callCreationMenuSdkFast(params: {
     ],
     userId: params.userId,
     conversationId: params.conversationId,
-    model: params.preferredModel || 'agent-delmas',
-    delmasMode: 'standard',
-    engine: 'standard',
+    conversation_id: params.conversationId,
+    model: isOpenRouterModel ? requestedModel : usePowerMode ? DEFAULT_WORKSHOP_VISION_MODEL : requestedModel || 'agent-delmas',
+    delmasMode: usePowerMode ? 'powerful' : 'standard',
+    powerMode: usePowerMode,
+    isPowerMode: usePowerMode,
+    engine: usePowerMode ? 'openrouter' : 'standard',
     assistantApp: params.assistantApp,
     skipCreationRouting: true,
     ...(params.attachedFileContent ? { attachedFileContent: params.attachedFileContent.slice(0, 24_000) } : {}),
@@ -339,24 +354,30 @@ export async function callCreationMenuSdkFast(params: {
   }
 
   try {
-    const res = await fetch(`${sdkUrl}/api/ai/chat`, {
+    const reqUrl = hasServiceBinding ? 'https://workshop-backend/api/ai/chat' : `${sdkUrl}/api/ai/chat`;
+    const reqInit: RequestInit = {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(params.timeoutMs || 20_000),
-    });
+      signal: AbortSignal.timeout(params.timeoutMs || 28_000),
+    };
+    const res: Response = hasServiceBinding
+      ? await serviceBinding.fetch(reqUrl, reqInit)
+      : await fetch(reqUrl, reqInit);
+
     if (!res.ok) {
       return {
         ok: false,
         text: '',
         promptTokens: estPromptTokens,
         completionTokens: 0,
-        engineLabel: 'Creation SDK',
-        modelId: 'creation-sdk',
-        provider: 'creation-sdk',
-        error: `SDK HTTP ${res.status}`,
+        engineLabel: 'Workshop Backend',
+        modelId: requestedModel || 'workshop-backend',
+        provider: 'openrouter',
+        error: `Workshop HTTP ${res.status}`,
       };
     }
+
     const data: any = await res.json().catch(() => null);
     const text = String(
       data?.response || data?.chat_response || data?.text || data?.answer || ''
@@ -367,41 +388,39 @@ export async function callCreationMenuSdkFast(params: {
         text: '',
         promptTokens: estPromptTokens,
         completionTokens: 0,
-        engineLabel: 'Creation SDK',
-        modelId: 'creation-sdk',
-        provider: 'creation-sdk',
-        error: 'Réponse SDK vide.',
+        engineLabel: 'Workshop Backend',
+        modelId: requestedModel || 'workshop-backend',
+        provider: 'openrouter',
+        error: 'Réponse Workshop vide.',
       };
     }
-    // Rejeter les faux messages de refus "je ne peux pas voir l'image" si une image était bien jointe
-    if (
-      (visuals.length > 0 || vFrames.length > 0) &&
-      /\b(je ne peux pas voir|je n'ai pas acc[èe]s [àa] l'image|impossible de voir l'image|cannot view images|don't have the ability to view images)\b/i.test(
-        text
-      )
-    ) {
+
+    if ((normalizedVisuals.length > 0 || normalizedVideoFrames.length > 0) && isVisionRefusalText(text)) {
       return {
         ok: false,
         text: '',
         promptTokens: estPromptTokens,
         completionTokens: 0,
-        engineLabel: 'Creation SDK',
-        modelId: 'creation-sdk',
-        provider: 'creation-sdk',
-        error: 'Vision non prise en charge par la route SDK, bascule sur Vision rapide.',
+        engineLabel: 'Workshop Backend',
+        modelId: requestedModel || 'workshop-backend',
+        provider: 'openrouter',
+        error: 'Refus de lecture visuelle par le moteur.',
       };
     }
 
     const pTok = Number(data?.usage?.prompt_tokens || data?.promptTokens || estPromptTokens);
     const cTok = Number(data?.usage?.completion_tokens || data?.completionTokens || Math.ceil(text.length / 4));
+    const resolvedModelId = String(
+      data?.openrouter_model || data?.model_id || (usePowerMode ? requestedModel || DEFAULT_WORKSHOP_VISION_MODEL : 'agent-delmas')
+    );
     return {
       ok: true,
       text,
       promptTokens: pTok,
       completionTokens: cTok,
-      engineLabel: String(data?.model || 'Agent Delmas SDK Multimodal'),
-      modelId: String(data?.model_id || 'creation-sdk-fast'),
-      provider: 'creation-sdk',
+      engineLabel: String(data?.model || 'Agent Delmas Multimodal'),
+      modelId: resolvedModelId,
+      provider: usePowerMode ? 'openrouter' : 'cloudflare',
     };
   } catch (err: any) {
     return {
@@ -409,17 +428,17 @@ export async function callCreationMenuSdkFast(params: {
       text: '',
       promptTokens: estPromptTokens,
       completionTokens: 0,
-      engineLabel: 'Creation SDK',
-      modelId: 'creation-sdk',
-      provider: 'creation-sdk',
-      error: String(err?.message || 'Erreur réseau SDK.'),
+      engineLabel: 'Workshop Backend',
+      modelId: requestedModel || 'workshop-backend',
+      provider: 'openrouter',
+      error: String(err?.message || 'Erreur appel Workshop Backend.'),
     };
   }
 }
 
 /**
  * Lance plusieurs promesses en parallèle et résout IMMÉDIATEMENT dès que la première
- * retourne une valeur non-nulle (sans attendre la plus lente).
+ * retourne une valeur non-nulle.
  */
 async function raceFirstTruthy<T>(tasks: Array<Promise<T | null>>): Promise<T | null> {
   if (tasks.length === 0) return null;
@@ -450,13 +469,10 @@ async function raceFirstTruthy<T>(tasks: Array<Promise<T | null>>): Promise<T | 
 }
 
 /**
- * Étape 1 dédiée à la Vision / OCR haute précision :
- * Envoie UNIQUEMENT un prompt OCR concis + les images (sans les 6 500 caractères de prompt système métier
- * ni le JSON de l'atelier/entreprise qui provoquent des timeouts ou refus sur les modèles vision).
- * - Vague 1 (course parallèle rapide) : Qwen 3.8 27B (sans réflexion) + Llama 4 Scout 17B
- * - Vague 2 (secours garanti) : Llama 3.2 11B Vision (`messages`), puis `prompt + image bytes`
+ * Repli Vision Workers AI (utilisé uniquement si le modèle externe ET le Service Binding
+ * `WORKSHOP_BACKEND` sont indisponibles).
  */
-async function extractVisualContentFast(params: {
+async function extractVisualContentWorkersAiFallback(params: {
   aiBinding: any;
   frames: CreationSdkVisualFrame[];
   rawUserPrompt: string;
@@ -491,12 +507,12 @@ async function extractVisualContentFast(params: {
 
   const cleanUserGoal = String(rawUserPrompt || '').trim().slice(0, 380);
   const ocrPrompt = [
-    'Tu es un lecteur visuel et OCR haute précision.',
-    `Observe attentivement ${normalizedFrames.length > 1 ? `ces ${normalizedFrames.length} images` : 'cette image'} et transcris FIDÈLEMENT en français TOUT ce qui est visible :`,
-    '1) Type de document ou scène visible (tableau manuscrit/imprimé, capture d’écran, devis, facture, liste, fiche, photo terrain…).',
-    `2) Transcription EXHAUSTIVE et EXACTE de tout le texte et de toutes les lignes/colonnes de tableaux visibles (en tableau Markdown propre si c’est un tableau), sans rien omettre ni inventer (${domainHint}).`,
+    'Tu es un lecteur visuel et OCR strict de haute précision.',
+    `Observe attentivement ${normalizedFrames.length > 1 ? `ces ${normalizedFrames.length} images` : 'cette image'} et transcris FIDÈLEMENT en français UNIQUEMENT ce qui est réellement visible :`,
+    '1) Type de document ou scène visible.',
+    `2) Transcription EXHAUSTIVE et EXACTE de tout le texte et de toutes les lignes/colonnes de tableaux visibles (en tableau Markdown propre si c’est un tableau), sans JAMAIS inventer ni deviner un mot illisible — indique [illisible] si un mot est vraiment flou (${domainHint}).`,
     cleanUserGoal ? `Demande de l’utilisateur à propos de cette image : « ${cleanUserGoal} ».` : '',
-    'Ne refuse pas et ne commente rien en dehors de ce qui est réellement visible sur l’image.',
+    'Ne refuse pas et n’invente aucune donnée absente de l’image.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -507,11 +523,6 @@ async function extractVisualContentFast(params: {
       type: 'image_url' as const,
       image_url: { url: f.url },
     })),
-  ];
-
-  const singleImageUserContent: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }> = [
-    { type: 'text', text: ocrPrompt },
-    { type: 'image_url' as const, image_url: { url: normalizedFrames[0].url } },
   ];
 
   const estVisionPromptTokens = approxTokens(ocrPrompt, normalizedFrames.length);
@@ -543,7 +554,7 @@ async function extractVisualContentFast(params: {
     };
   };
 
-  // Vague 1 : Course parallèle entre Qwen 3.8 27B (no-thinking, ultra-précis en OCR) et Llama 4 Scout 17B (multi-images)
+  // Course parallèle Qwen 3.8 27B (no-thinking) + Llama 4 Scout 17B
   const wave1Winner = await raceFirstTruthy([
     tryVisionModel({
       modelId: QWEN_VISION_MODEL_ID,
@@ -554,7 +565,7 @@ async function extractVisualContentFast(params: {
         temperature: 0.1,
         chat_template_kwargs: { enable_thinking: false },
       },
-      timeoutMs: 18_000,
+      timeoutMs: 20_000,
     }),
     tryVisionModel({
       modelId: FAST_VISION_MODEL_ID,
@@ -564,25 +575,25 @@ async function extractVisualContentFast(params: {
         max_tokens: 1800,
         temperature: 0.1,
       },
-      timeoutMs: 18_000,
+      timeoutMs: 20_000,
     }),
   ]);
   if (wave1Winner) return wave1Winner;
 
-  // Vague 2a : Secours ultra-stable Llama 3.2 11B Vision (format messages OpenAI, 1 image)
-  const llama32Msg = await tryVisionModel({
-    modelId: BACKUP_VISION_MODEL_ID,
+  // Ultime secours natif Gemma 4 26B multimodal
+  const gemmaRes = await tryVisionModel({
+    modelId: GEMMA_MULTIMODAL_MODEL_ID,
     label: 'Agent Delmas Vision',
     payload: {
-      messages: [{ role: 'user', content: singleImageUserContent }],
-      max_tokens: 1600,
+      messages: [{ role: 'user', content: multiImageUserContent }],
+      max_tokens: 1800,
       temperature: 0.1,
     },
-    timeoutMs: 18_000,
+    timeoutMs: 20_000,
   });
-  if (llama32Msg) return llama32Msg;
+  if (gemmaRes) return gemmaRes;
 
-  // Vague 2b : Secours natif Llama 3.2 11B Vision (format binaire octets `prompt + image`)
+  // Secours absolu binaire Llama 3.2 uniquement si tout le reste est indisponible
   const primaryBytes = decodeImageDataUrlToBytes(normalizedFrames[0].url);
   if (primaryBytes) {
     const llama32Bytes = await tryVisionModel({
@@ -611,14 +622,14 @@ async function extractVisualContentFast(params: {
 }
 
 /**
- * Exécute la chaîne multimodale ultra-rapide :
- * 1) Si un modèle externe payant/personnalisé (OpenRouter/Gemini/OpenAI/Anthropic...) est explicitement sélectionné avec sa clé -> appel direct borné
- * 2) Si des visuels (images / pages PDF scannées / frames vidéo) sont présents :
- *    -> Architecture 2 étapes ultra-fiable :
- *       (2a) Extraction visuelle / OCR propre (prompt concis, zéro surcharge système) via course Qwen 3.8 27B + Llama 4 Scout -> secours Llama 3.2 Vision
- *       (2b) Raisonnement métier + tableau Markdown + bloc ```actions JSON via Llama 3.3 70B FP8 Fast (1-3s)
- * 3) Sans visuels -> Llama 3.3 70B FP8 Fast -> Llama 4 Scout -> Gemma 4
- * 4) Ultime repli -> SDK externe du Menu de Création
+ * Chaîne multimodale unifiée (zéro bricolage) :
+ * 1) Modèle externe explicitement sélectionné avec sa clé (ex. DKD / OpenRouter / Gemini / OpenAI / Anthropic) -> appel direct multimodal
+ * 2) Modèle hébergé sur `workshop-backend` OU présence de visuels (images / pages PDF scannées / frames vidéo) ->
+ *    Service Binding `WORKSHOP_BACKEND` (`/api/ai/chat`) utilisant le même moteur Vision/Multimodal que le Menu de Création
+ *    (Google Gemini 4 Neon / OpenRouter) avec zéro erreur 1042 !
+ * 3) Repli propre Cloudflare Workers AI :
+ *    - Avec visuels : OCR Qwen 3.8 27B / Llama 4 Scout -> raisonnement Llama 3.3 70B FP8 Fast
+ *    - Sans visuels : Llama 3.3 70B FP8 Fast -> Llama 4 Scout -> Gemma 4 -> WORKSHOP_BACKEND
  */
 export async function invokeFastMultimodalPipeline(params: {
   rawEnv: any;
@@ -638,6 +649,8 @@ export async function invokeFastMultimodalPipeline(params: {
   videoFrames?: CreationSdkVisualFrame[];
   audioClips?: CreationSdkAudioClip[];
   hasExternalConfiguredModel: boolean;
+  workshopPreferredModel?: string;
+  preferWorkshopBackend?: boolean;
   externalInvoke?: () => Promise<{ ok: boolean; text: string; promptTokens: number; completionTokens: number; error?: string }>;
   maxTokens?: number;
   temperature?: number;
@@ -646,14 +659,19 @@ export async function invokeFastMultimodalPipeline(params: {
   const vFrames = Array.isArray(params.videoFrames) ? params.videoFrames : [];
   const allVisualFrames = [...visuals, ...vFrames];
   const hasVisuals = allVisualFrames.length > 0;
-  const maxTokens = params.maxTokens || 2800;
-  const temperature = params.temperature ?? 0.22;
+  const maxTokens = params.maxTokens || 3000;
+  const temperature = params.temperature ?? 0.2;
   const estPromptTokens = approxTokens(
     params.systemPrompt + '\n' + params.userPrompt,
     allVisualFrames.length
   );
 
-  // Étape 1 : Modèle externe explicitement configuré par l'administrateur (OpenRouter, Gemini, OpenAI, Anthropic...)
+  let lastError = '';
+  const hasWorkshopBinding = Boolean(
+    params.rawEnv?.WORKSHOP_BACKEND && typeof params.rawEnv.WORKSHOP_BACKEND.fetch === 'function'
+  );
+
+  // Étape 1 : Modèle externe explicitement sélectionné avec sa clé directe (DKD / OpenRouter / Gemini / OpenAI / Anthropic...)
   if (params.hasExternalConfiguredModel && params.externalInvoke) {
     const ext = await params.externalInvoke();
     if (ext.ok && ext.text && !(hasVisuals && isVisionRefusalText(ext.text))) {
@@ -667,15 +685,71 @@ export async function invokeFastMultimodalPipeline(params: {
         provider: 'external',
       };
     }
+    if (ext.error) lastError = ext.error;
+  }
+
+  // Étape 2 : Service Binding WORKSHOP_BACKEND (même moteur frontier que le Menu de Création — Gemini 4 Neon / OpenRouter)
+  // Utilisé en priorité absolue pour :
+  //  - tout modèle dont le secret est hébergé sur workshop-backend (ex. google/gemini-4-neon)
+  //  - toute demande avec images / PDF scannés / frames vidéo (précision OCR manuscrite maximale)
+  if (hasWorkshopBinding && (hasVisuals || params.preferWorkshopBackend)) {
+    const preferredWorkshopModel =
+      params.workshopPreferredModel || (hasVisuals ? DEFAULT_WORKSHOP_VISION_MODEL : undefined);
+
+    const workshopPowerful = await callCreationMenuSdkFast({
+      rawEnv: params.rawEnv,
+      authHeader: params.authHeader,
+      userId: params.userId,
+      conversationId: params.conversationId,
+      assistantApp: params.assistantApp,
+      systemPrompt: params.systemPrompt,
+      userPrompt: params.userPrompt,
+      history: params.history,
+      attachedFileContent: params.attachedFileContent,
+      attachedFileName: params.attachedFileName,
+      visualImages: visuals,
+      videoFrames: vFrames,
+      audioClips: params.audioClips,
+      preferredModel: preferredWorkshopModel,
+      powerMode: true,
+      timeoutMs: 28_000,
+    });
+    if (workshopPowerful.ok && workshopPowerful.text) {
+      return workshopPowerful;
+    }
+    if (workshopPowerful.error) lastError = workshopPowerful.error;
+
+    // Si le mode OpenRouter puissant échoue temporairement sur workshop-backend, essayer son mode standard
+    const workshopStandard = await callCreationMenuSdkFast({
+      rawEnv: params.rawEnv,
+      authHeader: params.authHeader,
+      userId: params.userId,
+      conversationId: params.conversationId,
+      assistantApp: params.assistantApp,
+      systemPrompt: params.systemPrompt,
+      userPrompt: params.userPrompt,
+      history: params.history,
+      attachedFileContent: params.attachedFileContent,
+      attachedFileName: params.attachedFileName,
+      visualImages: visuals,
+      videoFrames: vFrames,
+      audioClips: params.audioClips,
+      preferredModel: 'agent-delmas',
+      powerMode: false,
+      timeoutMs: 22_000,
+    });
+    if (workshopStandard.ok && workshopStandard.text) {
+      return workshopStandard;
+    }
+    if (workshopStandard.error) lastError = workshopStandard.error;
   }
 
   const aiBinding = params.rawEnv?.AI;
-  let lastError = '';
 
-  // Étape 2A : Voie VISUELLE 2-étapes (Vision OCR dédiée propre -> Llama 3.3 70B FP8 Fast pour analyse + actions JSON)
+  // Étape 3A : Repli visuel Workers AI (uniquement si Modèle externe + WORKSHOP_BACKEND n'ont pas répondu)
   if (hasVisuals) {
     const cleanGoal = String(params.rawUserPrompt || '').trim() || params.userPrompt.slice(0, 500);
-    const vis = await extractVisualContentFast({
+    const vis = await extractVisualContentWorkersAiFallback({
       aiBinding,
       frames: allVisualFrames,
       rawUserPrompt: cleanGoal,
@@ -694,10 +768,10 @@ export async function invokeFastMultimodalPipeline(params: {
       step2UserParts.push(
         [
           'CONSIGNES STRICTES POUR TA RÉPONSE :',
-          '- Le contenu réel de l’image jointe vient d’être lu avec précision et figure intégralement dans `<attached_image_visual_content>` ci-dessus.',
-          '- Réponds DIRECTEMENT à partir de ce contenu visuel (ne dis JAMAIS que tu ne vois pas l’image et ne résume JAMAIS les données existantes de l’espace à la place !).',
+          '- Le contenu réel de l’image jointe figure intégralement dans `<attached_image_visual_content>` ci-dessus.',
+          '- Réponds DIRECTEMENT à partir de ce contenu visuel (ne dis JAMAIS que tu ne vois pas l’image et n’invente AUCUNE donnée absente de l’image).',
           '- Restitue clairement toutes les données extraites de l’image (en tableau Markdown propre si c’est un tableau ou une liste).',
-          '- Si la demande de l’utilisateur implique d’enregistrer, ajouter, mettre, importer ou créer des éléments dans le tableau de suivi ou un autre menu, génère IMMÉDIATEMENT le bloc ` ```actions ` JSON complet avec TOUTES les lignes/éléments extraits, prêt à être validé en un clic !',
+          '- Si la demande de l’utilisateur implique d’enregistrer, ajouter, mettre, importer ou créer des éléments dans le tableau de suivi ou un autre menu, génère IMMÉDIATEMENT le bloc ` ```actions ` JSON complet avec TOUTES les lignes/éléments extraits.',
         ].join('\n')
       );
       if (params.compactReferenceHint) {
@@ -746,7 +820,6 @@ export async function invokeFastMultimodalPipeline(params: {
         }
       }
 
-      // Même si la passe 70B échoue, on retourne l'extraction visuelle brute (jamais d'erreur "indisponible"!)
       return {
         ok: true,
         text: vis.text,
@@ -758,9 +831,9 @@ export async function invokeFastMultimodalPipeline(params: {
       };
     }
 
-    lastError = vis.error || 'Extraction visuelle vide.';
+    lastError = vis.error || lastError || 'Extraction visuelle vide.';
   } else {
-    // Étape 2B : Voie TEXTE rapide (zéro visuel)
+    // Étape 3B : Voie TEXTE rapide (zéro visuel)
     const cfTextChain = [
       { modelId: FAST_TEXT_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Rapide 70B', maxTok: maxTokens },
       { modelId: FAST_VISION_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Rapide', maxTok: maxTokens },
@@ -798,27 +871,28 @@ export async function invokeFastMultimodalPipeline(params: {
         lastError = cfRes.error;
       }
     }
-  }
 
-  // Étape 3 : Repli SDK externe du Menu de Création uniquement si le binding Workers AI natif n'a rien renvoyé
-  const sdkRes = await callCreationMenuSdkFast({
-    rawEnv: params.rawEnv,
-    authHeader: params.authHeader,
-    userId: params.userId,
-    conversationId: params.conversationId,
-    assistantApp: params.assistantApp,
-    systemPrompt: params.systemPrompt,
-    userPrompt: params.userPrompt,
-    history: params.history,
-    attachedFileContent: params.attachedFileContent,
-    attachedFileName: params.attachedFileName,
-    visualImages: visuals,
-    videoFrames: vFrames,
-    audioClips: params.audioClips,
-    timeoutMs: 16_000,
-  });
-  if (sdkRes.ok && sdkRes.text) {
-    return sdkRes;
+    // Repli texte via WORKSHOP_BACKEND si Workers AI local échoue
+    if (hasWorkshopBinding) {
+      const sdkText = await callCreationMenuSdkFast({
+        rawEnv: params.rawEnv,
+        authHeader: params.authHeader,
+        userId: params.userId,
+        conversationId: params.conversationId,
+        assistantApp: params.assistantApp,
+        systemPrompt: params.systemPrompt,
+        userPrompt: params.userPrompt,
+        history: params.history,
+        attachedFileContent: params.attachedFileContent,
+        attachedFileName: params.attachedFileName,
+        preferredModel: params.workshopPreferredModel || DEFAULT_WORKSHOP_VISION_MODEL,
+        powerMode: true,
+        timeoutMs: 22_000,
+      });
+      if (sdkText.ok && sdkText.text) {
+        return sdkText;
+      }
+    }
   }
 
   return {
@@ -829,7 +903,7 @@ export async function invokeFastMultimodalPipeline(params: {
     engineLabel: 'Fallback',
     modelId: FAST_TEXT_MODEL_ID,
     provider: 'cloudflare',
-    error: lastError || sdkRes.error || 'Moteurs IA momentanément indisponibles.',
+    error: lastError || 'Moteurs IA momentanément indisponibles.',
   };
 }
 
@@ -837,8 +911,7 @@ const ACTION_INTENT_RE =
   /\b(ajoute[rz]?|ajouter|enregistre[rz]?|enregistrer|rempli[rs]?|remplir|ins[èe]re[rz]?|ins[ée]rer|cr[ée]e[rz]?|cr[ée]er|mets?|mettre|envoie[rz]?|envoyer|transf[èe]re[rz]?|transf[ée]rer|fais|faire|ex[ée]cute[rz]?|ex[ée]cuter|m[èe]ne[rz]?|mener|modifie[rz]?|modifier|importe[rz]?|importer|saisi[rs]?|saisir|tableau|tableaux|suivi|t[âa]che|t[âa]ches|intervention|interventions|pointe[rz]?|pointer|inscris?|inscrire|planifie[rz]?|planifier|coche[rz]?|cocher|valide[rz]?|synchronise[rz]?|supprime[rz]?|efface[rz]?|facture|devis|convoque[rz]?|annonce|employ[ée]s?|section|[ée]quipe|[ée]quipement|machine|stock|pi[èe]ce|cong[ée]|contrat|paie|salaire)\b/i;
 
 /**
- * Détermine si une réponse IA devrait contenir un bloc ```actions``` exécutable
- * (par ex. après import d'une photo de tableau / document / audio / vidéo ou demande d'enregistrement).
+ * Détermine si une réponse IA devrait contenir un bloc ```actions``` exécutable.
  */
 export function shouldTriggerActionRecovery(params: {
   userPrompt: string;
@@ -863,9 +936,7 @@ export function shouldTriggerActionRecovery(params: {
 }
 
 /**
- * Passe éclair de récupération d'actions structurées (```actions```) — 100% serveur, timeout 12s.
- * Permet d'extraire immédiatement le bloc JSON d'actions exécutables même si le modèle vision
- * a seulement restitué un tableau Markdown ou une analyse texte propre.
+ * Passe éclair de récupération d'actions structurées (```actions```) — 100% serveur.
  */
 export async function recoverStructuredActionsFast(params: {
   rawEnv: any;
@@ -947,6 +1018,24 @@ export async function recoverStructuredActionsFast(params: {
   if (scoutRes.ok) {
     const txt = extractWorkersAiText(scoutRes.data);
     if (txt && txt.includes('[')) return txt;
+  }
+
+  // 3. Repli WORKSHOP_BACKEND Service Binding pour JSON complexe
+  if (params.rawEnv?.WORKSHOP_BACKEND && typeof params.rawEnv.WORKSHOP_BACKEND.fetch === 'function') {
+    const wsRes = await callCreationMenuSdkFast({
+      rawEnv: params.rawEnv,
+      authHeader: params.authHeader,
+      userId: params.userId,
+      conversationId: params.conversationId,
+      assistantApp: params.assistantApp,
+      systemPrompt: recoverySystem,
+      userPrompt: recoveryUser,
+      history: [],
+      preferredModel: DEFAULT_WORKSHOP_VISION_MODEL,
+      powerMode: true,
+      timeoutMs: 14_000,
+    });
+    if (wsRes.ok && wsRes.text && wsRes.text.includes('[')) return wsRes.text;
   }
 
   return '';

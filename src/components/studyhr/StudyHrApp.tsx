@@ -60,6 +60,7 @@ import { StudyHrGuideView } from './StudyHrGuideView';
 import { DelmasRobot } from '../DelmasRobot';
 import { AiBreathingLoader } from '../AiBreathingLoader';
 import {
+  buildUserScopedAiKey,
   getRunningTaskCount,
   getSessionAppSection,
   setSessionAppSection,
@@ -124,18 +125,20 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
+  const axioSectionKey = buildUserScopedAiKey('axio', auth.user?.id);
   const [section, setSection] = useState<StudyHrSection>(
-    () => (getSessionAppSection('axio') as StudyHrSection) || 'dashboard'
+    () => (getSessionAppSection(axioSectionKey) as StudyHrSection) || 'dashboard'
   );
-  const axioAiScopeKey = `axio:${workspace?.organization.id || activeOrgId || ''}`;
+  const activeAxioOrgId = workspace?.organization.id || activeOrgId || '';
+  const axioAiScopeKey = activeAxioOrgId ? buildUserScopedAiKey(`axio:${activeAxioOrgId}`, auth.user?.id) : '';
   const [axioAiRunningCount, setAxioAiRunningCount] = useState<number>(() =>
-    axioAiScopeKey !== 'axio:' ? getRunningTaskCount(axioAiScopeKey) : 0
+    axioAiScopeKey ? getRunningTaskCount(axioAiScopeKey) : 0
   );
   useEffect(() => {
-    setSessionAppSection('axio', section);
-  }, [section]);
+    setSessionAppSection(axioSectionKey, section);
+  }, [axioSectionKey, section]);
   useEffect(() => {
-    if (!axioAiScopeKey || axioAiScopeKey === 'axio:') {
+    if (!axioAiScopeKey) {
       setAxioAiRunningCount(0);
       return;
     }

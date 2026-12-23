@@ -79,3 +79,11 @@ bucket_name = "r2-studycloud-secure"
 # ==============================================================================
 [ai]
 binding = "AI"
+
+# ==============================================================================
+# Liaison Service Binding vers le moteur IA multimodal du Menu de Création
+# ==============================================================================
+[[services]]
+binding = "WORKSHOP_BACKEND"
+service = "workshop-backend"
+

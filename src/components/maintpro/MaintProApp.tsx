@@ -54,6 +54,7 @@ import proLogo from '../../assets/pro-logo.jpg';
 import { DelmasRobot } from '../DelmasRobot';
 import { AiBreathingLoader } from '../AiBreathingLoader';
 import {
+  buildUserScopedAiKey,
   getRunningTaskCount,
   getSessionAppSection,
   setSessionAppSection,
@@ -171,21 +172,22 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
   const [quotaBanner, setQuotaBanner] = useState<string | null>(null);
   const [pendingOps, setPendingOps] = useState<number>(0);
 
+  const maintAiScopeKey = buildUserScopedAiKey('maintpro', auth.user?.id || user?.id);
   const [activeSection, setActiveSection] = useState<MaintSection>(
-    () => (getSessionAppSection('maintpro') as MaintSection) || 'dashboard'
+    () => (getSessionAppSection(maintAiScopeKey) as MaintSection) || 'dashboard'
   );
   const [maintAiRunningCount, setMaintAiRunningCount] = useState<number>(() =>
-    getRunningTaskCount('maintpro')
+    getRunningTaskCount(maintAiScopeKey)
   );
   useEffect(() => {
-    setSessionAppSection('maintpro', activeSection);
-  }, [activeSection]);
+    setSessionAppSection(maintAiScopeKey, activeSection);
+  }, [maintAiScopeKey, activeSection]);
   useEffect(() => {
-    setMaintAiRunningCount(getRunningTaskCount('maintpro'));
-    return subscribeAiScope('maintpro', () => {
-      setMaintAiRunningCount(getRunningTaskCount('maintpro'));
+    setMaintAiRunningCount(getRunningTaskCount(maintAiScopeKey));
+    return subscribeAiScope(maintAiScopeKey, () => {
+      setMaintAiRunningCount(getRunningTaskCount(maintAiScopeKey));
     });
-  }, []);
+  }, [maintAiScopeKey]);
   const [selectedSiteId, setSelectedSiteId] = useState<string>('');
   const [selectedDate, setSelectedDate] = useState<string>(() => formatIsoDate(new Date()));
   const [activeDetailTaskId, setActiveDetailTaskId] = useState<string | null>(null);

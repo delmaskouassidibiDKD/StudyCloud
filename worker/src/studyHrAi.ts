@@ -116,6 +116,8 @@ export interface ResolvedAxioAiModel {
   cost_margin_multiplier: number;
   _apiUrl: string;
   _apiToken: string;
+  _supportsVision?: boolean;
+  _viaWorkshopBackend?: boolean;
 }
 
 export interface PublicAxioAiModel {
@@ -754,12 +756,14 @@ export function extractAxioStructuredBlocks(
   };
 }
 
-function normalizeProvider(rawProvider: unknown, modelId: string, apiUrl = ''): string {
+function normalizeProvider(rawProvider: unknown, modelId: string, apiUrl = '', apiToken = ''): string {
   const p = String(rawProvider || '').trim().toLowerCase();
   const mid = String(modelId || '').trim().toLowerCase();
   const u = String(apiUrl || '').trim().toLowerCase();
+  const tok = String(apiToken || '').trim();
   if (p === 'cloudflare' || p === 'workers-ai' || p === 'workers_ai' || mid.startsWith('@cf/')) return 'cloudflare';
-  if (p === 'openrouter' || u.includes('openrouter.ai')) return 'openrouter';
+  if (p === 'openrouter' || u.includes('openrouter.ai') || tok.startsWith('sk-or-')) return 'openrouter';
+  if ((p === 'custom' || !p) && !u && mid.includes('/')) return 'openrouter';
   if (p === 'openai' || u.includes('api.openai.com')) return 'openai';
   if (p === 'anthropic' || u.includes('api.anthropic.com')) return 'anthropic';
   if (p === 'google' || p === 'gemini' || u.includes('generativelanguage.googleapis.com')) return 'google';
@@ -788,13 +792,15 @@ function isNonChatModel(modelId: string): boolean {
 }
 
 function isVisionCapableModel(model: ResolvedAxioAiModel): boolean {
+  if (model._supportsVision === true || model._viaWorkshopBackend === true) return true;
+  if (model._supportsVision === false) return false;
   const id = model.model_id.toLowerCase();
   if (model.provider === 'cloudflare') {
     return id.includes('gemma-4') || id.includes('llama-4') || id.includes('qwen3.8') || id.includes('vision');
   }
   if (model.provider === 'openai' || model.provider === 'anthropic' || model.provider === 'google') return true;
   if (model.provider === 'openrouter') {
-    return /gemini|claude|gpt-4|gpt-5|qwen.*vl|llama-4|gemma-4|pixtral|vision/i.test(id);
+    return /gemini|claude|gpt-4|gpt-5|qwen.*vl|llama-4|gemma-4|pixtral|vision|muse-ember|sonar|mistral-large/i.test(id);
   }
   return false;
 }
@@ -853,9 +859,18 @@ export async function resolveAxioAiModels(
         .catch(() => ({ results: [] })),
       db.prepare('SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC').all().catch(() => ({ results: [] })),
       db.prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1").first().catch(() => null),
-      db.prepare('SELECT * FROM openrouter_models_config ORDER BY is_default DESC, sort_order ASC').all().catch(() => ({ results: [] })),
+      db.prepare('SELECT * FROM openrouter_models_config ORDER BY created_at ASC').all().catch(() => ({ results: [] })),
       db.prepare("SELECT * FROM openrouter_global_config WHERE id = 'default' LIMIT 1").first().catch(() => null),
     ]);
+
+    const hasWorkshopBinding = Boolean(
+      rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
+    );
+    const orVisionMap = new Map<string, boolean>();
+    for (const o of orRes?.results || []) {
+      const mid = String(o.model_id || '').trim();
+      if (mid) orVisionMap.set(mid, Number(o.supports_vision) !== 0);
+    }
 
     const catalog: ResolvedAxioAiModel[] = [];
     const catalogMap = new Map<string, ResolvedAxioAiModel>();
@@ -872,9 +887,9 @@ export async function resolveAxioAiModels(
     for (const r of rrRes?.results || []) {
       const modelId = String(r.model_id || r.id || '').trim();
       if (!modelId) continue;
-      const apiUrl = String(r.api_url || '').trim();
-      const provider = normalizeProvider(r.provider, modelId, apiUrl);
+      let apiUrl = String(r.api_url || '').trim();
       let apiToken = String(r.api_token || '').trim();
+      const provider = normalizeProvider(r.provider, modelId, apiUrl, apiToken);
       if (!apiToken && rrGlobal) {
         if (provider === 'openai') apiToken = String(rrGlobal.openai_api_key || '').trim();
         else if (provider === 'anthropic') apiToken = String(rrGlobal.anthropic_api_key || '').trim();
@@ -884,7 +899,11 @@ export async function resolveAxioAiModels(
       if (!apiToken && provider === 'openrouter') {
         apiToken = String(orGlobal?.openrouter_api_key || rawEnv?.OPENROUTER_API_KEY || '').trim();
       }
-      const hasKey = provider === 'cloudflare' || Boolean(apiToken);
+      if (provider === 'openrouter' && !apiUrl) {
+        apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
+      }
+      const viaWorkshop = provider === 'openrouter' && !apiToken && hasWorkshopBinding;
+      const hasKey = provider === 'cloudflare' || Boolean(apiToken) || viaWorkshop;
       const isActive = Number(r.is_active) === 1;
       const nick = String(r.nickname || '').trim() || String(r.name || '').trim() || modelId;
       registerCatalogItem(
@@ -908,6 +927,8 @@ export async function resolveAxioAiModels(
           cost_margin_multiplier: 3.0,
           _apiUrl: apiUrl,
           _apiToken: apiToken,
+          _supportsVision: orVisionMap.has(modelId) ? orVisionMap.get(modelId) : undefined,
+          _viaWorkshopBackend: viaWorkshop || undefined,
         },
         isActive,
         hasKey
@@ -918,15 +939,19 @@ export async function resolveAxioAiModels(
       const modelId = String(o.model_id || '').trim();
       if (!modelId) continue;
       const secretEnvName = String(o.secret_env_name || '').trim();
+      const directSecretToken = /^sk-/i.test(secretEnvName) ? secretEnvName : '';
+      const envSecretToken = secretEnvName && !directSecretToken ? String(rawEnv?.[secretEnvName] || '').trim() : '';
       const apiToken = String(
         o.api_token ||
+          directSecretToken ||
+          envSecretToken ||
           orGlobal?.openrouter_api_key ||
-          (secretEnvName ? rawEnv?.[secretEnvName] : '') ||
           rawEnv?.OPENROUTER_API_KEY ||
           ''
       ).trim();
       const isActive = Number(o.is_enabled) === 1;
-      const hasKey = Boolean(apiToken);
+      const viaWorkshop = !apiToken && hasWorkshopBinding;
+      const hasKey = Boolean(apiToken) || viaWorkshop;
       const nick = String(o.nickname || '').trim() || String(o.display_name || '').trim() || modelId;
       registerCatalogItem(
         {
@@ -937,7 +962,7 @@ export async function resolveAxioAiModels(
           name: nick,
           nickname: nick,
           technical_name: String(o.display_name || modelId),
-          is_default: Number(o.is_default) === 1 ? 1 : 0,
+          is_default: 0,
           billing_mode: String(o.billing_mode || 'sum_tokens'),
           tokens_per_credit: Math.max(1, Number(o.tokens_per_credit || 1000)),
           min_credits_per_call: Math.max(0.01, Number(o.min_credits_per_call || 0.01)),
@@ -949,6 +974,8 @@ export async function resolveAxioAiModels(
           cost_margin_multiplier: Math.max(1, Number(orGlobal?.cost_margin_multiplier || 3.0)),
           _apiUrl: 'https://openrouter.ai/api/v1/chat/completions',
           _apiToken: apiToken,
+          _supportsVision: Number(o.supports_vision) !== 0,
+          _viaWorkshopBackend: viaWorkshop || undefined,
         },
         isActive,
         hasKey
@@ -959,10 +986,24 @@ export async function resolveAxioAiModels(
     if (explicitAssignments.length > 0) {
       const assigned: ResolvedAxioAiModel[] = [];
       for (const a of explicitAssignments) {
-        const key = `${a.source}:${a.model_ref_id}`;
-        const found = catalogMap.get(key);
+        if (Number(a.is_enabled) !== 1) continue;
+        const refId = String(a.model_id || a.model_ref_id || '').trim();
+        const found = catalogMap.get(`${a.source}:${refId}`);
         if (found) {
-          assigned.push({ ...found, is_default: Number(a.is_default) === 1 ? 1 : 0 });
+          const displayNick = String(a.custom_nickname || '').trim() || found.nickname || found.name;
+          const customMode = String(a.custom_billing_mode || '').trim();
+          assigned.push({
+            ...found,
+            name: displayNick,
+            nickname: displayNick,
+            is_default: Number(a.is_default) === 1 ? 1 : 0,
+            billing_mode: ['fixed_per_call', 'sum_tokens', 'weighted_tokens', 'cost_multiplier'].includes(customMode)
+              ? customMode
+              : found.billing_mode,
+            tokens_per_credit: Number(a.custom_tokens_per_credit || 0) > 0 ? Number(a.custom_tokens_per_credit) : found.tokens_per_credit,
+            min_credits_per_call: Number(a.custom_min_credits || 0) > 0 ? Number(a.custom_min_credits) : found.min_credits_per_call,
+            fixed_credits_per_call: Number(a.custom_fixed_credits || 0) > 0 ? Number(a.custom_fixed_credits) : found.fixed_credits_per_call,
+          });
         }
       }
       if (assigned.length > 0) {
@@ -1689,7 +1730,7 @@ async function invokeAxioLlm(
       method: 'POST',
       headers,
       body: JSON.stringify({ model: model.model_id, messages, max_tokens: maxTokens, temperature }),
-      signal: AbortSignal.timeout(22000),
+      signal: AbortSignal.timeout(26000),
     });
     if (!res.ok) return { ok: false, text: '', promptTokens: approxPromptTokens, completionTokens: 0, error: `HTTP ${res.status}` };
     const data: any = await res.json();
@@ -2292,7 +2333,10 @@ export async function handleStudyHrAiRoutes(
       models.find((m) => m.is_default === 1) ||
       models[0];
 
-    if (validatedImages.length > 0 && !isVisionCapableModel(chosenModel)) {
+    const hasWorkshopBinding = Boolean(
+      rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
+    );
+    if (validatedImages.length > 0 && !isVisionCapableModel(chosenModel) && !hasWorkshopBinding) {
       chosenModel = {
         ...chosenModel,
         id: AXIO_VISION_FALLBACK_MODEL_ID,
@@ -2487,7 +2531,10 @@ export async function handleStudyHrAiRoutes(
     ];
 
     const hasExternalConfiguredModel = Boolean(
-      chosenModel.provider !== 'cloudflare' && chosenModel._apiToken
+      chosenModel.provider !== 'cloudflare' &&
+        chosenModel._apiToken &&
+        !chosenModel._viaWorkshopBackend &&
+        (!hasVisualAttachments || isVisionCapableModel(chosenModel))
     );
 
     const pipelineRes = await invokeFastMultimodalPipeline({
@@ -2508,15 +2555,17 @@ export async function handleStudyHrAiRoutes(
       videoFrames: validVideoFrames,
       audioClips: validAudioClips,
       hasExternalConfiguredModel,
+      workshopPreferredModel: chosenModel._viaWorkshopBackend ? chosenModel.model_id : undefined,
+      preferWorkshopBackend: Boolean(chosenModel._viaWorkshopBackend),
       externalInvoke: hasExternalConfiguredModel
         ? () =>
             invokeAxioLlm(chosenModel, llmMessages, rawEnv, {
               maxTokens: intent === 'SMALL_TALK' ? 500 : 3200,
-              temperature: intent === 'SMALL_TALK' ? 0.45 : 0.22,
+              temperature: intent === 'SMALL_TALK' ? 0.45 : 0.2,
             })
         : undefined,
       maxTokens: intent === 'SMALL_TALK' ? 500 : 3000,
-      temperature: intent === 'SMALL_TALK' ? 0.45 : 0.22,
+      temperature: intent === 'SMALL_TALK' ? 0.45 : 0.2,
     });
 
     if (pipelineRes.ok && pipelineRes.provider !== 'external') {

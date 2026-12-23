@@ -9,6 +9,7 @@ import {
   persistRefreshedSession,
   refreshStudyCloudSession,
 } from '../services/sessionRefresh';
+import { resetAiSessionStore } from '../services/aiBackgroundSessionStore';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -535,6 +536,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const prevUserId = localStorage.getItem('unifolder_user_id');
     if (prevUserId !== newUser.id) {
       clearUserDataOnLogout();
+      resetAiSessionStore();
+      try {
+        localStorage.removeItem('studyhr_last_org_id');
+      } catch {}
       CloudDataStore.clearCache().catch(() => {});
       queryClient.clear();
     }
@@ -605,6 +610,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     // Nettoyage strict et complet de la session locale pour isoler les utilisateurs
     clearUserDataOnLogout();
+    resetAiSessionStore();
+    try {
+      localStorage.removeItem('studyhr_last_org_id');
+    } catch {}
     CloudDataStore.clearCache().catch(() => {});
     queryClient.clear();
     setToken(null);
@@ -628,6 +637,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const handleConfirmForcedSanction = useCallback(() => {
     clearUserDataOnLogout();
+    resetAiSessionStore();
+    try {
+      localStorage.removeItem('studyhr_last_org_id');
+    } catch {}
     CloudDataStore.clearCache().catch(() => {});
     queryClient.clear();
     localStorage.removeItem('sc_pending_verification_email');

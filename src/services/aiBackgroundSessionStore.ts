@@ -1,13 +1,13 @@
 /**
  * Gestionnaire en mémoire (durée de session StudyCloud) pour les tâches IA en arrière-plan
- * dans MaintPro et Axio.
+ * dans MaintPro et Axio, avec isolation stricte par compte utilisateur.
  *
  * Comportement garanti :
- * 1. Les requêtes IA continuent de tourner même si l'utilisateur change de menu ou de conversation.
- * 2. Plusieurs conversations peuvent tourner simultanément en parallèle (y compris de nouvelles discussions).
- * 3. Tant que l'utilisateur reste dans sa session StudyCloud, revenir dans le menu IA rouvre la conversation active.
- * 4. Lors d'un nouveau lancement complet de StudyCloud (mémoire fraîche), l'utilisateur arrive sur l'accueil avec les prompts
- *    et retrouve ses anciennes conversations dans la barre latérale.
+ * 1. Chaque compte utilisateur dispose de son propre espace isolé (clé liée à l'ID utilisateur).
+ * 2. Tout changement de compte ou déconnexion purge instantanément toute la mémoire IA.
+ * 3. Les requêtes IA continuent de tourner même si l'utilisateur change de menu ou de conversation
+ *    au sein de son propre compte.
+ * 4. Une réponse tardive d'un ancien compte ne peut jamais écrire dans la session du nouveau compte.
  */
 
 export interface AiRunningTask {
@@ -42,17 +42,86 @@ type Listener = () => void;
 const scopes = new Map<string, AiScopeState<any, any>>();
 const listenersByScope = new Map<string, Set<Listener>>();
 const sessionSections = new Map<string, string>();
+let activeOwnerUserId: string | null = null;
+
+/**
+ * Retourne l'identifiant du compte utilisateur actuellement authentifié dans la session navigateur.
+ */
+export function getActiveSessionUserId(): string {
+  if (typeof localStorage === 'undefined') return 'anon';
+  try {
+    const rawUser = localStorage.getItem('sc_auth_user');
+    if (rawUser) {
+      const parsed = JSON.parse(rawUser);
+      if (parsed && parsed.id) return String(parsed.id);
+    }
+  } catch {}
+  try {
+    const uid =
+      localStorage.getItem('unifolder_user_id') ||
+      localStorage.getItem('studycloud_user_id') ||
+      '';
+    if (uid && uid.trim()) return uid.trim();
+  } catch {}
+  return 'anon';
+}
+
+/**
+ * Purge complètement l'état en mémoire des conversations/tâches IA lors d'une déconnexion
+ * ou d'un changement de compte utilisateur.
+ */
+export function resetAiSessionStore(): void {
+  scopes.clear();
+  sessionSections.clear();
+  activeOwnerUserId = null;
+  for (const [, set] of Array.from(listenersByScope.entries())) {
+    for (const fn of Array.from(set)) {
+      try {
+        fn();
+      } catch {}
+    }
+  }
+}
+
+/**
+ * Garantit qu'aucune donnée résiduelle d'un compte précédent ne subsiste si l'utilisateur a changé.
+ */
+function ensureSessionOwnerSync(): string {
+  const currentUid = getActiveSessionUserId();
+  if (activeOwnerUserId !== null && activeOwnerUserId !== currentUid) {
+    scopes.clear();
+    sessionSections.clear();
+  }
+  activeOwnerUserId = currentUid;
+  return currentUid;
+}
+
+function isForeignScopedKey(scopeKey: string, currentUid: string): boolean {
+  const idx = scopeKey.indexOf('::uid:');
+  if (idx < 0) return false;
+  const embeddedUid = scopeKey.slice(idx + 6).trim();
+  return Boolean(embeddedUid && embeddedUid !== currentUid);
+}
+
+export function buildUserScopedAiKey(baseKey: string, explicitUserId?: string | null): string {
+  const uid = String(explicitUserId || '').trim() || getActiveSessionUserId();
+  return `${baseKey}::uid:${uid}`;
+}
 
 export function getSessionAppSection(appKey: string): string | null {
+  ensureSessionOwnerSync();
   return sessionSections.get(appKey) || null;
 }
 
 export function setSessionAppSection(appKey: string, section: string): void {
-  if (!appKey || !section) return;
+  const currentUid = ensureSessionOwnerSync();
+  if (!appKey || !section || isForeignScopedKey(appKey, currentUid)) return;
   sessionSections.set(appKey, section);
 }
 
 export function getRunningTaskCount(scopeKey: string): number {
+  const currentUid = ensureSessionOwnerSync();
+  if (isForeignScopedKey(scopeKey, currentUid)) return 0;
   const state = scopes.get(scopeKey);
   if (!state) return 0;
   return Object.keys(state.runningByConv).length;
@@ -73,6 +142,10 @@ function createEmptyScope<TConv, TMsg>(): AiScopeState<TConv, TMsg> {
 }
 
 export function getAiScopeState<TConv, TMsg>(scopeKey: string): AiScopeState<TConv, TMsg> {
+  const currentUid = ensureSessionOwnerSync();
+  if (isForeignScopedKey(scopeKey, currentUid)) {
+    return createEmptyScope<TConv, TMsg>();
+  }
   let state = scopes.get(scopeKey);
   if (!state) {
     state = createEmptyScope<TConv, TMsg>();
@@ -95,6 +168,10 @@ export function updateAiScopeState<TConv, TMsg>(
   scopeKey: string,
   updater: (prev: AiScopeState<TConv, TMsg>) => AiScopeState<TConv, TMsg>
 ): AiScopeState<TConv, TMsg> {
+  const currentUid = ensureSessionOwnerSync();
+  if (isForeignScopedKey(scopeKey, currentUid)) {
+    return createEmptyScope<TConv, TMsg>();
+  }
   const prev = getAiScopeState<TConv, TMsg>(scopeKey);
   const next = updater(prev);
   scopes.set(scopeKey, next);
@@ -131,7 +208,8 @@ export function migrateDraftConvKey<TConv, TMsg>(
   fromKey: string,
   toConvId: string
 ): void {
-  if (!fromKey || !toConvId || fromKey === toConvId) return;
+  const currentUid = ensureSessionOwnerSync();
+  if (!fromKey || !toConvId || fromKey === toConvId || isForeignScopedKey(scopeKey, currentUid)) return;
   updateAiScopeState<TConv, TMsg>(scopeKey, (prev) => {
     const nextMessagesByConv = { ...prev.messagesByConv };
     const existingTarget = nextMessagesByConv[toConvId] || [];

@@ -32,6 +32,7 @@ import { DelmasRobot } from '../DelmasRobot';
 import { AiBreathingLoader } from '../AiBreathingLoader';
 import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
 import {
+  buildUserScopedAiKey,
   createDraftConvKey,
   getAiScopeState,
   isDraftConvKey,
@@ -491,7 +492,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   onStorageChanged,
   onToast,
 }) => {
-  const scopeKey = 'maintpro';
+  const scopeKey = buildUserScopedAiKey('maintpro');
   const [scopeState, setScopeState] = useState(() =>
     getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey)
   );
@@ -501,17 +502,20 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     return subscribeAiScope(scopeKey, () => {
       setScopeState(getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey));
     });
-  }, []);
+  }, [scopeKey]);
 
   const [models, setModels] = useState<MaintAiModelOption[]>([]);
   const selectedModelId = scopeState.selectedModelId;
-  const setSelectedModelId = useCallback((valOrUpdater: string | ((prev: string) => string)) => {
-    updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
-      const nextVal =
-        typeof valOrUpdater === 'function' ? valOrUpdater(prev.selectedModelId) : valOrUpdater;
-      return { ...prev, selectedModelId: nextVal };
-    });
-  }, []);
+  const setSelectedModelId = useCallback(
+    (valOrUpdater: string | ((prev: string) => string)) => {
+      updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+        const nextVal =
+          typeof valOrUpdater === 'function' ? valOrUpdater(prev.selectedModelId) : valOrUpdater;
+        return { ...prev, selectedModelId: nextVal };
+      });
+    },
+    [scopeKey]
+  );
 
   const conversations = scopeState.conversations;
   const activeConvId = scopeState.activeConvKey;
