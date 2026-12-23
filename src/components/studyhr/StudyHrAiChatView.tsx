@@ -53,6 +53,7 @@ import type {
 } from './types';
 import {
   ASSISTANT_MULTIMODAL_ACCEPT,
+  extractFilesFromClipboard,
   prepareAssistantAttachmentFast,
 } from '../../utils/assistantMultimodalExtractor';
 
@@ -634,9 +635,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     }
   };
 
-  const handlePickFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
+  const [isDragOverComposer, setIsDragOverComposer] = useState(false);
+
+  const processIncomingFiles = async (files: File[]) => {
     if (!files.length) return;
     if (attachments.length + files.length > MAX_ATTACHMENTS) {
       onToast?.(`Maximum ${MAX_ATTACHMENTS} pièces jointes par message.`, 'error');
@@ -646,6 +647,10 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     try {
       const added: AxioAiAttachmentInput[] = [];
       for (const file of files) {
+        if (file.size === 0) {
+          onToast?.(`Le fichier « ${file.name} » est vide.`, 'error');
+          continue;
+        }
         const prepared = await prepareAssistantAttachmentFast(file);
         added.push({
           name: prepared.name,
@@ -662,11 +667,52 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           visualPagesCount: prepared.visualPagesCount,
         });
       }
-      setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS));
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS));
+      }
     } catch (err: any) {
       onToast?.(err?.message || 'Fichier non pris en charge.', 'error');
     } finally {
       setAttaching(false);
+    }
+  };
+
+  const handlePickFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    await processIncomingFiles(files);
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedFiles = extractFilesFromClipboard(e.clipboardData);
+    if (pastedFiles.length === 0) return;
+    const plainText = e.clipboardData?.getData('text/plain')?.trim() || '';
+    if (!plainText) {
+      e.preventDefault();
+    }
+    void processIncomingFiles(pastedFiles);
+  };
+
+  const handleComposerDragOver = (e: React.DragEvent<HTMLFormElement>) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      if (!isDragOverComposer) setIsDragOverComposer(true);
+    }
+  };
+
+  const handleComposerDragLeave = (e: React.DragEvent<HTMLFormElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDragOverComposer(false);
+    }
+  };
+
+  const handleComposerDrop = (e: React.DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setIsDragOverComposer(false);
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    if (dropped.length > 0) {
+      void processIncomingFiles(dropped);
     }
   };
 
@@ -1678,9 +1724,15 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                 {attachments.map((att, idx) => (
                   <div
                     key={`${att.name}-${idx}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-200"
+                    className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-200"
                   >
-                    {att.kind === 'image' ? (
+                    {att.previewUrl ? (
+                      <img
+                        src={att.previewUrl}
+                        alt={att.name}
+                        className="h-7 w-7 rounded object-cover border border-indigo-200 dark:border-indigo-400/30 shrink-0"
+                      />
+                    ) : att.kind === 'image' ? (
                       <ImageIcon className="h-3.5 w-3.5" />
                     ) : att.name.match(/\.xlsx?$/i) ? (
                       <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -1714,13 +1766,21 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                 e.preventDefault();
                 void handleSend();
               }}
-              className="rounded-2xl bg-slate-100 dark:bg-[#141D38] shadow-[0_2px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] ring-1 ring-slate-200 dark:ring-white/15 focus-within:ring-indigo-500/80 dark:focus-within:ring-indigo-400/70 transition-shadow p-2.5 space-y-1.5"
+              onDragOver={handleComposerDragOver}
+              onDragLeave={handleComposerDragLeave}
+              onDrop={handleComposerDrop}
+              className={`rounded-2xl bg-slate-100 dark:bg-[#141D38] shadow-[0_2px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] ring-1 transition-all p-2.5 space-y-1.5 ${
+                isDragOverComposer
+                  ? 'ring-2 ring-indigo-500 dark:ring-indigo-400 bg-indigo-50/70 dark:bg-[#19264B]'
+                  : 'ring-slate-200 dark:ring-white/15 focus-within:ring-indigo-500/80 dark:focus-within:ring-indigo-400/70'
+              }`}
             >
               <textarea
                 ref={textareaRef}
                 rows={2}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
+                onPaste={handleComposerPaste}
                 onFocus={() => {
                   if (typeof window !== 'undefined' && window.innerWidth < 1024) {
                     window.scrollTo(0, 0);
@@ -1743,7 +1803,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     ? 'Parlez maintenant, votre voix est transcrite en direct…'
                     : isTranscribing
                       ? 'Transcription de votre voix en cours…'
-                      : 'Demandez une analyse, une courbe, ou dites quoi enregistrer dans Axio…'
+                      : 'Écrivez, collez (Ctrl+V) ou déposez une image / un fichier pour Axio…'
                 }
                 className="sc-ai-composer-textarea w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-400 outline-none resize-none"
               />

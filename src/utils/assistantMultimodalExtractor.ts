@@ -351,3 +351,85 @@ export async function prepareAssistantAttachmentFast(file: File): Promise<Prepar
     visualPagesCount: compactDocImages.length || undefined,
   };
 }
+
+/**
+ * Extrait les images (captures d'écran, images copiées) et fichiers collés depuis le presse-papiers (Ctrl+V / Cmd+V).
+ * Donne automatiquement un nom propre avec extension valide aux images collées sans nom afin que la validation serveur les accepte toujours.
+ */
+export function extractFilesFromClipboard(clipboardData: DataTransfer | null | undefined): File[] {
+  if (!clipboardData) return [];
+  const rawFiles: File[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (f: File | null) => {
+    if (!f || f.size === 0) return;
+    const dedupeKey = `${f.name}::${f.type}::${f.size}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    rawFiles.push(f);
+  };
+
+  if (clipboardData.items && clipboardData.items.length > 0) {
+    for (let i = 0; i < clipboardData.items.length; i++) {
+      const item = clipboardData.items[i];
+      if (item && item.kind === 'file') {
+        pushUnique(item.getAsFile());
+      }
+    }
+  }
+
+  if (rawFiles.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+    for (let i = 0; i < clipboardData.files.length; i++) {
+      pushUnique(clipboardData.files[i]);
+    }
+  }
+
+  const now = new Date();
+  const stamp = `${String(now.getHours()).padStart(2, '0')}h${String(now.getMinutes()).padStart(2, '0')}m${String(now.getSeconds()).padStart(2, '0')}`;
+
+  return rawFiles.map((file, idx) => {
+    const trimmedName = (file.name || '').trim();
+    const isGenericImageName =
+      !trimmedName ||
+      /^image(\.[a-z0-9]+)?$/i.test(trimmedName) ||
+      /^blob(\.[a-z0-9]+)?$/i.test(trimmedName) ||
+      /^pasted/i.test(trimmedName);
+
+    if (file.type.startsWith('image/') && isGenericImageName) {
+      const extFromMime =
+        file.type === 'image/jpeg' || file.type === 'image/jpg'
+          ? 'jpg'
+          : file.type === 'image/webp'
+            ? 'webp'
+            : file.type === 'image/gif'
+              ? 'gif'
+              : 'png';
+      const suffix = rawFiles.length > 1 ? `_${idx + 1}` : '';
+      const cleanName = `Capture_${stamp}${suffix}.${extFromMime}`;
+      return new File([file], cleanName, {
+        type: file.type || `image/${extFromMime}`,
+        lastModified: file.lastModified || Date.now(),
+      });
+    }
+
+    if (!trimmedName || !trimmedName.includes('.')) {
+      const mimeExt = file.type.includes('pdf')
+        ? 'pdf'
+        : file.type.includes('png')
+          ? 'png'
+          : file.type.includes('jpeg')
+            ? 'jpg'
+            : file.type.includes('webp')
+              ? 'webp'
+              : file.type.includes('plain')
+                ? 'txt'
+                : 'bin';
+      return new File([file], `Fichier_${stamp}_${idx + 1}.${mimeExt}`, {
+        type: file.type || 'application/octet-stream',
+        lastModified: file.lastModified || Date.now(),
+      });
+    }
+
+    return file;
+  });
+}

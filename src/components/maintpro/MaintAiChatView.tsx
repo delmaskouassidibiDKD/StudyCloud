@@ -54,6 +54,7 @@ import type {
 } from './types';
 import {
   ASSISTANT_MULTIMODAL_ACCEPT,
+  extractFilesFromClipboard,
   prepareAssistantAttachmentFast,
 } from '../../utils/assistantMultimodalExtractor';
 
@@ -1028,10 +1029,10 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     }
   };
 
-  // Import multimodal rapide : images, PDF (texte + vision pages scannées/illustrées), Office, audio et vidéo
-  const handleSelectFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
+  const [isDragOverComposer, setIsDragOverComposer] = useState(false);
+
+  // Import multimodal rapide : sélection, copier-coller (Ctrl+V) ou glisser-déposer d'images, PDF, Office, audio et vidéo
+  const processIncomingFiles = async (files: File[]) => {
     if (files.length === 0) return;
 
     const remainingSlots = MAX_ATTACHMENTS - pendingAttachments.length;
@@ -1078,6 +1079,46 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       setErrorMsg(err?.message || 'Impossible de préparer ce fichier.');
     } finally {
       setProcessingFile(false);
+    }
+  };
+
+  const handleSelectFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    await processIncomingFiles(files);
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedFiles = extractFilesFromClipboard(e.clipboardData);
+    if (pastedFiles.length === 0) return;
+    // Si le presse-papiers contient uniquement des images/fichiers (pas de texte utile), bloquer le collage brut
+    const plainText = e.clipboardData?.getData('text/plain')?.trim() || '';
+    if (!plainText) {
+      e.preventDefault();
+    }
+    void processIncomingFiles(pastedFiles);
+  };
+
+  const handleComposerDragOver = (e: React.DragEvent<HTMLFormElement>) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      if (!isDragOverComposer) setIsDragOverComposer(true);
+    }
+  };
+
+  const handleComposerDragLeave = (e: React.DragEvent<HTMLFormElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDragOverComposer(false);
+    }
+  };
+
+  const handleComposerDrop = (e: React.DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setIsDragOverComposer(false);
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    if (dropped.length > 0) {
+      void processIncomingFiles(dropped);
     }
   };
 
@@ -2065,13 +2106,21 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                 e.preventDefault();
                 void handleSend();
               }}
-              className="rounded-2xl bg-slate-100 dark:bg-[#1B2632] shadow-[0_2px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] ring-1 ring-slate-200 dark:ring-[#293746] focus-within:ring-[#2457D6]/80 dark:focus-within:ring-blue-400/70 transition-shadow p-2.5 space-y-1.5"
+              onDragOver={handleComposerDragOver}
+              onDragLeave={handleComposerDragLeave}
+              onDrop={handleComposerDrop}
+              className={`rounded-2xl bg-slate-100 dark:bg-[#1B2632] shadow-[0_2px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] ring-1 transition-all p-2.5 space-y-1.5 ${
+                isDragOverComposer
+                  ? 'ring-2 ring-[#2457D6] dark:ring-blue-400 bg-blue-50/70 dark:bg-[#1E3148]'
+                  : 'ring-slate-200 dark:ring-[#293746] focus-within:ring-[#2457D6]/80 dark:focus-within:ring-blue-400/70'
+              }`}
             >
               <textarea
                 ref={textareaRef}
                 rows={2}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onPaste={handleComposerPaste}
                 onFocus={() => {
                   if (typeof window !== 'undefined' && window.innerWidth < 1024) {
                     window.scrollTo(0, 0);
@@ -2094,7 +2143,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     ? 'Parlez maintenant, votre voix est transcrite en direct…'
                     : isTranscribing
                     ? 'Transcription de votre voix en cours…'
-                    : 'Écrivez ou parlez à Agent Delmas… (ex : analyse une photo de tableau, PDF, audio ou vidéo)'
+                    : 'Écrivez, collez (Ctrl+V) ou déposez une image / un fichier pour Agent Delmas…'
                 }
                 className="sc-ai-composer-textarea w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-[#E7EDF2] placeholder:text-slate-400 dark:placeholder:text-[#7E94A6] outline-none resize-none"
               />

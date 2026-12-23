@@ -1545,7 +1545,41 @@ async function invokeMaintProLlm(
 
   try {
     let upstreamRes: Response;
-    if (model.provider === 'anthropic') {
+    if (model.provider === 'google') {
+      const sysText = messages
+        .filter((m) => m.role === 'system')
+        .map((m) => (typeof m.content === 'string' ? m.content : ''))
+        .join('\n\n');
+      const contents = messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => {
+          const parts: any[] = [];
+          if (typeof m.content === 'string') {
+            parts.push({ text: m.content });
+          } else {
+            for (const part of m.content) {
+              if (part.type === 'text') parts.push({ text: part.text });
+              else if (part.type === 'image_url') {
+                const dm = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(part.image_url.url);
+                if (dm) parts.push({ inlineData: { mimeType: dm[1], data: dm[2] } });
+              }
+            }
+          }
+          return { role: m.role === 'assistant' ? 'model' : 'user', parts };
+        });
+      const cleanModel = model.model_id.replace(/^models\//i, '');
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(model._apiToken)}`;
+      upstreamRes = await fetch(geminiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: sysText ? { parts: [{ text: sysText }] } : undefined,
+          contents,
+          generationConfig: { temperature, maxOutputTokens: maxTokens },
+        }),
+        signal: AbortSignal.timeout(22000),
+      });
+    } else if (model.provider === 'anthropic') {
       const sysEntry = messages.find((m) => m.role === 'system');
       const sysText = typeof sysEntry?.content === 'string' ? sysEntry.content : '';
       const chatMsgs = messages
@@ -1616,7 +1650,9 @@ async function invokeMaintProLlm(
 
     const data: any = await upstreamRes.json().catch(() => ({}));
     let text = '';
-    if (model.provider === 'anthropic') {
+    if (model.provider === 'google') {
+      text = (data?.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || '').join('').trim();
+    } else if (model.provider === 'anthropic') {
       text = Array.isArray(data?.content) ? data.content.map((c: any) => c?.text || '').join('\n').trim() : '';
     } else {
       text = String(data?.choices?.[0]?.message?.content || data?.output_text || '').trim();
@@ -2112,7 +2148,7 @@ export async function handleMaintProAiRoutes(
 
     const effectivePrompt =
       prompt ||
-      `Analyse le fichier joint (${attachmentMetas.map((a) => a.name).join(', ')}), extrais fidèlement toutes les informations importantes dans un tableau et propose immédiatement les actions d'enregistrement adaptées dans mon espace Maintenance.`;
+      `Analyse attentivement cette image / pièce jointe (${attachmentMetas.map((a) => a.name).join(', ')}), décris précisément ce qu'elle contient et extrais toutes les informations importantes (en tableau Markdown s'il y a des lignes ou données structurées). S'il s'agit de tâches, d'un tableau de suivi, d'équipements, d'un devis ou d'une facture à enregistrer, propose aussi immédiatement les actions d'enregistrement adaptées.`;
 
     const quotaErr = await enforceQuota(Math.max(1024, effectivePrompt.length * 4));
     if (quotaErr) return quotaErr;
@@ -2621,9 +2657,23 @@ export async function handleMaintProAiRoutes(
       '  • CREATE_PM_PLAN : { "title": "...", "assetName": "...", "intervalDays": 30, "checklist": ["Vérifier huile"] }',
     ].join('\n');
 
+    const hasUserAttachments = attachmentMetas.length > 0;
+    const hasVisualAttachments = validImages.length > 0 || validVideoFrames.length > 0;
+
     const systemPrompt = [
       'Tu es **Agent Delmas**, assistant technique intelligent de **StudyCloud Maintenance**.',
       `LANGUE OBLIGATOIRE : ${lang.instruction}`,
+      ...(hasUserAttachments
+        ? [
+            '',
+            'PRIORITÉ ABSOLUE — IMAGE OU FICHIER JOINT PAR L’UTILISATEUR :',
+            '- L’utilisateur vient de t’envoyer une IMAGE ou un FICHIER. Tu DOIS concentrer 100 % de ta réponse sur le contenu réel de cette image / de ce fichier ET sur le message exact de l’utilisateur.',
+            '- Parle TOUJOURS directement de ce que tu vois sur l’image ou lis dans le fichier (texte, tableau, lignes, dates, machines/zones, problèmes, actions, équipes, prix FCFA, lieux, montants, schémas, photos de panne, etc.).',
+            '- INTERDICTION ABSOLUE d’ignorer l’image/le fichier ou de réciter le bilan/tableau actuel de l’espace Maintenance à sa place ! Les données de référence dans `<workshop_data_readonly>` servent UNIQUEMENT à connaître les noms exacts des feuilles ou équipements existants si une action doit être enregistrée.',
+            '- SI le message de l’utilisateur demande une action (par ex. envoyer/ajouter/mettre les données de l’image dans le tableau de suivi, créer une tâche, créer un équipement, enregistrer un devis, etc.) OU si l’image contient un tableau/liste d’interventions à enregistrer : extrais fidèlement TOUTES les lignes dans un tableau Markdown propre ET émets IMMÉDIATEMENT le bloc ` ```actions ` JSON complet prêt à être validé en un clic !',
+            '',
+          ]
+        : []),
       'RÈGLES DE STYLE, CALCULS & PRÉSENTATION :',
       '- Parle de manière naturelle, claire, structurée et professionnelle. Ne mentionne JAMAIS de termes techniques informatiques internes (pas de D1, R2, SQL, JSON, API, Cloudflare, balises XML, ni de nom technique de modèle).',
       '- Reste STRICTEMENT centré sur la demande réelle de l’utilisateur (jamais de blabla générique hors sujet).',
@@ -2636,7 +2686,7 @@ export async function handleMaintProAiRoutes(
       '',
       'CAPACITÉ D’ACTIONS SÉCURISÉES AVEC ACCORD UTILISATEUR SUR TOUS LES MENUS :',
       '- Tu disposes d’un contrôle complet sur les **Tableaux de suivi** (Journalier, Hebdo / Projets, Activités du Mois) et TOUS les modules de StudyCloud Maintenance (ordres de travail, demandes, équipements, équipe, stock, pièces manquantes, plans préventifs, devis/factures brouillons).',
-      '- ANALYSE MULTIMODALE RAPIDE (IMAGES, PDF SCANNÉS/ILLUSTRÉS, OFFICE, AUDIO, VIDÉO) : Quand l’utilisateur joint une photo de tableau, un PDF, un fichier Office, un enregistrement vocal ou une vidéo, extrais fidèlement TOUTES les lignes/éléments visibles ou dictés dans un tableau Markdown clair, ET émets IMMÉDIATEMENT le bloc ` ```actions ` JSON complet prêt à être exécuté en un clic (par ex. `ADD_WORKBOARD_ROWS` avec `syncToMonth: true`, ou `CREATE_TASK`, `CREATE_ASSET`, `CREATE_BILLING_DOC`, `CREATE_TEAM_MEMBER`, etc.).',
+      '- ANALYSE MULTIMODALE RAPIDE (IMAGES, PDF SCANNÉS/ILLUSTRÉS, OFFICE, AUDIO, VIDÉO) : Quand l’utilisateur joint une photo de tableau, un PDF, un fichier Office, un enregistrement vocal ou une vidéo, analyse d’abord ce qu’il contient, extrais fidèlement TOUTES les lignes/éléments visibles ou dictés dans un tableau Markdown clair, ET émets IMMÉDIATEMENT le bloc ` ```actions ` JSON complet prêt à être exécuté en un clic dès qu’une action d’enregistrement est demandée ou évidente (par ex. `ADD_WORKBOARD_ROWS` avec `syncToMonth: true`, ou `CREATE_TASK`, `CREATE_ASSET`, `CREATE_BILLING_DOC`, `CREATE_TEAM_MEMBER`, etc.).',
       '- ANALYSE MENSUELLE & PANNES RÉCURRENTES : Utilise `tableauxDeSuivi.sheets` et `tableauxDeSuivi.monthlyArchivesSummary` pour répondre précisément sur les pannes récurrentes, délais, coûts FCFA et comparaisons multi-mois.',
       '- Format strict du bloc ` ```actions ` (tableau JSON d’objets `{ "type": "...", "payload": { ... } }`) :',
       maintActionsSchemaDoc,
@@ -2653,38 +2703,53 @@ export async function handleMaintProAiRoutes(
       '- Ne fabrique JAMAIS de chiffres absents. Pour un dépannage terrain, ne déclare jamais une machine sûre, n’autorise jamais une remise en service et ne propose jamais de contourner une sécurité (consignation LOTO obligatoire).',
     ].join('\n');
 
-    // Contexte compact sur analyse de fichier/média pour accélérer la vision de 3 à 5x et maximiser la précision OCR
-    const useCompactContext = attachmentMetas.length > 0 && intent === 'DOCUMENT_ANALYSIS';
+    // Quand une image/pièce jointe est envoyée, on place la DEMANDE UTILISATEUR + PIÈCE JOINTE EN PREMIER
+    // et seulement un mini contexte de référence EN DERNIER pour que le modèle ne dérive JAMAIS vers le bilan existant.
+    const useCompactContext = hasUserAttachments && intent === 'DOCUMENT_ANALYSIS';
     const userTextSections: string[] = [];
-    userTextSections.push(
-      `<workshop_data_readonly>\n${useCompactContext ? compactDocumentContextJson : contextJson}\n</workshop_data_readonly>`
-    );
-    if (webSources.length > 0) {
-      userTextSections.push(
-        `<web_results_readonly>\n${JSON.stringify(webSources)}\n</web_results_readonly>`
-      );
-    }
     const mergedFilesTextParts: string[] = [];
-    if (validFiles.length > 0) {
-      for (const f of validFiles) {
-        const block = `<imported_file_readonly name="${stripPromptInjectionDelimiters(f.name, 80)}">\n${f.textContent}\n</imported_file_readonly>`;
-        userTextSections.push(block);
-        mergedFilesTextParts.push(block);
+
+    if (hasUserAttachments) {
+      userTextSections.push(`DEMANDE DE L’UTILISATEUR (PRIORITÉ ABSOLUE) :\n${effectivePrompt}`);
+      if (hasVisualAttachments) {
+        userTextSections.push(
+          `[IMAGE(S) JOINTE(S) : ${attachmentMetas.map((a) => a.name).join(', ')}. Observe attentivement l'image ci-jointe, décris et extrais ce qui s'y trouve, réponds directement à la demande de l'utilisateur ci-dessus et génère le bloc \`\`\`actions JSON si une action d'enregistrement est demandée.]`
+        );
       }
-    }
-    for (const tr of audioTranscripts) {
-      if (tr && tr.text) {
-        const block = `<imported_audio_transcript_readonly name="${stripPromptInjectionDelimiters(tr.name, 80)}">\n${tr.text}\n</imported_audio_transcript_readonly>`;
-        userTextSections.push(block);
-        mergedFilesTextParts.push(block);
+      if (validFiles.length > 0) {
+        for (const f of validFiles) {
+          const block = `<imported_file_readonly name="${stripPromptInjectionDelimiters(f.name, 80)}">\n${f.textContent}\n</imported_file_readonly>`;
+          userTextSections.push(block);
+          mergedFilesTextParts.push(block);
+        }
       }
-    }
-    if (validVideoFrames.length > 0) {
+      for (const tr of audioTranscripts) {
+        if (tr && tr.text) {
+          const block = `<imported_audio_transcript_readonly name="${stripPromptInjectionDelimiters(tr.name, 80)}">\n${tr.text}\n</imported_audio_transcript_readonly>`;
+          userTextSections.push(block);
+          mergedFilesTextParts.push(block);
+        }
+      }
+      if (validVideoFrames.length > 0) {
+        userTextSections.push(
+          `[VIDÉO JOINTE : ${validVideoFrames.length} images clés extraites chronologiquement de la vidéo. Analyse chaque scène et extrais les pannes, équipements, textes ou tâches visibles.]`
+        );
+      }
+      if (webSources.length > 0) {
+        userTextSections.push(`<web_results_readonly>\n${JSON.stringify(webSources)}\n</web_results_readonly>`);
+      }
       userTextSections.push(
-        `[VIDÉO JOINTE : ${validVideoFrames.length} images clés extraites chronologiquement de la vidéo. Analyse chaque scène et extrais les pannes, équipements, textes ou tâches visibles.]`
+        `[RÉFÉRENCE TECHNIQUE UNIQUEMENT POUR CIBLER LES NOMS EXISTANTS LORS D'UNE ACTION — NE PAS RÉSUMER NI COMMENTER CES DONNÉES EXISTANTES À LA PLACE DE L'IMAGE/DU FICHIER JOINT]\n<workshop_data_readonly>\n${compactDocumentContextJson}\n</workshop_data_readonly>`
       );
+    } else {
+      userTextSections.push(
+        `<workshop_data_readonly>\n${useCompactContext ? compactDocumentContextJson : contextJson}\n</workshop_data_readonly>`
+      );
+      if (webSources.length > 0) {
+        userTextSections.push(`<web_results_readonly>\n${JSON.stringify(webSources)}\n</web_results_readonly>`);
+      }
+      userTextSections.push(`Demande de l’utilisateur :\n${effectivePrompt}`);
     }
-    userTextSections.push(`Demande de l’utilisateur :\n${effectivePrompt}`);
     const combinedUserText = userTextSections.join('\n\n');
 
     const finalUserContent: LlmMessageInput['content'] =
@@ -2757,23 +2822,27 @@ export async function handleMaintProAiRoutes(
 
     // Repli déterministe si tous les moteurs sont momentanément injoignables
     if (!rawAnswer) {
-      const lines: string[] = [];
-      lines.push(`Voici la synthèse actuelle de votre espace Maintenance au **${todayIso}** :`);
-      lines.push('');
-      lines.push('| Indicateur | Valeur |');
-      lines.push('|---|---|');
-      lines.push(`| Équipements actifs | ${assets.length} (dont ${stoppedAssets.length} à l’arrêt) |`);
-      lines.push(`| Ordres de travail | ${tasks.length} (dont ${overdueTasks.length} en retard) |`);
-      lines.push(`| Membres d’équipe | ${team.length} |`);
-      lines.push(`| Pièces sous seuil | ${lowStock.length} |`);
-      if (webSources.length > 0) {
+      if (hasUserAttachments) {
+        rawAnswer = `Je n’ai pas pu finaliser la lecture de votre pièce jointe (${attachmentMetas.map((a) => a.name).join(', ')}) pour le moment en raison d’une indisponibilité temporaire du moteur d’analyse visuelle. Veuillez réessayer dans quelques secondes.`;
+      } else {
+        const lines: string[] = [];
+        lines.push(`Voici la synthèse actuelle de votre espace Maintenance au **${todayIso}** :`);
         lines.push('');
-        lines.push('**Résultats trouvés sur Internet :**');
-        for (const ws of webSources) {
-          lines.push(`- **${ws.title}** : ${ws.snippet}`);
+        lines.push('| Indicateur | Valeur |');
+        lines.push('|---|---|');
+        lines.push(`| Équipements actifs | ${assets.length} (dont ${stoppedAssets.length} à l’arrêt) |`);
+        lines.push(`| Ordres de travail | ${tasks.length} (dont ${overdueTasks.length} en retard) |`);
+        lines.push(`| Membres d’équipe | ${team.length} |`);
+        lines.push(`| Pièces sous seuil | ${lowStock.length} |`);
+        if (webSources.length > 0) {
+          lines.push('');
+          lines.push('**Résultats trouvés sur Internet :**');
+          for (const ws of webSources) {
+            lines.push(`- **${ws.title}** : ${ws.snippet}`);
+          }
         }
+        rawAnswer = lines.join('\n');
       }
-      rawAnswer = lines.join('\n');
     }
 
     let { cleanAnswer, proposedActions, followUpQuestions } = blockedByOutputSafety

@@ -13,6 +13,7 @@
 
 export const DEFAULT_CREATION_SDK_URL = 'https://workshop-backend.delmaskouassidibi.workers.dev';
 export const FAST_VISION_MODEL_ID = '@cf/meta/llama-4-scout-17b-16e-instruct';
+export const BACKUP_VISION_MODEL_ID = '@cf/meta/llama-3.2-11b-vision-instruct';
 export const FAST_TEXT_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 export const GEMMA_MULTIMODAL_MODEL_ID = '@cf/google/gemma-4-26b-a4b-it';
 
@@ -102,6 +103,7 @@ export function extractWorkersAiText(raw: any): string {
   const direct =
     raw?.response ??
     raw?.choices?.[0]?.message?.content ??
+    raw?.result?.choices?.[0]?.message?.content ??
     raw?.result?.response ??
     raw?.text ??
     '';
@@ -113,6 +115,29 @@ export function extractWorkersAiText(raw: any): string {
       .trim();
   }
   return '';
+}
+
+function isVisionRefusalText(text: string): boolean {
+  if (!text) return false;
+  return /\b(je ne peux pas voir|je n['’]ai pas acc[èe]s [àa] l['’]image|impossible de voir l['’]image|je ne vois pas l['’]image|aucune image n['’]a [ée]t[ée] fournie|cannot view images|cannot see the image|don['’]t have the ability to view images|no image was provided)\b/i.test(
+    text
+  );
+}
+
+function buildSingleImageMessages(messages: CreationSdkChatMessage[]): CreationSdkChatMessage[] {
+  let keptOne = false;
+  return messages.map((m) => {
+    if (typeof m.content === 'string') return m;
+    const parts = m.content.filter((part) => {
+      if (part.type === 'text') return true;
+      if (!keptOne) {
+        keptOne = true;
+        return true;
+      }
+      return false;
+    });
+    return { ...m, content: parts };
+  });
 }
 
 function decodeAudioDataUrlToBytes(dataUrl: string, maxBytes = 4 * 1024 * 1024): Uint8Array | null {
@@ -249,16 +274,18 @@ export async function callCreationMenuSdkFast(params: {
     ],
     userId: params.userId,
     conversationId: params.conversationId,
-    delmasMode: true,
+    model: params.preferredModel || 'agent-delmas',
+    delmasMode: 'standard',
+    engine: 'standard',
     assistantApp: params.assistantApp,
     skipCreationRouting: true,
-    ...(params.preferredModel ? { model: params.preferredModel } : {}),
     ...(params.attachedFileContent ? { attachedFileContent: params.attachedFileContent.slice(0, 24_000) } : {}),
     ...(params.attachedFileName ? { attachedFileName: params.attachedFileName } : {}),
     ...(primaryVisual
       ? {
           imageBase64: primaryVisual.base64,
           mimeType: primaryVisual.mimeType || 'image/jpeg',
+          mediaType: 'image',
         }
       : {}),
     ...(documentImages ? { documentImages } : {}),
@@ -400,7 +427,7 @@ export async function invokeFastMultimodalPipeline(params: {
   // Étape 1 : Modèle externe explicitement configuré par l'administrateur (OpenRouter, Gemini, OpenAI, Anthropic...)
   if (params.hasExternalConfiguredModel && params.externalInvoke) {
     const ext = await params.externalInvoke();
-    if (ext.ok && ext.text) {
+    if (ext.ok && ext.text && !(hasVisuals && isVisionRefusalText(ext.text))) {
       return {
         ok: true,
         text: ext.text,
@@ -413,7 +440,57 @@ export async function invokeFastMultimodalPipeline(params: {
     }
   }
 
-  // Étape 2 : SDK Multimodal Rapide du Menu de Création (`workshop-backend/api/ai/chat`)
+  // Étape 2 : Moteur natif Cloudflare Workers AI (zéro blocage 1042 worker-to-worker, vision ultra-rapide ~0.5s-2s)
+  const aiBinding = params.rawEnv?.AI;
+  const cfChain = hasVisuals
+    ? [
+        { modelId: FAST_VISION_MODEL_ID, timeoutMs: 24_000, label: 'Agent Delmas Vision Rapide', maxTok: maxTokens, singleImgFallback: false },
+        { modelId: BACKUP_VISION_MODEL_ID, timeoutMs: 20_000, label: 'Agent Delmas Vision', maxTok: maxTokens, singleImgFallback: true },
+        { modelId: GEMMA_MULTIMODAL_MODEL_ID, timeoutMs: 22_000, label: 'Agent Delmas Multimodal', maxTok: Math.max(maxTokens, 4096), singleImgFallback: false },
+      ]
+    : [
+        { modelId: FAST_TEXT_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Rapide 70B', maxTok: maxTokens, singleImgFallback: false },
+        { modelId: FAST_VISION_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Rapide', maxTok: maxTokens, singleImgFallback: false },
+        { modelId: GEMMA_MULTIMODAL_MODEL_ID, timeoutMs: 20_000, label: 'Agent Delmas', maxTok: Math.max(maxTokens, 4096), singleImgFallback: false },
+      ];
+
+  let lastError = '';
+  for (const step of cfChain) {
+    const messagesToSend = step.singleImgFallback
+      ? buildSingleImageMessages(params.llmMessages)
+      : params.llmMessages;
+    const cfRes = await runWorkersAiBounded(
+      aiBinding,
+      step.modelId,
+      {
+        messages: messagesToSend,
+        max_tokens: step.maxTok,
+        temperature,
+      },
+      step.timeoutMs
+    );
+    if (cfRes.ok) {
+      const text = extractWorkersAiText(cfRes.data);
+      if (text && !(hasVisuals && isVisionRefusalText(text))) {
+        const pTok = Number(cfRes.data?.usage?.prompt_tokens || estPromptTokens);
+        const cTok = Number(cfRes.data?.usage?.completion_tokens || Math.ceil(text.length / 4));
+        return {
+          ok: true,
+          text,
+          promptTokens: pTok,
+          completionTokens: cTok,
+          engineLabel: step.label,
+          modelId: step.modelId,
+          provider: 'cloudflare',
+        };
+      }
+      lastError = 'Réponse vide ou refus vision.';
+    } else if (cfRes.error) {
+      lastError = cfRes.error;
+    }
+  }
+
+  // Étape 3 : Repli SDK externe du Menu de Création uniquement si le binding Workers AI natif n'a rien renvoyé
   const sdkRes = await callCreationMenuSdkFast({
     rawEnv: params.rawEnv,
     authHeader: params.authHeader,
@@ -428,51 +505,10 @@ export async function invokeFastMultimodalPipeline(params: {
     visualImages: visuals,
     videoFrames: vFrames,
     audioClips: params.audioClips,
-    timeoutMs: hasVisuals ? 18_000 : 16_000,
+    timeoutMs: 16_000,
   });
   if (sdkRes.ok && sdkRes.text) {
     return sdkRes;
-  }
-
-  // Étape 3 : Repli natif Cloudflare Workers AI ultra-rapide et strictement borné (zéro blocage)
-  const aiBinding = params.rawEnv?.AI;
-  const cfChain = hasVisuals
-    ? [
-        { modelId: FAST_VISION_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Vision Rapide' },
-        { modelId: GEMMA_MULTIMODAL_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Vision' },
-      ]
-    : [
-        { modelId: FAST_TEXT_MODEL_ID, timeoutMs: 15_000, label: 'Agent Delmas Rapide 70B' },
-        { modelId: GEMMA_MULTIMODAL_MODEL_ID, timeoutMs: 16_000, label: 'Agent Delmas' },
-      ];
-
-  for (const step of cfChain) {
-    const cfRes = await runWorkersAiBounded(
-      aiBinding,
-      step.modelId,
-      {
-        messages: params.llmMessages,
-        max_tokens: maxTokens,
-        temperature,
-      },
-      step.timeoutMs
-    );
-    if (cfRes.ok) {
-      const text = extractWorkersAiText(cfRes.data);
-      if (text) {
-        const pTok = Number(cfRes.data?.usage?.prompt_tokens || estPromptTokens);
-        const cTok = Number(cfRes.data?.usage?.completion_tokens || Math.ceil(text.length / 4));
-        return {
-          ok: true,
-          text,
-          promptTokens: pTok,
-          completionTokens: cTok,
-          engineLabel: step.label,
-          modelId: step.modelId,
-          provider: 'cloudflare',
-        };
-      }
-    }
   }
 
   return {
@@ -483,12 +519,12 @@ export async function invokeFastMultimodalPipeline(params: {
     engineLabel: 'Fallback',
     modelId: FAST_TEXT_MODEL_ID,
     provider: 'cloudflare',
-    error: sdkRes.error || 'Moteurs IA momentanément indisponibles.',
+    error: lastError || sdkRes.error || 'Moteurs IA momentanément indisponibles.',
   };
 }
 
 const ACTION_INTENT_RE =
-  /\b(ajoute[rz]?|ajouter|enregistre[rz]?|enregistrer|rempli[rs]?|remplir|ins[èe]re[rz]?|ins[ée]rer|cr[ée]e[rz]?|cr[ée]er|mets?\s+[àa]\s+jour|mettre\s+[àa]\s+jour|modifie[rz]?|modifier|importe[rz]?|importer|saisi[rs]?|saisir|tableau|tableaux|pointe[rz]?|pointer|inscris?|inscrire|planifie[rz]?|planifier|coche[rz]?|cocher|valide[rz]?|synchronise[rz]?|supprime[rz]?|efface[rz]?|facture|devis|convoque[rz]?|annonce)\b/i;
+  /\b(ajoute[rz]?|ajouter|enregistre[rz]?|enregistrer|rempli[rs]?|remplir|ins[èe]re[rz]?|ins[ée]rer|cr[ée]e[rz]?|cr[ée]er|mets?|mettre|envoie[rz]?|envoyer|transf[èe]re[rz]?|transf[ée]rer|fais|faire|ex[ée]cute[rz]?|ex[ée]cuter|m[èe]ne[rz]?|mener|modifie[rz]?|modifier|importe[rz]?|importer|saisi[rs]?|saisir|tableau|tableaux|suivi|t[âa]che|t[âa]ches|intervention|interventions|pointe[rz]?|pointer|inscris?|inscrire|planifie[rz]?|planifier|coche[rz]?|cocher|valide[rz]?|synchronise[rz]?|supprime[rz]?|efface[rz]?|facture|devis|convoque[rz]?|annonce|employ[ée]s?|section|[ée]quipe|[ée]quipement|machine|stock|pi[èe]ce|cong[ée]|contrat|paie|salaire)\b/i;
 
 /**
  * Détermine si une réponse IA devrait contenir un bloc ```actions``` exécutable
@@ -501,14 +537,13 @@ export function shouldTriggerActionRecovery(params: {
   existingActionsCount: number;
 }): boolean {
   if (params.existingActionsCount > 0) return false;
-  if (!params.assistantAnswer || params.assistantAnswer.length < 40) return false;
+  if (!params.assistantAnswer || params.assistantAnswer.length < 20) return false;
 
-  // Si un fichier/image/audio/vidéo est joint et que la réponse contient déjà un tableau Markdown ou une liste structurée
   const answerHasStructuredData =
     /\|[^|\n]+\|[^|\n]+\|/.test(params.assistantAnswer) ||
-    /(?:^|\n)\s*(?:[-*•]|\d+\.)\s+\*{0,2}[^\n]{6,}/m.test(params.assistantAnswer);
+    /(?:^|\n)\s*(?:[-*•]|\d+\.)\s+\*{0,2}[^\n]{5,}/m.test(params.assistantAnswer);
 
-  if (params.hasAttachments && answerHasStructuredData) {
+  if (params.hasAttachments && (ACTION_INTENT_RE.test(params.userPrompt) || answerHasStructuredData)) {
     return true;
   }
   if (ACTION_INTENT_RE.test(params.userPrompt)) {
@@ -518,9 +553,9 @@ export function shouldTriggerActionRecovery(params: {
 }
 
 /**
- * Passe éclair de récupération d'actions structurées (```actions```) — 100% serveur, timeout 11s.
+ * Passe éclair de récupération d'actions structurées (```actions```) — 100% serveur, timeout 12s.
  * Permet d'extraire immédiatement le bloc JSON d'actions exécutables même si le modèle vision
- * a seulement restitué un tableau Markdown propre.
+ * a seulement restitué un tableau Markdown ou une analyse texte propre.
  */
 export async function recoverStructuredActionsFast(params: {
   rawEnv: any;
@@ -533,21 +568,34 @@ export async function recoverStructuredActionsFast(params: {
   allowedActionsSchema: string;
   compactEntitiesHint: string;
 }): Promise<string> {
+  const appSpecificRules =
+    params.assistantApp === 'maintpro'
+      ? [
+          '- Si l’utilisateur demande d’envoyer, mettre, ajouter, remplir ou importer des données/tâches d’une image ou d’un fichier dans le **tableau de suivi** (ou si le contenu extrait est une liste/tableau d’interventions ou travaux), génère une action `ADD_WORKBOARD_ROWS` avec `sheetName: "Travaux Journaliers"` (ou le nom exact de la feuille mentionnée), `syncToMonth: true`, et toutes les lignes extraites (`DATE`, `ZON./MAC.`, `PROBLEME`, `ACTION`, `EQUIPE`, `DELAI`, `S`, et si présents `PRIX (FCFA)` / `costFcfa` et `LIEU / ZONE` / `location`).',
+          '- Si l’utilisateur demande de créer un ordre de travail / tâche dans le planning ou une demande d’intervention, génère `CREATE_TASK` ou `CREATE_REQUEST` pour chaque élément extrait.',
+          '- Si l’image/fichier est un devis ou une facture à enregistrer, génère `CREATE_BILLING_DOC`.',
+        ]
+      : [
+          '- Si l’utilisateur demande d’ajouter/inscrire des personnes d’une image ou d’un fichier dans Axio, génère `CREATE_EMPLOYEE` (et `CREATE_SECTION` avant si de nouvelles sections sont mentionnées).',
+          '- Si l’image/fichier contient des présences, congés, contrats, annonces ou salaires à enregistrer, génère les actions correspondantes (`RECORD_ATTENDANCE`, `CREATE_LEAVE_REQUEST`, `CREATE_CONTRACT`, `CREATE_ANNOUNCEMENT`, `SAVE_PAYROLL_VARIABLE`).',
+        ];
+
   const recoverySystem = [
     `Tu es un extracteur d'actions JSON strict pour ${params.assistantApp === 'maintpro' ? 'StudyCloud Maintenance (MaintPro)' : 'Axio (Gestion Entreprise)'}.`,
-    'Ta SEULE mission : convertir la demande utilisateur et les données déjà extraites ci-dessous en un bloc ```actions contenant un tableau JSON valide d’actions exécutables.',
+    'Ta SEULE mission : convertir la demande utilisateur et les données déjà extraites de l’image/du fichier ci-dessous en un bloc ```actions contenant un tableau JSON valide d’actions exécutables.',
     'RÈGLES STRICTES :',
     '- Réponds UNIQUEMENT par un bloc ```actions ... ``` contenant un tableau JSON valide `[...]`. Aucun texte avant ni après.',
-    '- N’invente JAMAIS de données absentes. Si aucune action concrète ne peut être créée, renvoie ```actions\n[]\n```.',
+    '- N’invente JAMAIS de données absentes. Si l’utilisateur posait uniquement une question de lecture/description sans demander d’enregistrement ET qu’aucun tableau exploitable d’actions n’est demandé, renvoie ```actions\n[]\n```.',
     '- Conserve TOUTES les lignes/éléments extraits du document ou de l’image sans en omettre.',
+    ...appSpecificRules,
     '- Schémas d’actions autorisés :',
     params.allowedActionsSchema,
   ].join('\n');
 
   const recoveryUser = [
-    params.compactEntitiesHint ? `Contexte existant :\n${params.compactEntitiesHint.slice(0, 3000)}` : '',
     `Demande de l'utilisateur :\n${params.userPrompt.slice(0, 1500)}`,
-    `Analyse et données extraites :\n${params.assistantAnswer.slice(0, 8000)}`,
+    `Contenu et données extraits de l'image / du fichier :\n${params.assistantAnswer.slice(0, 8000)}`,
+    params.compactEntitiesHint ? `Référence des noms existants (pour cibler la bonne feuille/section) :\n${params.compactEntitiesHint.slice(0, 2500)}` : '',
     'Génère maintenant UNIQUEMENT le bloc ```actions JSON complet.',
   ]
     .filter(Boolean)
@@ -562,27 +610,34 @@ export async function recoverStructuredActionsFast(params: {
         { role: 'system', content: recoverySystem },
         { role: 'user', content: recoveryUser },
       ],
-      max_tokens: 2200,
+      max_tokens: 2400,
       temperature: 0.1,
     },
-    11_000
+    12_000
   );
   if (fastRes.ok) {
     const txt = extractWorkersAiText(fastRes.data);
     if (txt && txt.includes('[')) return txt;
   }
 
-  // 2. Repli SDK Menu de Création
-  const sdkFallback = await callCreationMenuSdkFast({
-    rawEnv: params.rawEnv,
-    authHeader: params.authHeader,
-    userId: params.userId,
-    conversationId: params.conversationId,
-    assistantApp: params.assistantApp,
-    systemPrompt: recoverySystem,
-    userPrompt: recoveryUser,
-    history: [],
-    timeoutMs: 10_000,
-  });
-  return sdkFallback.ok ? sdkFallback.text : '';
+  // 2. Repli Llama 4 Scout (rapide sur JSON)
+  const scoutRes = await runWorkersAiBounded(
+    params.rawEnv?.AI,
+    FAST_VISION_MODEL_ID,
+    {
+      messages: [
+        { role: 'system', content: recoverySystem },
+        { role: 'user', content: recoveryUser },
+      ],
+      max_tokens: 2400,
+      temperature: 0.1,
+    },
+    12_000
+  );
+  if (scoutRes.ok) {
+    const txt = extractWorkersAiText(scoutRes.data);
+    if (txt && txt.includes('[')) return txt;
+  }
+
+  return '';
 }
