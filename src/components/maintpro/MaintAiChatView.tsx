@@ -1396,7 +1396,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         role: 'assistant',
         content: replyContent,
         modelId: selectedModelId,
-        modelLabel: 'Agent Delmas',
+        modelLabel: activeModelLabel,
         provider: '',
         sources: [],
         webSources: [],
@@ -1440,7 +1440,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       content:
         'Votre action a été annulée — aucune modification n’a été appliquée.\n\nQue souhaitez-vous faire à la place ?',
       modelId: selectedModelId,
-      modelLabel: 'Agent Delmas',
+      modelLabel: activeModelLabel,
       provider: '',
       sources: [],
       webSources: [],

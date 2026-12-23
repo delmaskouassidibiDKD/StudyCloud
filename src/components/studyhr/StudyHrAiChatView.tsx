@@ -1029,7 +1029,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
         id: `asst_confirm_${Date.now()}`,
         role: 'assistant',
         content: replyContent,
-        modelUsed: selectedModel?.nickname || 'Assistant Axio',
+        modelUsed: selectedModelLabel,
         followUpQuestions: [
           'Afficher le résumé actualisé de mon entreprise',
           'Envoyer une annonce ou notification aux collaborateurs',
@@ -1063,7 +1063,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       role: 'assistant',
       content:
         'Votre action a été annulée — aucune modification n’a été appliquée dans Axio.\n\nQue souhaitez-vous faire à la place ?',
-      modelUsed: selectedModel?.nickname || 'Assistant Axio',
+      modelUsed: selectedModelLabel,
       followUpQuestions: [
         'Modifier les détails de cette proposition',
         'Consulter les effectifs et sections actuels',
