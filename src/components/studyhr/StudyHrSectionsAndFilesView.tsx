@@ -1896,20 +1896,20 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
           onClick={() => setOpenDocMenuId((cur) => (cur === doc.id ? null : doc.id))}
           aria-label="Options du fichier"
           title="Options du fichier"
-          className="w-8 h-8 rounded-lg bg-[#10172D] hover:bg-[#1B2645] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+          className="w-8 h-8 rounded-lg bg-[#10172D] hover:bg-[#151E38] border border-[#293451] text-[#A3AEC7] hover:text-[#F4F6FF] flex items-center justify-center cursor-pointer transition-colors"
         >
           <MoreVertical className="w-4 h-4" />
         </button>
 
         {isOpen && (
-          <div className="absolute right-0 top-9 z-40 w-52 rounded-xl bg-[#0D142B] border border-[#293451] shadow-2xl py-1.5 text-left text-xs">
+          <div className="absolute right-0 top-9 z-40 w-52 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl py-1.5 text-left text-xs">
             <button
               type="button"
               onClick={() => {
                 setOpenDocMenuId(null);
                 setPreviewDoc(doc);
               }}
-              className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+              className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5 text-[#8DA0FF]" />
               <span>Ouvrir / Lire</span>
@@ -1919,7 +1919,7 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
                 <button
                   type="button"
                   onClick={() => openRenameDocModal(doc)}
-                  className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+                  className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
                 >
                   <Edit3 className="w-3.5 h-3.5 text-[#A3AEC7]" />
                   <span>Renommer</span>
@@ -1927,7 +1927,7 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
                 <button
                   type="button"
                   onClick={() => openMoveDocModal(doc)}
-                  className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+                  className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
                 >
                   <FolderInput className="w-3.5 h-3.5 text-[#F4B94F]" />
                   <span>Déplacer / Classer</span>
@@ -1936,7 +1936,7 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleMarkAsContract(doc)}
-                    className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+                    className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
                   >
                     <FileBadge2 className="w-3.5 h-3.5 text-[#27C58A]" />
                     <span>Marquer comme Contrat</span>
@@ -1949,7 +1949,7 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
                 href={dlUrl}
                 download={doc.fileName}
                 onClick={() => setOpenDocMenuId(null)}
-                className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+                className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 text-[#29B8D7]" />
                 <span>Télécharger</span>
@@ -2157,7 +2157,7 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
       {isDraggingFiles && (
         <div className="fixed inset-4 z-50 rounded-2xl border-2 border-dashed border-[#435BFF] bg-[#090E22]/90 backdrop-blur-sm flex flex-col items-center justify-center gap-2 pointer-events-none">
           <Upload className="w-10 h-10 text-[#8DA0FF]" />
-          <div className="text-base font-bold text-white">Déposez vos fichiers ici pour les importer instantanément</div>
+          <div className="text-base font-bold text-[#F4F6FF]">Déposez vos fichiers ici pour les importer instantanément</div>
           <div className="text-xs text-[#A3AEC7]">PDF, Word, Excel, PowerPoint, Images, Audio, Vidéo (multi-sélection acceptée)</div>
         </div>
       )}

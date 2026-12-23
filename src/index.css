@@ -1878,7 +1878,10 @@ body.dark {
 
 .dark .studyhr-shell input::placeholder,
 .dark .studyhr-shell textarea::placeholder {
-  color: #7582A3;
+  color: #94A3B8;
+}
+.dark .studyhr-shell .text-\[\#6E7CA0\] {
+  color: #94A3B8;
 }
 
 .dark .studyhr-shell .shr-scroll::-webkit-scrollbar-track,
@@ -1891,19 +1894,19 @@ body.dark {
   border-radius: 9999px !important;
 }
 
-/* ---------- MODE CLAIR (SYNCHRONISÉ STUDYCLOUD) ---------- */
+/* ---------- MODE CLAIR (SYNCHRONISÉ STUDYCLOUD — CONTRASTE RENFORCÉ) ---------- */
 html:not(.dark) .studyhr-shell {
   --shr-bg: #F8FAFC;
   --shr-surface-1: #FFFFFF;
   --shr-surface-2: #F1F5F9;
   --shr-surface-elevated: #E2E8F0;
-  --shr-border: #E2E8F0;
+  --shr-border: #CBD5E1;
   --shr-text: #0F172A;
-  --shr-text-secondary: #475569;
-  --shr-blue: #435BFF;
-  --shr-violet: #755BFF;
-  --shr-success: #059669;
-  --shr-warning: #D97706;
+  --shr-text-secondary: #334155;
+  --shr-blue: #3448E6;
+  --shr-violet: #5B3EE8;
+  --shr-success: #047857;
+  --shr-warning: #B45309;
   --shr-error: #DC2626;
   background-color: #F8FAFC !important;
   color: #0F172A !important;
@@ -1913,30 +1916,31 @@ html:not(.dark) .studyhr-shell {
 html:not(.dark) .studyhr-shell > header,
 html:not(.dark) .studyhr-shell > div > header {
   background-color: #FFFFFF !important;
-  border-color: #E2E8F0 !important;
+  border-color: #CBD5E1 !important;
   color: #0F172A !important;
 }
 
 html:not(.dark) .studyhr-shell > aside {
   background-color: #FFFFFF !important;
-  border-color: #E2E8F0 !important;
+  border-color: #CBD5E1 !important;
   color: #0F172A !important;
 }
 
-html:not(.dark) .studyhr-shell .bg-\[\#050817\] {
+html:not(.dark) .studyhr-shell :not(.axio-media-dark).bg-\[\#050817\] {
   background-color: #F8FAFC !important;
 }
-html:not(.dark) .studyhr-shell .bg-\[\#090E22\],
-html:not(.dark) .studyhr-shell .bg-\[\#090E22\]\/90 {
+html:not(.dark) .studyhr-shell :not(.axio-media-dark).bg-\[\#090E22\],
+html:not(.dark) .studyhr-shell :not(.axio-media-dark).bg-\[\#090E22\]\/90,
+html:not(.dark) .studyhr-shell :not(.axio-media-dark).bg-\[\#0D142B\] {
   background-color: #FFFFFF !important;
 }
-html:not(.dark) .studyhr-shell .bg-\[\#10172D\],
-html:not(.dark) .studyhr-shell .bg-\[\#10172D\]\/70,
-html:not(.dark) .studyhr-shell .bg-\[\#10172D\]\/60,
-html:not(.dark) .studyhr-shell .bg-\[\#0B1126\] {
+html:not(.dark) .studyhr-shell :not(.axio-media-dark).bg-\[\#10172D\],
+html:not(.dark) .studyhr-shell :not(.axio-media-dark).bg-\[\#10172D\]\/70,
+html:not(.dark) .studyhr-shell :not(.axio-media-dark).bg-\[\#10172D\]\/60,
+html:not(.dark) .studyhr-shell :not(.axio-media-dark).bg-\[\#0B1126\] {
   background-color: #F1F5F9 !important;
 }
-html:not(.dark) .studyhr-shell .bg-\[\#151E38\] {
+html:not(.dark) .studyhr-shell :not(.axio-media-dark).bg-\[\#151E38\] {
   background-color: #E2E8F0 !important;
 }
 html:not(.dark) .studyhr-shell .hover\:bg-\[\#10172D\]:hover,
@@ -1944,51 +1948,94 @@ html:not(.dark) .studyhr-shell .hover\:bg-\[\#10172D\]\/40:hover,
 html:not(.dark) .studyhr-shell .hover\:bg-\[\#10172D\]\/50:hover,
 html:not(.dark) .studyhr-shell .hover\:bg-\[\#10172D\]\/60:hover,
 html:not(.dark) .studyhr-shell .hover\:bg-\[\#10172D\]\/70:hover,
-html:not(.dark) .studyhr-shell .hover\:bg-\[\#10172D\]\/80:hover {
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#10172D\]\/80:hover,
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#192446\]:hover {
   background-color: #EEF2FF !important;
 }
 html:not(.dark) .studyhr-shell .hover\:bg-\[\#151E38\]:hover,
 html:not(.dark) .studyhr-shell .hover\:bg-\[\#151E38\]\/60:hover,
-html:not(.dark) .studyhr-shell .hover\:bg-\[\#1D284A\]:hover {
-  background-color: #E2E8F0 !important;
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#1B2645\]:hover,
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#1D2849\]:hover,
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#1D284A\]:hover,
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#1E2A4D\]:hover,
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#293451\]:hover {
+  background-color: #CBD5E1 !important;
 }
 html:not(.dark) .studyhr-shell .border-\[\#293451\],
+html:not(.dark) .studyhr-shell .border-\[\#293451\]\/40,
+html:not(.dark) .studyhr-shell .border-\[\#293451\]\/50,
 html:not(.dark) .studyhr-shell .border-\[\#293451\]\/60,
 html:not(.dark) .studyhr-shell .border-\[\#293451\]\/70,
 html:not(.dark) .studyhr-shell .border-\[\#293451\]\/80,
-html:not(.dark) .studyhr-shell .divide-\[\#293451\] > :not([hidden]) ~ :not([hidden]) {
-  border-color: #E2E8F0 !important;
+html:not(.dark) .studyhr-shell .divide-\[\#293451\] > :not([hidden]) ~ :not([hidden]),
+html:not(.dark) .studyhr-shell .divide-\[\#293451\]\/60 > :not([hidden]) ~ :not([hidden]),
+html:not(.dark) .studyhr-shell .divide-\[\#293451\]\/70 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #CBD5E1 !important;
 }
+
+/* Textes & badges parfaitement lisibles en mode clair (hors lecteur vidéo/audio sombre) */
+html:not(.dark) .studyhr-shell :not(.axio-media-dark) .text-\[\#F4F6FF\],
 html:not(.dark) .studyhr-shell .text-\[\#F4F6FF\] {
   color: #0F172A !important;
 }
+html:not(.dark) .studyhr-shell .text-\[\#E7EDF2\] {
+  color: #0F172A !important;
+}
+html:not(.dark) .studyhr-shell .axio-media-dark .text-\[\#E7EDF2\] {
+  color: #E7EDF2 !important;
+}
+html:not(.dark) .studyhr-shell .text-\[\#C6D4DF\] {
+  color: #1E293B !important;
+}
 html:not(.dark) .studyhr-shell .text-\[\#A3AEC7\] {
-  color: #475569 !important;
+  color: #334155 !important;
 }
 html:not(.dark) .studyhr-shell .text-\[\#6E7CA0\] {
-  color: #64748B !important;
+  color: #475569 !important;
 }
 html:not(.dark) .studyhr-shell .text-\[\#8DA0FF\] {
-  color: #3448E6 !important;
+  color: #2F42E5 !important;
 }
-html:not(.dark) .studyhr-shell .hover\:text-white:hover:not(.bg-\[\#435BFF\]):not(.bg-\[\#5268FF\]):not(.bg-indigo-600) {
+html:not(.dark) .studyhr-shell .text-\[\#B4A5FF\] {
+  color: #5B3EE8 !important;
+}
+html:not(.dark) .studyhr-shell .text-\[\#27C58A\] {
+  color: #047857 !important;
+}
+html:not(.dark) .studyhr-shell .text-\[\#F3B64B\],
+html:not(.dark) .studyhr-shell .text-\[\#F4B94F\] {
+  color: #B45309 !important;
+}
+html:not(.dark) .studyhr-shell .text-\[\#F16B78\],
+html:not(.dark) .studyhr-shell .text-\[\#FCA5A5\] {
+  color: #DC2626 !important;
+}
+html:not(.dark) .studyhr-shell .axio-media-dark .text-\[\#FCA5A5\] {
+  color: #FCA5A5 !important;
+}
+html:not(.dark) .studyhr-shell .text-\[\#29B8D7\] {
+  color: #0369A1 !important;
+}
+html:not(.dark) .studyhr-shell .hover\:text-white:hover:not(.bg-\[\#435BFF\]):not(.bg-\[\#5268FF\]):not(.bg-\[\#556BFF\]):not(.bg-indigo-600) {
   color: #0F172A !important;
 }
 html:not(.dark) .studyhr-shell .hover\:text-\[\#F4F6FF\]:hover {
   color: #0F172A !important;
 }
 
-html:not(.dark) .studyhr-shell input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
-html:not(.dark) .studyhr-shell select,
+/* Champs de saisie, listes déroulantes et zones de texte (Paramètres, modales, filtres) */
+html:not(.dark) .studyhr-shell input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]):not(.bg-transparent),
+html:not(.dark) .studyhr-shell select:not(.bg-transparent),
 html:not(.dark) .studyhr-shell textarea:not(.sc-ai-composer-textarea) {
-  background-color: #FFFFFF;
-  border-color: #CBD5E1;
-  color: #0F172A;
+  background-color: #FFFFFF !important;
+  border-color: #94A3B8 !important;
+  color: #0F172A !important;
 }
 
 html:not(.dark) .studyhr-shell input::placeholder,
 html:not(.dark) .studyhr-shell textarea::placeholder {
-  color: #94A3B8;
+  color: #64748B !important;
+  opacity: 1 !important;
 }
 
 .studyhr-shell .shr-scroll::-webkit-scrollbar,
@@ -2003,13 +2050,14 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-track {
 }
 html:not(.dark) .studyhr-shell .shr-scroll::-webkit-scrollbar-thumb,
 html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
-  background: #CBD5E1 !important;
+  background: #94A3B8 !important;
   border-radius: 9999px !important;
 }
 .studyhr-shell .shr-scroll::-webkit-scrollbar-thumb:hover,
 .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb:hover {
   background: #435BFF !important;
 }
+
 
 
 

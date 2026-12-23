@@ -136,7 +136,7 @@ const AxioVideoPlayer: React.FC<{ src: string; title: string }> = ({ src, title 
   const playedPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
-    <div ref={containerRef} className="flex-1 min-h-0 w-full flex flex-col bg-[#0B1117] overflow-hidden">
+    <div ref={containerRef} className="axio-media-dark flex-1 min-h-0 w-full flex flex-col bg-[#0B1117] overflow-hidden">
       <div className="flex-1 min-h-0 w-full p-2 sm:p-4 flex items-center justify-center overflow-hidden">
         <div className="relative w-full h-full max-w-5xl rounded-lg bg-black border border-[#243440] overflow-hidden flex items-center justify-center shadow-2xl">
           {mediaError ? (
@@ -334,7 +334,7 @@ const AxioAudioPlayer: React.FC<{ src: string; doc: StudyHrDocument; ext: string
   const playedPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto flex items-center justify-center p-4 sm:p-6">
+    <div className="axio-media-dark flex-1 min-h-0 overflow-y-auto flex items-center justify-center p-4 sm:p-6 bg-[#0B1117]">
       <div className="w-full max-w-lg rounded-xl bg-[#1B2632] border border-[#293746] shadow-2xl p-5 sm:p-6 space-y-5">
         <div className="flex items-center gap-3.5">
           <DriveProFileIcon extension={ext} mimeType={doc.mimeType} size={48} className="shrink-0" />
@@ -601,10 +601,20 @@ export const StudyHrDocumentPreviewModal: React.FC<{
     <div className="fixed inset-0 z-[120] bg-black/85 flex flex-col">
       {/* Barre supérieure du lecteur intégré Axio (style Espace Cloud Pro) */}
       <header className="h-14 px-2.5 sm:px-4 bg-[#10172D] border-b border-[#293451] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <DriveProFileIcon extension={ext} mimeType={doc.mimeType} size={28} className="shrink-0" />
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Retour aux fichiers"
+            title="Retour"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#151E38] hover:bg-[#1D284A] border border-[#293451] text-[#F4F6FF] text-[12px] font-semibold shrink-0 cursor-pointer transition-colors"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Retour</span>
+          </button>
+          <DriveProFileIcon extension={ext} mimeType={doc.mimeType} size={26} className="shrink-0 hidden xs:block" />
           <div className="min-w-0">
-            <h2 className="text-[14px] font-semibold text-[#F4F6FF] truncate">{doc.title}</h2>
+            <h2 className="text-[13.5px] sm:text-[14px] font-semibold text-[#F4F6FF] truncate">{doc.title}</h2>
             <p className="text-[11px] text-[#8DA0FF] truncate">
               {formatDriveBytes(doc.sizeBytes)} · {doc.category || 'Document'}
               {ownerLabel ? ` · ${ownerLabel}` : ''}
@@ -617,7 +627,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
             <a
               href={forceDownloadUrl}
               download={doc.fileName}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#435BFF] hover:bg-[#556BFF] text-white text-[12px] font-medium cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#435BFF] hover:bg-[#556BFF] text-white text-[12px] font-semibold cursor-pointer shadow-sm"
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Télécharger</span>
@@ -627,7 +637,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
             <button
               type="button"
               onClick={() => onRename(doc)}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#151E38] hover:bg-[#1E2A4D] border border-[#293451] text-[#E7EDF2] text-[12px] cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#151E38] hover:bg-[#1D284A] border border-[#293451] text-[#F4F6FF] text-[12px] font-medium cursor-pointer transition-colors"
               title="Renommer"
             >
               <Edit3 className="w-3.5 h-3.5" />
@@ -638,7 +648,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
             <button
               type="button"
               onClick={() => onMove(doc)}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#151E38] hover:bg-[#1E2A4D] border border-[#293451] text-[#E7EDF2] text-[12px] cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#151E38] hover:bg-[#1D284A] border border-[#293451] text-[#F4F6FF] text-[12px] font-medium cursor-pointer transition-colors"
               title="Déplacer / Classer"
             >
               <FolderInput className="w-3.5 h-3.5" />
@@ -649,8 +659,9 @@ export const StudyHrDocumentPreviewModal: React.FC<{
             <button
               type="button"
               onClick={() => onDelete(doc)}
-              className="p-2 rounded-lg bg-[#151E38] hover:bg-[#F16B78]/20 border border-[#293451] text-[#FCA5A5] cursor-pointer"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#F16B78]/15 hover:bg-[#F16B78]/25 border border-[#F16B78]/40 text-[#F16B78] cursor-pointer transition-colors"
               title="Supprimer"
+              aria-label="Supprimer le fichier"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -659,7 +670,8 @@ export const StudyHrDocumentPreviewModal: React.FC<{
             type="button"
             onClick={onClose}
             aria-label="Fermer le lecteur"
-            className="p-2 rounded-lg bg-[#151E38] hover:bg-[#293451] text-[#E7EDF2] cursor-pointer ml-1"
+            title="Fermer"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#151E38] hover:bg-[#1D284A] border border-[#293451] text-[#F4F6FF] cursor-pointer ml-0.5 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -676,7 +688,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
         ) : previewError ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
             <DriveProFileIcon extension={ext} mimeType={doc.mimeType} size={56} className="mb-4" />
-            <p className="text-[13.5px] text-[#FCA5A5] mb-4">{previewError}</p>
+            <p className="text-[13.5px] font-medium text-[#F16B78] mb-4">{previewError}</p>
             {forceDownloadUrl && (
               <a
                 href={forceDownloadUrl}
@@ -713,7 +725,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
               <button
                 type="button"
                 onClick={() => setImgZoom((z) => Math.max(0.25, z - 0.25))}
-                className="p-1.5 rounded bg-[#151E38] text-[#F4F6FF] hover:bg-[#293451] cursor-pointer"
+                className="p-1.5 rounded-lg bg-[#151E38] border border-[#293451] text-[#F4F6FF] hover:bg-[#1D284A] cursor-pointer"
                 title="Zoom -"
               >
                 <ZoomOut className="w-4 h-4" />
@@ -725,14 +737,14 @@ export const StudyHrDocumentPreviewModal: React.FC<{
                   setImgRotation(0);
                 }}
                 title="Réinitialiser"
-                className="text-[12px] text-[#A3AEC7] hover:text-white min-w-[48px] text-center tabular-nums cursor-pointer"
+                className="text-[12px] font-semibold text-[#A3AEC7] hover:text-[#F4F6FF] min-w-[48px] text-center tabular-nums cursor-pointer"
               >
                 {Math.round(imgZoom * 100)}%
               </button>
               <button
                 type="button"
                 onClick={() => setImgZoom((z) => Math.min(4, z + 0.25))}
-                className="p-1.5 rounded bg-[#151E38] text-[#F4F6FF] hover:bg-[#293451] cursor-pointer"
+                className="p-1.5 rounded-lg bg-[#151E38] border border-[#293451] text-[#F4F6FF] hover:bg-[#1D284A] cursor-pointer"
                 title="Zoom +"
               >
                 <ZoomIn className="w-4 h-4" />
@@ -740,7 +752,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
               <button
                 type="button"
                 onClick={() => setImgRotation((r) => (r + 90) % 360)}
-                className="p-1.5 rounded bg-[#151E38] text-[#F4F6FF] hover:bg-[#293451] cursor-pointer"
+                className="p-1.5 rounded-lg bg-[#151E38] border border-[#293451] text-[#F4F6FF] hover:bg-[#1D284A] cursor-pointer"
                 title="Pivoter"
               >
                 <RotateCw className="w-4 h-4" />
@@ -766,7 +778,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
                       className={
                         rIdx === 0
                           ? 'bg-[#151E38] font-semibold text-[#F4F6FF] border-b border-[#293451]'
-                          : 'border-b border-[#293451]/50 text-[#C6D4DF] hover:bg-[#151E38]/60'
+                          : 'border-b border-[#293451]/50 text-[#F4F6FF] hover:bg-[#151E38]/60'
                       }
                     >
                       {row.map((cell, cIdx) => (
@@ -790,13 +802,13 @@ export const StudyHrDocumentPreviewModal: React.FC<{
                   setCopiedText(true);
                   setTimeout(() => setCopiedText(false), 1800);
                 }}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#151E38] border border-[#293451] text-[12px] text-[#F4F6FF] cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#151E38] hover:bg-[#1D284A] border border-[#293451] text-[12px] font-medium text-[#F4F6FF] cursor-pointer"
               >
                 {copiedText ? <Check className="w-3.5 h-3.5 text-[#27C58A]" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copiedText ? 'Copié' : 'Copier le texte'}</span>
               </button>
             </div>
-            <pre className="flex-1 min-h-0 overflow-auto rounded-xl bg-[#050817] border border-[#293451] p-3 sm:p-4 text-[12.5px] leading-relaxed text-[#E7EDF2] font-mono whitespace-pre-wrap break-words">
+            <pre className="flex-1 min-h-0 overflow-auto rounded-xl bg-[#050817] border border-[#293451] p-3 sm:p-4 text-[12.5px] leading-relaxed text-[#F4F6FF] font-mono whitespace-pre-wrap break-words">
               {textContent}
             </pre>
           </div>
@@ -836,7 +848,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
                       className={
                         rIdx === 0
                           ? 'bg-[#151E38] font-semibold text-[#F4F6FF] border-b border-[#293451]'
-                          : 'border-b border-[#293451]/50 text-[#C6D4DF]'
+                          : 'border-b border-[#293451]/50 text-[#F4F6FF]'
                       }
                     >
                       {(Array.isArray(row) ? row : []).map((cell, cIdx) => (
@@ -865,7 +877,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
                         className={
                           i === 0
                             ? 'text-[17px] sm:text-[20px] font-semibold text-[#F4F6FF]'
-                            : 'text-[13px] sm:text-[14px] text-[#C6D4DF] leading-relaxed'
+                            : 'text-[13px] sm:text-[14px] text-[#A3AEC7] leading-relaxed'
                         }
                       >
                         {t}
@@ -913,7 +925,7 @@ export const StudyHrDocumentPreviewModal: React.FC<{
             <h3 className="text-[16px] font-semibold text-[#F4F6FF]">{doc.title}</h3>
             <p className="text-[13px] text-[#A3AEC7] mt-1.5 leading-relaxed">
               L’aperçu intégré n’est pas disponible pour le format{' '}
-              <strong className="text-white">.{(ext || 'inconnu').toUpperCase()}</strong>.
+              <strong className="text-[#F4F6FF]">.{(ext || 'inconnu').toUpperCase()}</strong>.
             </p>
             <p className="text-[12px] text-[#6E7CA0] mt-1">
               Taille : {formatDriveBytes(doc.sizeBytes)} · {doc.fileName}
