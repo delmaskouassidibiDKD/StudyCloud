@@ -54,6 +54,8 @@ export interface WorkBoardRow {
   completedAt?: string;
   /** Coût estimé ou réel en FCFA (optionnel) */
   costFcfa?: number;
+  /** Lieu / zone géographique où réaliser l'intervention (optionnel, ex: Yopougon, Zone industrielle) */
+  location?: string;
   /** Référence de synchronisation automatique vers le tableau mensuel */
   sourceSheetId?: string;
   sourceRowId?: string;
@@ -76,6 +78,7 @@ export interface MonthlyWorkBoardEntry {
   done: boolean;
   completedAt?: string;
   costFcfa: number;
+  location?: string;
   monthKey: string;
   updatedAt: string;
 }
@@ -679,6 +682,217 @@ export function isPostponedColumn(col: WorkBoardColumn): boolean {
   return col.key === 'r' || lbl === 'R' || lbl.startsWith('RAPPORTER') || lbl.startsWith('REPORT');
 }
 
+export function isCostColumn(col: WorkBoardColumn): boolean {
+  const lbl = col.label
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+  return (
+    col.key === 'cost' ||
+    lbl.includes('PRIX') ||
+    lbl.includes('COUT') ||
+    lbl.includes('MONTANT') ||
+    lbl.includes('TARIF') ||
+    lbl.includes('FCFA')
+  );
+}
+
+export function isLocationColumn(col: WorkBoardColumn): boolean {
+  if (col.key === 'zone') return false;
+  const lbl = col.label
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+  return (
+    col.key === 'location' ||
+    lbl.includes('LIEU') ||
+    lbl.includes('ENDROIT') ||
+    lbl.includes('LOCALISATION') ||
+    lbl.includes('ADRESSE') ||
+    lbl.includes('SECTEUR') ||
+    lbl.includes('QUARTIER')
+  );
+}
+
+export function hasPriceColumn(sheet: WorkBoardSheet): boolean {
+  return sheet.columns.some((c) => isCostColumn(c));
+}
+
+export function hasLocationColumn(sheet: WorkBoardSheet): boolean {
+  return sheet.columns.some((c) => isLocationColumn(c));
+}
+
+export function createOptionalPriceColumn(): WorkBoardColumn {
+  return {
+    id: 'col_cost',
+    key: 'cost',
+    label: 'PRIX (FCFA)',
+    width: 124,
+    headerColor: '#0f766e',
+    defaultAlign: 'right',
+    isCustom: true,
+  };
+}
+
+export function createOptionalLocationColumn(): WorkBoardColumn {
+  return {
+    id: 'col_location',
+    key: 'location',
+    label: 'LIEU / ZONE',
+    width: 178,
+    headerColor: '#2457D6',
+    defaultAlign: 'left',
+    isCustom: true,
+  };
+}
+
+export function parseCostCellValue(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.round(raw));
+  const cleaned = String(raw ?? '')
+    .replace(/fcfa|cfa|xof|eur|€|\$/gi, '')
+    .replace(/\s+/g, '')
+    .replace(',', '.')
+    .replace(/[^0-9.]/g, '');
+  if (!cleaned) return 0;
+  const val = Number(cleaned);
+  return Number.isFinite(val) && val >= 0 ? Math.min(1_000_000_000, Math.round(val)) : 0;
+}
+
+/**
+ * Active ou masque la colonne optionnelle "PRIX (FCFA)" juste derrière SATISFAIT (OK / S).
+ * Les montants saisis sont préservés sur chaque ligne pour les statistiques et l'IA.
+ */
+export function toggleOptionalPriceColumnInSheet(
+  sheet: WorkBoardSheet,
+  visible?: boolean
+): { sheet: WorkBoardSheet; active: boolean } {
+  const existing = sheet.columns.find((c) => isCostColumn(c));
+  const shouldShow = visible !== undefined ? visible : !existing;
+
+  if (shouldShow) {
+    if (existing) return { sheet, active: true };
+    const newCol = createOptionalPriceColumn();
+    const nextCols = [...sheet.columns];
+    const statusIdx = nextCols.findIndex((c) => isStatusColumn(c));
+    if (statusIdx >= 0) {
+      nextCols.splice(statusIdx + 1, 0, newCol);
+    } else {
+      nextCols.push(newCol);
+    }
+    const nextRows = sheet.rows.map((r) => ({
+      ...r,
+      cells: {
+        ...r.cells,
+        [newCol.id]: r.costFcfa && r.costFcfa > 0 ? String(r.costFcfa) : '',
+      },
+    }));
+    return {
+      sheet: {
+        ...sheet,
+        columns: nextCols,
+        rows: nextRows,
+        updatedAt: new Date().toISOString(),
+      },
+      active: true,
+    };
+  }
+
+  if (!existing) return { sheet, active: false };
+  const nextCols = sheet.columns.filter((c) => c.id !== existing.id);
+  const nextRows = sheet.rows.map((r) => {
+    const parsedCost = parseCostCellValue(r.cells[existing.id]);
+    const nextCells = { ...r.cells };
+    delete nextCells[existing.id];
+    const nextStyles = r.styles ? { ...r.styles } : undefined;
+    if (nextStyles) delete nextStyles[existing.id];
+    return {
+      ...r,
+      costFcfa: parsedCost > 0 ? parsedCost : r.costFcfa,
+      cells: nextCells,
+      styles: nextStyles,
+    };
+  });
+  return {
+    sheet: {
+      ...sheet,
+      columns: nextCols,
+      rows: nextRows,
+      updatedAt: new Date().toISOString(),
+    },
+    active: false,
+  };
+}
+
+/**
+ * Active ou masque la colonne optionnelle "LIEU / ZONE" derrière la colonne PRIX (FCFA)
+ * (ou juste derrière SATISFAIT (OK / S) si la colonne PRIX n'est pas affichée).
+ */
+export function toggleOptionalLocationColumnInSheet(
+  sheet: WorkBoardSheet,
+  visible?: boolean
+): { sheet: WorkBoardSheet; active: boolean } {
+  const existing = sheet.columns.find((c) => isLocationColumn(c));
+  const shouldShow = visible !== undefined ? visible : !existing;
+
+  if (shouldShow) {
+    if (existing) return { sheet, active: true };
+    const newCol = createOptionalLocationColumn();
+    const nextCols = [...sheet.columns];
+    const statusIdx = nextCols.findIndex((c) => isStatusColumn(c));
+    const costIdx = nextCols.findIndex((c) => isCostColumn(c));
+    if (costIdx >= 0 && (statusIdx < 0 || costIdx > statusIdx)) {
+      nextCols.splice(costIdx + 1, 0, newCol);
+    } else if (statusIdx >= 0) {
+      nextCols.splice(statusIdx + 1, 0, newCol);
+    } else {
+      nextCols.push(newCol);
+    }
+    const nextRows = sheet.rows.map((r) => ({
+      ...r,
+      cells: {
+        ...r.cells,
+        [newCol.id]: r.location ? String(r.location) : '',
+      },
+    }));
+    return {
+      sheet: {
+        ...sheet,
+        columns: nextCols,
+        rows: nextRows,
+        updatedAt: new Date().toISOString(),
+      },
+      active: true,
+    };
+  }
+
+  if (!existing) return { sheet, active: false };
+  const nextCols = sheet.columns.filter((c) => c.id !== existing.id);
+  const nextRows = sheet.rows.map((r) => {
+    const locVal = String(r.cells[existing.id] || '').trim();
+    const nextCells = { ...r.cells };
+    delete nextCells[existing.id];
+    const nextStyles = r.styles ? { ...r.styles } : undefined;
+    if (nextStyles) delete nextStyles[existing.id];
+    return {
+      ...r,
+      location: locVal || r.location,
+      cells: nextCells,
+      styles: nextStyles,
+    };
+  });
+  return {
+    sheet: {
+      ...sheet,
+      columns: nextCols,
+      rows: nextRows,
+      updatedAt: new Date().toISOString(),
+    },
+    active: false,
+  };
+}
+
 /**
  * Vérifie si une ligne possède au moins une vraie donnée métier écrite
  * (hors colonne N° et hors colonne SATISFAIT (OK / S)).
@@ -795,6 +1009,159 @@ export function sortSheetRowsByPriority(sheet: WorkBoardSheet): {
   return { sheet: nextSheet, prioritizedCount: prioritized.length };
 }
 
+export type WorkBoardDateSortMode = 'date_asc' | 'deadline_urgent';
+
+function parseBoardDateTimestamp(raw: unknown, referenceMonthKey?: string): number | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  const refYear =
+    referenceMonthKey && /^(\d{4})-\d{2}$/.test(referenceMonthKey)
+      ? Number(referenceMonthKey.slice(0, 4))
+      : new Date().getFullYear();
+
+  let year = refYear;
+  let month = 0;
+  let day = 0;
+
+  const isoMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s);
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else {
+    const dmyFull = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(s);
+    if (dmyFull) {
+      day = Number(dmyFull[1]);
+      month = Number(dmyFull[2]);
+      const rawY = Number(dmyFull[3]);
+      year = rawY < 100 ? 2000 + rawY : rawY;
+    } else {
+      const dmShort = /^(\d{1,2})[-/.](\d{1,2})$/.exec(s);
+      if (dmShort) {
+        day = Number(dmShort[1]);
+        month = Number(dmShort[2]);
+        year = refYear;
+      } else {
+        return null;
+      }
+    }
+  }
+
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 2000 || year > 2100) {
+    return null;
+  }
+  const ts = Date.UTC(year, month - 1, day);
+  return Number.isNaN(ts) ? null : ts;
+}
+
+/**
+ * Trie les lignes du tableau par date de manière croissante :
+ * - mode 'date_asc' : ordre chronologique croissant (dates déjà arrivées / dépassées en haut → aujourd'hui → dates à venir en bas)
+ * - mode 'deadline_urgent' : tâches non terminées d'abord par échéance (retards & aujourd'hui en haut → à venir), puis tâches terminées (OK) classées par date en dessous
+ * Les lignes vides restent toujours en bas et la colonne N° est renumérotée.
+ */
+export function sortSheetRowsByDate(
+  sheet: WorkBoardSheet,
+  mode: WorkBoardDateSortMode = 'date_asc',
+  todayIso?: string
+): {
+  sheet: WorkBoardSheet;
+  datedCount: number;
+  arrivedCount: number;
+  upcomingCount: number;
+} {
+  const dateCol = sheet.columns.find(
+    (c) => c.key === 'date' || c.label.trim().toUpperCase() === 'DATE'
+  );
+  const deadlineCol = sheet.columns.find(
+    (c) =>
+      c.key === 'deadline' ||
+      c.label
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toUpperCase()
+        .includes('DELAI')
+  );
+  const statusCol = sheet.columns.find((c) => isStatusColumn(c));
+  if (!dateCol && !deadlineCol) {
+    return { sheet, datedCount: 0, arrivedCount: 0, upcomingCount: 0 };
+  }
+
+  const refMk = sheet.monthKey || getCurrentMonthKey();
+  const todayStr = todayIso || new Date().toISOString().slice(0, 10);
+  const todayTs = parseBoardDateTimestamp(todayStr, refMk) ?? Date.now();
+
+  const indexed = sheet.rows.map((row, idx) => {
+    const dateTs = dateCol ? parseBoardDateTimestamp(row.cells[dateCol.id], refMk) : null;
+    const deadlineTs = deadlineCol ? parseBoardDateTimestamp(row.cells[deadlineCol.id], refMk) : null;
+    const effectiveTs =
+      mode === 'deadline_urgent' ? (deadlineTs ?? dateTs) : (dateTs ?? deadlineTs);
+    const sVal = statusCol ? String(row.cells[statusCol.id] || '').trim().toUpperCase() : '';
+    const isDone = Boolean(
+      row.done ||
+        sVal === 'OK' ||
+        sVal === 'FAIT' ||
+        sVal === 'CLOS' ||
+        sVal === 'TERMINE' ||
+        sVal === 'TERMINÉ' ||
+        sVal === 'SATISFAIT'
+    );
+    const filled = isRowContentFilled(sheet, row);
+    return { row, idx, effectiveTs, isDone, filled };
+  });
+
+  const datedFilled = indexed.filter((item) => item.filled && item.effectiveTs !== null);
+  const arrivedCount = datedFilled.filter((item) => item.effectiveTs! <= todayTs).length;
+  const upcomingCount = datedFilled.filter((item) => item.effectiveTs! > todayTs).length;
+
+  let sortedRows: WorkBoardRow[];
+  if (mode === 'deadline_urgent') {
+    const openArrived = indexed
+      .filter((item) => item.filled && !item.isDone && item.effectiveTs !== null && item.effectiveTs <= todayTs)
+      .sort((a, b) => (a.effectiveTs! - b.effectiveTs!) || (a.idx - b.idx));
+    const openUpcoming = indexed
+      .filter((item) => item.filled && !item.isDone && item.effectiveTs !== null && item.effectiveTs > todayTs)
+      .sort((a, b) => (a.effectiveTs! - b.effectiveTs!) || (a.idx - b.idx));
+    const openNoDate = indexed.filter(
+      (item) => item.filled && !item.isDone && item.effectiveTs === null
+    );
+    const doneRows = indexed
+      .filter((item) => item.filled && item.isDone)
+      .sort((a, b) => {
+        if (a.effectiveTs !== null && b.effectiveTs !== null) {
+          return (a.effectiveTs - b.effectiveTs) || (a.idx - b.idx);
+        }
+        if (a.effectiveTs !== null) return -1;
+        if (b.effectiveTs !== null) return 1;
+        return a.idx - b.idx;
+      });
+    const blanks = indexed.filter((item) => !item.filled);
+    sortedRows = [...openArrived, ...openUpcoming, ...openNoDate, ...doneRows, ...blanks].map(
+      (x) => x.row
+    );
+  } else {
+    const dated = indexed
+      .filter((item) => item.filled && item.effectiveTs !== null)
+      .sort((a, b) => (a.effectiveTs! - b.effectiveTs!) || (a.idx - b.idx));
+    const filledNoDate = indexed.filter((item) => item.filled && item.effectiveTs === null);
+    const blanks = indexed.filter((item) => !item.filled);
+    sortedRows = [...dated, ...filledNoDate, ...blanks].map((x) => x.row);
+  }
+
+  const nextSheet = renumberSheetRows({
+    ...sheet,
+    rows: sortedRows,
+    updatedAt: new Date().toISOString(),
+  });
+  return {
+    sheet: nextSheet,
+    datedCount: datedFilled.length,
+    arrivedCount,
+    upcomingCount,
+  };
+}
+
 export function deleteColumnFromSheet(sheet: WorkBoardSheet, colId: string): WorkBoardSheet {
   // Empêche de supprimer la dernière colonne restante, la colonne N° ou la colonne protégée SATISFAIT (OK / S)
   const target = sheet.columns.find((c) => c.id === colId);
@@ -906,6 +1273,8 @@ export function updateCellValueInSheet(
 ): WorkBoardSheet {
   const col = sheet.columns.find((c) => c.id === colId);
   const isStatCol = Boolean(col && isStatusColumn(col));
+  const isPriceCol = Boolean(col && isCostColumn(col));
+  const isLocCol = Boolean(col && isLocationColumn(col));
   const upper = value.trim().toUpperCase();
   const isNowDoneStatus =
     upper === 'OK' || upper === 'FAIT' || upper === 'CLOS' || upper === 'TERMINE' || upper === 'TERMINÉ';
@@ -934,6 +1303,8 @@ export function updateCellValueInSheet(
           ...r,
           done: false,
           completedAt: undefined,
+          costFcfa: undefined,
+          location: undefined,
           cells: nextCells,
         };
       }
@@ -945,10 +1316,16 @@ export function updateCellValueInSheet(
           : isStatCol && upper === ''
           ? undefined
           : r.completedAt;
+      const nextCostFcfa = isPriceCol
+        ? parseCostCellValue(value) || undefined
+        : r.costFcfa;
+      const nextLocation = isLocCol ? value.trim() || undefined : r.location;
       return {
         ...r,
         done: nextDone,
         completedAt: nextCompletedAt,
+        costFcfa: nextCostFcfa,
+        location: nextLocation,
         cells: nextCells,
       };
     }),
@@ -1253,6 +1630,10 @@ export function sanitizeLoadedWorkbook(parsed: unknown): WorkBoardsWorkbook | nu
               r.costFcfa !== undefined && Number.isFinite(Number(r.costFcfa))
                 ? Math.max(0, Math.min(1_000_000_000, Math.round(Number(r.costFcfa))))
                 : undefined,
+            location:
+              typeof r.location === 'string' && r.location.trim()
+                ? r.location.trim().slice(0, 140)
+                : undefined,
             sourceSheetId:
               typeof r.sourceSheetId === 'string' && SAFE_WB_ID_RE.test(r.sourceSheetId)
                 ? r.sourceSheetId
@@ -1303,6 +1684,7 @@ export function sanitizeLoadedWorkbook(parsed: unknown): WorkBoardsWorkbook | nu
             done: Boolean(e?.done),
             completedAt: typeof e?.completedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.completedAt) ? e.completedAt : undefined,
             costFcfa: Number.isFinite(Number(e?.costFcfa)) ? Math.max(0, Math.min(1_000_000_000, Math.round(Number(e.costFcfa)))) : 0,
+            location: typeof e?.location === 'string' && e.location.trim() ? e.location.trim().slice(0, 140) : undefined,
             monthKey: mk,
             updatedAt: String(e?.updatedAt || new Date().toISOString()).slice(0, 40),
           }))

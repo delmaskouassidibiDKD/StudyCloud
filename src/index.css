@@ -2058,6 +2058,71 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
   background: #435BFF !important;
 }
 
+/* ==========================================================================
+   ANIMATION IA "PETIT / GRAND" (PULSATION & BARRES D'ÉNERGIE)
+   ========================================================================== */
+@keyframes aiBreatheOrb {
+  0%, 100% {
+    transform: scale(0.55);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 0.9;
+  }
+}
+
+@keyframes aiBreatheCore {
+  0%, 100% {
+    transform: scale(0.75);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.2);
+    opacity: 1;
+  }
+}
+
+@keyframes aiChargeBarScale {
+  0%, 100% {
+    transform: scaleY(0.3);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.ai-breathe-orb {
+  animation: aiBreatheOrb 1.35s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.ai-breathe-core {
+  animation: aiBreatheCore 1.35s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.ai-charge-bar {
+  animation: aiChargeBarScale 1.05s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.ai-charge-bar-1 {
+  animation-delay: 0ms;
+}
+.ai-charge-bar-2 {
+  animation-delay: 140ms;
+}
+.ai-charge-bar-3 {
+  animation-delay: 280ms;
+}
+.ai-charge-bar-4 {
+  animation-delay: 420ms;
+}
+
+
 
 
 

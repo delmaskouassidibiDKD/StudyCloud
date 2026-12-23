@@ -26,6 +26,7 @@ import {
   ChevronUp,
   Clock,
   Loader2,
+  MapPin,
   RefreshCw,
   ShieldCheck,
   TrendingUp,
@@ -124,7 +125,11 @@ export const WorkBoardsAnalyticsPanel: React.FC<WorkBoardsAnalyticsPanelProps> =
         .join('\n');
       const topMachines = analytics.recurringMachines
         .slice(0, 5)
-        .map((m) => `- ${m.machine} : ${m.count} intervention(s)`)
+        .map((m) => `- ${m.machine} : ${m.count} intervention(s)${m.totalCostFcfa > 0 ? ` (${formatFcfa(m.totalCostFcfa)})` : ''}`)
+        .join('\n');
+      const topLocations = analytics.locationStats
+        .slice(0, 6)
+        .map((l) => `- ${l.location} : ${l.count} tâche(s) (${l.doneCount} OK)${l.totalCostFcfa > 0 ? ` · ${formatFcfa(l.totalCostFcfa)}` : ''}`)
         .join('\n');
       const detectedIssues = auditReport.issues
         .slice(0, 8)
@@ -137,16 +142,21 @@ export const WorkBoardsAnalyticsPanel: React.FC<WorkBoardsAnalyticsPanelProps> =
         `Indicateurs calculés (${analytics.monthLabel}) :`,
         `- Tâches remplies : ${analytics.kpis.totalActivities} (${analytics.kpis.doneActivities} terminées = ${analytics.kpis.completionRatePct}%)`,
         `- Respect des délais : ${analytics.kpis.punctualRatePct}% (${analytics.kpis.onTimeCount} à temps, ${analytics.kpis.lateDoneCount} faites en retard, ${analytics.kpis.overdueCount} en retard non clôturées)`,
-        `- Coût total estimé : ${formatFcfa(analytics.kpis.totalCostFcfa)}`,
+        `- Coût / Prix total des tâches : ${formatFcfa(analytics.kpis.totalCostFcfa)}${
+          analytics.kpis.pricedActivitiesCount > 0
+            ? ` (${analytics.kpis.pricedActivitiesCount} tâche(s) chiffrée(s), moyenne ${formatFcfa(analytics.kpis.averageTaskCostFcfa)}/tâche)`
+            : ''
+        }`,
         `- Pannes récurrentes (>= 2 fois) : ${analytics.kpis.recurringBreakdownsCount}`,
         '',
         topProblems ? `Pannes les plus fréquentes :\n${topProblems}` : 'Pannes les plus fréquentes : aucune enregistrée.',
         topMachines ? `Machines les plus sollicitées :\n${topMachines}` : '',
+        topLocations ? `Lieux / zones d'intervention renseignés :\n${topLocations}` : '',
         detectedIssues
           ? `Anomalies détectées lors du contrôle automatique :\n${detectedIssues}`
           : 'Contrôle automatique des tableaux : 0 anomalie détectée.',
         '',
-        'Réponds en 3 parties courtes : 1) Fiabilité des chiffres affichés, 2) Ce qu’il faut éventuellement corriger dans les tableaux, 3) Points prioritaires pour le mois.',
+        'Réponds en 3 parties courtes : 1) Fiabilité des chiffres affichés (y compris prix et zones si renseignés), 2) Ce qu’il faut éventuellement corriger dans les tableaux, 3) Points prioritaires pour le mois.',
       ]
         .filter(Boolean)
         .join('\n');
@@ -468,14 +478,16 @@ export const WorkBoardsAnalyticsPanel: React.FC<WorkBoardsAnalyticsPanelProps> =
 
         <div className="bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#2A3948] rounded-xl p-3.5 col-span-2 md:col-span-1">
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
-            <span>Coût total du mois</span>
-            <Wrench className="w-3.5 h-3.5 text-slate-500 dark:text-[#9AAAB6]" />
+            <span>Coût / Prix total du mois</span>
+            <Wrench className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
           </div>
           <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-[#E7EDF2] tabular-nums truncate">
             {formatFcfa(analytics.kpis.totalCostFcfa)}
           </div>
-          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-[#9AAAB6]">
-            Cumul activités & ordres
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-[#9AAAB6] tabular-nums">
+            {analytics.kpis.pricedActivitiesCount > 0
+              ? `${analytics.kpis.pricedActivitiesCount} tâche(s) chiffrée(s) · moy. ${formatFcfa(analytics.kpis.averageTaskCostFcfa)}`
+              : 'Cumul activités & ordres'}
           </div>
         </div>
       </div>
@@ -863,6 +875,61 @@ export const WorkBoardsAnalyticsPanel: React.FC<WorkBoardsAnalyticsPanelProps> =
         </div>
       </div>
 
+      {/* Répartition par Lieu / Zone d'intervention (affiché si renseigné dans la colonne optionnelle LIEU / ZONE) */}
+      {analytics.locationStats.length > 0 && (
+        <div className="bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#2A3948] rounded-xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-[#E7EDF2] flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span>Répartition par Lieu / Zone d’intervention</span>
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6]">
+                Zones et endroits où les interventions ont été réalisées ou planifiées sur {analytics.monthLabel}
+              </p>
+            </div>
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6] tabular-nums">
+              {analytics.kpis.uniqueLocationsCount} zone(s) renseignée(s)
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-[#2A3948] text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+                  <th className="py-2 pr-3">Lieu / Zone</th>
+                  <th className="py-2 px-2 text-center">Tâches</th>
+                  <th className="py-2 px-2 text-center">Terminées</th>
+                  <th className="py-2 px-2 text-right">Prix cumulé</th>
+                  <th className="py-2 pl-3">Interventions principales</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-[#263544]">
+                {analytics.locationStats.map((loc) => (
+                  <tr key={loc.location}>
+                    <td className="py-2.5 pr-3 font-semibold text-slate-800 dark:text-[#E7EDF2] whitespace-nowrap">
+                      {loc.location}
+                    </td>
+                    <td className="py-2.5 px-2 text-center font-bold text-slate-900 dark:text-[#E7EDF2] tabular-nums">
+                      {loc.count} <span className="text-[10px] font-medium text-slate-500 dark:text-[#9AAAB6]">({loc.sharePct}%)</span>
+                    </td>
+                    <td className="py-2.5 px-2 text-center text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums">
+                      {loc.doneCount} / {loc.count}
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-semibold text-teal-700 dark:text-teal-300 tabular-nums whitespace-nowrap">
+                      {loc.totalCostFcfa > 0 ? formatFcfa(loc.totalCostFcfa) : '—'}
+                    </td>
+                    <td className="py-2.5 pl-3 text-[11px] text-slate-600 dark:text-[#C5D1DC]">
+                      {loc.topProblems.join(' · ') || '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Ligne 3 : Respect des délais & intervalles */}
       <div className="bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#2A3948] rounded-xl p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -905,9 +972,11 @@ export const WorkBoardsAnalyticsPanel: React.FC<WorkBoardsAnalyticsPanelProps> =
               <thead className="sticky top-0 bg-white dark:bg-[#1B2632] z-10">
                 <tr className="border-b border-slate-200 dark:border-[#2A3948] text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
                   <th className="py-2 pr-3">Date</th>
-                  <th className="py-2 px-2">Machine / Zone</th>
+                  <th className="py-2 px-2">Machine / Atelier</th>
+                  {analytics.locationStats.length > 0 && <th className="py-2 px-2">Lieu / Zone</th>}
                   <th className="py-2 px-2">Problème</th>
                   <th className="py-2 px-2">Équipe</th>
+                  {analytics.kpis.pricedActivitiesCount > 0 && <th className="py-2 px-2 text-right">Prix</th>}
                   <th className="py-2 px-2 text-center">Délai</th>
                   <th className="py-2 px-2 text-center">Intervalle prévu / réel</th>
                   <th className="py-2 pl-2 text-right">Statut délai</th>
@@ -922,12 +991,22 @@ export const WorkBoardsAnalyticsPanel: React.FC<WorkBoardsAnalyticsPanelProps> =
                     <td className="py-2 px-2 font-semibold text-slate-800 dark:text-[#E7EDF2] whitespace-nowrap">
                       {row.zone || '—'}
                     </td>
+                    {analytics.locationStats.length > 0 && (
+                      <td className="py-2 px-2 text-blue-700 dark:text-blue-300 font-medium whitespace-nowrap">
+                        {row.location || '—'}
+                      </td>
+                    )}
                     <td className="py-2 px-2 text-slate-700 dark:text-[#C5D1DC] max-w-[220px] truncate">
                       {row.problem || '—'}
                     </td>
                     <td className="py-2 px-2 text-slate-500 dark:text-[#9AAAB6] whitespace-nowrap">
                       {row.team || '—'}
                     </td>
+                    {analytics.kpis.pricedActivitiesCount > 0 && (
+                      <td className="py-2 px-2 text-right font-semibold text-teal-700 dark:text-teal-300 tabular-nums whitespace-nowrap">
+                        {row.costFcfa > 0 ? formatFcfa(row.costFcfa) : '—'}
+                      </td>
+                    )}
                     <td className="py-2 px-2 text-center font-medium text-slate-700 dark:text-[#E7EDF2] tabular-nums whitespace-nowrap">
                       {row.deadline || '—'}
                     </td>

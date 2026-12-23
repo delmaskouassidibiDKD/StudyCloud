@@ -1365,7 +1365,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
           const rawRows: Array<Record<string, any>> = Array.isArray(p.rows) ? p.rows : [];
           const addedRows: WorkBoardRow[] = rawRows.map((rowObj, rIdx) => {
             const cells: Record<string, string> = {};
-            const metaKeys = new Set(['done', 'costFcfa', 'rowBg', 'completedAt']);
+            const metaKeys = new Set(['done', 'costFcfa', 'location', 'rowBg', 'completedAt']);
             const objEntries = Object.entries(rowObj || {})
               .filter(([k]) => !metaKeys.has(k))
               .map(([k, v]) => [normKey(k), String(v ?? '')] as const);
@@ -1393,16 +1393,27 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
               cells[sCol.id] = 'OK';
             }
             const costNum = Number(rowObj?.costFcfa || 0);
-            const costCol = targetSheet.columns.find((c) => c.key === 'cost' || normKey(c.label).includes('cout'));
+            const costCol = targetSheet.columns.find(
+              (c) => c.key === 'cost' || normKey(c.label).includes('cout') || normKey(c.label).includes('prix')
+            );
             if (costNum > 0 && costCol && !cells[costCol.id]) {
               cells[costCol.id] = String(Math.round(costNum));
             }
+            const locText = typeof rowObj?.location === 'string' ? rowObj.location.trim() : '';
+            const locCol = targetSheet.columns.find(
+              (c) => c.key === 'location' || normKey(c.label).includes('lieu') || normKey(c.label).includes('endroit')
+            );
+            if (locText && locCol && !cells[locCol.id]) {
+              cells[locCol.id] = locText;
+            }
+            const finalLoc = locText || (locCol ? String(cells[locCol.id] || '').trim() : '');
             return {
               id: makeWorkBoardId('row'),
               cells,
               styles: {},
               ...(isDone ? { done: true, completedAt: rowObj?.completedAt || todayIso } : {}),
               ...(costNum > 0 ? { costFcfa: Math.round(costNum) } : {}),
+              ...(finalLoc ? { location: finalLoc.slice(0, 140) } : {}),
               ...(typeof rowObj?.rowBg === 'string' && rowObj.rowBg ? { rowBg: rowObj.rowBg } : {}),
             };
           });
@@ -1467,9 +1478,15 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
             if (upd.done !== undefined) {
               targetSheet = toggleRowDoneInSheet(targetSheet, row.id, Boolean(upd.done));
             }
-            if (upd.costFcfa !== undefined || upd.completedAt) {
+            if (upd.costFcfa !== undefined || upd.location !== undefined || upd.completedAt) {
               const costVal = upd.costFcfa !== undefined ? Math.max(0, Math.round(Number(upd.costFcfa))) : undefined;
-              const costCol = targetSheet.columns.find((c) => c.key === 'cost' || normKey(c.label).includes('cout'));
+              const locVal = upd.location !== undefined ? String(upd.location || '').trim().slice(0, 140) : undefined;
+              const costCol = targetSheet.columns.find(
+                (c) => c.key === 'cost' || normKey(c.label).includes('cout') || normKey(c.label).includes('prix')
+              );
+              const locCol = targetSheet.columns.find(
+                (c) => c.key === 'location' || normKey(c.label).includes('lieu') || normKey(c.label).includes('endroit')
+              );
               targetSheet = {
                 ...targetSheet,
                 rows: targetSheet.rows.map((r) => {
@@ -1478,9 +1495,13 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
                   if (costVal !== undefined && costCol) {
                     nextCells[costCol.id] = costVal > 0 ? String(costVal) : '';
                   }
+                  if (locVal !== undefined && locCol) {
+                    nextCells[locCol.id] = locVal;
+                  }
                   return {
                     ...r,
                     ...(costVal !== undefined ? { costFcfa: costVal } : {}),
+                    ...(locVal !== undefined ? { location: locVal || undefined } : {}),
                     ...(upd.completedAt ? { completedAt: String(upd.completedAt) } : {}),
                     cells: nextCells,
                   };

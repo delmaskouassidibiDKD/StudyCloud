@@ -6,6 +6,7 @@ import {
   AlignLeft,
   AlignRight,
   ArrowUpDown,
+  Banknote,
   BarChart3,
   Bold,
   Calculator,
@@ -17,6 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clipboard,
+  Clock,
   Columns,
   Copy,
   Download,
@@ -25,6 +27,7 @@ import {
   Filter,
   Italic,
   LayoutGrid,
+  MapPin,
   Maximize2,
   Minimize2,
   Minus,
@@ -82,12 +85,17 @@ import {
   getExcelColumnLetter,
   getNextAvailablePriority,
   getUsedPrioritiesInSheet,
+  hasLocationColumn,
+  hasPriceColumn,
+  isCostColumn,
+  isLocationColumn,
   isMachineStateColumn,
   isPostponedColumn,
   isPriorityColumn,
   isRowContentFilled,
   isStatusColumn,
   makeWorkBoardId,
+  parseCostCellValue,
   parsePriorityRank,
   renameColumnInSheet,
   renumberSheetRows,
@@ -98,7 +106,10 @@ import {
   sanitizeLoadedWorkbook,
   sanitizeSpreadsheetFormulaCell,
   setUniquePriorityInSheet,
+  sortSheetRowsByDate,
   sortSheetRowsByPriority,
+  toggleOptionalLocationColumnInSheet,
+  toggleOptionalPriceColumnInSheet,
   toggleRowDoneInSheet,
   toggleSheetDoneColumn,
   updateCellStyleInSheet,
@@ -106,6 +117,7 @@ import {
   type CellAlign,
   type WorkBoardCellStyle,
   type WorkBoardColumn,
+  type WorkBoardDateSortMode,
   type WorkBoardKind,
   type WorkBoardRow,
   type WorkBoardSheet,
@@ -139,6 +151,8 @@ type OpenPopover =
   | 'dimensions'
   | 'addCol'
   | 'doneColumn'
+  | 'optionalCols'
+  | 'sortMenu'
   | 'export'
   | 'templates'
   | 'newSheet';
@@ -694,13 +708,93 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       count = res.prioritizedCount;
       return res.sheet;
     });
+    closePopover();
     onToast?.(
       count > 0
         ? `${count} tâche(s) classée(s) dans l’ordre des priorités (1, 2, 3…).`
         : 'Aucune priorité numérotée à trier dans ce tableau.',
       count > 0 ? 'success' : 'info'
     );
-  }, [activeSheet.id, mutateSheet, onToast]);
+  }, [activeSheet.id, mutateSheet, closePopover, onToast]);
+
+  const handleSortActiveByDate = useCallback(
+    (mode: WorkBoardDateSortMode) => {
+      let dated = 0;
+      let arrived = 0;
+      let upcoming = 0;
+      mutateSheet(activeSheet.id, (s) => {
+        const res = sortSheetRowsByDate(s, mode);
+        dated = res.datedCount;
+        arrived = res.arrivedCount;
+        upcoming = res.upcomingCount;
+        return res.sheet;
+      });
+      closePopover();
+      if (dated === 0) {
+        onToast?.('Aucune date valide (ex : 15-12 ou 2026-12-15) à trier dans ce tableau.', 'info');
+        return;
+      }
+      onToast?.(
+        mode === 'deadline_urgent'
+          ? `${dated} tâche(s) classée(s) par urgence de délai (${arrived} arrivée(s)/retard, ${upcoming} à venir).`
+          : `${dated} tâche(s) triée(s) par date croissante (${arrived} déjà arrivée(s), ${upcoming} à venir).`,
+        'success'
+      );
+    },
+    [activeSheet.id, mutateSheet, closePopover, onToast]
+  );
+
+  const handleToggleOptionalPriceColumn = useCallback(
+    (scope: 'active' | 'all', visible?: boolean) => {
+      let nowActive = false;
+      commitWorkbook((prev) => ({
+        ...prev,
+        sheets: prev.sheets.map((s) => {
+          if (scope === 'active' && s.id !== activeSheet.id) return s;
+          const res = toggleOptionalPriceColumnInSheet(s, visible);
+          if (s.id === activeSheet.id) nowActive = res.active;
+          return res.sheet;
+        }),
+      }));
+      onToast?.(
+        scope === 'all'
+          ? visible
+            ? 'Colonne PRIX (FCFA) ajoutée sur tous les tableaux.'
+            : 'Colonne PRIX (FCFA) masquée sur tous les tableaux.'
+          : nowActive
+          ? 'Colonne PRIX (FCFA) ajoutée derrière SATISFAIT (OK / S).'
+          : 'Colonne PRIX (FCFA) masquée (les montants restent mémorisés).',
+        nowActive || visible ? 'success' : 'info'
+      );
+    },
+    [activeSheet.id, commitWorkbook, onToast]
+  );
+
+  const handleToggleOptionalLocationColumn = useCallback(
+    (scope: 'active' | 'all', visible?: boolean) => {
+      let nowActive = false;
+      commitWorkbook((prev) => ({
+        ...prev,
+        sheets: prev.sheets.map((s) => {
+          if (scope === 'active' && s.id !== activeSheet.id) return s;
+          const res = toggleOptionalLocationColumnInSheet(s, visible);
+          if (s.id === activeSheet.id) nowActive = res.active;
+          return res.sheet;
+        }),
+      }));
+      onToast?.(
+        scope === 'all'
+          ? visible
+            ? 'Colonne LIEU / ZONE ajoutée sur tous les tableaux.'
+            : 'Colonne LIEU / ZONE masquée sur tous les tableaux.'
+          : nowActive
+          ? 'Colonne LIEU / ZONE ajoutée pour indiquer l’endroit d’intervention.'
+          : 'Colonne LIEU / ZONE masquée (les lieux restent mémorisés).',
+        nowActive || visible ? 'success' : 'info'
+      );
+    },
+    [activeSheet.id, commitWorkbook, onToast]
+  );
 
   const handleSelectSheetTab = useCallback(
     (sheet: WorkBoardSheet) => {
@@ -1739,6 +1833,33 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     () => Array.from(new Set((state.team || []).map((t) => t.name).filter(Boolean))),
     [state.team]
   );
+  const locationSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const site of state.sites || []) {
+      if (site.name) set.add(site.name.trim());
+      if (site.zone) set.add(site.zone.trim());
+    }
+    for (const s of workbook.sheets) {
+      const locCol = s.columns.find((c) => isLocationColumn(c));
+      for (const r of s.rows) {
+        const v = (locCol ? r.cells[locCol.id] : '') || r.location || '';
+        if (v.trim()) set.add(v.trim());
+      }
+    }
+    return Array.from(set).slice(0, 40);
+  }, [state.sites, workbook.sheets]);
+
+  const activeHasPriceCol = useMemo(() => hasPriceColumn(activeSheet), [activeSheet]);
+  const activeHasLocationCol = useMemo(() => hasLocationColumn(activeSheet), [activeSheet]);
+  const activeOptionalColsCount = (activeHasPriceCol ? 1 : 0) + (activeHasLocationCol ? 1 : 0);
+  const activeTotalPriceFcfa = useMemo(() => {
+    const costCol = activeSheet.columns.find((c) => isCostColumn(c));
+    if (!costCol) return 0;
+    return activeSheet.rows.reduce((sum, r) => {
+      const val = parseCostCellValue(r.cells[costCol.id]);
+      return sum + (val > 0 ? val : 0);
+    }, 0);
+  }, [activeSheet]);
 
   const activeMetrics = useMemo(() => countSheetMetrics(activeSheet), [activeSheet]);
   const activeTrackerStats = useMemo(
@@ -2195,12 +2316,16 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                     const isColPrio = isPriorityColumn(col);
                     const isColMachineState = isMachineStateColumn(col);
                     const isColPostponed = isPostponedColumn(col);
+                    const isColCost = isCostColumn(col);
+                    const isColLocation = isLocationColumn(col);
 
                     const listId =
                       col.key === 'zone'
                         ? 'wb-list-machines'
                         : col.key === 'team'
                         ? 'wb-list-team'
+                        : isColLocation
+                        ? 'wb-list-locations'
                         : isColStatus
                         ? 'wb-list-status'
                         : isColPrio
@@ -2308,6 +2433,10 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                               ? `Priorité unique (1, 2, 3…) — Prochain numéro libre : ${nextFreePrio}`
                               : isColPostponed
                               ? 'Indiquer la nouvelle date ou mention si la tâche est rapportée'
+                              : isColCost
+                              ? 'Prix / coût de la tâche en FCFA (pris en compte dans l’analyse et par l’IA)'
+                              : isColLocation
+                              ? 'Lieu, quartier ou zone où effectuer cette intervention (ex : Abidjan, Yopougon, Zone industrielle)'
                               : isColStatus && !rowHasContent
                               ? 'Écrivez d’abord une tâche sur cette ligne avant de cocher OK'
                               : undefined
@@ -2400,7 +2529,13 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                               data-wb-cell={`${sheet.id}::${row.id}::${col.id}`}
                               value={cellValue}
                               placeholder={
-                                isColPrio && rowHasContent && !cellValue ? String(nextFreePrio) : undefined
+                                isColPrio && rowHasContent && !cellValue
+                                  ? String(nextFreePrio)
+                                  : isColCost && rowHasContent && !cellValue
+                                  ? 'Prix FCFA'
+                                  : isColLocation && rowHasContent && !cellValue
+                                  ? 'Ex: Yopougon, Zone ind...'
+                                  : undefined
                               }
                               onFocus={() =>
                                 setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
@@ -2711,6 +2846,11 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         <option value="Arrêt" />
         <option value="Marche" />
         <option value="Dégradé" />
+      </datalist>
+      <datalist id="wb-list-locations">
+        {locationSuggestions.map((loc) => (
+          <option key={loc} value={loc} />
+        ))}
       </datalist>
 
       {/* =================================================================== */}
@@ -3101,12 +3241,32 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={handleSortActiveByPriority}
-                className={ribbonBtn}
-                title="Classer les tâches dans l’ordre des priorités (1, 2, 3…)"
+                onClick={(e) => togglePopover('optionalCols', e.currentTarget)}
+                className={`h-7 px-2 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition shrink-0 ${
+                  activeOptionalColsCount > 0
+                    ? 'border-teal-300 dark:border-teal-700/60 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
+                    : 'border-slate-300 dark:border-[#293746] bg-white dark:bg-[#1B2632] text-slate-700 dark:text-[#C6D4DF] hover:bg-slate-100 dark:hover:bg-[#263744]'
+                } ${openPopover === 'optionalCols' ? 'ring-2 ring-blue-500' : ''}`}
+                title="Ajouter ou masquer les colonnes optionnelles Prix (FCFA) et Lieu / Zone d'intervention derrière SATISFAIT (OK / S)"
+              >
+                <Banknote className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                <span>Prix &amp; Lieu</span>
+                {activeOptionalColsCount > 0 && (
+                  <span className="px-1 rounded bg-teal-600 text-white text-[9.5px] font-bold leading-4 tabular-nums">
+                    {activeOptionalColsCount}
+                  </span>
+                )}
+                <ChevronDown className="w-3 h-3 opacity-70" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => togglePopover('sortMenu', e.currentTarget)}
+                className={`${ribbonBtn} ${openPopover === 'sortMenu' ? 'ring-2 ring-blue-500' : ''}`}
+                title="Trier les tâches par priorité (1, 2, 3…) ou par date (déjà arrivées → à venir)"
               >
                 <ArrowUpDown className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                <span>Trier priorités</span>
+                <span>Trier</span>
+                <ChevronDown className="w-3 h-3 opacity-70" />
               </button>
               <button
                 type="button"
@@ -3449,6 +3609,14 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
           <span>
             P1 : <strong className="text-red-600 dark:text-red-400">{activeMetrics.priorityOneRows}</strong>
           </span>
+          {(activeHasPriceCol || activeTotalPriceFcfa > 0) && (
+            <span>
+              Total prix :{' '}
+              <strong className="text-teal-700 dark:text-teal-300">
+                {Math.round(activeTotalPriceFcfa).toLocaleString('fr-FR')} FCFA
+              </strong>
+            </span>
+          )}
           {activeTrackerStats.average !== null && (
             <span>
               Moy. mois :{' '}
@@ -3916,6 +4084,193 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
             </button>
           </div>
         </div>
+      </SmartFloatingPopover>
+
+      <SmartFloatingPopover
+        open={openPopover === 'optionalCols'}
+        anchorEl={popoverAnchorEl}
+        onClose={closePopover}
+        preferredSide="bottom"
+        preferredAlign="start"
+        zIndex={99999}
+        dataPopoverId="wb-optional-cols"
+        className="w-80 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#354857] shadow-2xl p-3 text-xs text-slate-800 dark:text-[#E7EDF2] space-y-3"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#293746] pb-2">
+          <span className="font-bold flex items-center gap-1.5">
+            <Columns className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            Colonnes optionnelles (après OK)
+          </span>
+          <button
+            type="button"
+            onClick={closePopover}
+            className="text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Option 1 : Colonne PRIX (FCFA) */}
+        <div className="rounded-lg border border-slate-200 dark:border-[#2C3C4C] bg-slate-50/70 dark:bg-[#141E27] p-2.5 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-bold flex items-center gap-1.5 text-slate-900 dark:text-[#E7EDF2]">
+                <Banknote className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                <span>Prix de la tâche (FCFA)</span>
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] leading-snug mt-0.5">
+                Ajoute la colonne <strong>PRIX (FCFA)</strong> juste derrière SATISFAIT (OK / S). Les montants sont inclus automatiquement dans l’analyse et par l’IA.
+              </p>
+            </div>
+            <span
+              className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                activeHasPriceCol
+                  ? 'bg-teal-100 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300'
+                  : 'bg-slate-200/80 dark:bg-[#1F2D3A] text-slate-600 dark:text-[#9AAAB6]'
+              }`}
+            >
+              {activeHasPriceCol ? 'Activée' : 'Masquée'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleToggleOptionalPriceColumn('active')}
+              className={`flex-1 h-7 px-2.5 rounded-md font-semibold text-[11px] cursor-pointer transition ${
+                activeHasPriceCol
+                  ? 'border border-slate-300 dark:border-[#354857] bg-white dark:bg-[#1B2632] hover:bg-slate-100 dark:hover:bg-[#263744] text-slate-700 dark:text-[#E7EDF2]'
+                  : 'bg-teal-600 hover:bg-teal-700 text-white'
+              }`}
+            >
+              {activeHasPriceCol ? 'Masquer sur ce tableau' : '+ Ajouter la colonne Prix'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleOptionalPriceColumn('all', !activeHasPriceCol)}
+              className="h-7 px-2 rounded-md border border-slate-300 dark:border-[#354857] hover:bg-slate-100 dark:hover:bg-[#263744] text-[10.5px] font-semibold cursor-pointer shrink-0"
+              title="Appliquer sur tous les tableaux du classeur"
+            >
+              Partout
+            </button>
+          </div>
+        </div>
+
+        {/* Option 2 : Colonne LIEU / ZONE */}
+        <div className="rounded-lg border border-slate-200 dark:border-[#2C3C4C] bg-slate-50/70 dark:bg-[#141E27] p-2.5 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-bold flex items-center gap-1.5 text-slate-900 dark:text-[#E7EDF2]">
+                <MapPin className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+                <span>Lieu / Zone d’intervention</span>
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] leading-snug mt-0.5">
+                Ajoute la colonne <strong>LIEU / ZONE</strong> derrière le prix pour noter l’endroit où se rendre (ex : Abidjan, Yopougon, Zone industrielle…).
+              </p>
+            </div>
+            <span
+              className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                activeHasLocationCol
+                  ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-800 dark:text-blue-300'
+                  : 'bg-slate-200/80 dark:bg-[#1F2D3A] text-slate-600 dark:text-[#9AAAB6]'
+              }`}
+            >
+              {activeHasLocationCol ? 'Activée' : 'Masquée'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleToggleOptionalLocationColumn('active')}
+              className={`flex-1 h-7 px-2.5 rounded-md font-semibold text-[11px] cursor-pointer transition ${
+                activeHasLocationCol
+                  ? 'border border-slate-300 dark:border-[#354857] bg-white dark:bg-[#1B2632] hover:bg-slate-100 dark:hover:bg-[#263744] text-slate-700 dark:text-[#E7EDF2]'
+                  : 'bg-[#2457D6] hover:bg-[#1D46B3] text-white'
+              }`}
+            >
+              {activeHasLocationCol ? 'Masquer sur ce tableau' : '+ Ajouter la colonne Lieu / Zone'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleOptionalLocationColumn('all', !activeHasLocationCol)}
+              className="h-7 px-2 rounded-md border border-slate-300 dark:border-[#354857] hover:bg-slate-100 dark:hover:bg-[#263744] text-[10.5px] font-semibold cursor-pointer shrink-0"
+              title="Appliquer sur tous les tableaux du classeur"
+            >
+              Partout
+            </button>
+          </div>
+        </div>
+      </SmartFloatingPopover>
+
+      <SmartFloatingPopover
+        open={openPopover === 'sortMenu'}
+        anchorEl={popoverAnchorEl}
+        onClose={closePopover}
+        preferredSide="bottom"
+        preferredAlign="start"
+        zIndex={99999}
+        dataPopoverId="wb-sort-menu"
+        className="w-76 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#354857] shadow-2xl p-2 text-xs text-slate-800 dark:text-[#E7EDF2] space-y-1"
+      >
+        <div className="px-2 pt-1 pb-1.5 border-b border-slate-200 dark:border-[#293746] flex items-center justify-between">
+          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-[#9AAAB6]">
+            Classer les lignes du tableau
+          </span>
+          <button
+            type="button"
+            onClick={closePopover}
+            className="text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSortActiveByPriority}
+          className="w-full px-2.5 py-2 rounded-md text-left hover:bg-slate-100 dark:hover:bg-[#263744] transition cursor-pointer flex items-start gap-2.5"
+        >
+          <ArrowUpDown className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <div className="font-bold text-slate-900 dark:text-[#E7EDF2]">
+              Lister par priorité (1, 2, 3…)
+            </div>
+            <div className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] leading-snug">
+              Classe les tâches urgentes P1, P2, P3… en haut du tableau.
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSortActiveByDate('date_asc')}
+          className="w-full px-2.5 py-2 rounded-md text-left hover:bg-slate-100 dark:hover:bg-[#263744] transition cursor-pointer flex items-start gap-2.5"
+        >
+          <Calendar className="w-4 h-4 text-[#2457D6] dark:text-blue-400 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <div className="font-bold text-slate-900 dark:text-[#E7EDF2]">
+              Lister par date (croissant)
+            </div>
+            <div className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] leading-snug">
+              Dates déjà arrivées en haut, puis aujourd’hui et dates à venir du haut vers le bas.
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSortActiveByDate('deadline_urgent')}
+          className="w-full px-2.5 py-2 rounded-md text-left hover:bg-slate-100 dark:hover:bg-[#263744] transition cursor-pointer flex items-start gap-2.5"
+        >
+          <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <div className="font-bold text-slate-900 dark:text-[#E7EDF2]">
+              Par échéance &amp; retards d’abord
+            </div>
+            <div className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] leading-snug">
+              Met les tâches non terminées en retard ou du jour tout en haut, puis les prochaines, et les tâches OK en bas.
+            </div>
+          </div>
+        </button>
       </SmartFloatingPopover>
 
       <SmartFloatingPopover

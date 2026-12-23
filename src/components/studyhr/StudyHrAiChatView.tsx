@@ -31,9 +31,18 @@ import {
   XCircle,
 } from 'lucide-react';
 import { DelmasRobot } from '../DelmasRobot';
+import { AiBreathingLoader } from '../AiBreathingLoader';
 import { MaintAiRichContent } from '../maintpro/MaintAiRichContent';
 import { isNativeSpeechRecognitionSupported, transcribeAudioBlobWithCloudflare } from '../../services/liveVoiceEngine';
 import { studyHrApi } from '../../services/studyHrApi';
+import {
+  createDraftConvKey,
+  getAiScopeState,
+  isDraftConvKey,
+  migrateDraftConvKey,
+  subscribeAiScope,
+  updateAiScopeState,
+} from '../../services/aiBackgroundSessionStore';
 import type {
   AxioAiAttachmentInput,
   AxioAiChatMessage,
@@ -287,8 +296,23 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   onOpenPricing,
   onToast,
 }) => {
+  const scopeKey = `axio:${tenantId}`;
+  const [, setStoreTick] = useState(0);
+  useEffect(() => subscribeAiScope(scopeKey, () => setStoreTick((t) => t + 1)), [scopeKey]);
+  const scopeState = getAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey);
+
   const [models, setModels] = useState<AxioAiModelOption[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string>('');
+  const selectedModelId = scopeState.selectedModelId;
+  const setSelectedModelId = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+        ...prev,
+        selectedModelId: typeof next === 'function' ? next(prev.selectedModelId) : next,
+      }));
+    },
+    [scopeKey]
+  );
+
   const [creditsBalance, setCreditsBalance] = useState<number | null>(null);
   const [creditAlert, setCreditAlert] = useState<{ message: string; isBillingBlocked?: boolean } | null>(null);
 
@@ -301,10 +325,19 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   });
   const [webSearch, setWebSearch] = useState<boolean>(false);
 
-  const [conversations, setConversations] = useState<AxioAiConversation[]>([]);
-  const [activeConvId, setActiveConvId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<AxioAiChatMessage[]>([]);
-  const [loadingConvs, setLoadingConvs] = useState<boolean>(true);
+  const conversations = scopeState.conversations;
+  const activeConvId = scopeState.activeConvKey;
+  const messages = activeConvId ? scopeState.messagesByConv[activeConvId] || [] : [];
+  const activeRunningTask = activeConvId ? scopeState.runningByConv[activeConvId] || null : null;
+  const sending = Boolean(activeRunningTask);
+  const thinkingLabel = activeRunningTask?.label || 'En train d’écrire sa réponse…';
+  const activeConvError = activeConvId ? scopeState.errorByConv[activeConvId] || null : null;
+  const actionStates = scopeState.actionStatesByMsg as Record<
+    string,
+    { status: 'idle' | 'running' | 'done' | 'rejected'; results?: ActionExecutionResult[] }
+  >;
+
+  const [loadingConvs, setLoadingConvs] = useState<boolean>(() => !scopeState.conversationsLoaded);
   const [loadingMsgs, setLoadingMsgs] = useState<boolean>(false);
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
   const [historySearch, setHistorySearch] = useState<string>('');
@@ -315,15 +348,17 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   const [prompt, setPrompt] = useState<string>('');
   const [attachments, setAttachments] = useState<AxioAiAttachmentInput[]>([]);
   const [attaching, setAttaching] = useState<boolean>(false);
-  const [sending, setSending] = useState<boolean>(false);
-  const [thinkingLabel, setThinkingLabel] = useState<string>('En train d’écrire sa réponse…');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedUserMsgs, setExpandedUserMsgs] = useState<Record<string, boolean>>({});
 
-  // État d'acceptation / refus des actions proposées
-  const [actionStates, setActionStates] = useState<
-    Record<string, { status: 'idle' | 'running' | 'done' | 'rejected'; results?: ActionExecutionResult[] }>
-  >({});
+  useEffect(() => {
+    if (activeConvError?.isInsufficientCredits) {
+      setCreditAlert({
+        message: activeConvError.message,
+        isBillingBlocked: activeConvError.isBillingBlocked,
+      });
+    }
+  }, [activeConvError]);
 
   // Dictée vocale (Web Speech API + secours Cloudflare Whisper)
   const [isRecording, setIsRecording] = useState<boolean>(false);
@@ -439,7 +474,8 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
   const loadModelsAndConversations = useCallback(async () => {
     if (!tenantId) return;
-    setLoadingConvs(true);
+    const current = getAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey);
+    if (!current.conversationsLoaded) setLoadingConvs(true);
     try {
       const [mRes, cRes] = await Promise.all([
         studyHrApi.getAiModels(tenantId).catch(() => ({ models: [], hasExplicitAssignments: false, creditsBalance: 0 })),
@@ -452,41 +488,74 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
         setSelectedModelId((prev) => prev || def.id || def.model_id);
       }
       const list = cRes.conversations || [];
-      setConversations(list);
-      if (list.length > 0 && !activeConvId) {
-        setActiveConvId(list[0].id);
+      updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+        ...prev,
+        conversations: list,
+        conversationsLoaded: true,
+      }));
+
+      // Si une conversation était déjà ouverte pendant cette session, on la recharge uniquement si non en cache & pas en cours
+      const after = getAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey);
+      const currentKey = after.activeConvKey;
+      if (
+        currentKey &&
+        !isDraftConvKey(currentKey) &&
+        !after.runningByConv[currentKey] &&
+        (!after.messagesByConv[currentKey] || after.messagesByConv[currentKey].length === 0)
+      ) {
         setLoadingMsgs(true);
         try {
-          const msgRes = await studyHrApi.getAiConversationMessages(tenantId, list[0].id);
-          setMessages(msgRes.messages || []);
+          const msgRes = await studyHrApi.getAiConversationMessages(tenantId, currentKey);
+          updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+            ...prev,
+            messagesByConv: {
+              ...prev.messagesByConv,
+              [currentKey]: msgRes.messages || [],
+            },
+          }));
         } catch {
-          setMessages([]);
+          // conserve l'état existant
         } finally {
           setLoadingMsgs(false);
         }
-      } else if (list.length === 0) {
-        setActiveConvId(null);
-        setMessages([]);
       }
     } finally {
       setLoadingConvs(false);
     }
-  }, [tenantId]);
+  }, [tenantId, scopeKey, setSelectedModelId]);
 
   useEffect(() => {
-    setActiveConvId(null);
-    setMessages([]);
-    loadModelsAndConversations();
-  }, [tenantId]);
+    void loadModelsAndConversations();
+  }, [loadModelsAndConversations]);
 
   const selectConversation = async (convId: string) => {
-    setActiveConvId(convId);
+    updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+      ...prev,
+      activeConvKey: convId,
+    }));
+    setCreditAlert(null);
     setHistoryOpen(false);
-    setLoadingMsgs(true);
+    const cur = getAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey);
+    // Si c'est un brouillon en cours ou si une tâche tourne déjà sur cette conversation, on affiche le cache en direct
+    if (isDraftConvKey(convId) || cur.runningByConv[convId]) {
+      scrollToBottom(false);
+      return;
+    }
+    setLoadingMsgs(!(cur.messagesByConv[convId]?.length > 0));
     try {
       const res = await studyHrApi.getAiConversationMessages(tenantId, convId);
-      setMessages(res.messages || []);
-      scrollToBottom();
+      updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => {
+        // Ne pas écraser si une tâche a démarré entre-temps sur cette conversation
+        if (prev.runningByConv[convId]) return prev;
+        return {
+          ...prev,
+          messagesByConv: {
+            ...prev.messagesByConv,
+            [convId]: res.messages || [],
+          },
+        };
+      });
+      scrollToBottom(false);
     } catch (e: any) {
       onToast?.(e?.message || 'Impossible de charger cette conversation.', 'error');
     } finally {
@@ -495,8 +564,11 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   };
 
   const handleNewConversation = () => {
-    setActiveConvId(null);
-    setMessages([]);
+    // Ne coupe JAMAIS les tâches IA qui tournent en arrière-plan sur d'autres conversations
+    updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+      ...prev,
+      activeConvKey: null,
+    }));
     setAttachments([]);
     setCreditAlert(null);
     setHistoryOpen(false);
@@ -505,12 +577,22 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
   const handleDeleteConversation = async (convId: string) => {
     try {
-      await studyHrApi.deleteAiConversation(tenantId, convId);
-      setConversations((prev) => prev.filter((c) => c.id !== convId));
-      if (activeConvId === convId) {
-        setActiveConvId(null);
-        setMessages([]);
+      if (!isDraftConvKey(convId)) {
+        await studyHrApi.deleteAiConversation(tenantId, convId);
       }
+      updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => {
+        const nextMsgs = { ...prev.messagesByConv };
+        delete nextMsgs[convId];
+        const nextRun = { ...prev.runningByConv };
+        delete nextRun[convId];
+        return {
+          ...prev,
+          conversations: prev.conversations.filter((c) => c.id !== convId),
+          activeConvKey: prev.activeConvKey === convId ? null : prev.activeConvKey,
+          messagesByConv: nextMsgs,
+          runningByConv: nextRun,
+        };
+      });
       onToast?.('Conversation supprimée et stockage libéré.', 'success');
     } catch (e: any) {
       onToast?.(e?.message || 'Suppression impossible.', 'error');
@@ -520,9 +602,14 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   const handleClearAllConversations = async () => {
     try {
       await studyHrApi.clearAllAiConversations(tenantId);
-      setConversations([]);
-      setActiveConvId(null);
-      setMessages([]);
+      updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+        ...prev,
+        conversations: [],
+        activeConvKey: null,
+        messagesByConv: {},
+        runningByConv: {},
+        errorByConv: {},
+      }));
       setConfirmClearAll(false);
       onToast?.('Historique IA entièrement vidé et stockage libéré.', 'success');
     } catch (e: any) {
@@ -538,7 +625,10 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     }
     try {
       await studyHrApi.renameAiConversation(tenantId, convId, clean);
-      setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, title: clean } : c)));
+      updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+        ...prev,
+        conversations: prev.conversations.map((c) => (c.id === convId ? { ...c, title: clean } : c)),
+      }));
       setRenamingId(null);
     } catch (e: any) {
       onToast?.(e?.message || 'Renommage impossible.', 'error');
@@ -663,21 +753,29 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   const handleSend = async (overrideText?: string) => {
     const textToSend = (overrideText !== undefined ? overrideText : prompt).trim();
     const attsToSend = overrideText !== undefined ? [] : attachments;
-    if ((!textToSend && attsToSend.length === 0) || sending) return;
+    if (!textToSend && attsToSend.length === 0) return;
+
+    const currentScope = getAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey);
+    const existingActiveKey = currentScope.activeConvKey;
+    if (existingActiveKey && currentScope.runningByConv[existingActiveKey]) return;
+
     if (countWords(textToSend) > MAX_PROMPT_WORDS) {
       onToast?.(`Votre message dépasse la limite de ${MAX_PROMPT_WORDS} mots.`, 'error');
       return;
     }
 
+    const targetConvKey = existingActiveKey || createDraftConvKey();
+    const serverConvIdForApi = isDraftConvKey(targetConvKey) ? null : targetConvKey;
+    const liveLabel = resolveAxioThinkingLabel(textToSend, attsToSend, webSearch);
+    const draftTitle = (textToSend || attsToSend[0]?.name || 'Nouvelle discussion').slice(0, 64);
+
     setCreditAlert(null);
-    setThinkingLabel(resolveAxioThinkingLabel(textToSend, attsToSend, webSearch));
-    setSending(true);
     if (overrideText === undefined) {
       setPrompt('');
       setAttachments([]);
     }
 
-    const tempUserId = `tmp_u_${Date.now()}`;
+    const tempUserId = `tmp_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const optimisticUser: AxioAiChatMessage = {
       id: tempUserId,
       role: 'user',
@@ -690,72 +788,146 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       })),
       createdAt: Date.now(),
     };
-    setMessages((prev) => [...prev, optimisticUser]);
+
+    updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+      ...prev,
+      activeConvKey: targetConvKey,
+      messagesByConv: {
+        ...prev.messagesByConv,
+        [targetConvKey]: [...(prev.messagesByConv[targetConvKey] || []), optimisticUser],
+      },
+      runningByConv: {
+        ...prev.runningByConv,
+        [targetConvKey]: {
+          convKey: targetConvKey,
+          label: liveLabel,
+          startedAt: Date.now(),
+          tempUserId,
+          draftTitle,
+        },
+      },
+      errorByConv: {
+        ...prev.errorByConv,
+        [targetConvKey]: null,
+      },
+    }));
     scrollToBottom();
 
-    try {
-      const res = await studyHrApi.askAi(tenantId, {
-        prompt: textToSend,
-        conversationId: activeConvId,
-        modelId: selectedModelId || undefined,
-        language,
-        webSearch,
-        attachments: attsToSend,
-      });
+    const runTenantId = tenantId;
+    const runScopeKey = scopeKey;
+    const runModelId = selectedModelId || undefined;
+    const runLanguage = language;
+    const runWebSearch = webSearch;
 
-      const assistantMsg: AxioAiChatMessage = {
-        id: res.assistantMessageId || `asst_${Date.now()}`,
-        role: 'assistant',
-        content: res.answer,
-        sources: res.sources || [],
-        proposedActions: res.proposedActions || [],
-        followUpQuestions: res.followUpQuestions || [],
-        modelUsed: res.modelUsed,
-        intent: res.intent,
-        creditsUsed: res.creditsUsed,
-        createdAt: Date.now(),
-      };
-
-      setMessages((prev) => [
-        ...prev.map((m) => (m.id === tempUserId ? { ...m, id: res.userMessageId || tempUserId } : m)),
-        assistantMsg,
-      ]);
-      if (res.conversationId) {
-        setActiveConvId(res.conversationId);
-      }
-      if (typeof res.creditsRemaining === 'number') {
-        setCreditsBalance(res.creditsRemaining);
-        window.dispatchEvent(new CustomEvent('studycloud_user_credits_updated', { detail: { balance: res.creditsRemaining } }));
-      }
-      // Rafraîchir la liste des conversations en arrière-plan
-      studyHrApi
-        .listAiConversations(tenantId)
-        .then((r) => setConversations(r.conversations || []))
-        .catch(() => {});
-      scrollToBottom();
-    } catch (err: any) {
-      setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
-      if (overrideText === undefined) setPrompt(textToSend);
-      if (err?.status === 402 || err?.code === 'INSUFFICIENT_AI_CREDITS' || err?.code === 'BILLING_AI_BLOCKED') {
-        setCreditAlert({
-          message: err?.message || 'Crédits IA insuffisants pour continuer.',
-          isBillingBlocked: err?.code === 'BILLING_AI_BLOCKED',
+    // Exécution détachée : continue même si l'utilisateur change de menu ou lance une autre conversation
+    void (async () => {
+      try {
+        const res = await studyHrApi.askAi(runTenantId, {
+          prompt: textToSend,
+          conversationId: serverConvIdForApi,
+          modelId: runModelId,
+          language: runLanguage,
+          webSearch: runWebSearch,
+          attachments: attsToSend,
         });
-        if (typeof err?.creditsRemaining === 'number') setCreditsBalance(err.creditsRemaining);
-        window.dispatchEvent(new CustomEvent('studycloud_insufficient_credits', { detail: { message: err?.message } }));
-      } else {
-        onToast?.(err?.message || 'Impossible de contacter l’Assistant Axio.', 'error');
+
+        const assistantMsg: AxioAiChatMessage = {
+          id: res.assistantMessageId || `asst_${Date.now()}`,
+          role: 'assistant',
+          content: res.answer,
+          sources: res.sources || [],
+          proposedActions: res.proposedActions || [],
+          followUpQuestions: res.followUpQuestions || [],
+          modelUsed: res.modelUsed,
+          intent: res.intent,
+          creditsUsed: res.creditsUsed,
+          createdAt: Date.now(),
+        };
+
+        const resolvedConvId = res.conversationId || serverConvIdForApi;
+        if (resolvedConvId && isDraftConvKey(targetConvKey)) {
+          migrateDraftConvKey<AxioAiConversation, AxioAiChatMessage>(runScopeKey, targetConvKey, resolvedConvId);
+        }
+        const finalKey = resolvedConvId || targetConvKey;
+
+        updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(runScopeKey, (prev) => {
+          const prevList = prev.messagesByConv[finalKey] || [];
+          const nextMsgs = [
+            ...prevList.map((m) => (m.id === tempUserId ? { ...m, id: res.userMessageId || tempUserId } : m)),
+            assistantMsg,
+          ];
+          const nextRunning = { ...prev.runningByConv };
+          delete nextRunning[finalKey];
+          delete nextRunning[targetConvKey];
+          return {
+            ...prev,
+            messagesByConv: {
+              ...prev.messagesByConv,
+              [finalKey]: nextMsgs,
+            },
+            runningByConv: nextRunning,
+          };
+        });
+
+        if (typeof res.creditsRemaining === 'number') {
+          window.dispatchEvent(
+            new CustomEvent('studycloud_user_credits_updated', { detail: { balance: res.creditsRemaining } })
+          );
+        }
+
+        // Rafraîchir la liste des conversations en arrière-plan
+        studyHrApi
+          .listAiConversations(runTenantId)
+          .then((r) => {
+            updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(runScopeKey, (prev) => ({
+              ...prev,
+              conversations: r.conversations || [],
+              conversationsLoaded: true,
+            }));
+          })
+          .catch(() => {});
+      } catch (err: any) {
+        const isCreditErr =
+          err?.status === 402 || err?.code === 'INSUFFICIENT_AI_CREDITS' || err?.code === 'BILLING_AI_BLOCKED';
+        updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(runScopeKey, (prev) => {
+          const nextRunning = { ...prev.runningByConv };
+          delete nextRunning[targetConvKey];
+          const remaining = (prev.messagesByConv[targetConvKey] || []).filter((m) => m.id !== tempUserId);
+          return {
+            ...prev,
+            messagesByConv: {
+              ...prev.messagesByConv,
+              [targetConvKey]: remaining,
+            },
+            runningByConv: nextRunning,
+            errorByConv: {
+              ...prev.errorByConv,
+              [targetConvKey]: {
+                message: err?.message || 'Impossible de contacter l’Assistant Axio.',
+                isInsufficientCredits: isCreditErr,
+                isBillingBlocked: err?.code === 'BILLING_AI_BLOCKED',
+                restorePrompt: overrideText === undefined ? textToSend : undefined,
+              },
+            },
+          };
+        });
+        if (isCreditErr) {
+          window.dispatchEvent(new CustomEvent('studycloud_insufficient_credits', { detail: { message: err?.message } }));
+        } else {
+          onToast?.(err?.message || 'Impossible de contacter l’Assistant Axio.', 'error');
+        }
       }
-    } finally {
-      setSending(false);
-    }
+    })();
   };
 
   const handleAcceptActions = async (msgId: string, actions: AxioAiProposedAction[]) => {
-    setActionStates((prev) => ({ ...prev, [msgId]: { status: 'running' } }));
+    const convKeyAtStart = getAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey).activeConvKey;
+    updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+      ...prev,
+      actionStatesByMsg: { ...prev.actionStatesByMsg, [msgId]: { status: 'running' } },
+    }));
     try {
       const results = await onExecuteProposedActions(actions);
-      setActionStates((prev) => ({ ...prev, [msgId]: { status: 'done', results } }));
       const okItems = results.filter((r) => r.ok);
       const failItems = results.filter((r) => !r.ok);
 
@@ -785,16 +957,27 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
         ],
         createdAt: Date.now(),
       };
-      setMessages((prev) => [...prev, followUpMsg]);
+      updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => {
+        const key = convKeyAtStart || prev.activeConvKey;
+        return {
+          ...prev,
+          actionStatesByMsg: { ...prev.actionStatesByMsg, [msgId]: { status: 'done', results } },
+          messagesByConv: key
+            ? { ...prev.messagesByConv, [key]: [...(prev.messagesByConv[key] || []), followUpMsg] }
+            : prev.messagesByConv,
+        };
+      });
       scrollToBottom(true);
     } catch (e: any) {
-      setActionStates((prev) => ({ ...prev, [msgId]: { status: 'idle' } }));
+      updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
+        ...prev,
+        actionStatesByMsg: { ...prev.actionStatesByMsg, [msgId]: { status: 'idle' } },
+      }));
       onToast?.(e?.message || 'Erreur lors de l’exécution des actions.', 'error');
     }
   };
 
   const handleRejectActions = (msgId: string) => {
-    setActionStates((prev) => ({ ...prev, [msgId]: { status: 'rejected' } }));
     const cancelMsg: AxioAiChatMessage = {
       id: `asst_cancel_${Date.now()}`,
       role: 'assistant',
@@ -808,17 +991,43 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       ],
       createdAt: Date.now(),
     };
-    setMessages((prev) => [...prev, cancelMsg]);
+    updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => {
+      const key = prev.activeConvKey;
+      return {
+        ...prev,
+        actionStatesByMsg: { ...prev.actionStatesByMsg, [msgId]: { status: 'rejected' } },
+        messagesByConv: key
+          ? { ...prev.messagesByConv, [key]: [...(prev.messagesByConv[key] || []), cancelMsg] }
+          : prev.messagesByConv,
+      };
+    });
     scrollToBottom(true);
   };
 
+  // Combiner les nouvelles conversations brouillons en cours de traitement avec l'historique enregistré
+  const runningDraftItems = useMemo<AxioAiConversation[]>(() => {
+    return Object.values(scopeState.runningByConv)
+      .filter((t) => isDraftConvKey(t.convKey))
+      .map((t) => ({
+        id: t.convKey,
+        title: t.draftTitle,
+        model_id: selectedModelId || '',
+        language: language || 'fr',
+        last_message_preview: t.label,
+        message_count: (scopeState.messagesByConv[t.convKey] || []).length,
+        updated_at: t.startedAt,
+        created_at: t.startedAt,
+      }));
+  }, [scopeState.runningByConv, scopeState.messagesByConv, selectedModelId, language]);
+
   const filteredConversations = useMemo(() => {
+    const merged = [...runningDraftItems, ...conversations];
     const q = historySearch.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter(
+    if (!q) return merged;
+    return merged.filter(
       (c) => c.title.toLowerCase().includes(q) || (c.last_message_preview || '').toLowerCase().includes(q)
     );
-  }, [conversations, historySearch]);
+  }, [runningDraftItems, conversations, historySearch]);
 
   const selectedModel = useMemo(
     () => models.find((m) => m.id === selectedModelId || m.model_id === selectedModelId) || models[0] || null,
@@ -887,6 +1096,8 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
             filteredConversations.map((conv) => {
               const isActive = conv.id === activeConvId;
               const isRenaming = renamingId === conv.id;
+              const isConvRunning = Boolean(scopeState.runningByConv[conv.id]);
+              const isDraft = isDraftConvKey(conv.id);
               return (
                 <div
                   key={conv.id}
@@ -919,15 +1130,22 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                       </form>
                     ) : (
                       <>
-                        <div className="truncate text-xs font-semibold">{conv.title}</div>
+                        <div className="flex items-center gap-1.5">
+                          {isConvRunning && <AiBreathingLoader size="sm" tone="indigo" />}
+                          <div className="truncate text-xs font-semibold">{conv.title}</div>
+                        </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-slate-400">
-                          <span className="truncate">{conv.last_message_preview || `${conv.message_count} msg`}</span>
+                          <span className="truncate">
+                            {isConvRunning
+                              ? scopeState.runningByConv[conv.id]?.label || 'En cours…'
+                              : conv.last_message_preview || `${conv.message_count} msg`}
+                          </span>
                           <span className="shrink-0">{formatConvDate(conv.updated_at)}</span>
                         </div>
                       </>
                     )}
                   </div>
-                  {!isRenaming && (
+                  {!isRenaming && !isDraft && (
                     <div
                       className="flex shrink-0 items-center gap-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100"
                       onClick={(e) => e.stopPropagation()}
@@ -1385,10 +1603,10 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
           {sending && (
             <div className="flex justify-start">
-              <div className="flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs font-semibold text-slate-600 shadow-sm dark:border-white/10 dark:bg-[#0B122A] dark:text-slate-300">
+              <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs font-semibold text-slate-700 shadow-sm dark:border-white/10 dark:bg-[#0B122A] dark:text-slate-200">
                 <DelmasRobot size={24} variant="blue" floating />
                 <span>{thinkingLabel}</span>
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+                <AiBreathingLoader size="md" tone="indigo" />
               </div>
             </div>
           )}
@@ -1580,7 +1798,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     className="h-8 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     title="Envoyer"
                   >
-                    {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    {sending ? <AiBreathingLoader size="sm" tone="white" /> : <Send className="w-3.5 h-3.5" />}
                     <span>Envoyer</span>
                   </button>
                 </div>

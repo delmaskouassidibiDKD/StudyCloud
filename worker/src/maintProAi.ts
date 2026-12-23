@@ -893,6 +893,9 @@ function summarizeWorkboardsCompact(rawPayloadJson: string): {
     totalRows: number;
     filledRows: number;
     doneRows: number;
+    totalPriceFcfa?: number;
+    pricedRowsCount?: number;
+    locationsSummary?: Array<{ location: string; count: number; totalPriceFcfa: number }>;
     dailyTrackerFilled?: Record<string, string>;
     weeklyTracker?: Record<string, string>;
     sampleRows: string[];
@@ -906,9 +909,28 @@ function summarizeWorkboardsCompact(rawPayloadJson: string): {
     totalCostFcfa: number;
     topRecurringProblems: Array<{ problem: string; count: number }>;
     topRecurringMachines: Array<{ machine: string; count: number }>;
+    topLocations?: Array<{ location: string; count: number; totalCostFcfa: number }>;
   }>;
 } {
   if (!rawPayloadJson) return { sheets: [], monthlyArchivesSummary: [] };
+  const parsePriceVal = (raw: unknown): number => {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.round(raw));
+    const cleaned = String(raw ?? '')
+      .replace(/fcfa|cfa|xof|eur|€|\$/gi, '')
+      .replace(/\s+/g, '')
+      .replace(',', '.')
+      .replace(/[^0-9.]/g, '');
+    if (!cleaned) return 0;
+    const n = Number(cleaned);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  };
+  const normColLbl = (raw: unknown): string =>
+    String(raw || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toUpperCase();
+
   try {
     const parsed = JSON.parse(rawPayloadJson);
     const rawSheets = Array.isArray(parsed?.sheets) ? parsed.sheets : [];
@@ -916,33 +938,73 @@ function summarizeWorkboardsCompact(rawPayloadJson: string): {
       const cols = Array.isArray(sh.columns) ? sh.columns : [];
       const rows = Array.isArray(sh.rows) ? sh.rows : [];
       const indexColIds = new Set(cols.filter((c: any) => c?.isRowIndex).map((c: any) => c.id));
-      const sCol = cols.find((c: any) => c?.key === 's' || String(c?.label || '').trim().toUpperCase() === 'S');
+      const sCol = cols.find((c: any) => {
+        const u = normColLbl(c?.label);
+        return c?.key === 's' || u === 'S' || u.startsWith('SATISFAIT');
+      });
+      const costCol = cols.find((c: any) => {
+        const u = normColLbl(c?.label);
+        return c?.key === 'cost' || u.includes('PRIX') || u.includes('COUT') || u.includes('MONTANT') || u.includes('FCFA');
+      });
+      const locationCol = cols.find((c: any) => {
+        if (c?.key === 'zone') return false;
+        const u = normColLbl(c?.label);
+        return c?.key === 'location' || u.includes('LIEU') || u.includes('ENDROIT') || u.includes('LOCALISATION') || u.includes('ADRESSE');
+      });
       let filledRows = 0;
       let doneRows = 0;
+      let totalPriceFcfa = 0;
+      let pricedRowsCount = 0;
+      const locAgg = new Map<string, { label: string; count: number; totalPriceFcfa: number }>();
       const sampleRows: string[] = [];
 
       rows.forEach((r: any, idx: number) => {
         const vals = cols
-          .slice(0, 10)
+          .slice(0, 16)
           .filter((c: any) => !indexColIds.has(c.id))
           .map((c: any) => {
             const v = stripPromptInjectionDelimiters(r?.cells?.[c.id] || '', 45);
-            return v ? `${stripPromptInjectionDelimiters(c.label, 18)}:${v}` : '';
+            return v ? `${stripPromptInjectionDelimiters(c.label, 20)}:${v}` : '';
           })
           .filter(Boolean);
         const sVal = sCol ? String(r?.cells?.[sCol.id] || '').trim().toUpperCase() : '';
         const isDone = Boolean(r?.done || sVal === 'OK' || sVal === 'FAIT' || sVal === 'CLOS');
+        const cellPrice = costCol ? parsePriceVal(r?.cells?.[costCol.id]) : 0;
+        const rowPrice = cellPrice > 0 ? cellPrice : parsePriceVal(r?.costFcfa);
+        const cellLoc = locationCol ? stripPromptInjectionDelimiters(r?.cells?.[locationCol.id] || '', 55) : '';
+        const rowLoc = cellLoc || stripPromptInjectionDelimiters(r?.location || '', 55);
+
         if (vals.length > 0 || isDone) {
           filledRows++;
           if (isDone) doneRows++;
-          if (sampleRows.length < 20) {
+          if (rowPrice > 0) {
+            totalPriceFcfa += rowPrice;
+            pricedRowsCount++;
+          }
+          if (rowLoc) {
+            const lk = rowLoc.toLowerCase();
+            const cur = locAgg.get(lk);
+            if (cur) {
+              cur.count++;
+              cur.totalPriceFcfa += rowPrice;
+            } else {
+              locAgg.set(lk, { label: rowLoc, count: 1, totalPriceFcfa: rowPrice });
+            }
+          }
+          if (sampleRows.length < 22) {
             const extras: string[] = [];
             if (isDone) extras.push('Fait:OUI');
-            if (Number(r?.costFcfa || 0) > 0) extras.push(`Cout:${Math.round(Number(r.costFcfa))}FCFA`);
+            if (rowPrice > 0 && !costCol) extras.push(`Prix:${rowPrice}FCFA`);
+            if (rowLoc && !locationCol) extras.push(`Lieu:${rowLoc}`);
             sampleRows.push(`L${idx + 1} | ${[...vals, ...extras].join(' | ')}`);
           }
         }
       });
+
+      const locationsSummary = Array.from(locAgg.values())
+        .sort((a, b) => b.count - a.count || b.totalPriceFcfa - a.totalPriceFcfa)
+        .slice(0, 8)
+        .map((x) => ({ location: x.label, count: x.count, totalPriceFcfa: x.totalPriceFcfa }));
 
       const dailyTrackerFilled: Record<string, string> = {};
       if (sh?.dailyTracker && typeof sh.dailyTracker === 'object') {
@@ -964,10 +1026,12 @@ function summarizeWorkboardsCompact(rawPayloadJson: string): {
         tabLabel: stripPromptInjectionDelimiters(sh.tabLabel || sh.title || 'Feuille', 35),
         kind: String(sh.kind || 'daily'),
         ...(sh.monthKey ? { monthKey: stripPromptInjectionDelimiters(sh.monthKey, 10) } : {}),
-        columns: cols.slice(0, 12).map((c: any) => stripPromptInjectionDelimiters(c.label, 22)),
+        columns: cols.slice(0, 16).map((c: any) => stripPromptInjectionDelimiters(c.label, 24)),
         totalRows: rows.length,
         filledRows,
         doneRows,
+        ...(totalPriceFcfa > 0 ? { totalPriceFcfa, pricedRowsCount } : {}),
+        ...(locationsSummary.length > 0 ? { locationsSummary } : {}),
         ...(Object.keys(dailyTrackerFilled).length > 0 ? { dailyTrackerFilled } : {}),
         ...(Object.keys(weeklyTracker).length > 0 ? { weeklyTracker } : {}),
         sampleRows,
@@ -983,6 +1047,7 @@ function summarizeWorkboardsCompact(rawPayloadJson: string): {
       totalCostFcfa: number;
       topRecurringProblems: Array<{ problem: string; count: number }>;
       topRecurringMachines: Array<{ machine: string; count: number }>;
+      topLocations?: Array<{ location: string; count: number; totalCostFcfa: number }>;
     }> = [];
 
     if (parsed?.monthlyArchives && typeof parsed.monthlyArchives === 'object') {
@@ -995,10 +1060,12 @@ function summarizeWorkboardsCompact(rawPayloadJson: string): {
         let totalCostFcfa = 0;
         const probMap = new Map<string, { label: string; count: number }>();
         const machMap = new Map<string, { label: string; count: number }>();
+        const locMap = new Map<string, { label: string; count: number; totalCostFcfa: number }>();
 
         for (const e of entries) {
           if (e?.done) doneActivities++;
-          totalCostFcfa += Number(e?.costFcfa || 0);
+          const eCost = Number(e?.costFcfa || 0);
+          totalCostFcfa += eCost;
           const pLabel = stripPromptInjectionDelimiters(e?.problem || '', 60);
           if (pLabel) {
             const pk = pLabel.toLowerCase();
@@ -1013,9 +1080,24 @@ function summarizeWorkboardsCompact(rawPayloadJson: string): {
             if (cur) cur.count++;
             else machMap.set(mkKey, { label: mLabel, count: 1 });
           }
+          const lLabel = stripPromptInjectionDelimiters(e?.location || '', 55);
+          if (lLabel) {
+            const lk = lLabel.toLowerCase();
+            const cur = locMap.get(lk);
+            if (cur) {
+              cur.count++;
+              cur.totalCostFcfa += eCost;
+            } else {
+              locMap.set(lk, { label: lLabel, count: 1, totalCostFcfa: eCost });
+            }
+          }
         }
 
         const totalActivities = entries.length;
+        const topLocations = Array.from(locMap.values())
+          .sort((a, b) => b.count - a.count || b.totalCostFcfa - a.totalCostFcfa)
+          .slice(0, 6)
+          .map((x) => ({ location: x.label, count: x.count, totalCostFcfa: x.totalCostFcfa }));
         monthlyArchivesSummary.push({
           monthKey: stripPromptInjectionDelimiters(mk, 10),
           label: stripPromptInjectionDelimiters(arch.label || mk, 30),
@@ -1031,6 +1113,7 @@ function summarizeWorkboardsCompact(rawPayloadJson: string): {
             .sort((a, b) => b.count - a.count)
             .slice(0, 6)
             .map((x) => ({ machine: x.label, count: x.count })),
+          ...(topLocations.length > 0 ? { topLocations } : {}),
         });
       }
     }
@@ -2523,8 +2606,8 @@ export async function handleMaintProAiRoutes(
 
     const maintActionsSchemaDoc = [
       '  • CREATE_WORKBOARD_SHEET : { "title": "Activités Décembre", "kind": "daily|weekly|monthly", "monthKey": "2026-12", "columns": ["N°","DATE","ZON./MAC.","PROBLEME","ACTION","EQUIPE","DELAI","S"], "rows": [["1","15-12","Schnell 2","Palan HS","Réparer","Akessé","15-12","OK"]] }',
-      '  • ADD_WORKBOARD_ROWS : { "sheetName": "Travaux Journaliers", "syncToMonth": true, "rows": [{"DATE":"15-12","ZON./MAC.":"Compresseur","PROBLEME":"Fuite air","ACTION":"Changer joint","EQUIPE":"Kouassi","DELAI":"16-12","S":"OK","done":true,"costFcfa":35000,"rowBg":"#dcfce7"}] }',
-      '  • UPDATE_WORKBOARD_CELLS : { "sheetName": "Travaux Journaliers", "updates": [{"rowNumber": 1, "done": true, "costFcfa": 25000, "cells": {"S": "OK", "ACTION": "Moteur réparé"}}] }',
+      '  • ADD_WORKBOARD_ROWS : { "sheetName": "Travaux Journaliers", "syncToMonth": true, "rows": [{"DATE":"15-12","ZON./MAC.":"Compresseur","PROBLEME":"Fuite air","ACTION":"Changer joint","EQUIPE":"Kouassi","DELAI":"16-12","S":"OK","PRIX (FCFA)":"35000","LIEU / ZONE":"Yopougon Zone ind.","done":true,"costFcfa":35000,"location":"Yopougon Zone ind.","rowBg":"#dcfce7"}] }',
+      '  • UPDATE_WORKBOARD_CELLS : { "sheetName": "Travaux Journaliers", "updates": [{"rowNumber": 1, "done": true, "costFcfa": 25000, "location": "Abidjan - Marcory", "cells": {"S": "OK", "ACTION": "Moteur réparé", "PRIX (FCFA)": "25000", "LIEU / ZONE": "Abidjan - Marcory"}}] }',
       '  • FORMAT_WORKBOARD : { "sheetName": "Travaux Journaliers", "target": "cell|row|column", "rowNumber": 1, "columnName": "PROBLEME", "style": {"bold":true,"color":"#dc2626","bgColor":"#fee2e2","align":"center","fontSize":13}, "width": 240, "height": 48 }',
       '  • ADD_WORKBOARD_COLUMN : { "sheetName": "Travaux Journaliers", "label": "COÛT (FCFA)", "width": 120, "headerColor": "#1d4ed8" }',
       '  • SYNC_WORKBOARD_MONTH : { "monthKey": "2026-12", "autoComputePercentages": true }',

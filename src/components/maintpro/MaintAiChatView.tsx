@@ -30,7 +30,16 @@ import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { DelmasRobot } from '../DelmasRobot';
+import { AiBreathingLoader } from '../AiBreathingLoader';
 import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
+import {
+  createDraftConvKey,
+  getAiScopeState,
+  isDraftConvKey,
+  migrateDraftConvKey,
+  subscribeAiScope,
+  updateAiScopeState,
+} from '../../services/aiBackgroundSessionStore';
 import {
   isNativeSpeechRecognitionSupported,
   transcribeAudioBlobWithCloudflare,
@@ -482,15 +491,38 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   onStorageChanged,
   onToast,
 }) => {
+  const scopeKey = 'maintpro';
+  const [scopeState, setScopeState] = useState(() =>
+    getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey)
+  );
+
+  useEffect(() => {
+    setScopeState(getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey));
+    return subscribeAiScope(scopeKey, () => {
+      setScopeState(getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey));
+    });
+  }, []);
+
   const [models, setModels] = useState<MaintAiModelOption[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string>('');
-  const [conversations, setConversations] = useState<MaintAiConversation[]>([]);
-  const [activeConvId, setActiveConvId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<MaintAiChatMessage[]>([]);
-  const [loadingInit, setLoadingInit] = useState<boolean>(true);
+  const selectedModelId = scopeState.selectedModelId;
+  const setSelectedModelId = useCallback((valOrUpdater: string | ((prev: string) => string)) => {
+    updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+      const nextVal =
+        typeof valOrUpdater === 'function' ? valOrUpdater(prev.selectedModelId) : valOrUpdater;
+      return { ...prev, selectedModelId: nextVal };
+    });
+  }, []);
+
+  const conversations = scopeState.conversations;
+  const activeConvId = scopeState.activeConvKey;
+  const messages = activeConvId ? scopeState.messagesByConv[activeConvId] || [] : [];
+  const activeRunningTask = activeConvId ? scopeState.runningByConv[activeConvId] || null : null;
+  const sending = Boolean(activeRunningTask);
+  const thinkingLabel = activeRunningTask?.label || 'Agent Delmas répond…';
+  const activeConvError = activeConvId ? scopeState.errorByConv[activeConvId] || null : null;
+
+  const [loadingInit, setLoadingInit] = useState<boolean>(() => !scopeState.conversationsLoaded);
   const [loadingMsgs, setLoadingMsgs] = useState<boolean>(false);
-  const [sending, setSending] = useState<boolean>(false);
-  const [thinkingLabel, setThinkingLabel] = useState<string>('Agent Delmas répond…');
 
   const [input, setInput] = useState<string>('');
   const [selectedLanguage, setSelectedLanguage] = useState<string>('fr');
@@ -525,10 +557,20 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   const [renameValue, setRenameValue] = useState<string>('');
   const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
 
+  useEffect(() => {
+    if (activeConvError) {
+      setErrorMsg(activeConvError.message);
+      setInsufficientCredits(Boolean(activeConvError.isInsufficientCredits));
+    } else {
+      setErrorMsg(null);
+      setInsufficientCredits(false);
+    }
+  }, [activeConvId, activeConvError]);
+
   // État d'exécution des propositions d'actions par message
   const [executingMsgId, setExecutingMsgId] = useState<string | null>(null);
-  const [actionResultsByMsg, setActionResultsByMsg] = useState<Record<string, MaintAiActionExecResult[]>>({});
-  const [dismissedActionsByMsg, setDismissedActionsByMsg] = useState<Record<string, boolean>>({});
+  const actionResultsByMsg = scopeState.actionStatesByMsg as Record<string, MaintAiActionExecResult[]>;
+  const dismissedActionsByMsg = scopeState.dismissedActionsByMsg;
 
   const chatRootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -817,9 +859,10 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     showTransientDictationError,
   ]);
 
-  // Chargement initial de l'historique et des choix disponibles
+  // Chargement initial de l'historique et des choix disponibles (reprend la conversation active en session, sinon accueil prompts)
   const loadInitial = useCallback(async () => {
-    setLoadingInit(true);
+    const current = getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey);
+    if (!current.conversationsLoaded) setLoadingInit(true);
     setErrorMsg(null);
     try {
       const [modelsRes, convsRes] = await Promise.all([
@@ -833,26 +876,41 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         return modelsRes.defaultModelId || mList[0]?.model_id || '';
       });
       const cList = convsRes.conversations || [];
-      setConversations(cList);
-      if (cList.length > 0) {
-        setActiveConvId(cList[0].id);
+      updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => ({
+        ...prev,
+        conversations: cList,
+        conversationsLoaded: true,
+      }));
+
+      // Si l'utilisateur revenait d'un autre menu sur une conversation déjà ouverte sans cache, on charge ses messages
+      const after = getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey);
+      const currentKey = after.activeConvKey;
+      if (
+        currentKey &&
+        !isDraftConvKey(currentKey) &&
+        !after.runningByConv[currentKey] &&
+        (!after.messagesByConv[currentKey] || after.messagesByConv[currentKey].length === 0)
+      ) {
         setLoadingMsgs(true);
         try {
-          const msgRes = await MaintProAPI.getAiConversationMessages(cList[0].id);
-          setMessages(msgRes.messages || []);
+          const msgRes = await MaintProAPI.getAiConversationMessages(currentKey);
+          updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => ({
+            ...prev,
+            messagesByConv: {
+              ...prev.messagesByConv,
+              [currentKey]: msgRes.messages || [],
+            },
+          }));
         } finally {
           setLoadingMsgs(false);
         }
-      } else {
-        setActiveConvId(null);
-        setMessages([]);
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Impossible de charger vos discussions.');
     } finally {
       setLoadingInit(false);
     }
-  }, []);
+  }, [scopeKey, setSelectedModelId]);
 
   useEffect(() => {
     void loadInitial();
@@ -863,16 +921,33 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   }, [messages.length, sending, scrollToBottom]);
 
   const openConversation = async (convId: string) => {
-    setActiveConvId(convId);
+    updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => ({
+      ...prev,
+      activeConvKey: convId,
+    }));
     setErrorMsg(null);
     setInsufficientCredits(false);
-    setLoadingMsgs(true);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       setHistoryOpen(false);
     }
+    const cur = getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey);
+    if (isDraftConvKey(convId) || cur.runningByConv[convId]) {
+      scrollToBottom(false);
+      return;
+    }
+    setLoadingMsgs(!(cur.messagesByConv[convId]?.length > 0));
     try {
       const res = await MaintProAPI.getAiConversationMessages(convId);
-      setMessages(res.messages || []);
+      updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+        if (prev.runningByConv[convId]) return prev;
+        return {
+          ...prev,
+          messagesByConv: {
+            ...prev.messagesByConv,
+            [convId]: res.messages || [],
+          },
+        };
+      });
     } catch (err: any) {
       setErrorMsg(err?.message || 'Impossible d’ouvrir cette discussion.');
     } finally {
@@ -881,8 +956,11 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   };
 
   const handleNewConversation = () => {
-    setActiveConvId(null);
-    setMessages([]);
+    // Ne coupe JAMAIS les tâches en cours sur d'autres conversations
+    updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => ({
+      ...prev,
+      activeConvKey: null,
+    }));
     setPendingAttachments([]);
     setErrorMsg(null);
     setInsufficientCredits(false);
@@ -894,12 +972,22 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
 
   const handleDeleteConversation = async (convId: string) => {
     try {
-      await MaintProAPI.deleteAiConversation(convId);
-      setConversations((prev) => prev.filter((c) => c.id !== convId));
-      if (activeConvId === convId) {
-        setActiveConvId(null);
-        setMessages([]);
+      if (!isDraftConvKey(convId)) {
+        await MaintProAPI.deleteAiConversation(convId);
       }
+      updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+        const nextMsgs = { ...prev.messagesByConv };
+        delete nextMsgs[convId];
+        const nextRun = { ...prev.runningByConv };
+        delete nextRun[convId];
+        return {
+          ...prev,
+          conversations: prev.conversations.filter((c) => c.id !== convId),
+          activeConvKey: prev.activeConvKey === convId ? null : prev.activeConvKey,
+          messagesByConv: nextMsgs,
+          runningByConv: nextRun,
+        };
+      });
       onStorageChanged?.();
       onToast?.('Discussion supprimée.');
     } catch (err: any) {
@@ -910,9 +998,14 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   const handleClearAllConversations = async () => {
     try {
       await MaintProAPI.clearAllAiConversations();
-      setConversations([]);
-      setActiveConvId(null);
-      setMessages([]);
+      updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => ({
+        ...prev,
+        conversations: [],
+        activeConvKey: null,
+        messagesByConv: {},
+        runningByConv: {},
+        errorByConv: {},
+      }));
       setConfirmClearAll(false);
       onStorageChanged?.();
       onToast?.('Historique vidé.');
@@ -927,7 +1020,10 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     if (!clean) return;
     try {
       await MaintProAPI.renameAiConversation(convId, clean);
-      setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, title: clean } : c)));
+      updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => ({
+        ...prev,
+        conversations: prev.conversations.map((c) => (c.id === convId ? { ...c, title: clean } : c)),
+      }));
     } catch (err: any) {
       setErrorMsg(err?.message || 'Impossible de renommer cette discussion.');
     }
@@ -991,11 +1087,21 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     const text = (overridePrompt ?? input).trim();
     const attsToSend = overridePrompt ? [] : pendingAttachments;
 
-    if ((!text && attsToSend.length === 0) || sending || processingFile) return;
+    if ((!text && attsToSend.length === 0) || processingFile) return;
+
+    const currentScope = getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey);
+    const existingActiveKey = currentScope.activeConvKey;
+    if (existingActiveKey && currentScope.runningByConv[existingActiveKey]) return;
+
     if (countWords(text) > MAX_WORDS) {
       setErrorMsg(`Votre message dépasse la limite de ${MAX_WORDS} mots.`);
       return;
     }
+
+    const targetConvKey = existingActiveKey || createDraftConvKey();
+    const serverConvIdForApi = isDraftConvKey(targetConvKey) ? undefined : targetConvKey;
+    const liveLabel = resolveHonestThinkingLabel(text, attsToSend, webSearchEnabled);
+    const draftTitle = (text || attsToSend[0]?.name || 'Nouvelle discussion').slice(0, 72);
 
     if (!overridePrompt) {
       setInput('');
@@ -1003,12 +1109,11 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     }
     setErrorMsg(null);
     setInsufficientCredits(false);
-    setThinkingLabel(resolveHonestThinkingLabel(text, attsToSend, webSearchEnabled));
 
-    const tempUserId = `tmp_u_${Date.now()}`;
+    const tempUserId = `tmp_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const optimisticUser: MaintAiChatMessage = {
       id: tempUserId,
-      conversationId: activeConvId || 'pending',
+      conversationId: serverConvIdForApi || targetConvKey,
       role: 'user',
       content: text || `Document importé : ${attsToSend.map((a) => a.name).join(', ')}`,
       modelId: selectedModelId,
@@ -1031,115 +1136,176 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       creditsUsed: 0,
       createdAt: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, optimisticUser]);
-    setSending(true);
+
+    updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => ({
+      ...prev,
+      activeConvKey: targetConvKey,
+      messagesByConv: {
+        ...prev.messagesByConv,
+        [targetConvKey]: [...(prev.messagesByConv[targetConvKey] || []), optimisticUser],
+      },
+      runningByConv: {
+        ...prev.runningByConv,
+        [targetConvKey]: {
+          convKey: targetConvKey,
+          label: liveLabel,
+          startedAt: Date.now(),
+          tempUserId,
+          draftTitle,
+        },
+      },
+      errorByConv: {
+        ...prev.errorByConv,
+        [targetConvKey]: null,
+      },
+    }));
     scrollToBottom();
 
-    try {
-      const res = await MaintProAPI.askLia({
-        prompt: text,
-        conversationId: activeConvId || undefined,
-        modelId: selectedModelId || undefined,
-        language: selectedLanguage,
-        webSearch: webSearchEnabled,
-        attachments: attsToSend.map((a) => ({
-          name: a.name,
-          kind: a.kind,
-          mimeType: a.mimeType,
-          sizeBytes: a.sizeBytes,
-          dataUrl: a.dataUrl,
-          textContent: a.textContent,
-          documentImages: a.documentImages,
-          videoFrames: a.videoFrames,
-          audioDataUrl: a.audioDataUrl,
-          audioMimeType: a.audioMimeType,
-        })),
-      });
+    const runModelId = selectedModelId || undefined;
+    const runLanguage = selectedLanguage;
+    const runWebSearch = webSearchEnabled;
 
-      const resolvedConvId = res.conversationId || activeConvId;
-      const resolvedTitle = res.conversationTitle || (text || attsToSend[0]?.name || 'Discussion').slice(0, 72);
-
-      const finalUserMsg: MaintAiChatMessage = res.userMessage || {
-        ...optimisticUser,
-        conversationId: resolvedConvId || 'conv',
-      };
-      const finalAiMsg: MaintAiChatMessage = res.assistantMessage || {
-        id: `ai_${Date.now()}`,
-        conversationId: resolvedConvId || 'conv',
-        role: 'assistant',
-        content: res.answer,
-        modelId: res.modelId || selectedModelId,
-        modelLabel: 'Agent Delmas',
-        provider: res.provider || '',
-        sources: res.sources || [],
-        webSources: res.webSources || [],
-        proposedActions: res.proposedActions || [],
-        followUpQuestions: res.followUpQuestions || [],
-        draft: null,
-        dataLimits: [],
-        uncertainty: 'FAIBLE',
-        blockedBySafety: Boolean(res.blockedBySafety),
-        tokensUsed: Number(res.tokensUsed || 0),
-        creditsUsed: Number(res.creditsUsed || 0),
-        createdAt: new Date().toISOString(),
-      };
-
-      setMessages((prev) => [...prev.filter((m) => m.id !== tempUserId), finalUserMsg, finalAiMsg]);
-
-      if (resolvedConvId) {
-        setActiveConvId(resolvedConvId);
-        setConversations((prev) => {
-          const exists = prev.find((c) => c.id === resolvedConvId);
-          const nowIso = new Date().toISOString();
-          const updatedItem: MaintAiConversation = exists
-            ? {
-                ...exists,
-                title: resolvedTitle,
-                messageCount: exists.messageCount + 2,
-                updatedAt: nowIso,
-              }
-            : {
-                id: resolvedConvId,
-                title: resolvedTitle,
-                modelId: res.modelId || selectedModelId,
-                messageCount: 2,
-                createdAt: nowIso,
-                updatedAt: nowIso,
-              };
-          return [updatedItem, ...prev.filter((c) => c.id !== resolvedConvId)];
+    // Exécution détachée : continue en arrière-plan même si on change de menu ou de conversation
+    void (async () => {
+      try {
+        const res = await MaintProAPI.askLia({
+          prompt: text,
+          conversationId: serverConvIdForApi,
+          modelId: runModelId,
+          language: runLanguage,
+          webSearch: runWebSearch,
+          attachments: attsToSend.map((a) => ({
+            name: a.name,
+            kind: a.kind,
+            mimeType: a.mimeType,
+            sizeBytes: a.sizeBytes,
+            dataUrl: a.dataUrl,
+            textContent: a.textContent,
+            documentImages: a.documentImages,
+            videoFrames: a.videoFrames,
+            audioDataUrl: a.audioDataUrl,
+            audioMimeType: a.audioMimeType,
+          })),
         });
-      }
 
-      if (typeof res.creditsRemaining === 'number') {
-        try {
-          window.dispatchEvent(
-            new CustomEvent('studycloud_user_credits_updated', {
-              detail: {
-                credits_deducted: Number(res.creditsUsed || 0),
-                remaining_balance: Number(res.creditsRemaining),
-                tokens_consumed: Number(res.tokensUsed || 0),
+        const resolvedConvId = res.conversationId || serverConvIdForApi;
+        const resolvedTitle = res.conversationTitle || draftTitle;
+
+        const finalUserMsg: MaintAiChatMessage = res.userMessage || {
+          ...optimisticUser,
+          conversationId: resolvedConvId || 'conv',
+        };
+        const finalAiMsg: MaintAiChatMessage = res.assistantMessage || {
+          id: `ai_${Date.now()}`,
+          conversationId: resolvedConvId || 'conv',
+          role: 'assistant',
+          content: res.answer,
+          modelId: res.modelId || runModelId || '',
+          modelLabel: 'Agent Delmas',
+          provider: res.provider || '',
+          sources: res.sources || [],
+          webSources: res.webSources || [],
+          proposedActions: res.proposedActions || [],
+          followUpQuestions: res.followUpQuestions || [],
+          draft: null,
+          dataLimits: [],
+          uncertainty: 'FAIBLE',
+          blockedBySafety: Boolean(res.blockedBySafety),
+          tokensUsed: Number(res.tokensUsed || 0),
+          creditsUsed: Number(res.creditsUsed || 0),
+          createdAt: new Date().toISOString(),
+        };
+
+        if (resolvedConvId && isDraftConvKey(targetConvKey)) {
+          migrateDraftConvKey<MaintAiConversation, MaintAiChatMessage>(scopeKey, targetConvKey, resolvedConvId);
+        }
+        const finalKey = resolvedConvId || targetConvKey;
+
+        updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+          const prevMsgs = prev.messagesByConv[finalKey] || [];
+          const nextMsgs = [...prevMsgs.filter((m) => m.id !== tempUserId), finalUserMsg, finalAiMsg];
+          const nextRunning = { ...prev.runningByConv };
+          delete nextRunning[finalKey];
+          delete nextRunning[targetConvKey];
+
+          let nextConvs = prev.conversations;
+          if (resolvedConvId) {
+            const exists = prev.conversations.find((c) => c.id === resolvedConvId);
+            const nowIso = new Date().toISOString();
+            const updatedItem: MaintAiConversation = exists
+              ? {
+                  ...exists,
+                  title: resolvedTitle,
+                  messageCount: exists.messageCount + 2,
+                  updatedAt: nowIso,
+                }
+              : {
+                  id: resolvedConvId,
+                  title: resolvedTitle,
+                  modelId: res.modelId || runModelId || '',
+                  messageCount: 2,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                };
+            nextConvs = [updatedItem, ...prev.conversations.filter((c) => c.id !== resolvedConvId)];
+          }
+
+          return {
+            ...prev,
+            conversations: nextConvs,
+            messagesByConv: {
+              ...prev.messagesByConv,
+              [finalKey]: nextMsgs,
+            },
+            runningByConv: nextRunning,
+          };
+        });
+
+        if (typeof res.creditsRemaining === 'number') {
+          try {
+            window.dispatchEvent(
+              new CustomEvent('studycloud_user_credits_updated', {
+                detail: {
+                  credits_deducted: Number(res.creditsUsed || 0),
+                  remaining_balance: Number(res.creditsRemaining),
+                  tokens_consumed: Number(res.tokensUsed || 0),
+                },
+              })
+            );
+          } catch {}
+        }
+
+        onStorageChanged?.();
+      } catch (err: any) {
+        const isCreditErr =
+          err instanceof MaintProApiError &&
+          (err.status === 402 ||
+            err.code === 'INSUFFICIENT_AI_CREDITS' ||
+            err.code === 'BILLING_AI_BLOCKED');
+
+        updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+          const nextRunning = { ...prev.runningByConv };
+          delete nextRunning[targetConvKey];
+          const remaining = (prev.messagesByConv[targetConvKey] || []).filter((m) => m.id !== tempUserId);
+          return {
+            ...prev,
+            messagesByConv: {
+              ...prev.messagesByConv,
+              [targetConvKey]: remaining,
+            },
+            runningByConv: nextRunning,
+            errorByConv: {
+              ...prev.errorByConv,
+              [targetConvKey]: {
+                message: err?.message || 'Impossible de joindre Agent Delmas pour le moment.',
+                isInsufficientCredits: isCreditErr,
+                isBillingBlocked: err?.code === 'BILLING_AI_BLOCKED',
               },
-            })
-          );
-        } catch {}
-      }
+            },
+          };
+        });
 
-      onStorageChanged?.();
-    } catch (err: any) {
-      setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
-      if (!overridePrompt) {
-        setInput(text);
-        if (attsToSend.length > 0) setPendingAttachments(attsToSend);
-      }
-      if (
-        err instanceof MaintProApiError &&
-        (err.status === 402 ||
-          err.code === 'INSUFFICIENT_AI_CREDITS' ||
-          err.code === 'BILLING_AI_BLOCKED')
-      ) {
-        setInsufficientCredits(true);
-        setErrorMsg(err.message);
-        if (err.status === 402 || err.code === 'INSUFFICIENT_AI_CREDITS') {
+        if (isCreditErr && (err.status === 402 || err.code === 'INSUFFICIENT_AI_CREDITS')) {
           try {
             window.dispatchEvent(
               new CustomEvent('studycloud_insufficient_credits', {
@@ -1148,20 +1314,16 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
             );
           } catch {}
         }
-      } else {
-        setErrorMsg(err?.message || 'Impossible de joindre Agent Delmas pour le moment.');
       }
-    } finally {
-      setSending(false);
-    }
+    })();
   };
 
   const handleAcceptActions = async (msgId: string, actions: MaintAiProposedAction[]) => {
     if (executingMsgId) return;
+    const convKeyAtStart = getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey).activeConvKey;
     setExecutingMsgId(msgId);
     try {
       const results = await onExecuteActions(actions);
-      setActionResultsByMsg((prev) => ({ ...prev, [msgId]: results }));
       const okItems = results.filter((r) => r.ok);
       const failItems = results.filter((r) => !r.ok);
       if (okItems.length > 0) {
@@ -1184,7 +1346,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
 
       const followUpMsg: MaintAiChatMessage = {
         id: `ai_confirm_${Date.now()}`,
-        conversationId: activeConvId || 'conv',
+        conversationId: convKeyAtStart || 'conv',
         role: 'assistant',
         content: replyContent,
         modelId: selectedModelId,
@@ -1206,7 +1368,16 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         creditsUsed: 0,
         createdAt: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, followUpMsg]);
+      updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+        const key = convKeyAtStart || prev.activeConvKey;
+        return {
+          ...prev,
+          actionStatesByMsg: { ...prev.actionStatesByMsg, [msgId]: results },
+          messagesByConv: key
+            ? { ...prev.messagesByConv, [key]: [...(prev.messagesByConv[key] || []), followUpMsg] }
+            : prev.messagesByConv,
+        };
+      });
       scrollToBottom(true);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erreur lors de l’enregistrement des actions.');
@@ -1216,7 +1387,6 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   };
 
   const handleRejectActions = (msgId: string) => {
-    setDismissedActionsByMsg((prev) => ({ ...prev, [msgId]: true }));
     const cancelMsg: MaintAiChatMessage = {
       id: `ai_cancel_${Date.now()}`,
       conversationId: activeConvId || 'conv',
@@ -1242,7 +1412,16 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       creditsUsed: 0,
       createdAt: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, cancelMsg]);
+    updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+      const key = prev.activeConvKey;
+      return {
+        ...prev,
+        dismissedActionsByMsg: { ...prev.dismissedActionsByMsg, [msgId]: true },
+        messagesByConv: key
+          ? { ...prev.messagesByConv, [key]: [...(prev.messagesByConv[key] || []), cancelMsg] }
+          : prev.messagesByConv,
+      };
+    });
     scrollToBottom(true);
   };
 
@@ -1254,15 +1433,32 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     } catch {}
   };
 
+  const runningDraftItems = useMemo<MaintAiConversation[]>(() => {
+    return Object.values(scopeState.runningByConv)
+      .filter((t) => isDraftConvKey(t.convKey))
+      .map((t) => ({
+        id: t.convKey,
+        title: t.draftTitle,
+        modelId: selectedModelId,
+        messageCount: (scopeState.messagesByConv[t.convKey] || []).length,
+        createdAt: new Date(t.startedAt).toISOString(),
+        updatedAt: new Date(t.startedAt).toISOString(),
+      }));
+  }, [scopeState.runningByConv, scopeState.messagesByConv, selectedModelId]);
+
   const filteredConversations = useMemo(() => {
+    const merged = [...runningDraftItems, ...conversations];
     const q = searchConv.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter((c) => c.title.toLowerCase().includes(q));
-  }, [conversations, searchConv]);
+    if (!q) return merged;
+    return merged.filter((c) => c.title.toLowerCase().includes(q));
+  }, [runningDraftItems, conversations, searchConv]);
 
   const activeConversation = useMemo(
-    () => conversations.find((c) => c.id === activeConvId) || null,
-    [conversations, activeConvId]
+    () =>
+      runningDraftItems.find((c) => c.id === activeConvId) ||
+      conversations.find((c) => c.id === activeConvId) ||
+      null,
+    [runningDraftItems, conversations, activeConvId]
   );
 
   return (
@@ -1324,6 +1520,8 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
               filteredConversations.map((conv) => {
                 const isActive = conv.id === activeConvId;
                 const isRenaming = renamingId === conv.id;
+                const isConvRunning = Boolean(scopeState.runningByConv[conv.id]);
+                const isDraft = isDraftConvKey(conv.id);
                 return (
                   <div
                     key={conv.id}
@@ -1363,34 +1561,42 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                           className="flex-1 min-w-0 text-left cursor-pointer"
                         >
                           <div className="flex items-center gap-1.5">
-                            <MessageSquare className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+                            {isConvRunning ? (
+                              <AiBreathingLoader size="sm" tone="blue" />
+                            ) : (
+                              <MessageSquare className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+                            )}
                             <span className="text-xs font-semibold truncate">{conv.title}</span>
                           </div>
-                          <div className="text-[10.5px] text-slate-500 dark:text-[#7E94A6] mt-0.5">
-                            {formatShortDate(conv.updatedAt)}
+                          <div className="text-[10.5px] text-slate-500 dark:text-[#7E94A6] mt-0.5 truncate">
+                            {isConvRunning
+                              ? scopeState.runningByConv[conv.id]?.label || 'En cours…'
+                              : formatShortDate(conv.updatedAt)}
                           </div>
                         </button>
-                        <div className="flex items-center gap-0.5 opacity-80 lg:opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenamingId(conv.id);
-                              setRenameValue(conv.title);
-                            }}
-                            title="Renommer"
-                            className="w-6 h-6 rounded hover:bg-slate-200 dark:hover:bg-[#2A3B4C] text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center cursor-pointer"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteConversation(conv.id)}
-                            title="Supprimer"
-                            className="w-6 h-6 rounded hover:bg-red-100 dark:hover:bg-red-950/50 text-slate-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
+                        {!isDraft && (
+                          <div className="flex items-center gap-0.5 opacity-80 lg:opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingId(conv.id);
+                                setRenameValue(conv.title);
+                              }}
+                              title="Renommer"
+                              className="w-6 h-6 rounded hover:bg-slate-200 dark:hover:bg-[#2A3B4C] text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteConversation(conv.id)}
+                              title="Supprimer"
+                              className="w-6 h-6 rounded hover:bg-red-100 dark:hover:bg-red-500/20 text-slate-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1751,8 +1957,8 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     <DelmasRobot size={24} variant="blue" floating />
                     <span className="text-sm font-bold text-slate-900 dark:text-white">Agent Delmas</span>
                   </div>
-                  <div className="pl-0 sm:pl-8 inline-flex items-center gap-2.5 text-sm text-slate-500 dark:text-[#9AAAB6]">
-                    <Loader2 className="w-4 h-4 animate-spin text-[#2457D6] dark:text-blue-400" />
+                  <div className="pl-0 sm:pl-8 inline-flex items-center gap-2.5 text-sm font-medium text-slate-600 dark:text-[#C6D4DF]">
+                    <AiBreathingLoader size="md" tone="blue" />
                     <span>{thinkingLabel}</span>
                   </div>
                 </div>
@@ -1983,7 +2189,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     }
                     className="h-8 px-3.5 rounded-lg bg-[#2457D6] hover:bg-[#1D46B3] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
-                    {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    {sending ? <AiBreathingLoader size="sm" tone="white" /> : <Send className="w-3.5 h-3.5" />}
                     <span>Envoyer</span>
                   </button>
                 </div>

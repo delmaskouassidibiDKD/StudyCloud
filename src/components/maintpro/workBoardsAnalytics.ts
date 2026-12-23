@@ -11,6 +11,8 @@ import {
   createMonthlyBoardSheet,
   formatMonthKeyFr,
   getCurrentMonthKey,
+  isCostColumn,
+  isLocationColumn,
   isPriorityColumn,
   isRowContentFilled,
   isStatusColumn,
@@ -57,6 +59,7 @@ export interface ExtractedWorkBoardRow {
   deadline: string;
   status: string;
   costFcfa: number;
+  location: string;
   done: boolean;
   completedAt?: string;
   progressPct: number;
@@ -91,6 +94,15 @@ export interface RecurringMachineStat {
   isRecurring: boolean;
 }
 
+export interface LocationInterventionStat {
+  location: string;
+  count: number;
+  doneCount: number;
+  sharePct: number;
+  totalCostFcfa: number;
+  topProblems: string[];
+}
+
 export interface WorkBoardMonthlyAnalytics {
   monthKey: string;
   monthLabel: string;
@@ -105,6 +117,9 @@ export interface WorkBoardMonthlyAnalytics {
     punctualRatePct: number;
     avgResolutionDays: number | null;
     totalCostFcfa: number;
+    pricedActivitiesCount: number;
+    averageTaskCostFcfa: number;
+    uniqueLocationsCount: number;
     recurringBreakdownsCount: number;
     recurringMachinesCount: number;
   };
@@ -134,10 +149,12 @@ export interface WorkBoardMonthlyAnalytics {
   }>;
   recurringProblems: RecurringProblemStat[];
   recurringMachines: RecurringMachineStat[];
+  locationStats: LocationInterventionStat[];
   deadlineRows: Array<{
     id: string;
     date: string;
     zone: string;
+    location: string;
     problem: string;
     team: string;
     deadline: string;
@@ -386,7 +403,12 @@ export function extractRowStructuredData(
   const teamCol = findColumnByKeysOrLabels(sheet.columns, ['team'], [/equipe|resp|tech|intervenant/]);
   const deadlineCol = findColumnByKeysOrLabels(sheet.columns, ['deadline'], [/delai|echeance|fin|limite/]);
   const sCol = findColumnByKeysOrLabels(sheet.columns, ['s'], [/^s$|satisfait|statut/]);
-  const costCol = findColumnByKeysOrLabels(sheet.columns, ['cost'], [/cout|montant|prix|budget|fcfa/]);
+  const costCol =
+    sheet.columns.find((c) => isCostColumn(c)) ||
+    findColumnByKeysOrLabels(sheet.columns, ['cost'], [/cout|montant|prix|budget|tarif|fcfa/]);
+  const locationCol =
+    sheet.columns.find((c) => isLocationColumn(c)) ||
+    findColumnByKeysOrLabels(sheet.columns, ['location'], [/lieu|endroit|localisation|adresse|quartier|secteur/]);
   const pctCol = findColumnByKeysOrLabels(sheet.columns, ['pct', 'progress'], [/%|avancement|taux|pourcent/]);
 
   const date = dateCol ? String(row.cells[dateCol.id] || '').trim() : '';
@@ -400,6 +422,8 @@ export function extractRowStructuredData(
   const status = sCol ? String(row.cells[sCol.id] || '').trim() : '';
   const costFromCell = costCol ? parseNumericCost(row.cells[costCol.id]) : 0;
   const costFcfa = costFromCell > 0 ? costFromCell : row.costFcfa || 0;
+  const locFromCell = locationCol ? String(row.cells[locationCol.id] || '').trim() : '';
+  const location = locFromCell || String(row.location || '').trim();
   const done = isRowMarkedDone(row, status);
 
   // Calcul du pourcentage de la ligne
@@ -442,6 +466,7 @@ export function extractRowStructuredData(
     deadline,
     status,
     costFcfa,
+    location,
     done,
     completedAt: row.completedAt,
     progressPct,
@@ -627,6 +652,7 @@ export function syncWorkbookToMonthly(
         done: item.done,
         completedAt: item.completedAt,
         costFcfa: item.costFcfa,
+        ...(item.location ? { location: item.location } : {}),
         monthKey: rowMonth,
         updatedAt: new Date().toISOString(),
       });
@@ -660,6 +686,7 @@ export function syncWorkbookToMonthly(
         done: item.done,
         completedAt: item.completedAt,
         costFcfa: item.costFcfa,
+        ...(item.location ? { location: item.location } : {}),
         monthKey: rowMonth,
         updatedAt: new Date().toISOString(),
       });
@@ -731,7 +758,8 @@ export function syncWorkbookToMonthly(
   const rCol = findColumnByKeysOrLabels(baseMonthly.columns, ['r'], [/^r$|rapport|report/]);
   const teamCol = findColumnByKeysOrLabels(baseMonthly.columns, ['team'], [/equipe|resp/]);
   const deadlineCol = findColumnByKeysOrLabels(baseMonthly.columns, ['deadline'], [/delai|echeance/]);
-  const costCol = findColumnByKeysOrLabels(baseMonthly.columns, ['cost'], [/cout|montant|fcfa/]);
+  const costCol = findColumnByKeysOrLabels(baseMonthly.columns, ['cost'], [/cout|prix|montant|fcfa/]);
+  const locationCol = baseMonthly.columns.find((c) => isLocationColumn(c));
   const sCol = findColumnByKeysOrLabels(baseMonthly.columns, ['s'], [/^s$|satisfait|statut/]);
 
   const syncedRows: WorkBoardRow[] = activeArchive.entries.map((entry, idx) => {
@@ -748,10 +776,12 @@ export function syncWorkbookToMonthly(
     if (teamCol) row.cells[teamCol.id] = entry.team;
     if (deadlineCol) row.cells[deadlineCol.id] = entry.deadline;
     if (costCol && entry.costFcfa > 0) row.cells[costCol.id] = String(entry.costFcfa);
+    if (locationCol && entry.location) row.cells[locationCol.id] = entry.location;
     if (sCol) row.cells[sCol.id] = entry.status || (entry.done ? 'OK' : '');
     row.done = entry.done;
     row.completedAt = entry.completedAt;
     row.costFcfa = entry.costFcfa;
+    row.location = entry.location;
     row.sourceSheetId = entry.sourceSheetId;
     row.sourceRowId = entry.sourceRowId;
     return row;
@@ -842,6 +872,7 @@ export function computeMonthlyAnalytics(
   let lateDoneCount = 0;
   let overdueCount = 0;
   let totalCostFcfa = 0;
+  let pricedActivitiesCount = 0;
   const resolutionDaysList: number[] = [];
 
   const problemAgg = new Map<
@@ -851,6 +882,10 @@ export function computeMonthlyAnalytics(
   const machineAgg = new Map<
     string,
     { label: string; count: number; problems: Map<string, number>; cost: number }
+  >();
+  const locationAgg = new Map<
+    string,
+    { label: string; count: number; doneCount: number; problems: Map<string, number>; cost: number }
   >();
   const dayStats = new Map<string, { taches: number; terminees: number; pctSum: number; cout: number }>();
   const weekStats: Record<'S1' | 'S2' | 'S3' | 'S4' | 'S5', { taches: number; terminees: number; pctSum: number; cout: number }> = {
@@ -882,12 +917,18 @@ export function computeMonthlyAnalytics(
     }
 
     const rowCost = entry.costFcfa || 0;
-    totalCostFcfa += rowCost;
+    if (rowCost > 0) {
+      totalCostFcfa += rowCost;
+      pricedActivitiesCount += 1;
+    }
+
+    const rowLocation = String(entry.location || '').trim();
 
     deadlineRows.push({
       id: entry.id,
       date: entry.date,
       zone: entry.zone,
+      location: rowLocation,
       problem: entry.problem,
       team: entry.team,
       deadline: entry.deadline,
@@ -927,6 +968,25 @@ export function computeMonthlyAnalytics(
         cur.problems.set(pLbl, (cur.problems.get(pLbl) || 0) + 1);
       }
       machineAgg.set(mKey, cur);
+    }
+
+    const locKey = normEntityKey(rowLocation);
+    if (locKey) {
+      const cur = locationAgg.get(locKey) || {
+        label: rowLocation,
+        count: 0,
+        doneCount: 0,
+        problems: new Map<string, number>(),
+        cost: 0,
+      };
+      cur.count += 1;
+      if (entry.done) cur.doneCount += 1;
+      cur.cost += rowCost;
+      if (entry.problem.trim()) {
+        const pLbl = entry.problem.trim();
+        cur.problems.set(pLbl, (cur.problems.get(pLbl) || 0) + 1);
+      }
+      locationAgg.set(locKey, cur);
     }
 
     const parsed = parseWorkBoardDate(entry.date, selectedMonthKey) || parseWorkBoardDate(entry.deadline, selectedMonthKey);
@@ -1057,6 +1117,23 @@ export function computeMonthlyAnalytics(
       };
     });
 
+  // Répartition par Lieu / Zone d'intervention (colonne optionnelle LIEU / ZONE)
+  const totalLocEvents = Array.from(locationAgg.values()).reduce((s, l) => s + l.count, 0) || 1;
+  const locationStats: LocationInterventionStat[] = Array.from(locationAgg.values())
+    .sort((a, b) => b.count - a.count || b.cost - a.cost)
+    .slice(0, 12)
+    .map((loc) => ({
+      location: loc.label,
+      count: loc.count,
+      doneCount: loc.doneCount,
+      sharePct: Math.round((loc.count / totalLocEvents) * 100),
+      totalCostFcfa: loc.cost,
+      topProblems: Array.from(loc.problems.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([lbl, cnt]) => (cnt > 1 ? `${lbl} (×${cnt})` : lbl)),
+    }));
+
   // Tendance multi-mois (jusqu'aux 12 derniers mois triés chronologiquement)
   const monthlyTrendSeries: WorkBoardMonthlyAnalytics['monthlyTrendSeries'] = availableMonths
     .slice(0, 12)
@@ -1143,6 +1220,10 @@ export function computeMonthlyAnalytics(
       punctualRatePct,
       avgResolutionDays,
       totalCostFcfa,
+      pricedActivitiesCount,
+      averageTaskCostFcfa:
+        pricedActivitiesCount > 0 ? Math.round(totalCostFcfa / pricedActivitiesCount) : 0,
+      uniqueLocationsCount: locationAgg.size,
       recurringBreakdownsCount: recurringProblems.filter((p) => p.count >= 2).length,
       recurringMachinesCount: recurringMachines.filter((m) => m.isRecurring).length,
     },
@@ -1151,6 +1232,7 @@ export function computeMonthlyAnalytics(
     monthlyTrendSeries,
     recurringProblems,
     recurringMachines,
+    locationStats,
     deadlineRows,
   };
 }
