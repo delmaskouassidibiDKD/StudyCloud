@@ -128,6 +128,7 @@ export function classifyMaintAiIntent(params: {
   prompt: string;
   hasAttachments?: boolean;
   forceWebSearch?: boolean;
+  hasPriorHistory?: boolean;
 }): MaintAiIntent {
   const raw = String(params.prompt || '').trim();
   const norm = raw
@@ -156,10 +157,11 @@ export function classifyMaintAiIntent(params: {
 
   if (
     !params.forceWebSearch &&
+    !params.hasPriorHistory &&
     !hasWorkshopWord &&
     !hasActionVerb &&
     norm.length <= 85 &&
-    /^(salut|bonjour|bonsoir|coucou|hello|hi|hey|yo|hola|ola|hallo|ciao|salam|merci|thanks|thank you|gracias|ok|d'accord|super|parfait|ca va|comment vas[- ]tu|how are you|qui es[- ]tu|who are you|presente[- ]toi|tu es qui|quel est ton nom|comment tu t'appelles|tu peux faire quoi|what can you do|aide[- ]moi|que peux[- ]tu faire)[\s!?.]*$/i.test(
+    /^(salut|bonjour|bonsoir|coucou|hello|hi|hey|yo|hola|ola|hallo|ciao|salam|ca va|comment vas[- ]tu|how are you|qui es[- ]tu|who are you|presente[- ]toi|tu es qui|quel est ton nom|comment tu t'appelles|tu peux faire quoi|what can you do|que peux[- ]tu faire)[\s!?.]*$/i.test(
       norm
     )
   ) {
@@ -440,6 +442,7 @@ export async function resolveMaintProAiModels(
       }
       if (resolved.length > 0) {
         if (!resolved.some((m) => m.is_default === 1)) resolved[0].is_default = 1;
+        resolved.sort((a, b) => b.is_default - a.is_default);
         return { models: resolved, hasExplicitAssignments: true };
       }
     }
@@ -2180,12 +2183,6 @@ export async function handleMaintProAiRoutes(
     const quotaErr = await enforceQuota(Math.max(1024, effectivePrompt.length * 4));
     if (quotaErr) return quotaErr;
 
-    const intent = classifyMaintAiIntent({
-      prompt: effectivePrompt,
-      hasAttachments: attachmentMetas.length > 0,
-      forceWebSearch,
-    });
-
     const { models: allowedModels } = await resolveMaintProAiModels(db, rawEnv);
     let selectedModel =
       (requestedModelId
@@ -2195,6 +2192,8 @@ export async function handleMaintProAiRoutes(
         : null) ||
       allowedModels.find((m) => m.is_default === 1) ||
       allowedModels[0];
+
+    const selectedDisplayLabel = selectedModel.nickname || selectedModel.name || 'Agent Delmas';
 
     // Si une image est jointe et que le modèle choisi ne gère pas la vision (et pas de Service Binding Workshop),
     // basculer vers un modèle vision configuré sans écraser les modèles OpenRouter / DKD déjà compatibles vision.
@@ -2211,30 +2210,32 @@ export async function handleMaintProAiRoutes(
           id: DEFAULT_AGENT_DELMAS_MODEL_ID,
           model_id: DEFAULT_AGENT_DELMAS_MODEL_ID,
           provider: 'cloudflare',
-          name: 'Agent Delmas',
-          nickname: 'Agent Delmas',
+          name: selectedDisplayLabel,
+          nickname: selectedDisplayLabel,
           _apiUrl: '',
           _apiToken: '',
         };
       }
     }
 
-    // Résolution / création automatique de la conversation D1
+    // Résolution / création automatique de la conversation D1 (avant classification pour préserver la mémoire)
     let conversationId = '';
+    let hasPriorHistory = false;
     let conversationTitle =
       cleanStr(
-        (prompt || attachmentMetas[0]?.name || 'Discussion Agent Delmas').replace(/\s+/g, ' '),
+        (prompt || attachmentMetas[0]?.name || 'Discussion Maintenance').replace(/\s+/g, ' '),
         72
-      ) || 'Discussion Agent Delmas';
+      ) || 'Discussion Maintenance';
     const now = Date.now();
     if (requestedConvId) {
       const existingConv: any = await db
-        .prepare('SELECT id, title FROM mp_ai_conversations WHERE id = ? AND user_id = ?')
+        .prepare('SELECT id, title, message_count FROM mp_ai_conversations WHERE id = ? AND user_id = ?')
         .bind(requestedConvId, userId)
         .first();
       if (existingConv) {
         conversationId = existingConv.id;
         conversationTitle = existingConv.title || conversationTitle;
+        hasPriorHistory = Number(existingConv.message_count || 0) > 0;
       }
     }
     if (!conversationId) {
@@ -2248,6 +2249,13 @@ export async function handleMaintProAiRoutes(
         .run();
     }
 
+    const intent = classifyMaintAiIntent({
+      prompt: effectivePrompt,
+      hasAttachments: attachmentMetas.length > 0,
+      forceWebSearch,
+      hasPriorHistory,
+    });
+
     const persistTurn = async (opts: {
       answer: string;
       blockedBySafety: boolean;
@@ -2258,6 +2266,7 @@ export async function handleMaintProAiRoutes(
       followUpQuestions?: string[];
       dataLimits: string[];
       modelUsed: ResolvedMaintAiModel;
+      displayLabel?: string;
       tokensUsed: number;
       creditsUsed: number;
     }) => {
@@ -2266,6 +2275,7 @@ export async function handleMaintProAiRoutes(
       const tsUser = Date.now();
       const tsAi = tsUser + 1;
       const followUpsList = Array.isArray(opts.followUpQuestions) ? opts.followUpQuestions.slice(0, 3) : [];
+      const effectiveLabel = opts.displayLabel || selectedDisplayLabel || opts.modelUsed.nickname || opts.modelUsed.name || 'Agent Delmas';
 
       let finalTitle = conversationTitle;
       if (conversationTitle === 'Nouvelle discussion') {
@@ -2287,9 +2297,9 @@ export async function handleMaintProAiRoutes(
             conversationId,
             userId,
             effectivePrompt,
-            opts.modelUsed.model_id,
-            'Agent Delmas',
-            opts.modelUsed.provider,
+            selectedModel.model_id,
+            effectiveLabel,
+            selectedModel.provider,
             JSON.stringify(attachmentMetas),
             tsUser
           ),
@@ -2306,8 +2316,8 @@ export async function handleMaintProAiRoutes(
             conversationId,
             userId,
             opts.answer,
-            opts.modelUsed.model_id,
-            'Agent Delmas',
+            selectedModel.model_id,
+            effectiveLabel,
             opts.modelUsed.provider,
             JSON.stringify(opts.sources || []),
             JSON.stringify(opts.webSources || []),
@@ -2326,7 +2336,7 @@ export async function handleMaintProAiRoutes(
              SET title = ?, model_id = ?, message_count = COALESCE(message_count, 0) + 2, updated_at = ?
              WHERE id = ? AND user_id = ?`
           )
-          .bind(finalTitle, opts.modelUsed.model_id, tsAi, conversationId, userId),
+          .bind(finalTitle, selectedModel.model_id, tsAi, conversationId, userId),
       ]);
 
       syncBillingStorage();
@@ -2336,9 +2346,9 @@ export async function handleMaintProAiRoutes(
           conversationId,
           role: 'user' as const,
           content: effectivePrompt,
-          modelId: opts.modelUsed.model_id,
-          modelLabel: 'Agent Delmas',
-          provider: opts.modelUsed.provider,
+          modelId: selectedModel.model_id,
+          modelLabel: effectiveLabel,
+          provider: selectedModel.provider,
           sources: [],
           webSources: [],
           attachments: attachmentMetas,
@@ -2357,8 +2367,8 @@ export async function handleMaintProAiRoutes(
           conversationId,
           role: 'assistant' as const,
           content: opts.answer,
-          modelId: opts.modelUsed.model_id,
-          modelLabel: 'Agent Delmas',
+          modelId: selectedModel.model_id,
+          modelLabel: effectiveLabel,
           provider: opts.modelUsed.provider,
           sources: opts.sources,
           webSources: opts.webSources,
@@ -2410,7 +2420,7 @@ export async function handleMaintProAiRoutes(
           conversationId,
           conversationTitle,
           modelId: selectedModel.model_id,
-          modelLabel: 'Agent Delmas',
+          modelLabel: selectedDisplayLabel,
           provider: selectedModel.provider,
           creditsUsed: 0,
           creditsRemaining: await getUserAiCreditsBalance(db, userId),
@@ -2463,7 +2473,7 @@ export async function handleMaintProAiRoutes(
           conversationId,
           conversationTitle,
           modelId: selectedModel.model_id,
-          modelLabel: 'Agent Delmas',
+          modelLabel: selectedDisplayLabel,
           provider: selectedModel.provider,
           creditsUsed: 0,
           creditsRemaining: await getUserAiCreditsBalance(db, userId),
@@ -2615,8 +2625,8 @@ export async function handleMaintProAiRoutes(
           intent,
           conversationId,
           conversationTitle,
-          modelId: modelUsed.model_id,
-          modelLabel: 'Agent Delmas',
+          modelId: selectedModel.model_id,
+          modelLabel: selectedDisplayLabel,
           provider: modelUsed.provider,
           tokensUsed,
           creditsUsed,
@@ -2644,10 +2654,10 @@ export async function handleMaintProAiRoutes(
       buildFullWorkshopReadOnlySummary(db, userId, safeJsonParse),
       db
         .prepare(
-          `SELECT role, content FROM mp_ai_messages
+          `SELECT role, content, attachments_json, actions_json FROM mp_ai_messages
            WHERE conversation_id = ? AND user_id = ?
            ORDER BY created_at DESC
-           LIMIT 8`
+           LIMIT 20`
         )
         .bind(conversationId, userId)
         .all()
@@ -2667,10 +2677,30 @@ export async function handleMaintProAiRoutes(
     const priorHistory: Array<{ role: 'user' | 'assistant'; content: string }> = (historyRows.results || [])
       .reverse()
       .filter((m: any) => m.role === 'user' || m.role === 'assistant')
-      .map((m: any) => ({
-        role: m.role as 'user' | 'assistant',
-        content: cleanStr(m.content, 1600),
-      }));
+      .map((m: any) => {
+        const parts: string[] = [cleanStr(m.content, 2400)];
+        const prevAtts = safeJsonParse<any[]>(m.attachments_json, []);
+        if (Array.isArray(prevAtts) && prevAtts.length > 0) {
+          const names = prevAtts.map((a) => cleanStr(a?.name || '', 60)).filter(Boolean);
+          if (names.length > 0) {
+            parts.push(`[Pièces jointes envoyées dans ce tour : ${names.join(', ')}]`);
+          }
+        }
+        const prevActs = safeJsonParse<any[]>(m.actions_json, []);
+        if (Array.isArray(prevActs) && prevActs.length > 0) {
+          const summary = prevActs
+            .slice(0, 6)
+            .map((a) => cleanStr(a?.label || a?.type || '', 60))
+            .filter(Boolean);
+          if (summary.length > 0) {
+            parts.push(`[Actions proposées dans ce tour : ${summary.join(' ; ')}]`);
+          }
+        }
+        return {
+          role: m.role as 'user' | 'assistant',
+          content: parts.filter(Boolean).join('\n'),
+        };
+      });
 
     // Sources réelles de l'atelier
     const sources: Array<{ type: string; ref: string; label: string }> = [];
@@ -2730,7 +2760,8 @@ export async function handleMaintProAiRoutes(
             '',
           ]
         : []),
-      'RÈGLES DE STYLE, CALCULS & PRÉSENTATION :',
+      'RÈGLES DE STYLE, MÉMOIRE, CALCULS & PRÉSENTATION :',
+      '- CONTINUITÉ ET MÉMOIRE ABSOLUE : Tu disposes de l’historique complet de la conversation dans les messages précédents. Ne perds JAMAIS le fil : souviens-toi des questions précédentes, des images/fichiers déjà analysés et des actions déjà proposées, même si l’utilisateur change de modèle en cours de discussion ou répond brièvement (« ok », « oui », « d’accord », « continue », « fais-le »).',
       '- Parle de manière naturelle, claire, structurée et professionnelle. Ne mentionne JAMAIS de termes techniques informatiques internes (pas de D1, R2, SQL, JSON, API, Cloudflare, balises XML, ni de nom technique de modèle).',
       '- Reste STRICTEMENT centré sur la demande réelle de l’utilisateur (jamais de blabla générique hors sujet).',
       '- Utilise des **tableaux Markdown** bien propres dès qu’il y a plusieurs éléments à comparer ou lister (équipements, coûts, travailleurs, devis, stocks, planning).',
@@ -2871,7 +2902,8 @@ export async function handleMaintProAiRoutes(
           ...selectedModel,
           model_id: pipelineRes.modelId || selectedModel.model_id,
           provider: pipelineRes.provider || selectedModel.provider,
-          name: pipelineRes.engineLabel || selectedModel.name,
+          name: selectedDisplayLabel,
+          nickname: selectedDisplayLabel,
         };
       }
       const outSafety = detectUnsafeIndustrialOutput(pipelineRes.text);
@@ -2987,8 +3019,8 @@ export async function handleMaintProAiRoutes(
         language: lang.code,
         conversationId,
         conversationTitle,
-        modelId: modelUsed.model_id,
-        modelLabel: 'Agent Delmas',
+        modelId: selectedModel.model_id,
+        modelLabel: selectedDisplayLabel,
         provider: modelUsed.provider,
         tokensUsed,
         creditsUsed,

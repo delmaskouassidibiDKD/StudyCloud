@@ -310,9 +310,9 @@ export async function callCreationMenuSdkFast(params: {
     message: params.userPrompt,
     history: [
       { role: 'system', content: params.systemPrompt },
-      ...params.history.slice(-8).map((h) => ({
+      ...params.history.slice(-16).map((h) => ({
         role: h.role,
-        content: String(h.content || '').slice(0, 1800),
+        content: String(h.content || '').slice(0, 2400),
       })),
     ],
     userId: params.userId,
@@ -782,7 +782,7 @@ export async function invokeFastMultimodalPipeline(params: {
 
       const step2Messages: CreationSdkChatMessage[] = [
         { role: 'system', content: params.systemPrompt },
-        ...params.history.slice(-6).map((h) => ({ role: h.role, content: String(h.content || '').slice(0, 1400) })),
+        ...params.history.slice(-14).map((h) => ({ role: h.role, content: String(h.content || '').slice(0, 2200) })),
         { role: 'user', content: step2UserParts.join('\n\n') },
       ];
 

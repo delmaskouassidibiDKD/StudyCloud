@@ -486,7 +486,10 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       setCreditsBalance(typeof mRes.creditsBalance === 'number' ? mRes.creditsBalance : null);
       if (mRes.models?.length > 0) {
         const def = mRes.models.find((m) => m.is_default === 1) || mRes.models[0];
-        setSelectedModelId((prev) => prev || def.id || def.model_id);
+        setSelectedModelId((prev) => {
+          if (prev && mRes.models.some((m) => m.id === prev || m.model_id === prev)) return prev;
+          return def.id || def.model_id;
+        });
       }
       const list = cRes.conversations || [];
       updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
@@ -1107,9 +1110,14 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   }, [runningDraftItems, conversations, historySearch]);
 
   const selectedModel = useMemo(
-    () => models.find((m) => m.id === selectedModelId || m.model_id === selectedModelId) || models[0] || null,
+    () =>
+      models.find((m) => m.id === selectedModelId || m.model_id === selectedModelId) ||
+      models.find((m) => m.is_default === 1) ||
+      models[0] ||
+      null,
     [models, selectedModelId]
   );
+  const selectedModelLabel = selectedModel?.nickname || selectedModel?.name || 'Agent Delmas';
 
   return (
     <div
@@ -1320,19 +1328,28 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-1.5">
             {/* Sélecteur de modèle */}
-            {models.length > 1 && (
+            {models.length > 1 ? (
               <select
                 value={selectedModelId}
                 onChange={(e) => setSelectedModelId(e.target.value)}
-                className="h-8 max-w-[140px] rounded-xl border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700 focus:outline-none dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+                className="h-8 max-w-[155px] rounded-xl border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700 focus:outline-none cursor-pointer dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
                 title="Modèle IA"
               >
                 {models.map((m) => (
-                  <option key={`${m.source}:${m.id}`} value={m.id}>
+                  <option
+                    key={`${m.source}:${m.id}`}
+                    value={m.id}
+                    className="bg-white dark:bg-[#0B122A] text-slate-900 dark:text-slate-100"
+                  >
                     {m.nickname || m.name}
                   </option>
                 ))}
               </select>
+            ) : (
+              <span className="inline-flex h-8 max-w-[150px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200">
+                <Bot className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                <span className="truncate">{selectedModelLabel}</span>
+              </span>
             )}
 
             {/* Sélecteur de langue */}
@@ -1459,7 +1476,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                       <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5 dark:border-white/10">
                         <div className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-600 dark:text-indigo-300">
                           <Bot className="h-3.5 w-3.5" />
-                          <span>{msg.modelUsed || selectedModel?.nickname || 'Assistant Axio'}</span>
+                          <span>{msg.modelUsed || selectedModelLabel}</span>
                           <span className="font-normal text-slate-400">· {formatShortTime(msg.createdAt)}</span>
                         </div>
                         <button
@@ -1804,13 +1821,13 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     ? 'Parlez maintenant, votre voix est transcrite en direct…'
                     : isTranscribing
                       ? 'Transcription de votre voix en cours…'
-                      : 'Écrivez, collez (Ctrl+V) ou déposez une image / un fichier pour Axio…'
+                      : `Écrivez, collez (Ctrl+V) ou déposez une image / un fichier pour ${selectedModelLabel}…`
                 }
                 className="sc-ai-composer-textarea w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-400 outline-none resize-none"
               />
 
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1847,6 +1864,34 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     <Globe className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">Internet</span>
                   </button>
+
+                  {/* Modèle IA actif directement dans la barre d'envoi */}
+                  <div
+                    className="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-indigo-200/80 dark:border-indigo-500/35 bg-indigo-50/75 dark:bg-indigo-500/15 text-xs font-semibold text-indigo-700 dark:text-indigo-200 max-w-[165px] sm:max-w-[200px]"
+                    title={`Modèle actif : ${selectedModelLabel}`}
+                  >
+                    <Bot className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    {models.length > 1 ? (
+                      <select
+                        value={selectedModelId}
+                        onChange={(e) => setSelectedModelId(e.target.value)}
+                        aria-label="Modèle actif dans la barre d'envoi"
+                        className="bg-transparent text-xs font-semibold text-indigo-700 dark:text-indigo-200 outline-none cursor-pointer truncate max-w-[130px] sm:max-w-[165px]"
+                      >
+                        {models.map((m) => (
+                          <option
+                            key={`bar:${m.source}:${m.id}`}
+                            value={m.id}
+                            className="bg-white dark:bg-[#0B122A] text-slate-900 dark:text-slate-100"
+                          >
+                            {m.nickname || m.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="truncate">{selectedModelLabel}</span>
+                    )}
+                  </div>
 
                   {promptWords > 800 && (
                     <span

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -876,8 +877,9 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       const mList = modelsRes.models || [];
       setModels(mList);
       setSelectedModelId((prev) => {
-        if (prev && mList.some((m) => m.model_id === prev)) return prev;
-        return modelsRes.defaultModelId || mList[0]?.model_id || '';
+        if (prev && mList.some((m) => m.model_id === prev || m.id === prev)) return prev;
+        const def = mList.find((m) => m.is_default === 1) || mList[0];
+        return modelsRes.defaultModelId || def?.model_id || '';
       });
       const cList = convsRes.conversations || [];
       updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => ({
@@ -1161,7 +1163,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       role: 'user',
       content: text || `Document importé : ${attsToSend.map((a) => a.name).join(', ')}`,
       modelId: selectedModelId,
-      modelLabel: 'Agent Delmas',
+      modelLabel: activeModelLabel,
       provider: '',
       sources: [],
       webSources: [],
@@ -1245,7 +1247,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           role: 'assistant',
           content: res.answer,
           modelId: res.modelId || runModelId || '',
-          modelLabel: 'Agent Delmas',
+          modelLabel: res.modelLabel || activeModelLabel,
           provider: res.provider || '',
           sources: res.sources || [],
           webSources: res.webSources || [],
@@ -1497,6 +1499,16 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     return merged.filter((c) => c.title.toLowerCase().includes(q));
   }, [runningDraftItems, conversations, searchConv]);
 
+  const activeModel = useMemo(
+    () =>
+      models.find((m) => m.model_id === selectedModelId || m.id === selectedModelId) ||
+      models.find((m) => m.is_default === 1) ||
+      models[0] ||
+      null,
+    [models, selectedModelId]
+  );
+  const activeModelLabel = activeModel?.nickname || activeModel?.name || 'Agent Delmas';
+
   const activeConversation = useMemo(
     () =>
       runningDraftItems.find((c) => c.id === activeConvId) ||
@@ -1702,15 +1714,15 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
               <DelmasRobot size={24} variant="blue" floating />
             </div>
             <span className="hidden sm:inline text-sm font-bold tracking-tight truncate text-slate-900 dark:text-white">
-              {activeConversation ? activeConversation.title : 'Agent Delmas'}
+              {activeConversation ? activeConversation.title : activeModelLabel}
             </span>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Sélecteur de langue (force Agent Delmas à répondre dans la langue choisie, comme dans le Menu Création) */}
+            {/* Sélecteur de langue (force l'assistant à répondre dans la langue choisie, comme dans le Menu Création) */}
             <div
               className="inline-flex items-center h-8 px-1.5 sm:px-2 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] gap-1"
-              title="Langue de réponse d’Agent Delmas"
+              title="Langue de réponse de l’assistant"
             >
               <Languages className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
               <select
@@ -1731,19 +1743,28 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
               </select>
             </div>
 
-            {models.length > 1 && (
+            {models.length > 1 ? (
               <select
                 value={selectedModelId}
                 onChange={(e) => setSelectedModelId(e.target.value)}
                 aria-label="Choisir un assistant"
-                className="h-8 px-2 sm:px-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-xs font-medium max-w-[118px] sm:max-w-[160px] outline-none focus:border-[#2457D6]"
+                className="h-8 px-2 sm:px-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-xs font-semibold text-slate-800 dark:text-[#E7EDF2] max-w-[125px] sm:max-w-[175px] outline-none focus:border-[#2457D6] cursor-pointer"
               >
                 {models.map((m) => (
-                  <option key={`${m.source}:${m.model_id}`} value={m.model_id}>
-                    {m.nickname}
+                  <option
+                    key={`${m.source}:${m.model_id}`}
+                    value={m.model_id}
+                    className="bg-white dark:bg-[#1B2632] text-slate-900 dark:text-[#E7EDF2]"
+                  >
+                    {m.nickname || m.name}
                   </option>
                 ))}
               </select>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-xs font-semibold text-slate-700 dark:text-[#E7EDF2] max-w-[140px] truncate">
+                <Bot className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+                <span className="truncate">{activeModelLabel}</span>
+              </span>
             )}
             <button
               type="button"
@@ -1775,7 +1796,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                 <DelmasRobot size={62} variant="blue" floating />
                 <div className="space-y-2">
                   <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                    Agent Delmas
+                    {activeModelLabel}
                   </h2>
                   <p className="text-sm text-slate-500 dark:text-[#9AAAB6] max-w-md mx-auto leading-relaxed">
                     Votre assistant technique StudyCloud Maintenance. Posez une question, parlez au micro, importez un devis ou une fiche, ou demandez un tableau et des graphiques.
@@ -1822,7 +1843,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                       <div className="flex items-center gap-2.5">
                         <DelmasRobot size={24} variant="blue" />
                         <span className="text-sm font-bold text-slate-900 dark:text-white">
-                          Agent Delmas
+                          {msg.modelLabel || activeModelLabel}
                         </span>
                       </div>
                       <button
@@ -1999,7 +2020,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                 <div className="space-y-2">
                   <div className="flex items-center gap-2.5">
                     <DelmasRobot size={24} variant="blue" floating />
-                    <span className="text-sm font-bold text-slate-900 dark:text-white">Agent Delmas</span>
+                    <span className="text-sm font-bold text-slate-900 dark:text-white">{activeModelLabel}</span>
                   </div>
                   <div className="pl-0 sm:pl-8 inline-flex items-center gap-2.5 text-sm font-medium text-slate-600 dark:text-[#C6D4DF]">
                     <AiBreathingLoader size="md" tone="blue" />
@@ -2147,13 +2168,13 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     ? 'Parlez maintenant, votre voix est transcrite en direct…'
                     : isTranscribing
                     ? 'Transcription de votre voix en cours…'
-                    : 'Écrivez, collez (Ctrl+V) ou déposez une image / un fichier pour Agent Delmas…'
+                    : `Écrivez, collez (Ctrl+V) ou déposez une image / un fichier pour ${activeModelLabel}…`
                 }
                 className="sc-ai-composer-textarea w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-[#E7EDF2] placeholder:text-slate-400 dark:placeholder:text-[#7E94A6] outline-none resize-none"
               />
 
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {/* Importer image, PDF visuel, Office, audio ou vidéo */}
                   <input
                     ref={fileInputRef}
@@ -2192,6 +2213,34 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     <Globe className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">Internet</span>
                   </button>
+
+                  {/* Modèle IA actif directement dans la barre d'envoi */}
+                  <div
+                    className="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-blue-200/80 dark:border-blue-500/35 bg-[#EFF4FF]/70 dark:bg-blue-500/15 text-xs font-semibold text-[#1D46B3] dark:text-blue-200 max-w-[165px] sm:max-w-[200px]"
+                    title={`Modèle actif : ${activeModelLabel}`}
+                  >
+                    <Bot className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+                    {models.length > 1 ? (
+                      <select
+                        value={selectedModelId}
+                        onChange={(e) => setSelectedModelId(e.target.value)}
+                        aria-label="Modèle actif dans la barre d'envoi"
+                        className="bg-transparent text-xs font-semibold text-[#1D46B3] dark:text-blue-200 outline-none cursor-pointer truncate max-w-[130px] sm:max-w-[165px]"
+                      >
+                        {models.map((m) => (
+                          <option
+                            key={`bar:${m.source}:${m.model_id}`}
+                            value={m.model_id}
+                            className="bg-white dark:bg-[#1B2632] text-slate-900 dark:text-[#E7EDF2]"
+                          >
+                            {m.nickname || m.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="truncate">{activeModelLabel}</span>
+                    )}
+                  </div>
 
                   {wordCount > 800 && (
                     <span
