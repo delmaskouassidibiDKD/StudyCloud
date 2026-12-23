@@ -166,6 +166,52 @@ export function getCachedSessionExtractedText(conversationId: string, fileId: st
   return extractedTextByKey.get(`${conversationId}::${fileId}`) || '';
 }
 
+export function setCachedSessionExtractedText(conversationId: string, fileId: string, text: string): void {
+  const cleanConv = String(conversationId || '').trim();
+  const cleanFile = String(fileId || '').trim();
+  const cleanText = String(text || '').trim();
+  if (!cleanConv || !cleanFile || !cleanText) return;
+  extractedTextByKey.set(`${cleanConv}::${cleanFile}`, cleanText);
+}
+
+export function markSessionDocumentReadyLocally(params: {
+  conversationId: string;
+  userId?: string;
+  item: any;
+  extractedText?: string;
+  isSelected?: boolean;
+}): ClientSessionDocument | null {
+  const cleanConv = String(params.conversationId || '').trim();
+  const cleanUser = String(params.userId || '').trim();
+  const item = params.item;
+  if (!cleanConv || !item) return null;
+  const fileId = resolveItemStableFileId(item);
+  const fileName = String(item.name || item.title || item.fileName || 'Document').trim();
+  if (!fileId || !fileName) return null;
+  const cleanText = String(params.extractedText || '').trim();
+  if (cleanText) {
+    extractedTextByKey.set(`${cleanConv}::${fileId}`, cleanText);
+  }
+  const existing = getDocumentStatusInSession(cleanConv, item);
+  const readyDoc: ClientSessionDocument = {
+    id: existing?.id || fileId,
+    conversationId: cleanConv,
+    fileId,
+    fileName,
+    mimeType: String(item.type || item.mimeType || existing?.mimeType || ''),
+    status: 'ready',
+    charCount: Math.max(cleanText.length, existing?.charCount || 0),
+    pageCount: Number((item as any)?.pageCount || (item as any)?.totalPages || existing?.pageCount || 0),
+    keywords: existing?.keywords || [],
+    isSelected: params.isSelected !== false,
+    errorMessage: '',
+    createdAt: existing?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  upsertLocalDoc(cleanConv, readyDoc, cleanUser);
+  return readyDoc;
+}
+
 export function getCachedSessionExtractedImages(
   conversationId: string,
   fileId: string
@@ -601,6 +647,11 @@ export async function ingestFileIntoSession(params: {
       const hasValidLocalVisual = Boolean(
         (imageBase64 && imageBase64.length > 50) || documentImages.length > 0
       );
+
+      const serverPreview = String(res?.document?.preview || res?.document?.extracted_preview || '').trim();
+      if (serverPreview && serverPreview.length >= 20 && !extractedTextByKey.get(`${cleanConv}::${fileId}`)) {
+        extractedTextByKey.set(`${cleanConv}::${fileId}`, serverPreview);
+      }
 
       if (res && Array.isArray(res.documents)) {
         const normalized = res.documents.map((d) => {

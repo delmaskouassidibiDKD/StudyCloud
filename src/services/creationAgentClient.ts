@@ -59,13 +59,22 @@ export async function syncFileToCreationAgent(
     fileId: string;
     fileName: string;
     mimeType?: string;
-    extractedText: string;
+    extractedText?: string;
+    imageBase64?: string;
+    documentImages?: Array<{ base64: string; mimeType?: string; name?: string }>;
     pageCount?: number;
     setAsPriority?: boolean;
   }
-): Promise<{ success: boolean; files?: CreationAgentFileSummary[]; priorityFileId?: string | null }> {
+): Promise<{
+  success: boolean;
+  files?: CreationAgentFileSummary[];
+  priorityFileId?: string | null;
+  extractedText?: string;
+  analyzedBy?: string;
+  error?: string;
+}> {
   const convId = String(conversationId || '').trim();
-  if (!convId || !file.fileId) return { success: false };
+  if (!convId || !file.fileId) return { success: false, error: 'Identifiant de conversation ou fichier manquant.' };
   try {
     const res = await fetch(
       `${SANDBOX_WORKER_URL}/api/creation-agent/${encodeURIComponent(convId)}/files`,
@@ -76,14 +85,21 @@ export async function syncFileToCreationAgent(
       }
     );
     const data = await res.json().catch(() => null);
-    if (!res.ok || !data?.success) return { success: false };
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        error: typeof data?.error === 'string' ? data.error : `Erreur serveur (${res.status})`,
+      };
+    }
     return {
       success: true,
       files: Array.isArray(data.files) ? data.files : [],
       priorityFileId: data.priorityFileId || null,
+      extractedText: typeof data.extractedText === 'string' ? data.extractedText : undefined,
+      analyzedBy: typeof data.analyzedBy === 'string' ? data.analyzedBy : undefined,
     };
-  } catch {
-    return { success: false };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Connexion impossible avec le moteur IA.' };
   }
 }
 
