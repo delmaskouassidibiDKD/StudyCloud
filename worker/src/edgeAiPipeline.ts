@@ -19,6 +19,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { extractText as extractPdfTextEdge } from 'unpdf';
+import { validateMaintAiProviderUrl } from './maintProSecurity';
 
 export const EDGE_DIRECT_AUDIO_MAX_BYTES = 10 * 1024 * 1024; // 10 Mo -> au-delà : Uppy + R2 présigné
 export const EDGE_R2_AUDIO_MAX_BYTES = 100 * 1024 * 1024; // 100 Mo max en streaming R2
@@ -85,6 +86,8 @@ export interface EdgeGenerateResult {
   modelId: string;
   provider: string;
   error?: string;
+  toolCallCount?: number;
+  extractedVisualDigest?: string;
 }
 
 // ============================================================================
@@ -193,12 +196,12 @@ function isVisionRefusalText(text: string): boolean {
   );
 }
 
-function isModelVisionCapable(model: DashboardAiModelSpec): boolean {
+export function isModelVisionCapable(model: DashboardAiModelSpec): boolean {
   if (model._supportsVision === true) return true;
   if (model._supportsVision === false) return false;
   const id = String(model.model_id || '').toLowerCase();
   const provider = String(model.provider || '').toLowerCase();
-  if (provider === 'cloudflare') {
+  if (provider === 'cloudflare' || id.startsWith('@cf/')) {
     return (
       id.includes('gemma-4') ||
       id.includes('llama-4') ||
@@ -209,11 +212,21 @@ function isModelVisionCapable(model: DashboardAiModelSpec): boolean {
       id.includes('llava')
     );
   }
-  if (provider === 'openai' || provider === 'anthropic' || provider === 'google') return true;
-  if (provider === 'openrouter') {
-    return /gemini|claude|gpt-4|gpt-5|qwen.*vl|llama-4|gemma-4|pixtral|vision|muse-ember|sonar|mistral-large/i.test(id);
+  if (provider === 'google' || provider === 'gemini') return true;
+  if (provider === 'anthropic') return true;
+  if (provider === 'openai') {
+    return !/\b(o1-mini|text-embedding|whisper|tts-|gpt-3\.5)\b/i.test(id);
   }
-  return false;
+  if (provider === 'xai') {
+    return /vision|grok-2-vision|grok-3|grok-4/i.test(id);
+  }
+  if (provider === 'mistral') {
+    return /pixtral|mistral-small-3|mistral-medium|mistral-large|magistral/i.test(id);
+  }
+  // OpenRouter, Groq, Together, Fireworks, DashScope, Moonshot, Z.ai, Custom OpenAI-compatible
+  return /gemini|claude|gpt-4|gpt-5|\bo3\b|\bo4\b|grok-2-vision|grok-3|grok-4|qwen.*vl|qwen3\.5|qwen3\.8|llama-4|llama-3\.2.*vision|gemma-3|gemma-4|pixtral|mistral-small-3|mistral-medium|mistral-large|vision|muse-ember|sonar|kimi-vl|glm-4v|glm-4\.5v|glm-4\.6v|internvl|llava|nova-pro|nova-lite|omni|multimodal/i.test(
+    id
+  );
 }
 
 // ============================================================================
@@ -825,7 +838,9 @@ export async function handleEdgeAiRoutes(
 function resolveOpenAiCompatibleBaseUrl(model: DashboardAiModelSpec): string {
   const custom = String(model._apiUrl || '').trim();
   if (custom) {
-    return custom
+    const validated = validateMaintAiProviderUrl(custom);
+    if (!validated) return '';
+    return validated
       .replace(/\/chat\/completions\/?$/i, '')
       .replace(/\/responses\/?$/i, '')
       .replace(/\/+$/, '');
@@ -837,6 +852,15 @@ function resolveOpenAiCompatibleBaseUrl(model: DashboardAiModelSpec): string {
   if (p === 'groq') return 'https://api.groq.com/openai/v1';
   if (p === 'mistral') return 'https://api.mistral.ai/v1';
   if (p === 'xai') return 'https://api.x.ai/v1';
+  if (p === 'together') return 'https://api.together.xyz/v1';
+  if (p === 'fireworks') return 'https://api.fireworks.ai/inference/v1';
+  if (p === 'perplexity') return 'https://api.perplexity.ai';
+  if (p === 'dashscope' || p === 'qwen') return 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
+  if (p === 'moonshot' || p === 'kimi') return 'https://api.moonshot.ai/v1';
+  if (p === 'zai' || p === 'zhipu') return 'https://api.z.ai/api/paas/v4';
+  if (p === 'cerebras') return 'https://api.cerebras.ai/v1';
+  if (p === 'sambanova') return 'https://api.sambanova.ai/v1';
+  if (p === 'huggingface') return 'https://router.huggingface.co/v1';
   return 'https://openrouter.ai/api/v1';
 }
 
@@ -953,6 +977,7 @@ export function createDashboardLanguageModel(
   if (!apiKey) return null;
 
   const baseURL = resolveOpenAiCompatibleBaseUrl(model);
+  if (!baseURL) return null;
   const headers: Record<string, string> = {};
   if (provider === 'openrouter' || baseURL.includes('openrouter.ai')) {
     headers['HTTP-Referer'] = 'https://studycloud.app';
@@ -1141,7 +1166,7 @@ async function runSingleStreamSdkCall(params: {
       ...(hasTools
         ? {
             tools: params.tools,
-            stopWhen: stepCountIs(Math.max(2, Math.min(params.maxSteps || 5, 7))),
+            stopWhen: stepCountIs(Math.max(2, Math.min(params.maxSteps || 7, 8))),
           }
         : {}),
       abortSignal: AbortSignal.timeout(params.timeoutMs),
@@ -1271,7 +1296,7 @@ async function runSingleSdkCall(params: {
       ...(hasTools
         ? {
             tools: params.tools,
-            stopWhen: stepCountIs(Math.max(2, Math.min(params.maxSteps || 5, 7))),
+            stopWhen: stepCountIs(Math.max(2, Math.min(params.maxSteps || 7, 8))),
           }
         : {}),
       abortSignal: AbortSignal.timeout(params.timeoutMs),
@@ -1524,9 +1549,22 @@ export async function generateWithEdgeAiSdk(params: {
   // ==========================================================================
   // ÉTAPE 1 : MODÈLE EXACT CHOISI DANS LE TABLEAU DE BORD (Vercel AI SDK)
   // ==========================================================================
+  const isExternalProvider =
+    String(params.selectedModel.provider || '').toLowerCase() !== 'cloudflare' &&
+    !String(params.selectedModel.model_id || '').startsWith('@cf/');
+  const primaryTimeoutMs = isExternalProvider
+    ? hasVisuals || hasTools
+      ? 45_000
+      : 32_000
+    : hasVisuals
+    ? 22_000
+    : hasTools
+    ? 22_000
+    : 16_000;
+
   if (primaryLanguageModel) {
     if (!hasVisuals || selectedIsVision) {
-      // Appel direct multimodal (texte + Uint8Array images) avec streaming temps réel !
+      // Appel direct multimodal (texte + Uint8Array images) + outils natifs + streaming temps réel !
       const messages = buildVercelModelMessages({
         history: params.history,
         userPrompt: params.userPrompt,
@@ -1538,14 +1576,14 @@ export async function generateWithEdgeAiSdk(params: {
         messages,
         maxTokens,
         temperature,
-        timeoutMs: hasVisuals ? 24_000 : hasTools ? 24_000 : 16_000,
+        timeoutMs: primaryTimeoutMs,
         estPromptTokens,
         engineLabel: displayLabel,
         modelId: params.selectedModel.model_id,
         provider: params.selectedModel.provider,
         expectVision: hasVisuals,
       });
-      if (res.ok && (res.text || hasTools)) return res;
+      if (res.ok && (res.text || (res.toolCallCount || 0) > 0)) return res;
       if (res.error) lastError = res.error;
     } else if (hasVisuals && !selectedIsVision) {
       // Modèle choisi texte-seul (ex: Llama 3.3 70B / DeepSeek) -> lecture Vision rapide puis streaming avec le modèle choisi
@@ -1577,17 +1615,18 @@ export async function generateWithEdgeAiSdk(params: {
           messages,
           maxTokens,
           temperature,
-          timeoutMs: 16_000,
+          timeoutMs: isExternalProvider ? 36_000 : 20_000,
           estPromptTokens: estPromptTokens + ocr.promptTokens,
           engineLabel: displayLabel,
           modelId: params.selectedModel.model_id,
           provider: params.selectedModel.provider,
         });
-        if (res.ok && res.text) {
+        if (res.ok && (res.text || (res.toolCallCount || 0) > 0)) {
           return {
             ...res,
             promptTokens: res.promptTokens + ocr.promptTokens,
             completionTokens: res.completionTokens + ocr.completionTokens,
+            extractedVisualDigest: ocr.text.slice(0, 3800),
           };
         }
         if (res.error) lastError = res.error;
@@ -1622,24 +1661,24 @@ export async function generateWithEdgeAiSdk(params: {
       });
 
       if (wantStream && visionFallbacks.length > 0) {
-        for (const vid of visionFallbacks) {
-          const res = await runSingleStreamSdkCall({
-            languageModel: workersai(vid as any),
-            systemPrompt: params.systemPrompt,
-            messages: visMessages,
-            maxTokens,
-            temperature,
-            timeoutMs: 18_000,
-            estPromptTokens,
-            engineLabel: displayLabel,
-            modelId: vid,
-            provider: 'cloudflare',
-            expectVision: true,
-            onDelta: params.onDelta,
-          });
-          if (res.ok && res.text) return res;
-          if (res.error) lastError = res.error;
-        }
+        // Maximum 1 secours Vision direct (16 s) pour éviter les cascades lentes de 1 à 3 min
+        const vid = visionFallbacks[0];
+        const res = await runSingleStreamSdkCall({
+          languageModel: workersai(vid as any),
+          systemPrompt: params.systemPrompt,
+          messages: visMessages,
+          maxTokens,
+          temperature,
+          timeoutMs: 16_000,
+          estPromptTokens,
+          engineLabel: displayLabel,
+          modelId: vid,
+          provider: 'cloudflare',
+          expectVision: true,
+          onDelta: params.onDelta,
+        });
+        if (res.ok && res.text) return res;
+        if (res.error) lastError = res.error;
       } else if (visionFallbacks.length > 0) {
         const winner = await raceWorkersAiSdkCalls(
           visionFallbacks.map(
@@ -1650,7 +1689,7 @@ export async function generateWithEdgeAiSdk(params: {
                 messages: visMessages,
                 maxTokens,
                 temperature,
-                timeoutMs: 18_000,
+                timeoutMs: 16_000,
                 estPromptTokens,
                 engineLabel: displayLabel,
                 modelId: vid,
@@ -1684,13 +1723,15 @@ export async function generateWithEdgeAiSdk(params: {
           messages: step2Messages,
           maxTokens,
           temperature,
-          timeoutMs: 16_000,
+          timeoutMs: 15_000,
           estPromptTokens: estPromptTokens + ocr.promptTokens,
           engineLabel: displayLabel,
           modelId: EDGE_CF_FAST_TEXT_ID,
           provider: 'cloudflare',
         });
-        if (r.ok && r.text) return r;
+        if (r.ok && (r.text || (r.toolCallCount || 0) > 0)) {
+          return { ...r, extractedVisualDigest: ocr.text.slice(0, 3800) };
+        }
         if (params.onDelta) params.onDelta(ocr.text);
         return {
           ok: true,
@@ -1700,6 +1741,7 @@ export async function generateWithEdgeAiSdk(params: {
           engineLabel: displayLabel,
           modelId: ocr.modelId || EDGE_CF_SCOUT_VISION_ID,
           provider: 'cloudflare',
+          extractedVisualDigest: ocr.text.slice(0, 3800),
         };
       }
     } else {
@@ -1769,40 +1811,74 @@ export async function generateWithEdgeAiSdk(params: {
 }
 
 /**
- * Passe éclair de récupération du bloc ```actions via Vercel AI SDK + workers-ai-provider
+ * Passe éclair de récupération du bloc ```actions via Vercel AI SDK.
+ * Utilise en priorité le modèle externe puissant choisi par l'utilisateur s'il existe,
+ * puis repli Cloudflare Workers AI (Llama 3.3 70B Fast).
  */
 export async function recoverActionsWithEdgeSdk(params: {
   rawEnv: any;
+  selectedModel?: DashboardAiModelSpec;
   userPrompt: string;
   assistantAnswer: string;
   allowedActionsSchema: string;
   compactEntitiesHint?: string;
+  memoryContext?: string;
+  toolReadDigest?: string;
 }): Promise<string> {
-  if (!params.rawEnv?.AI) return '';
-  const workersai = createWorkersAI({ binding: createDeduplicatedWorkersAiBinding(params.rawEnv.AI) });
   const system = [
-    'Tu es un générateur strict de bloc JSON ```actions.',
+    'Tu es un générateur strict de bloc JSON ```actions pour StudyCloud Maintenance.',
     'Retourne UNIQUEMENT un bloc ```actions contenant un tableau JSON valide d’objets { "type": "...", "label": "...", "summary": "...", "payload": { ... } }.',
     'Schémas autorisés :',
     params.allowedActionsSchema,
-    'Ne fabrique aucune donnée absente de la réponse fournie.',
+    'Utilise les données réelles présentes dans la réponse, la mémoire de pièces jointes ou les lectures d’outils ci-dessous. Ne fabrique aucune donnée absente.',
+    'Si aucune action concrète n’est demandée ou possible faute de données, retourne exactement ```actions\n[]\n```.',
   ].join('\n');
 
   const user = [
-    `Demande utilisateur : ${params.userPrompt.slice(0, 600)}`,
-    `Données extraites / réponse :\n${params.assistantAnswer.slice(0, 4500)}`,
+    `Demande utilisateur : ${params.userPrompt.slice(0, 700)}`,
+    `Réponse / données extraites :\n${params.assistantAnswer.slice(0, 4800)}`,
+    params.memoryContext ? `Mémoire récente (images/fichiers/enregistrements précédents) :\n${params.memoryContext.slice(0, 3200)}` : '',
+    params.toolReadDigest ? `Données live lues dans MaintPro :\n${params.toolReadDigest.slice(0, 2600)}` : '',
     params.compactEntitiesHint ? `Référence existante :\n${params.compactEntitiesHint.slice(0, 2200)}` : '',
   ]
     .filter(Boolean)
     .join('\n\n');
 
+  // 1. Modèle externe puissant configuré par l'utilisateur en priorité
+  if (
+    params.selectedModel &&
+    String(params.selectedModel.provider || '').toLowerCase() !== 'cloudflare' &&
+    !String(params.selectedModel.model_id || '').startsWith('@cf/') &&
+    !params.selectedModel._viaWorkshopBackend
+  ) {
+    const extLm = createDashboardLanguageModel(params.selectedModel, params.rawEnv);
+    if (extLm) {
+      const extRes = await runSingleSdkCall({
+        languageModel: extLm,
+        systemPrompt: system,
+        messages: [{ role: 'user', content: user }],
+        maxTokens: 2400,
+        temperature: 0.1,
+        timeoutMs: 18_000,
+        estPromptTokens: approxTokens(system + user),
+        engineLabel: 'External Edge Actions',
+        modelId: params.selectedModel.model_id,
+        provider: params.selectedModel.provider,
+      });
+      if (extRes.ok && extRes.text && extRes.text.includes('[')) return extRes.text;
+    }
+  }
+
+  // 2. Repli rapide Cloudflare Workers AI (Llama 3.3 70B Fast)
+  if (!params.rawEnv?.AI) return '';
+  const workersai = createWorkersAI({ binding: createDeduplicatedWorkersAiBinding(params.rawEnv.AI) });
   const r = await runSingleSdkCall({
     languageModel: workersai(EDGE_CF_FAST_TEXT_ID as any),
     systemPrompt: system,
     messages: [{ role: 'user', content: user }],
-    maxTokens: 1600,
+    maxTokens: 1800,
     temperature: 0.1,
-    timeoutMs: 14_000,
+    timeoutMs: 13_000,
     estPromptTokens: approxTokens(system + user),
     engineLabel: 'Edge Actions',
     modelId: EDGE_CF_FAST_TEXT_ID,

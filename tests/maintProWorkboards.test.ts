@@ -494,4 +494,61 @@ test('11. AI WorkBoards smart semantic mapping, numeric preservation, formula-in
   );
 });
 
+test('12. External Vision/Tool Brain readiness: multimodal detection, unfinished-promise guard, zero hardcoded follow-ups & SSRF allowlist', async () => {
+  const { isModelVisionCapable } = await import('../worker/src/edgeAiPipeline');
+  const { extractStructuredBlocks, looksLikeUnfinishedPromise } = await import('../worker/src/maintProAi');
+  const { validateMaintAiProviderUrl } = await import('../worker/src/maintProSecurity');
+
+  // External multimodal models recognized natively for direct Vision + Tool Calling
+  assert.equal(isModelVisionCapable({ model_id: 'gemini-2.5-pro', provider: 'google' }), true);
+  assert.equal(isModelVisionCapable({ model_id: 'claude-sonnet-4-20250514', provider: 'anthropic' }), true);
+  assert.equal(isModelVisionCapable({ model_id: 'gpt-4.1', provider: 'openai' }), true);
+  assert.equal(isModelVisionCapable({ model_id: 'grok-4', provider: 'xai' }), true);
+  assert.equal(isModelVisionCapable({ model_id: 'pixtral-large-latest', provider: 'mistral' }), true);
+  assert.equal(isModelVisionCapable({ model_id: 'qwen/qwen3-vl-72b', provider: 'openrouter' }), true);
+  assert.equal(isModelVisionCapable({ model_id: 'z-ai/glm-4.5v', provider: 'openrouter' }), true);
+  assert.equal(isModelVisionCapable({ model_id: 'custom-model', provider: 'custom', _supportsVision: true }), true);
+  // Text-only models remain properly flagged as non-vision
+  assert.equal(isModelVisionCapable({ model_id: '@cf/zai-org/glm-4.7-flash', provider: 'cloudflare' }), false);
+  assert.equal(isModelVisionCapable({ model_id: 'deepseek-chat', provider: 'deepseek' }), false);
+
+  // Empty-promise dead-end detector catches cut-off "Laissez-moi vérifier..." loops
+  assert.equal(
+    looksLikeUnfinishedPromise(
+      'Laissez-moi vérifier le contenu exact du tableau "Travaux Hebdo. / Projets" pour prépa'
+    ),
+    true
+  );
+  assert.equal(
+    looksLikeUnfinishedPromise('Je dois vérifier les colonnes exactes du tableau avant de continuer.'),
+    true
+  );
+  assert.equal(
+    looksLikeUnfinishedPromise('Voici les 3 lignes extraites de votre photo et prêtes à être enregistrées.'),
+    false
+  );
+
+  // Live mode (ensureFallbacks: false) never injects fake hardcoded follow-ups & filters placeholder text
+  const noFollowups = extractStructuredBlocks('Voici votre analyse du compresseur CP-01.', {
+    langCode: 'fr',
+    ensureFallbacks: false,
+  });
+  assert.deepEqual(noFollowups.followUpQuestions, []);
+
+  const filteredPlaceholder = extractStructuredBlocks(
+    'Analyse terminée.\n```followups\n["Question de suivi 1 ?", "Voulez-vous créer un OT pour le palan HS ?"]\n```',
+    { langCode: 'fr', ensureFallbacks: false }
+  );
+  assert.deepEqual(filteredPlaceholder.followUpQuestions, ['Voulez-vous créer un OT pour le palan HS ?']);
+
+  // Expanded SSRF-safe external provider allowlist
+  assert.ok(validateMaintAiProviderUrl('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions'));
+  assert.ok(validateMaintAiProviderUrl('https://api.moonshot.ai/v1/chat/completions'));
+  assert.ok(validateMaintAiProviderUrl('https://api.z.ai/api/paas/v4/chat/completions'));
+  assert.equal(validateMaintAiProviderUrl('http://api.openai.com/v1/chat/completions'), '');
+  assert.equal(validateMaintAiProviderUrl('https://169.254.169.254/latest/meta-data'), '');
+  assert.equal(validateMaintAiProviderUrl('https://evil.example.com/v1/chat'), '');
+});
+
+
 

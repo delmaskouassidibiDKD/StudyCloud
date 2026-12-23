@@ -2567,6 +2567,19 @@ const ALLOWED_AI_PROVIDER_HOSTS = new Set([
   'api.together.xyz',
   'api.fireworks.ai',
   'api.perplexity.ai',
+  'dashscope-intl.aliyuncs.com',
+  'dashscope.aliyuncs.com',
+  'api.moonshot.ai',
+  'api.moonshot.cn',
+  'open.bigmodel.cn',
+  'api.z.ai',
+  'api.siliconflow.cn',
+  'api.cerebras.ai',
+  'api.sambanova.ai',
+  'api.cohere.ai',
+  'api.cohere.com',
+  'router.huggingface.co',
+  'gateway.ai.cloudflare.com',
 ]);
 
 export function validateMaintAiProviderUrl(rawUrl: string): string {

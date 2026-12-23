@@ -53,6 +53,7 @@ export interface MaintToolsBundle {
   tools: Record<string, any>;
   getCollectedActions: () => SanitizedMaintAiAction[];
   getToolTraces: () => MaintToolTrace[];
+  getReadContextDigest: () => string;
 }
 
 function normSearch(val: unknown): string {
@@ -63,10 +64,55 @@ function normSearch(val: unknown): string {
     .trim();
 }
 
+function normalizeToolPayloadInput(rawPayload: unknown, extraParamsJson?: string): Record<string, any> {
+  let base: Record<string, any> = {};
+  if (typeof rawPayload === 'string') {
+    try {
+      const parsed = JSON.parse(rawPayload);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = { ...parsed };
+    } catch {
+      // ignore invalid JSON string
+    }
+  } else if (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    base = { ...(rawPayload as Record<string, any>) };
+  }
+  if (extraParamsJson && typeof extraParamsJson === 'string' && extraParamsJson.trim()) {
+    try {
+      const parsedExtra = JSON.parse(extraParamsJson);
+      if (parsedExtra && typeof parsedExtra === 'object' && !Array.isArray(parsedExtra)) {
+        base = { ...base, ...parsedExtra };
+      }
+    } catch {
+      // ignore invalid extraParamsJson
+    }
+  }
+  // Si un modèle a sérialisé rows/updates/lines/points/items en chaîne JSON, on les parse proprement
+  for (const arrKey of ['rows', 'updates', 'columns', 'lines', 'points', 'items', 'technicianNames', 'checklist', 'skills', 'certifications']) {
+    if (typeof base[arrKey] === 'string') {
+      try {
+        const parsed = JSON.parse(base[arrKey]);
+        if (Array.isArray(parsed)) base[arrKey] = parsed;
+      } catch {
+        // leave as-is
+      }
+    }
+  }
+  if (typeof base.style === 'string') {
+    try {
+      const parsed = JSON.parse(base.style);
+      if (parsed && typeof parsed === 'object') base.style = parsed;
+    } catch {
+      // leave as-is
+    }
+  }
+  return base;
+}
+
 export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintToolsBundle {
   const { db, userId, safeJsonParse, onToolProgress } = ctx;
   const collectedActions: SanitizedMaintAiAction[] = [];
   const toolTraces: MaintToolTrace[] = [];
+  const readDigestParts: string[] = [];
 
   const recordTrace = (toolName: string, label: string, status: 'done' | 'queued') => {
     const trace: MaintToolTrace = { toolName, label, status };
@@ -74,7 +120,24 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
     onToolProgress?.(label, trace);
   };
 
-  const queueAction = (toolName: string, rawType: string, payload: Record<string, any>) => {
+  const recordReadDigest = (toolName: string, data: unknown) => {
+    try {
+      const serialized = JSON.stringify(data);
+      if (serialized && serialized.length > 2) {
+        readDigestParts.push(`[${toolName}] ${serialized.slice(0, 1400)}`);
+      }
+    } catch {
+      // ignore serialization failure
+    }
+  };
+
+  const queueAction = (
+    toolName: string,
+    rawType: string,
+    rawPayload: unknown,
+    extraParamsJson?: string
+  ) => {
+    const payload = normalizeToolPayloadInput(rawPayload, extraParamsJson);
     const sanitized = sanitizeProposedMaintActions([{ type: rawType, payload }]);
     if (sanitized.length === 0) {
       return {
@@ -422,6 +485,7 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
       }
 
       await Promise.all(tasksList);
+      recordReadDigest('search_workshop', out);
       return out;
     },
   });
@@ -568,11 +632,13 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
             }
           : undefined;
 
-      return {
+      const payloadOut = {
         sheets: list,
         availableArchives: wb.monthlyArchives ? Object.keys(wb.monthlyArchives).sort().reverse() : [],
         ...(archive ? { requestedArchive: archive } : {}),
       };
+      recordReadDigest('get_workboard_details', payloadOut);
+      return payloadOut;
     },
   });
 
@@ -684,6 +750,8 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
 
   // ==========================================================================
   // 2. OUTILS D'ÉCRITURE TYPÉS (8 outils domaine couvrant 43 actions MaintPro)
+  //    Schémas 100 % compatibles Gemini / OpenAI / Claude / OpenRouter / Groq / Mistral / xAI
+  //    (propriétés explicites non vides + acceptation payloadJson optionnel)
   // ==========================================================================
 
   const propose_workboard_action = tool({
@@ -700,9 +768,34 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
         'UPDATE_WORKBOARD_TRACKER',
         'CONVERT_WORKBOARD_ROW_TO_TASK',
       ]),
-      payload: z.record(z.string(), z.any()).describe('Paramètres exacts de l’action tableau'),
+      payload: z
+        .object({
+          sheetName: z.string().optional().describe('Nom de la feuille (ex: Travaux Journaliers, Hebdo / Projets, Activités du Mois)'),
+          title: z.string().optional().describe('Titre du nouveau tableau'),
+          kind: z.string().optional().describe('Type de tableau (daily, weekly, monthly, custom)'),
+          monthKey: z.string().optional().describe('Mois YYYY-MM'),
+          syncToMonth: z.boolean().optional().describe('Synchroniser vers Activités du Mois'),
+          autoComputePercentages: z.boolean().optional(),
+          columns: z.array(z.string()).optional().describe('En-têtes de colonnes pour CREATE_WORKBOARD_SHEET'),
+          rows: z.array(z.any()).optional().describe('Liste des lignes à ajouter (objets {DATE, "ZON./MAC.", PROBLEME, ACTION, EQUIPE, DELAI, S, costFcfa, location, done} ou tableaux)'),
+          updates: z.array(z.any()).optional().describe('Liste de modifications [{rowNumber, done, costFcfa, location, cells: {...}}]'),
+          rowNumber: z.number().optional().describe('Numéro de ligne (1-indexé)'),
+          label: z.string().optional().describe('Libellé de colonne à ajouter'),
+          width: z.number().optional(),
+          headerColor: z.string().optional(),
+          target: z.string().optional(),
+          height: z.number().optional(),
+          dayKey: z.string().optional(),
+          weekKey: z.string().optional(),
+          value: z.string().optional(),
+        })
+        .passthrough()
+        .optional()
+        .describe('Paramètres exacts de l’action tableau'),
+      payloadJson: z.string().optional().describe('Optionnel : paramètres sérialisés en JSON si préféré'),
     }),
-    execute: async ({ actionType, payload }) => queueAction('propose_workboard_action', actionType, payload),
+    execute: async ({ actionType, payload, payloadJson }) =>
+      queueAction('propose_workboard_action', actionType, payload ?? payloadJson, payload ? payloadJson : undefined),
   });
 
   const propose_work_order_action = tool({
@@ -710,9 +803,37 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
       'Propose une action sur les Ordres de Travail (OT) : créer un OT (CREATE_TASK), modifier statut/équipe/dates/cause racine/résolution/temps arrêt/coût/HSE (UPDATE_TASK), consommer une pièce du magasin sur un OT (CONSUME_TASK_PART), ou joindre une photo envoyée dans le chat à un OT (ATTACH_CHAT_IMAGE_TO_TASK).',
     inputSchema: z.object({
       actionType: z.enum(['CREATE_TASK', 'UPDATE_TASK', 'CONSUME_TASK_PART', 'ATTACH_CHAT_IMAGE_TO_TASK']),
-      payload: z.record(z.string(), z.any()).describe('Paramètres de l’action OT (taskRef/workOrderNumber, status, technicianNames, rootCause, resolutionNotes, partRef, quantity, attachmentName, etc.)'),
+      payload: z
+        .object({
+          taskRef: z.string().optional(),
+          workOrderNumber: z.string().optional(),
+          title: z.string().optional(),
+          description: z.string().optional(),
+          assetName: z.string().optional(),
+          maintenanceType: z.string().optional(),
+          priority: z.string().optional(),
+          status: z.string().optional(),
+          scheduledDate: z.string().optional(),
+          dueDate: z.string().optional(),
+          technicianNames: z.array(z.string()).optional(),
+          rootCause: z.string().optional(),
+          resolutionNotes: z.string().optional(),
+          downtimeMinutes: z.number().optional(),
+          elapsedMinutes: z.number().optional(),
+          laborCostFcfa: z.number().optional(),
+          estimatedCostFcfa: z.number().optional(),
+          partRef: z.string().optional(),
+          quantity: z.number().optional(),
+          attachmentName: z.string().optional(),
+          photoLabel: z.string().optional(),
+        })
+        .passthrough()
+        .optional()
+        .describe('Paramètres de l’action OT'),
+      payloadJson: z.string().optional(),
     }),
-    execute: async ({ actionType, payload }) => queueAction('propose_work_order_action', actionType, payload),
+    execute: async ({ actionType, payload, payloadJson }) =>
+      queueAction('propose_work_order_action', actionType, payload ?? payloadJson, payload ? payloadJson : undefined),
   });
 
   const propose_request_action = tool({
@@ -720,9 +841,26 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
       'Propose une action sur les Demandes d’intervention (DI) : créer une demande (CREATE_REQUEST), qualifier/approuver/rejeter/clôturer une demande (UPDATE_REQUEST), ou convertir une demande existante en Ordre de Travail (CONVERT_REQUEST_TO_TASK).',
     inputSchema: z.object({
       actionType: z.enum(['CREATE_REQUEST', 'UPDATE_REQUEST', 'CONVERT_REQUEST_TO_TASK']),
-      payload: z.record(z.string(), z.any()),
+      payload: z
+        .object({
+          requestRef: z.string().optional(),
+          title: z.string().optional(),
+          description: z.string().optional(),
+          assetName: z.string().optional(),
+          location: z.string().optional(),
+          requesterName: z.string().optional(),
+          priority: z.string().optional(),
+          status: z.string().optional(),
+          decisionNote: z.string().optional(),
+          scheduledDate: z.string().optional(),
+          technicianNames: z.array(z.string()).optional(),
+        })
+        .passthrough()
+        .optional(),
+      payloadJson: z.string().optional(),
     }),
-    execute: async ({ actionType, payload }) => queueAction('propose_request_action', actionType, payload),
+    execute: async ({ actionType, payload, payloadJson }) =>
+      queueAction('propose_request_action', actionType, payload ?? payloadJson, payload ? payloadJson : undefined),
   });
 
   const propose_preventive_inspection_action = tool({
@@ -730,9 +868,30 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
       'Propose une action sur la Maintenance Préventive ou les Inspections/Rondes : créer/modifier/déclencher un plan préventif (CREATE_PM_PLAN, UPDATE_PM_PLAN, TRIGGER_PM_PLAN) ou créer/saisir les relevés d’une inspection (CREATE_INSPECTION, UPDATE_INSPECTION).',
     inputSchema: z.object({
       actionType: z.enum(['CREATE_PM_PLAN', 'UPDATE_PM_PLAN', 'TRIGGER_PM_PLAN', 'CREATE_INSPECTION', 'UPDATE_INSPECTION']),
-      payload: z.record(z.string(), z.any()),
+      payload: z
+        .object({
+          planRef: z.string().optional(),
+          inspRef: z.string().optional(),
+          title: z.string().optional(),
+          assetName: z.string().optional(),
+          triggerType: z.string().optional(),
+          intervalDays: z.number().optional(),
+          currentMeter: z.number().optional(),
+          meterInterval: z.number().optional(),
+          nextDueDate: z.string().optional(),
+          scheduledDate: z.string().optional(),
+          active: z.boolean().optional(),
+          status: z.string().optional(),
+          checklist: z.array(z.string()).optional(),
+          points: z.array(z.any()).optional(),
+          notes: z.string().optional(),
+        })
+        .passthrough()
+        .optional(),
+      payloadJson: z.string().optional(),
     }),
-    execute: async ({ actionType, payload }) => queueAction('propose_preventive_inspection_action', actionType, payload),
+    execute: async ({ actionType, payload, payloadJson }) =>
+      queueAction('propose_preventive_inspection_action', actionType, payload ?? payloadJson, payload ? payloadJson : undefined),
   });
 
   const propose_asset_site_action = tool({
@@ -740,9 +899,32 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
       'Propose une action sur le Parc Équipements ou les Sites/Zones : créer/modifier un équipement (CREATE_ASSET, UPDATE_ASSET), importer plusieurs équipements en masse (IMPORT_ASSETS_BULK), ou créer/modifier un site/zone (CREATE_SITE, UPDATE_SITE).',
     inputSchema: z.object({
       actionType: z.enum(['CREATE_ASSET', 'UPDATE_ASSET', 'IMPORT_ASSETS_BULK', 'CREATE_SITE', 'UPDATE_SITE']),
-      payload: z.record(z.string(), z.any()),
+      payload: z
+        .object({
+          assetRef: z.string().optional(),
+          siteRef: z.string().optional(),
+          code: z.string().optional(),
+          name: z.string().optional(),
+          category: z.string().optional(),
+          brandModel: z.string().optional(),
+          serialNumber: z.string().optional(),
+          location: z.string().optional(),
+          building: z.string().optional(),
+          zone: z.string().optional(),
+          managerName: z.string().optional(),
+          status: z.string().optional(),
+          criticality: z.string().optional(),
+          preventiveEveryDays: z.number().optional(),
+          warrantyUntil: z.string().optional(),
+          notes: z.string().optional(),
+          rows: z.array(z.any()).optional(),
+        })
+        .passthrough()
+        .optional(),
+      payloadJson: z.string().optional(),
     }),
-    execute: async ({ actionType, payload }) => queueAction('propose_asset_site_action', actionType, payload),
+    execute: async ({ actionType, payload, payloadJson }) =>
+      queueAction('propose_asset_site_action', actionType, payload ?? payloadJson, payload ? payloadJson : undefined),
   });
 
   const propose_inventory_voucher_supplier_action = tool({
@@ -760,9 +942,44 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
         'CREATE_SUPPLIER',
         'UPDATE_SUPPLIER',
       ]),
-      payload: z.record(z.string(), z.any()),
+      payload: z
+        .object({
+          partRef: z.string().optional(),
+          voucherRef: z.string().optional(),
+          supplierRef: z.string().optional(),
+          reference: z.string().optional(),
+          name: z.string().optional(),
+          title: z.string().optional(),
+          category: z.string().optional(),
+          assetName: z.string().optional(),
+          quantity: z.number().optional(),
+          minQuantity: z.number().optional(),
+          delta: z.number().optional(),
+          unit: z.string().optional(),
+          unitCostFcfa: z.number().optional(),
+          location: z.string().optional(),
+          reason: z.string().optional(),
+          urgency: z.string().optional(),
+          status: z.string().optional(),
+          step: z.string().optional(),
+          supplier: z.string().optional(),
+          supplierName: z.string().optional(),
+          contactName: z.string().optional(),
+          phone: z.string().optional(),
+          email: z.string().optional(),
+          address: z.string().optional(),
+          leadTimeDays: z.number().optional(),
+          requestedBy: z.string().optional(),
+          cashierRecipient: z.string().optional(),
+          items: z.array(z.any()).optional(),
+          notes: z.string().optional(),
+        })
+        .passthrough()
+        .optional(),
+      payloadJson: z.string().optional(),
     }),
-    execute: async ({ actionType, payload }) => queueAction('propose_inventory_voucher_supplier_action', actionType, payload),
+    execute: async ({ actionType, payload, payloadJson }) =>
+      queueAction('propose_inventory_voucher_supplier_action', actionType, payload ?? payloadJson, payload ? payloadJson : undefined),
   });
 
   const propose_team_billing_ged_action = tool({
@@ -777,9 +994,39 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
         'CONVERT_QUOTE_TO_INVOICE',
         'ARCHIVE_CHAT_ATTACHMENT_TO_GED',
       ]),
-      payload: z.record(z.string(), z.any()),
+      payload: z
+        .object({
+          memberRef: z.string().optional(),
+          docRef: z.string().optional(),
+          name: z.string().optional(),
+          role: z.string().optional(),
+          specialty: z.string().optional(),
+          presence: z.string().optional(),
+          phone: z.string().optional(),
+          email: z.string().optional(),
+          hourlyRateFcfa: z.number().optional(),
+          skills: z.array(z.string()).optional(),
+          certifications: z.array(z.any()).optional(),
+          type: z.string().optional(),
+          status: z.string().optional(),
+          clientOrService: z.string().optional(),
+          subject: z.string().optional(),
+          date: z.string().optional(),
+          applyVat: z.boolean().optional(),
+          vatRate: z.number().optional(),
+          lines: z.array(z.any()).optional(),
+          title: z.string().optional(),
+          category: z.string().optional(),
+          attachmentName: z.string().optional(),
+          assetName: z.string().optional(),
+          notes: z.string().optional(),
+        })
+        .passthrough()
+        .optional(),
+      payloadJson: z.string().optional(),
     }),
-    execute: async ({ actionType, payload }) => queueAction('propose_team_billing_ged_action', actionType, payload),
+    execute: async ({ actionType, payload, payloadJson }) =>
+      queueAction('propose_team_billing_ged_action', actionType, payload ?? payloadJson, payload ? payloadJson : undefined),
   });
 
   const propose_workspace_ui_action = tool({
@@ -787,9 +1034,26 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
       'Propose une action globale de pilotage MaintPro : modifier les paramètres atelier (UPDATE_SETTINGS), ouvrir directement un menu MaintPro avec un filtre appliqué (NAVIGATE_AND_FILTER), ou exporter un rapport Excel/CSV téléchargeable (EXPORT_WORKSHOP_REPORT).',
     inputSchema: z.object({
       actionType: z.enum(['UPDATE_SETTINGS', 'NAVIGATE_AND_FILTER', 'EXPORT_WORKSHOP_REPORT']),
-      payload: z.record(z.string(), z.any()),
+      payload: z
+        .object({
+          workshopName: z.string().optional(),
+          chiefName: z.string().optional(),
+          annualBudgetFcfa: z.number().optional(),
+          defaultVatRate: z.number().optional(),
+          section: z.string().optional(),
+          sectionLabel: z.string().optional(),
+          searchQuery: z.string().optional(),
+          statusFilter: z.string().optional(),
+          reportKind: z.string().optional(),
+          format: z.string().optional(),
+          title: z.string().optional(),
+        })
+        .passthrough()
+        .optional(),
+      payloadJson: z.string().optional(),
     }),
-    execute: async ({ actionType, payload }) => queueAction('propose_workspace_ui_action', actionType, payload),
+    execute: async ({ actionType, payload, payloadJson }) =>
+      queueAction('propose_workspace_ui_action', actionType, payload ?? payloadJson, payload ? payloadJson : undefined),
   });
 
   return {
@@ -810,5 +1074,6 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
     },
     getCollectedActions: () => collectedActions.slice(0, 16),
     getToolTraces: () => toolTraces.slice(0, 20),
+    getReadContextDigest: () => readDigestParts.slice(-4).join('\n').slice(0, 4200),
   };
 }
