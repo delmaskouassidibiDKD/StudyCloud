@@ -66,7 +66,7 @@ if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.wor
 
 const MAX_WORDS = 1500;
 const MAX_ATTACHMENTS = 4;
-const MAX_RAW_FILE_BYTES = 30 * 1024 * 1024; // Jusqu'à 30 Mo pour vidéos locales (keyframes extraites client)
+const MAX_RAW_FILE_BYTES = 100 * 1024 * 1024; // Jusqu'à 100 Mo : audio > 10 Mo via Uppy R2, vidéo extraite client avec @ffmpeg/ffmpeg
 const MAX_IMAGE_DIM = 1520;
 const MAX_COMPRESSED_IMAGE_BYTES = 1100 * 1024;
 const MAX_EXTRACTED_CHARS = 24000;

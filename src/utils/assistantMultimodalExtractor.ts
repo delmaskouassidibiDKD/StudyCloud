@@ -11,6 +11,14 @@
  */
 
 import { extractDocumentDetails } from '../services/documentTextExtractor';
+import {
+  EDGE_DIRECT_AUDIO_MAX_BYTES,
+  EDGE_R2_AUDIO_MAX_BYTES,
+  EDGE_VIDEO_CLIENT_MAX_BYTES,
+  extractVideoClientSideWithFfmpeg,
+  ingestFileViaHonoEdge,
+  uploadLargeAudioViaUppyR2,
+} from '../services/edgeAiUploadService';
 
 export type AssistantMediaKind = 'image' | 'file' | 'audio' | 'video';
 
@@ -240,8 +248,11 @@ export async function extractVideoKeyframesFast(
 }
 
 /**
- * Prépare n'importe quel fichier (Image, PDF scanné/illustré, Office, Audio, Vidéo) pour envoi instantané
- * vers le SDK Multimodal Rapide de StudyCloud.
+ * Prépare n'importe quel fichier (Image, PDF scanné/illustré, Office, Audio, Vidéo)
+ * via l'architecture 100 % Cloudflare Workers Edge :
+ *  - Hono multipart (`POST /api/edge-ai/ingest`) -> `env.AI.toMarkdown()` / `unpdf` / Vision Uint8Array / `@cf/openai/whisper`
+ *  - Audio > 10 Mo -> URL présignée Cloudflare R2 + Uppy (`@uppy/core` + `@uppy/xhr-upload`)
+ *  - Vidéo -> JAMAIS envoyée au Worker ; extraction audio + images clés côté navigateur avec `@ffmpeg/ffmpeg`
  */
 export async function prepareAssistantAttachmentFast(file: File): Promise<PreparedAssistantAttachment> {
   if (!file || file.size === 0) {
@@ -250,87 +261,213 @@ export async function prepareAssistantAttachmentFast(file: File): Promise<Prepar
   const kind = detectAssistantAttachmentKind(file);
   const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
+  // 1. IMAGES : compression nette -> validation Edge Hono (magic bytes + Uint8Array/Base64 Vision)
   if (kind === 'image') {
     if (file.size > 15 * 1024 * 1024) {
       throw new Error(`L'image « ${file.name} » dépasse 15 Mo.`);
     }
     const compressed = await compressImageForVisionFast(file);
+    let finalDataUrl = compressed.dataUrl;
+    let finalMime = compressed.mimeType;
+    let finalSize = compressed.sizeBytes;
+
+    try {
+      const resp = await fetch(compressed.dataUrl);
+      const blob = await resp.blob();
+      const baseName = file.name.replace(/\.[^.]+$/, '') || 'image';
+      const compactFile = new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+      const ingested = await ingestFileViaHonoEdge(compactFile);
+      if (ingested.dataUrl && ingested.dataUrl.startsWith('data:image/')) {
+        finalDataUrl = ingested.dataUrl;
+        finalMime = ingested.mimeType || 'image/jpeg';
+        finalSize = ingested.sizeBytes || compressed.sizeBytes;
+      }
+    } catch {
+      // Secours local si hors-ligne temporaire : l'image compressée est déjà prête en base64 -> Uint8Array côté Worker
+    }
+
     return {
       id,
       name: file.name,
       kind: 'image',
-      mimeType: compressed.mimeType,
-      sizeBytes: compressed.sizeBytes,
-      dataUrl: compressed.dataUrl,
-      previewUrl: compressed.dataUrl,
+      mimeType: finalMime,
+      sizeBytes: finalSize,
+      dataUrl: finalDataUrl,
+      previewUrl: finalDataUrl,
     };
   }
 
+  // 2. AUDIO : <= 10 Mo -> Hono multipart + @cf/openai/whisper ; > 10 Mo -> Uppy + URL présignée Cloudflare R2
   if (kind === 'audio') {
-    if (file.size > 4 * 1024 * 1024) {
-      throw new Error(`Le fichier audio « ${file.name} » dépasse la limite de 4 Mo.`);
+    if (file.size > EDGE_R2_AUDIO_MAX_BYTES) {
+      throw new Error(`Le fichier audio « ${file.name} » dépasse la limite maximale de 100 Mo.`);
     }
-    const dataUrl = await readBlobAsDataUrl(file);
-    return {
-      id,
-      name: file.name,
-      kind: 'audio',
-      mimeType: file.type || 'audio/mpeg',
-      sizeBytes: file.size,
-      dataUrl,
-    };
+
+    if (file.size > EDGE_DIRECT_AUDIO_MAX_BYTES) {
+      const r2Tr = await uploadLargeAudioViaUppyR2(file, 'fr');
+      return {
+        id,
+        name: file.name,
+        kind: 'audio',
+        mimeType: r2Tr.mimeType || file.type || 'audio/mpeg',
+        sizeBytes: file.size,
+        textContent: `[Transcription audio Whisper via Cloudflare R2 — ${file.name}]\n${r2Tr.transcript}`,
+      };
+    }
+
+    try {
+      const ingested = await ingestFileViaHonoEdge(file, 'fr');
+      if (ingested.transcript && ingested.transcript.trim()) {
+        return {
+          id,
+          name: file.name,
+          kind: 'audio',
+          mimeType: ingested.mimeType || file.type || 'audio/mpeg',
+          sizeBytes: file.size,
+          textContent: `[Transcription audio Whisper Edge — ${file.name}]\n${ingested.transcript.trim()}`,
+        };
+      }
+    } catch (err: any) {
+      // Si le serveur signale 413 AUDIO_REQUIRES_R2_PRESIGN, bascule directe vers Uppy R2
+      if (err?.requiresR2Presign || err?.code === 'AUDIO_REQUIRES_R2_PRESIGN') {
+        const r2Tr = await uploadLargeAudioViaUppyR2(file, 'fr');
+        return {
+          id,
+          name: file.name,
+          kind: 'audio',
+          mimeType: r2Tr.mimeType || file.type || 'audio/mpeg',
+          sizeBytes: file.size,
+          textContent: `[Transcription audio Whisper via Cloudflare R2 — ${file.name}]\n${r2Tr.transcript}`,
+        };
+      }
+      // Si fichier <= 4 Mo et erreur transitoire, envoi fallback pour transcription côté /assist
+      if (file.size <= 4 * 1024 * 1024) {
+        const dataUrl = await readBlobAsDataUrl(file);
+        return {
+          id,
+          name: file.name,
+          kind: 'audio',
+          mimeType: file.type || 'audio/mpeg',
+          sizeBytes: file.size,
+          dataUrl,
+        };
+      }
+      throw err;
+    }
+
+    throw new Error(`Impossible de transcrire le fichier audio « ${file.name} ».`);
   }
 
+  // 3. VIDÉO : JAMAIS envoyée au Worker — extraction audio + keyframes côté navigateur avec @ffmpeg/ffmpeg
   if (kind === 'video') {
-    if (file.size > 30 * 1024 * 1024) {
-      throw new Error(`La vidéo « ${file.name} » dépasse la limite de 30 Mo.`);
+    if (file.size > EDGE_VIDEO_CLIENT_MAX_BYTES) {
+      throw new Error(`La vidéo « ${file.name} » dépasse la limite de 100 Mo.`);
     }
-    const { frames, durationSec, width, height } = await extractVideoKeyframesFast(file, 4);
+
+    const extracted = await extractVideoClientSideWithFfmpeg(file, 4, async (f, max) => {
+      const fb = await extractVideoKeyframesFast(f, max);
+      return {
+        frames: fb.frames.map((fr, idx) => ({
+          base64: fr.base64,
+          mimeType: fr.mimeType,
+          name: fr.name || `${f.name}_frame_${idx + 1}.jpg`,
+          timestamp: typeof fr.timestamp === 'number' ? fr.timestamp : idx * 3,
+        })),
+        durationSec: fb.durationSec,
+        width: fb.width,
+        height: fb.height,
+      };
+    });
+
+    let audioTranscript = '';
+    if (extracted.audioFile && extracted.audioFile.size > 512) {
+      try {
+        if (extracted.audioFile.size > EDGE_DIRECT_AUDIO_MAX_BYTES) {
+          const r2Tr = await uploadLargeAudioViaUppyR2(extracted.audioFile, 'fr');
+          audioTranscript = r2Tr.transcript.trim();
+        } else {
+          const tr = await ingestFileViaHonoEdge(extracted.audioFile, 'fr');
+          audioTranscript = String(tr.transcript || '').trim();
+        }
+      } catch {
+        // Si la vidéo n'a pas de parole intelligible, on conserve tout de même les keyframes extraites
+      }
+    }
+
+    const summaryParts = [
+      `Vidéo « ${file.name} » — Durée : ${extracted.durationSec}s · Résolution : ${extracted.width}x${extracted.height} · ${extracted.frames.length} images clés extraites côté navigateur (${extracted.engine}).`,
+    ];
+    if (audioTranscript) {
+      summaryParts.push(`[Transcription audio extraite de la vidéo]\n${audioTranscript}`);
+    }
+
     return {
       id,
       name: file.name,
       kind: 'video',
       mimeType: file.type || 'video/mp4',
       sizeBytes: file.size,
-      previewUrl: frames[0]?.base64,
-      videoFrames: frames,
-      visualPagesCount: frames.length,
-      textContent: `Vidéo « ${file.name} » — Durée : ${durationSec}s · Résolution : ${width}x${height} · ${frames.length} images clés extraites.`,
+      previewUrl: extracted.frames[0]?.base64,
+      videoFrames: extracted.frames.length > 0 ? extracted.frames : undefined,
+      visualPagesCount: extracted.frames.length || undefined,
+      textContent: summaryParts.join('\n\n'),
     };
   }
 
-  // Document (PDF avec rendu visuel auto des pages scannées/illustrées, DOCX, PPTX, XLSX, XLS, CSV, TXT, MD)
+  // 4. DOCUMENTS (PDF, DOCX, PPTX, XLSX, XLS, CSV, TXT, MD)
+  //    Voie principale 100 % Edge : Hono multipart -> env.AI.toMarkdown() + secours Edge unpdf
   if (file.size > 15 * 1024 * 1024) {
     throw new Error(`Le document « ${file.name} » dépasse la limite de 15 Mo.`);
   }
   const isPdf = file.type.includes('pdf') || file.name.toLowerCase().endsWith('.pdf');
-  const details = await extractDocumentDetails({
-    id,
-    name: file.name,
-    type: file.type || (isPdf ? 'application/pdf' : 'application/octet-stream'),
-    file,
-    blob: file,
-    _needsCanvas: isPdf,
-  });
 
-  const rawText = String(details.textContent || '').trim();
-  const cleanText =
-    rawText.startsWith('[Document PDF') && rawText.length < 180 ? '' : rawText.slice(0, 24_000);
+  let edgeMarkdown = '';
+  try {
+    const ingested = await ingestFileViaHonoEdge(file, 'fr');
+    edgeMarkdown = String(ingested.markdown || '').trim().slice(0, 24_000);
+  } catch {
+    // Secours local ci-dessous si erreur réseau transitoire
+  }
 
-  const rawDocImages = Array.isArray(details.documentImages) ? details.documentImages.slice(0, 5) : [];
+  let cleanText = edgeMarkdown;
   const compactDocImages: AssistantVisualFrame[] = [];
-  for (let i = 0; i < rawDocImages.length; i++) {
-    const di = rawDocImages[i];
-    if (!di?.base64) continue;
-    const normalized = di.base64.startsWith('data:')
-      ? di.base64
-      : `data:${di.mimeType || 'image/jpeg'};base64,${di.base64}`;
-    const compact = await ensureCompactVisualDataUrl(normalized, 1280, 750_000);
-    compactDocImages.push({
-      base64: compact,
-      mimeType: 'image/jpeg',
-      name: di.name || `${file.name} — Page ${i + 1}`,
-    });
+
+  // Si le document est un PDF scanné (peu ou pas de texte Markdown extrait) ou si l'extraction Edge n'a rien renvoyé,
+  // on complète avec l'extracteur local (qui rend aussi les pages PDF scannées en images Vision).
+  if (!cleanText || (isPdf && cleanText.length < 80)) {
+    try {
+      const details = await extractDocumentDetails({
+        id,
+        name: file.name,
+        type: file.type || (isPdf ? 'application/pdf' : 'application/octet-stream'),
+        file,
+        blob: file,
+        _needsCanvas: isPdf,
+      });
+
+      if (!cleanText) {
+        const rawText = String(details.textContent || '').trim();
+        cleanText =
+          rawText.startsWith('[Document PDF') && rawText.length < 180 ? '' : rawText.slice(0, 24_000);
+      }
+
+      const rawDocImages = Array.isArray(details.documentImages) ? details.documentImages.slice(0, 5) : [];
+      for (let i = 0; i < rawDocImages.length; i++) {
+        const di = rawDocImages[i];
+        if (!di?.base64) continue;
+        const normalized = di.base64.startsWith('data:')
+          ? di.base64
+          : `data:${di.mimeType || 'image/jpeg'};base64,${di.base64}`;
+        const compact = await ensureCompactVisualDataUrl(normalized, 1280, 750_000);
+        compactDocImages.push({
+          base64: compact,
+          mimeType: 'image/jpeg',
+          name: di.name || `${file.name} — Page ${i + 1}`,
+        });
+      }
+    } catch {
+      // Si cleanText existe déjà depuis Edge toMarkdown/unpdf, on continue sereinement
+    }
   }
 
   if (!cleanText && compactDocImages.length === 0) {

@@ -45,15 +45,18 @@ import {
   type CmmsRouteContext,
 } from './maintProCmms';
 import {
+  callCreationMenuSdkFast,
   extractWorkersAiText,
-  invokeFastMultimodalPipeline,
-  recoverStructuredActionsFast,
   runWorkersAiBounded,
   shouldTriggerActionRecovery,
-  transcribeAudioFast,
   type CreationSdkAudioClip,
   type CreationSdkVisualFrame,
 } from './creationSdkBridge';
+import {
+  generateWithEdgeAiSdk,
+  recoverActionsWithEdgeSdk,
+  transcribeAudioDataUrlEdge,
+} from './edgeAiPipeline';
 
 export const MAINTPRO_AI_APP_ID = 'maintpro';
 export const DEFAULT_AGENT_DELMAS_MODEL_ID = '@cf/google/gemma-4-26b-a4b-it';
@@ -2075,19 +2078,21 @@ export async function handleMaintProAiRoutes(
             });
           }
         }
+        let videoTranscriptAccepted = false;
         if (typeof att.textContent === 'string' && att.textContent.trim()) {
           const tCheck = inspectAiUploadedTextStrict(att.textContent);
           if (tCheck.ok && tCheck.sanitized) {
+            videoTranscriptAccepted = true;
             validFiles.push({
-              name: `${attName} (infos vidéo)`,
+              name: `${attName} (infos & audio vidéo)`,
               mimeType: 'text/plain',
               textContent: tCheck.sanitized,
               sizeBytes: tCheck.sanitized.length,
             });
           }
         }
-        if (framesAccepted === 0 && validAudioClips.length === 0) {
-          return errorResponse(`Impossible d'extraire des images exploitables depuis la vidéo « ${attName} ».`, 400, origin);
+        if (framesAccepted === 0 && validAudioClips.length === 0 && !videoTranscriptAccepted) {
+          return errorResponse(`Impossible d'extraire des images ou de l'audio exploitables depuis la vidéo « ${attName} ».`, 400, origin);
         }
         attachmentMetas.push({
           name: attName,
@@ -2549,42 +2554,40 @@ export async function handleMaintProAiRoutes(
       let pTok = 0;
       let cTok = 0;
 
-      const fastRes =
-        !selectedModel._viaWorkshopBackend
-          ? await invokeMaintProLlm(selectedModel, fastMessages, rawEnv, {
-              maxTokens: 360,
-              temperature: 0.4,
-            })
-          : { ok: false, text: '', promptTokens: 0, completionTokens: 0 };
-      if (fastRes.ok && fastRes.text) {
-        rawSmallTalk = fastRes.text;
-        pTok = fastRes.promptTokens;
-        cTok = fastRes.completionTokens;
+      const sdkSmallTalk = await generateWithEdgeAiSdk({
+        rawEnv,
+        selectedModel,
+        assistantApp: 'maintpro',
+        systemPrompt: fastPrompt,
+        userPrompt: effectivePrompt,
+        rawUserPrompt: effectivePrompt,
+        history: [],
+        maxTokens: 380,
+        temperature: 0.4,
+        workshopFallback: selectedModel._viaWorkshopBackend
+          ? () =>
+              callCreationMenuSdkFast({
+                rawEnv,
+                authHeader: request.headers.get('Authorization'),
+                userId,
+                conversationId,
+                assistantApp: 'maintpro',
+                systemPrompt: fastPrompt,
+                userPrompt: effectivePrompt,
+                history: [],
+                preferredModel: selectedModel.model_id,
+                powerMode: true,
+                timeoutMs: 18_000,
+              })
+          : undefined,
+      });
+      if (sdkSmallTalk.ok && sdkSmallTalk.text) {
+        rawSmallTalk = sdkSmallTalk.text;
+        pTok = sdkSmallTalk.promptTokens;
+        cTok = sdkSmallTalk.completionTokens;
       } else {
-        const fallbackSmallTalk = await invokeFastMultimodalPipeline({
-          rawEnv,
-          authHeader: request.headers.get('Authorization'),
-          userId,
-          conversationId,
-          assistantApp: 'maintpro',
-          systemPrompt: fastPrompt,
-          userPrompt: effectivePrompt,
-          history: [],
-          llmMessages: fastMessages,
-          hasExternalConfiguredModel: false,
-          workshopPreferredModel: selectedModel._viaWorkshopBackend ? selectedModel.model_id : undefined,
-          preferWorkshopBackend: Boolean(selectedModel._viaWorkshopBackend),
-          maxTokens: 360,
-          temperature: 0.4,
-        });
-        if (fallbackSmallTalk.ok && fallbackSmallTalk.text) {
-          rawSmallTalk = fallbackSmallTalk.text;
-          pTok = fallbackSmallTalk.promptTokens;
-          cTok = fallbackSmallTalk.completionTokens;
-        } else {
-          rawSmallTalk =
-            'Bonjour ! Je suis **Agent Delmas**, votre assistant technique **StudyCloud Maintenance**. Comment puis-je vous aider aujourd’hui ? Je peux analyser vos équipements, pannes, stocks et coûts, tracer des tableaux ou graphiques, rechercher une information technique sur Internet, lire un devis ou une fiche importée, et préparer vos enregistrements avec votre accord.';
-        }
+        rawSmallTalk =
+          `Bonjour ! Je suis **${selectedDisplayLabel}**, votre assistant technique **StudyCloud Maintenance**. Comment puis-je vous aider aujourd’hui ? Je peux analyser vos équipements, pannes, stocks et coûts, tracer des tableaux ou graphiques, rechercher une information technique sur Internet, lire un devis, un PDF, une image ou un audio importé, et préparer vos enregistrements avec votre accord.`;
       }
 
       const parsedSmallTalk = extractStructuredBlocks(rawSmallTalk, {
@@ -2666,7 +2669,7 @@ export async function handleMaintProAiRoutes(
       validAudioClips.length > 0
         ? Promise.all(
             validAudioClips.map(async (clip) => {
-              const tr = await transcribeAudioFast(rawEnv, clip.dataUrl, lang.code);
+              const tr = await transcribeAudioDataUrlEdge(rawEnv?.AI, clip.dataUrl, lang.code);
               return tr.ok && tr.text ? { name: clip.name, text: stripPromptInjectionDelimiters(tr.text, MAX_AI_FILE_CHARS) } : null;
             })
           )
@@ -2856,38 +2859,41 @@ export async function handleMaintProAiRoutes(
       { role: 'user', content: finalUserContent },
     ];
 
-    const hasExternalConfiguredModel = Boolean(
-      selectedModel.provider !== 'cloudflare' &&
-        selectedModel._apiToken &&
-        !selectedModel._viaWorkshopBackend &&
-        (!hasVisualAttachments || isVisionCapableModel(selectedModel))
-    );
-
-    const pipelineRes = await invokeFastMultimodalPipeline({
+    const pipelineRes = await generateWithEdgeAiSdk({
       rawEnv,
-      authHeader: request.headers.get('Authorization'),
-      userId,
-      conversationId,
+      selectedModel,
       assistantApp: 'maintpro',
       systemPrompt,
       userPrompt: combinedUserText,
       rawUserPrompt: effectivePrompt,
-      compactReferenceHint: compactDocumentContextJson,
       history: priorHistory,
-      llmMessages,
-      attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,
-      attachedFileName: attachmentMetas[0]?.name || undefined,
       visualImages: validVisualFrames,
       videoFrames: validVideoFrames,
-      audioClips: validAudioClips,
-      hasExternalConfiguredModel,
-      workshopPreferredModel: selectedModel._viaWorkshopBackend ? selectedModel.model_id : undefined,
-      preferWorkshopBackend: Boolean(selectedModel._viaWorkshopBackend),
-      externalInvoke: hasExternalConfiguredModel
-        ? () => invokeMaintProLlm(selectedModel, llmMessages, rawEnv, { maxTokens: 3200, temperature: 0.2 })
-        : undefined,
+      compactReferenceHint: compactDocumentContextJson,
       maxTokens: 3000,
       temperature: 0.2,
+      workshopFallback:
+        rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
+          ? () =>
+              callCreationMenuSdkFast({
+                rawEnv,
+                authHeader: request.headers.get('Authorization'),
+                userId,
+                conversationId,
+                assistantApp: 'maintpro',
+                systemPrompt,
+                userPrompt: combinedUserText,
+                history: priorHistory,
+                attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,
+                attachedFileName: attachmentMetas[0]?.name || undefined,
+                visualImages: validVisualFrames,
+                videoFrames: validVideoFrames,
+                audioClips: validAudioClips,
+                preferredModel: selectedModel._viaWorkshopBackend ? selectedModel.model_id : undefined,
+                powerMode: true,
+                timeoutMs: 26_000,
+              })
+          : undefined,
     });
 
     let rawAnswer = '';
@@ -2897,15 +2903,13 @@ export async function handleMaintProAiRoutes(
     let completionTokens = pipelineRes.completionTokens || 0;
 
     if (pipelineRes.ok && pipelineRes.text) {
-      if (pipelineRes.provider !== 'external') {
-        modelUsed = {
-          ...selectedModel,
-          model_id: pipelineRes.modelId || selectedModel.model_id,
-          provider: pipelineRes.provider || selectedModel.provider,
-          name: selectedDisplayLabel,
-          nickname: selectedDisplayLabel,
-        };
-      }
+      modelUsed = {
+        ...selectedModel,
+        model_id: pipelineRes.modelId || selectedModel.model_id,
+        provider: pipelineRes.provider || selectedModel.provider,
+        name: selectedDisplayLabel,
+        nickname: selectedDisplayLabel,
+      };
       const outSafety = detectUnsafeIndustrialOutput(pipelineRes.text);
       if (outSafety.unsafe) {
         blockedByOutputSafety = true;
@@ -2944,7 +2948,7 @@ export async function handleMaintProAiRoutes(
       ? { cleanAnswer: rawAnswer, proposedActions: [], followUpQuestions: [] as string[] }
       : extractStructuredBlocks(rawAnswer, { langCode: lang.code, ensureFallbacks: true });
 
-    // Passe éclair de récupération d'actions structurées (si image/fichier/demande d'enregistrement sans bloc ```actions```)
+    // Passe éclair de récupération d'actions structurées via Vercel AI SDK + workers-ai-provider
     if (
       !blockedByOutputSafety &&
       pipelineRes.ok &&
@@ -2955,12 +2959,8 @@ export async function handleMaintProAiRoutes(
         existingActionsCount: proposedActions.length,
       })
     ) {
-      const recoveredRaw = await recoverStructuredActionsFast({
+      const recoveredRaw = await recoverActionsWithEdgeSdk({
         rawEnv,
-        authHeader: request.headers.get('Authorization'),
-        userId,
-        conversationId,
-        assistantApp: 'maintpro',
         userPrompt: effectivePrompt,
         assistantAnswer: cleanAnswer,
         allowedActionsSchema: maintActionsSchemaDoc,

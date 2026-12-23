@@ -34,15 +34,18 @@ import {
 } from './maintProSecurity';
 import { evaluateUserBillingGuard } from './billingEmailAndPolicy';
 import {
+  callCreationMenuSdkFast,
   extractWorkersAiText,
-  invokeFastMultimodalPipeline,
-  recoverStructuredActionsFast,
   runWorkersAiBounded,
   shouldTriggerActionRecovery,
-  transcribeAudioFast,
   type CreationSdkAudioClip,
   type CreationSdkVisualFrame,
 } from './creationSdkBridge';
+import {
+  generateWithEdgeAiSdk,
+  recoverActionsWithEdgeSdk,
+  transcribeAudioDataUrlEdge,
+} from './edgeAiPipeline';
 
 export const AXIO_AI_APP_ID = 'studyhr';
 export const DEFAULT_AXIO_MODEL_ID = '@cf/google/gemma-4-26b-a4b-it';
@@ -2233,8 +2236,21 @@ export async function handleStudyHrAiRoutes(
             });
           }
         }
-        if (framesCount === 0 && validAudioClips.length === 0) {
-          return errorResponse('Vidéo invalide ou aucune image clé exploitable.', 400, origin);
+        let videoTranscriptAccepted = false;
+        if (typeof att.textContent === 'string' && att.textContent.trim()) {
+          const tCheck = inspectAiUploadedTextStrict(String(att.textContent || '').slice(0, MAX_AI_FILE_CHARS));
+          if (tCheck.ok && tCheck.sanitized) {
+            videoTranscriptAccepted = true;
+            validatedFiles.push({
+              name: `${nameCheck.safeName} (infos & audio vidéo)`,
+              mimeType: 'text/plain',
+              text: tCheck.sanitized,
+              sizeBytes: tCheck.sanitized.length,
+            });
+          }
+        }
+        if (framesCount === 0 && validAudioClips.length === 0 && !videoTranscriptAccepted) {
+          return errorResponse('Vidéo invalide ou aucune image clé / piste audio exploitable.', 400, origin);
         }
         attachmentsMeta.push({
           name: nameCheck.safeName,
@@ -2464,7 +2480,7 @@ export async function handleStudyHrAiRoutes(
       validAudioClips.length > 0
         ? Promise.all(
             validAudioClips.map(async (clip) => {
-              const tr = await transcribeAudioFast(rawEnv, clip.dataUrl, lang.code);
+              const tr = await transcribeAudioDataUrlEdge(rawEnv?.AI, clip.dataUrl, lang.code);
               return tr.ok && tr.text ? { name: clip.name, text: stripPromptInjectionDelimiters(tr.text, MAX_AI_FILE_CHARS) } : null;
             })
           )
@@ -2572,45 +2588,44 @@ export async function handleStudyHrAiRoutes(
       { role: 'user', content: userMessageContent },
     ];
 
-    const hasExternalConfiguredModel = Boolean(
-      chosenModel.provider !== 'cloudflare' &&
-        chosenModel._apiToken &&
-        !chosenModel._viaWorkshopBackend &&
-        (!hasVisualAttachments || isVisionCapableModel(chosenModel))
-    );
-
-    const pipelineRes = await invokeFastMultimodalPipeline({
+    const pipelineRes = await generateWithEdgeAiSdk({
       rawEnv,
-      authHeader: request.headers.get('Authorization'),
-      userId: actorUserId,
-      conversationId,
+      selectedModel: chosenModel,
       assistantApp: 'axio',
       systemPrompt,
       userPrompt: finalUserText,
       rawUserPrompt: effectiveUserPrompt,
-      compactReferenceHint: compactCompanyHint,
       history: recentHistory,
-      llmMessages,
-      attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,
-      attachedFileName: attachmentsMeta[0]?.name || undefined,
       visualImages: validVisualFrames,
       videoFrames: validVideoFrames,
-      audioClips: validAudioClips,
-      hasExternalConfiguredModel,
-      workshopPreferredModel: chosenModel._viaWorkshopBackend ? chosenModel.model_id : undefined,
-      preferWorkshopBackend: Boolean(chosenModel._viaWorkshopBackend),
-      externalInvoke: hasExternalConfiguredModel
-        ? () =>
-            invokeAxioLlm(chosenModel, llmMessages, rawEnv, {
-              maxTokens: intent === 'SMALL_TALK' ? 500 : 3200,
-              temperature: intent === 'SMALL_TALK' ? 0.45 : 0.2,
-            })
-        : undefined,
+      compactReferenceHint: compactCompanyHint,
       maxTokens: intent === 'SMALL_TALK' ? 500 : 3000,
       temperature: intent === 'SMALL_TALK' ? 0.45 : 0.2,
+      workshopFallback:
+        rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
+          ? () =>
+              callCreationMenuSdkFast({
+                rawEnv,
+                authHeader: request.headers.get('Authorization'),
+                userId: actorUserId,
+                conversationId,
+                assistantApp: 'axio',
+                systemPrompt,
+                userPrompt: finalUserText,
+                history: recentHistory,
+                attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,
+                attachedFileName: attachmentsMeta[0]?.name || undefined,
+                visualImages: validVisualFrames,
+                videoFrames: validVideoFrames,
+                audioClips: validAudioClips,
+                preferredModel: chosenModel._viaWorkshopBackend ? chosenModel.model_id : undefined,
+                powerMode: true,
+                timeoutMs: 26_000,
+              })
+          : undefined,
     });
 
-    if (pipelineRes.ok && pipelineRes.provider !== 'external') {
+    if (pipelineRes.ok) {
       chosenModel = {
         ...chosenModel,
         model_id: pipelineRes.modelId || chosenModel.model_id,
@@ -2627,7 +2642,7 @@ export async function handleStudyHrAiRoutes(
       } else if (companySummary) {
         rawAnswer = buildDeterministicFallbackAnswer(companySummary, ctx.org.name || 'Entreprise');
       } else {
-        rawAnswer = `Bonjour ${ctx.actorName} ! Je suis l'Assistant IA d'Axio. Je peux analyser vos présences, créer vos sections et employés, tracer des courbes ou rédiger vos annonces. Que souhaitez-vous faire ?`;
+        rawAnswer = `Bonjour ${ctx.actorName} ! Je suis **${selectedDisplayLabel}** dans Axio. Je peux analyser vos présences, créer vos sections et employés, tracer des courbes ou rédiger vos annonces. Que souhaitez-vous faire ?`;
       }
     }
 
@@ -2637,7 +2652,7 @@ export async function handleStudyHrAiRoutes(
       perms: ctx.perms,
     });
 
-    // Passe éclair de récupération d'actions structurées sur tous les menus Axio
+    // Passe éclair de récupération d'actions structurées via Vercel AI SDK + workers-ai-provider
     if (
       pipelineRes.ok &&
       intent !== 'SMALL_TALK' &&
@@ -2661,12 +2676,8 @@ export async function handleStudyHrAiRoutes(
         'CREATE_CALENDAR_EVENT: { "title": "...", "eventDate": "YYYY-MM-DD", "startTime": "09:00", "endTime": "10:00", "category": "meeting|training|todo|hr_deadline" }',
       ].join('\n');
 
-      const recoveredRaw = await recoverStructuredActionsFast({
+      const recoveredRaw = await recoverActionsWithEdgeSdk({
         rawEnv,
-        authHeader: request.headers.get('Authorization'),
-        userId: actorUserId,
-        conversationId,
-        assistantApp: 'axio',
         userPrompt: effectiveUserPrompt,
         assistantAnswer: structured.cleanAnswer,
         allowedActionsSchema: axioSchemaHint,

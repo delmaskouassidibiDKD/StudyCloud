@@ -25,6 +25,7 @@ import {
   getDriveProShareImportEnabled,
   importSharedFilesIntoDrivePro,
 } from './drivePro';
+import { handleEdgeAiRoutes } from './edgeAiPipeline';
 import {
   SERVER_MAX_UPLOAD_BYTES,
   computeSharePasswordFingerprint,
@@ -9653,6 +9654,19 @@ a:hover{transform:translateY(-2px)}
           }
           return dpRes;
         }
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE EDGE AI MULTIMODAL (HONO parseBody + toMarkdown + R2 UPPY)
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/edge-ai/')) {
+        const edgeAiRes = await handleEdgeAiRoutes(request, path, {
+          rawEnv,
+          origin,
+          corsHeaders: corsHeaders(origin),
+          getAuthUser,
+        });
+        if (edgeAiRes) return edgeAiRes;
       }
 
       // ----------------------------------------------------------------------
