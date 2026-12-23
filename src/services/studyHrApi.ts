@@ -335,6 +335,10 @@ export const studyHrApi = {
 
   markNotificationsRead: (tenantId: string) =>
     studyHrFetch<{ ok: boolean }>('/api/studyhr/notifications/read', { method: 'POST', tenantId, body: {} }),
+  deleteNotification: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/notifications/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+  clearAllNotifications: (tenantId: string) =>
+    studyHrFetch<{ ok: boolean }>('/api/studyhr/notifications', { method: 'DELETE', tenantId }),
 
   createAnnouncement: (
     tenantId: string,
@@ -363,6 +367,10 @@ export const studyHrApi = {
 
   logExportAudit: (tenantId: string, payload: { reportType: string; format: string; classification: string; rowCount: number }) =>
     studyHrFetch<{ ok: boolean }>('/api/studyhr/audit/export', { method: 'POST', tenantId, body: payload }),
+  deleteAuditEvent: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/audit/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+  clearAllAuditEvents: (tenantId: string) =>
+    studyHrFetch<{ ok: boolean }>('/api/studyhr/audit', { method: 'DELETE', tenantId }),
 
   askAiAssistant: (tenantId: string, prompt: string, taskType: string) =>
     studyHrFetch<{ reply: string; disclaimer: string }>('/api/studyhr/ai-assistant', {

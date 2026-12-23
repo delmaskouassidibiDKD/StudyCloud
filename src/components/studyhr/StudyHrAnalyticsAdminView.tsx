@@ -60,6 +60,8 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
   const empMap = useMemo(() => new Map(workspace.employees.map((e) => [e.id, e])), [workspace.employees]);
 
   const [busy, setBusy] = useState(false);
+  const [deletingAuditId, setDeletingAuditId] = useState<string | null>(null);
+  const [confirmClearAudit, setConfirmClearAudit] = useState(false);
 
   // Assistant IA
   const [aiTask, setAiTask] = useState('job_description');
@@ -747,17 +749,65 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
         </form>
       )}
 
-      {/* Journal d'audit append-only */}
+      {/* Journal d'activité */}
       <div className="rounded-xl bg-[#090E22] border border-[#293451] overflow-x-auto">
-        <div className="px-4 py-3 border-b border-[#293451] flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-[#293451] flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-[#F4F6FF] flex items-center gap-2">
             <Shield className="w-4 h-4 text-[#27C58A]" />
-            <span>Journal d'activité protégé</span>
+            <span>Journal d'activité</span>
           </h3>
-          <StatusBadge label={`${workspace.auditEvents.length} événement(s)`} tone="info" />
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge label={`${workspace.auditEvents.length} événement(s)`} tone="info" />
+            {permissions.canViewAudit && workspace.auditEvents.length > 0 && (
+              confirmClearAudit ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        await studyHrApi.clearAllAuditEvents(tenantId);
+                        setConfirmClearAudit(false);
+                        onToast('Historique d’activité vidé.', 'success');
+                        await onRefresh();
+                      } catch (err: any) {
+                        onToast(err?.message || 'Impossible de vider l’historique.', 'error');
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[#F16B78] hover:bg-[#E05260] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Confirmer</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAudit(false)}
+                    className="h-7 px-2 rounded-lg bg-[#151E38] border border-[#293451] text-[11px] text-[#F4F6FF] cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAudit(true)}
+                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[#F16B78]/15 hover:bg-[#F16B78]/25 border border-[#F16B78]/40 text-[#F16B78] text-[11px] font-semibold cursor-pointer transition-colors"
+                  title="Supprimer tout l'historique d'activité"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Tout effacer</span>
+                </button>
+              )
+            )}
+          </div>
         </div>
         {!permissions.canViewAudit ? (
           <div className="p-6 text-xs text-[#A3AEC7]">Accès réservé au propriétaire, à l'administrateur et à la direction.</div>
+        ) : workspace.auditEvents.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#6E7CA0]">Aucune action enregistrée dans l'historique.</div>
         ) : (
           <table className="w-full text-left text-xs">
             <thead className="bg-[#10172D] border-b border-[#293451] text-[#A3AEC7] uppercase text-[11px]">
@@ -766,6 +816,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
                 <th className="px-4 py-2.5">Acteur & Rôle</th>
                 <th className="px-4 py-2.5">Action</th>
                 <th className="px-4 py-2.5">Entité</th>
+                <th className="px-4 py-2.5 text-right">Supprimer</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#293451]/70">
@@ -779,6 +830,29 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
                   </td>
                   <td className="px-4 py-2.5 font-mono text-[#8DA0FF]">{ev.action}</td>
                   <td className="px-4 py-2.5 text-[#A3AEC7]">{ev.entityType} · {ev.entityId}</td>
+                  <td className="px-4 py-2.5 text-right">
+                    <button
+                      type="button"
+                      disabled={deletingAuditId === ev.id}
+                      onClick={async () => {
+                        setDeletingAuditId(ev.id);
+                        try {
+                          await studyHrApi.deleteAuditEvent(tenantId, ev.id);
+                          onToast('Entrée supprimée de l’historique.', 'info');
+                          await onRefresh();
+                        } catch (err: any) {
+                          onToast(err?.message || 'Suppression impossible.', 'error');
+                        } finally {
+                          setDeletingAuditId(null);
+                        }
+                      }}
+                      title="Supprimer cette ligne d'historique"
+                      aria-label="Supprimer cette ligne d'historique"
+                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-[#151E38] hover:bg-[#F16B78]/20 border border-[#293451] text-[#A3AEC7] hover:text-[#F16B78] transition-colors cursor-pointer disabled:opacity-40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

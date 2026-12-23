@@ -24,6 +24,7 @@ import {
   Search,
   Settings,
   Sun,
+  Trash2,
   UserCheck,
   UserCog,
   Users,
@@ -1265,41 +1266,77 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
                 )}
               </button>
               {notifOpen && workspace && (
-                <div className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-[60px] sm:top-10 z-50 sm:w-80 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-3 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#F4F6FF]">Notifications</span>
-                    {unreadNotifsCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await studyHrApi.markNotificationsRead(workspace.organization.id);
-                          await loadWorkspace(workspace.organization.id);
-                        }}
-                        className="text-[11px] text-[#8DA0FF] hover:text-white cursor-pointer"
-                      >
-                        Tout marquer lu
-                      </button>
-                    )}
+                <div className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-[60px] sm:top-10 z-50 sm:w-88 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#F4F6FF]">
+                      Notifications ({workspace.notifications.length})
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {unreadNotifsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await studyHrApi.markNotificationsRead(workspace.organization.id);
+                            await loadWorkspace(workspace.organization.id);
+                          }}
+                          className="text-[11px] font-medium text-[#8DA0FF] hover:text-[#F4F6FF] cursor-pointer"
+                        >
+                          Tout lu
+                        </button>
+                      )}
+                      {workspace.notifications.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await studyHrApi.clearAllNotifications(workspace.organization.id);
+                            showToast('Toutes vos notifications ont été supprimées.', 'info');
+                            await loadWorkspace(workspace.organization.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F16B78]/15 hover:bg-[#F16B78]/25 border border-[#F16B78]/35 text-[11px] font-semibold text-[#F16B78] cursor-pointer"
+                          title="Supprimer toutes vos notifications"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Tout effacer</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="max-h-64 overflow-y-auto space-y-1.5">
+                  <div className="max-h-72 overflow-y-auto studyhr-scroll space-y-1.5">
                     {workspace.notifications.length === 0 ? (
                       <p className="text-xs text-[#6E7CA0] py-4 text-center">Aucune notification.</p>
                     ) : (
-                      workspace.notifications.slice(0, 10).map((n) => (
-                        <button
+                      workspace.notifications.map((n) => (
+                        <div
                           key={n.id}
-                          type="button"
-                          onClick={() => {
-                            setNotifOpen(false);
-                            handleSelectSection(n.linkSection);
-                          }}
-                          className={`w-full text-left p-2.5 rounded-lg border text-xs cursor-pointer ${
+                          className={`flex items-start gap-2 p-2.5 rounded-lg border text-xs ${
                             n.isRead ? 'bg-[#050817] border-[#293451]/60' : 'bg-[#10172D] border-[#435BFF]/40'
                           }`}
                         >
-                          <div className="font-semibold text-[#F4F6FF]">{n.title}</div>
-                          <div className="text-[11px] text-[#A3AEC7] mt-0.5">{n.body}</div>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              handleSelectSection(n.linkSection);
+                            }}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="font-semibold text-[#F4F6FF]">{n.title}</div>
+                            <div className="text-[11px] text-[#A3AEC7] mt-0.5">{n.body}</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              await studyHrApi.deleteNotification(workspace.organization.id, n.id);
+                              await loadWorkspace(workspace.organization.id);
+                            }}
+                            title="Supprimer cette notification"
+                            aria-label="Supprimer cette notification"
+                            className="shrink-0 w-7 h-7 rounded-md bg-[#151E38] hover:bg-[#F16B78]/20 border border-[#293451] text-[#A3AEC7] hover:text-[#F16B78] flex items-center justify-center cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       ))
                     )}
                   </div>

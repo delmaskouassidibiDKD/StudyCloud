@@ -4792,6 +4792,51 @@ export async function handleStudyHrRoutes(
     return jsonResponse({ ok: true }, 200, origin);
   }
 
+  if (path === '/api/studyhr/notifications' && method === 'DELETE') {
+    await db.prepare(`DELETE FROM shr_notifications WHERE tenant_id = ? AND recipient_user_id = ?`).bind(ctx.tenantId, ctx.actorUserId).run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  const notifDel = path.match(/^\/api\/studyhr\/notifications\/([^/]+)$/);
+  if (notifDel && method === 'DELETE') {
+    let notifId = '';
+    try {
+      notifId = cleanStr(decodeURIComponent(notifDel[1]), 120);
+    } catch {
+      return errorResponse('Identifiant de notification invalide.', 400, origin);
+    }
+    if (!notifId) return errorResponse('Identifiant de notification manquant.', 400, origin);
+    await db
+      .prepare(`DELETE FROM shr_notifications WHERE id = ? AND tenant_id = ? AND recipient_user_id = ?`)
+      .bind(notifId, ctx.tenantId, ctx.actorUserId)
+      .run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/audit' && method === 'DELETE') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canViewAudit) {
+      return errorResponse('Permission refusée pour supprimer l’historique d’activité.', 403, origin);
+    }
+    await db.prepare(`DELETE FROM shr_audit_events WHERE tenant_id = ?`).bind(ctx.tenantId).run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  const auditDel = path.match(/^\/api\/studyhr\/audit\/([^/]+)$/);
+  if (auditDel && method === 'DELETE') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canViewAudit) {
+      return errorResponse('Permission refusée pour supprimer cette entrée d’historique.', 403, origin);
+    }
+    let auditId = '';
+    try {
+      auditId = cleanStr(decodeURIComponent(auditDel[1]), 120);
+    } catch {
+      return errorResponse('Identifiant d’historique invalide.', 400, origin);
+    }
+    if (!auditId) return errorResponse('Identifiant d’historique manquant.', 400, origin);
+    await db.prepare(`DELETE FROM shr_audit_events WHERE id = ? AND tenant_id = ?`).bind(auditId, ctx.tenantId).run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
   // Annonces, convocations, alertes salaires et événements envoyés aux employés
   if (path === '/api/studyhr/announcements' && method === 'POST') {
     if (!ctx.perms.canManageEmployees && !ctx.perms.canManageOrg) {
