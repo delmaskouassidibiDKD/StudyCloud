@@ -13,7 +13,6 @@ import {
   Globe,
   Image as ImageIcon,
   Languages,
-  Loader2,
   MessageSquare,
   Mic,
   MicOff,
@@ -1509,7 +1508,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           <div className="flex-1 overflow-y-auto p-2 space-y-1">
             {loadingInit ? (
               <div className="py-10 flex items-center justify-center text-slate-400 text-xs gap-2">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <AiBreathingLoader size="sm" tone="blue" />
                 <span>Chargement…</span>
               </div>
             ) : filteredConversations.length === 0 ? (
@@ -1722,7 +1721,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         >
           {loadingMsgs ? (
             <div className="h-full flex items-center justify-center text-sm text-slate-500 gap-2.5">
-              <Loader2 className="w-4 h-4 animate-spin text-[#2457D6]" />
+              <AiBreathingLoader size="md" tone="blue" />
               <span>Ouverture de la discussion…</span>
             </div>
           ) : messages.length === 0 ? (
@@ -1898,7 +1897,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                                   className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
                                 >
                                   {executingMsgId === msg.id ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <AiBreathingLoader size="sm" tone="white" />
                                   ) : (
                                     <CheckCircle2 className="w-4 h-4" />
                                   )}
@@ -2119,7 +2118,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#223241] disabled:opacity-45 text-xs font-medium text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
                   >
                     {processingFile ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <AiBreathingLoader size="sm" tone="blue" />
                     ) : (
                       <Paperclip className="w-3.5 h-3.5" />
                     )}
@@ -2167,7 +2166,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     }`}
                   >
                     {isTranscribing ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <AiBreathingLoader size="sm" tone="blue" />
                     ) : isDictating ? (
                       <MicOff className="w-3.5 h-3.5" />
                     ) : (

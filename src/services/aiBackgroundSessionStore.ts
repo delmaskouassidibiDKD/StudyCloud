@@ -41,6 +41,22 @@ type Listener = () => void;
 
 const scopes = new Map<string, AiScopeState<any, any>>();
 const listenersByScope = new Map<string, Set<Listener>>();
+const sessionSections = new Map<string, string>();
+
+export function getSessionAppSection(appKey: string): string | null {
+  return sessionSections.get(appKey) || null;
+}
+
+export function setSessionAppSection(appKey: string, section: string): void {
+  if (!appKey || !section) return;
+  sessionSections.set(appKey, section);
+}
+
+export function getRunningTaskCount(scopeKey: string): number {
+  const state = scopes.get(scopeKey);
+  if (!state) return 0;
+  return Object.keys(state.runningByConv).length;
+}
 
 function createEmptyScope<TConv, TMsg>(): AiScopeState<TConv, TMsg> {
   return {

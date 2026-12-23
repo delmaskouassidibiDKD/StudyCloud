@@ -17,7 +17,6 @@ import {
   History,
   Image as ImageIcon,
   Languages,
-  Loader2,
   MessageSquare,
   Mic,
   MicOff,
@@ -857,10 +856,41 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
             assistantMsg,
           ];
           const nextRunning = { ...prev.runningByConv };
+          const finishedTask = nextRunning[finalKey] || nextRunning[targetConvKey];
           delete nextRunning[finalKey];
           delete nextRunning[targetConvKey];
+
+          let nextConvs = prev.conversations;
+          if (resolvedConvId) {
+            const exists = prev.conversations.find((c) => c.id === resolvedConvId);
+            const nowMs = Date.now();
+            const previewText = String(res.answer || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+            const updatedConv: AxioAiConversation = exists
+              ? {
+                  ...exists,
+                  last_message_preview: previewText || exists.last_message_preview,
+                  message_count: (exists.message_count || 0) + 2,
+                  updated_at: nowMs,
+                }
+              : {
+                  id: resolvedConvId,
+                  title:
+                    finishedTask?.draftTitle ||
+                    textToSend.trim().slice(0, 60) ||
+                    'Nouvelle conversation',
+                  model_id: runModelId || '',
+                  language: runLanguage || 'fr',
+                  last_message_preview: previewText,
+                  message_count: 2,
+                  created_at: finishedTask?.startedAt || nowMs,
+                  updated_at: nowMs,
+                };
+            nextConvs = [updatedConv, ...prev.conversations.filter((c) => c.id !== resolvedConvId)];
+          }
+
           return {
             ...prev,
+            conversations: nextConvs,
             messagesByConv: {
               ...prev.messagesByConv,
               [finalKey]: nextMsgs,
@@ -1085,8 +1115,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {loadingConvs ? (
-            <div className="flex items-center justify-center py-8 text-xs text-slate-400">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Chargement...
+            <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
+              <AiBreathingLoader size="sm" tone="indigo" />
+              <span>Chargement...</span>
             </div>
           ) : filteredConversations.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-slate-400">
@@ -1332,9 +1363,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset + 24}px` } : undefined}
         >
           {loadingMsgs ? (
-            <div className="flex h-full items-center justify-center text-sm text-slate-400">
-              <Loader2 className="mr-2 h-5 w-5 animate-spin text-indigo-500" />
-              Chargement de la conversation...
+            <div className="flex h-full items-center justify-center gap-2.5 text-sm text-slate-400">
+              <AiBreathingLoader size="md" tone="indigo" />
+              <span>Chargement de la conversation...</span>
             </div>
           ) : messages.length === 0 ? (
             <div className="mx-auto flex max-w-2xl flex-col items-center justify-center py-6 text-center">
@@ -1532,9 +1563,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                         )}
 
                         {actState.status === 'running' && (
-                          <div className="mt-3 flex items-center gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                            Enregistrement de vos modifications en cours dans Axio…
+                          <div className="mt-3 flex items-center gap-2.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                            <AiBreathingLoader size="sm" tone="indigo" />
+                            <span>Enregistrement de vos modifications en cours dans Axio…</span>
                           </div>
                         )}
 
@@ -1735,7 +1766,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-[#0D142B] hover:bg-slate-100 dark:hover:bg-[#1B274A] disabled:opacity-45 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
                     {attaching ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <AiBreathingLoader size="sm" tone="indigo" />
                     ) : (
                       <Paperclip className="w-3.5 h-3.5" />
                     )}
@@ -1781,7 +1812,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     }`}
                   >
                     {isTranscribing ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <AiBreathingLoader size="sm" tone="indigo" />
                     ) : isRecording ? (
                       <MicOff className="w-3.5 h-3.5" />
                     ) : (

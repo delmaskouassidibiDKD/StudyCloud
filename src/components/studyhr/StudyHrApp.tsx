@@ -58,6 +58,13 @@ import { StudyHrEmployeePortal } from './StudyHrEmployeePortal';
 import { StudyHrAiChatView } from './StudyHrAiChatView';
 import { StudyHrGuideView } from './StudyHrGuideView';
 import { DelmasRobot } from '../DelmasRobot';
+import { AiBreathingLoader } from '../AiBreathingLoader';
+import {
+  getRunningTaskCount,
+  getSessionAppSection,
+  setSessionAppSection,
+  subscribeAiScope,
+} from '../../services/aiBackgroundSessionStore';
 import { studyHrApi } from '../../services/studyHrApi';
 import { useAuth } from '../../context/AuthContext';
 import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
@@ -117,7 +124,26 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
-  const [section, setSection] = useState<StudyHrSection>('dashboard');
+  const [section, setSection] = useState<StudyHrSection>(
+    () => (getSessionAppSection('axio') as StudyHrSection) || 'dashboard'
+  );
+  const axioAiScopeKey = `axio:${workspace?.organization.id || activeOrgId || ''}`;
+  const [axioAiRunningCount, setAxioAiRunningCount] = useState<number>(() =>
+    axioAiScopeKey !== 'axio:' ? getRunningTaskCount(axioAiScopeKey) : 0
+  );
+  useEffect(() => {
+    setSessionAppSection('axio', section);
+  }, [section]);
+  useEffect(() => {
+    if (!axioAiScopeKey || axioAiScopeKey === 'axio:') {
+      setAxioAiRunningCount(0);
+      return;
+    }
+    setAxioAiRunningCount(getRunningTaskCount(axioAiScopeKey));
+    return subscribeAiScope(axioAiScopeKey, () => {
+      setAxioAiRunningCount(getRunningTaskCount(axioAiScopeKey));
+    });
+  }, [axioAiScopeKey]);
   const [selectedSiteId, setSelectedSiteId] = useState<string>('all');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
@@ -989,7 +1015,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
                         type="button"
                         onClick={() => handleSelectSection(item.id)}
                         title={sidebarCollapsed && !isDrawer ? item.label : undefined}
-                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        className={`relative w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                           active
                             ? 'bg-[#435BFF] text-white shadow-sm'
                             : 'text-[#A3AEC7] hover:bg-[#10172D] hover:text-[#F4F6FF]'
@@ -999,6 +1025,22 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
                           <span className="shrink-0">{item.icon}</span>
                           {(!sidebarCollapsed || isDrawer) && <span className="truncate">{item.label}</span>}
                         </div>
+                        {(!sidebarCollapsed || isDrawer) && item.id === 'ai_assistant' && axioAiRunningCount > 0 && (
+                          <span
+                            className="inline-flex items-center gap-1.5 shrink-0"
+                            title={`${axioAiRunningCount} tâche(s) IA en cours en arrière-plan`}
+                          >
+                            <AiBreathingLoader size="sm" tone={active ? 'white' : 'indigo'} />
+                            {axioAiRunningCount > 1 && (
+                              <span className={`text-[10px] font-bold tabular-nums ${active ? 'text-white' : 'text-[#8DA0FF]'}`}>
+                                {axioAiRunningCount}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                        {sidebarCollapsed && !isDrawer && item.id === 'ai_assistant' && axioAiRunningCount > 0 && (
+                          <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-400 ai-breathe-core" />
+                        )}
                         {(!sidebarCollapsed || isDrawer) && item.badge ? (
                           <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${active ? 'bg-white/20 text-white' : 'bg-[#435BFF]/20 text-[#8DA0FF]'}`}>
                             {item.badge}

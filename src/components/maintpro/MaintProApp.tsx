@@ -52,6 +52,13 @@ import { getWorkerApiUrl } from '../../services/api';
 import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
 import proLogo from '../../assets/pro-logo.jpg';
 import { DelmasRobot } from '../DelmasRobot';
+import { AiBreathingLoader } from '../AiBreathingLoader';
+import {
+  getRunningTaskCount,
+  getSessionAppSection,
+  setSessionAppSection,
+  subscribeAiScope,
+} from '../../services/aiBackgroundSessionStore';
 import {
   BillingDocument,
   DocCategory,
@@ -164,7 +171,21 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
   const [quotaBanner, setQuotaBanner] = useState<string | null>(null);
   const [pendingOps, setPendingOps] = useState<number>(0);
 
-  const [activeSection, setActiveSection] = useState<MaintSection>('dashboard');
+  const [activeSection, setActiveSection] = useState<MaintSection>(
+    () => (getSessionAppSection('maintpro') as MaintSection) || 'dashboard'
+  );
+  const [maintAiRunningCount, setMaintAiRunningCount] = useState<number>(() =>
+    getRunningTaskCount('maintpro')
+  );
+  useEffect(() => {
+    setSessionAppSection('maintpro', activeSection);
+  }, [activeSection]);
+  useEffect(() => {
+    setMaintAiRunningCount(getRunningTaskCount('maintpro'));
+    return subscribeAiScope('maintpro', () => {
+      setMaintAiRunningCount(getRunningTaskCount('maintpro'));
+    });
+  }, []);
   const [selectedSiteId, setSelectedSiteId] = useState<string>('');
   const [selectedDate, setSelectedDate] = useState<string>(() => formatIsoDate(new Date()));
   const [activeDetailTaskId, setActiveDetailTaskId] = useState<string | null>(null);
@@ -2064,6 +2085,19 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
                           )}
                           {!compact && <span className="truncate">{item.label}</span>}
                         </span>
+                        {!compact && item.id === 'lia' && maintAiRunningCount > 0 && (
+                          <span
+                            className="inline-flex items-center gap-1.5 shrink-0"
+                            title={`${maintAiRunningCount} tâche(s) IA en cours en arrière-plan`}
+                          >
+                            <AiBreathingLoader size="sm" tone="blue" />
+                            {maintAiRunningCount > 1 && (
+                              <span className="text-[10px] font-bold tabular-nums text-[#2457D6] dark:text-blue-400">
+                                {maintAiRunningCount}
+                              </span>
+                            )}
+                          </span>
+                        )}
                         {!compact && typeof item.count === 'number' && item.count > 0 && (
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
@@ -2076,6 +2110,9 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
                           >
                             {item.count > 99 ? '99+' : item.count}
                           </span>
+                        )}
+                        {compact && item.id === 'lia' && maintAiRunningCount > 0 && (
+                          <span className="absolute top-1 right-1.5 w-2 h-2 rounded-full bg-[#2457D6] dark:bg-blue-400 ai-breathe-core" />
                         )}
                         {compact && typeof item.count === 'number' && item.count > 0 && (
                           <span className="absolute top-1 right-1.5 w-1.5 h-1.5 rounded-full bg-[#D96B27]" />
