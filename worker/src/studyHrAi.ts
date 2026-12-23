@@ -42,6 +42,7 @@ import {
   type CreationSdkVisualFrame,
 } from './creationSdkBridge';
 import {
+  createSseResponse,
   generateWithEdgeAiSdk,
   recoverActionsWithEdgeSdk,
   transcribeAudioDataUrlEdge,
@@ -2557,7 +2558,7 @@ export async function handleStudyHrAiRoutes(
       }
       if (companySummary) {
         userContextParts.push(
-          `[RÉFÉRENCE TECHNIQUE UNIQUEMENT POUR CIBLER LES NOMS EXISTANTS LORS D'UNE ACTION — NE PAS RÉSUMER NI COMMENTER CES DONNÉES EXISTANTES À LA PLACE DE L'IMAGE/DU FICHIER JOINT]\n<company_data_readonly>\n${useCompactCompanyContext ? compactCompanyHint : companySummary.contextJson}\n</company_data_readonly>`
+          `[RÉFÉRENCE TECHNIQUE UNIQUEMENT POUR CIBLER LES NOMS EXISTANTS LORS D'UNE ACTION — NE PAS RÉSUMER NI COMMENTER CES DONNÉES EXISTANTES À LA PLACE DE L'IMAGE/DU FICHIER JOINT]\n<company_data_readonly>\n${(useCompactCompanyContext ? compactCompanyHint : companySummary.contextJson).slice(0, 2600)}\n</company_data_readonly>`
         );
       }
     } else {
@@ -2570,190 +2571,173 @@ export async function handleStudyHrAiRoutes(
       userContextParts.push(effectiveUserPrompt);
     }
     const finalUserText = userContextParts.join('\n\n');
+    const wantStream = body.stream === true;
 
-    const userMessageContent: LlmMessageInput['content'] =
-      validatedImages.length > 0
-        ? [
-            { type: 'text', text: finalUserText },
-            ...validatedImages.slice(0, MAX_AI_VISUAL_FRAMES).map((img) => ({
-              type: 'image_url' as const,
-              image_url: { url: img.dataUrl },
-            })),
-          ]
-        : finalUserText;
-
-    const llmMessages: LlmMessageInput[] = [
-      { role: 'system', content: systemPrompt },
-      ...recentHistory,
-      { role: 'user', content: userMessageContent },
-    ];
-
-    const pipelineRes = await generateWithEdgeAiSdk({
-      rawEnv,
-      selectedModel: chosenModel,
-      assistantApp: 'axio',
-      systemPrompt,
-      userPrompt: finalUserText,
-      rawUserPrompt: effectiveUserPrompt,
-      history: recentHistory,
-      visualImages: validVisualFrames,
-      videoFrames: validVideoFrames,
-      compactReferenceHint: compactCompanyHint,
-      maxTokens: intent === 'SMALL_TALK' ? 500 : 3000,
-      temperature: intent === 'SMALL_TALK' ? 0.45 : 0.2,
-      workshopFallback:
-        rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
-          ? () =>
-              callCreationMenuSdkFast({
-                rawEnv,
-                authHeader: request.headers.get('Authorization'),
-                userId: actorUserId,
-                conversationId,
-                assistantApp: 'axio',
-                systemPrompt,
-                userPrompt: finalUserText,
-                history: recentHistory,
-                attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,
-                attachedFileName: attachmentsMeta[0]?.name || undefined,
-                visualImages: validVisualFrames,
-                videoFrames: validVideoFrames,
-                audioClips: validAudioClips,
-                preferredModel: chosenModel._viaWorkshopBackend ? chosenModel.model_id : undefined,
-                powerMode: true,
-                timeoutMs: 26_000,
-              })
-          : undefined,
-    });
-
-    if (pipelineRes.ok) {
-      chosenModel = {
-        ...chosenModel,
-        model_id: pipelineRes.modelId || chosenModel.model_id,
-        provider: pipelineRes.provider || chosenModel.provider,
-        name: selectedDisplayLabel,
-        nickname: selectedDisplayLabel,
-      };
-    }
-
-    let rawAnswer = pipelineRes.ok ? pipelineRes.text : '';
-    if (!rawAnswer) {
-      if (hasUserAttachments) {
-        rawAnswer = `Je n’ai pas pu finaliser la lecture de votre pièce jointe (${attachmentsMeta.map((a) => a.name).join(', ')}) pour le moment en raison d’une indisponibilité temporaire du moteur d’analyse visuelle. Veuillez réessayer dans quelques secondes.`;
-      } else if (companySummary) {
-        rawAnswer = buildDeterministicFallbackAnswer(companySummary, ctx.org.name || 'Entreprise');
-      } else {
-        rawAnswer = `Bonjour ${ctx.actorName} ! Je suis **${selectedDisplayLabel}** dans Axio. Je peux analyser vos présences, créer vos sections et employés, tracer des courbes ou rédiger vos annonces. Que souhaitez-vous faire ?`;
-      }
-    }
-
-    const structured = extractAxioStructuredBlocks(rawAnswer, {
-      langCode: lang.code,
-      ensureFallbacks: true,
-      perms: ctx.perms,
-    });
-
-    // Passe éclair de récupération d'actions structurées via Vercel AI SDK + workers-ai-provider
-    if (
-      pipelineRes.ok &&
-      intent !== 'SMALL_TALK' &&
-      shouldTriggerActionRecovery({
-        userPrompt: effectiveUserPrompt,
-        assistantAnswer: structured.cleanAnswer,
-        hasAttachments: attachmentsMeta.length > 0,
-        existingActionsCount: structured.proposedActions.length,
-      })
-    ) {
-      const axioSchemaHint = [
-        'CREATE_SECTION: { "name": "...", "code": "SEC" }',
-        'UPDATE_SECTION: { "targetName": "...", "name": "..." }',
-        'CREATE_EMPLOYEE: { "firstName": "...", "lastName": "...", "jobTitle": "...", "sectionName": "...", "status": "active|intern|probation", "email": "...", "phone": "...", "baseSalary": 0 }',
-        'UPDATE_EMPLOYEE: { "employeeName": "Prénom Nom", "jobTitle": "...", "sectionName": "...", "status": "..." }',
-        'RECORD_ATTENDANCE: { "employeeName": "Prénom Nom", "eventType": "clock_in|clock_out|remote|mission", "workDate": "YYYY-MM-DD", "note": "..." }',
-        'CREATE_LEAVE_REQUEST: { "employeeName": "Prénom Nom", "leaveTypeName": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "reason": "..." }',
-        'CREATE_CONTRACT: { "employeeName": "Prénom Nom", "contractType": "CDI|CDD|stage", "title": "...", "startDate": "YYYY-MM-DD", "salaryGross": 0 }',
-        'SAVE_PAYROLL_VARIABLE: { "employeeName": "Prénom Nom", "periodMonth": "YYYY-MM", "baseSalary": 0, "bonusAmount": 0 }',
-        'CREATE_ANNOUNCEMENT: { "title": "...", "message": "...", "kind": "info|salary|convocation|event|urgent", "targetScope": "all|section|employee" }',
-        'CREATE_CALENDAR_EVENT: { "title": "...", "eventDate": "YYYY-MM-DD", "startTime": "09:00", "endTime": "10:00", "category": "meeting|training|todo|hr_deadline" }',
-      ].join('\n');
-
-      const recoveredRaw = await recoverActionsWithEdgeSdk({
+    const executeAxioTurn = async (onDelta?: (chunk: string) => void) => {
+      const pipelineRes = await generateWithEdgeAiSdk({
         rawEnv,
-        userPrompt: effectiveUserPrompt,
-        assistantAnswer: structured.cleanAnswer,
-        allowedActionsSchema: axioSchemaHint,
-        compactEntitiesHint: compactCompanyHint,
+        selectedModel: chosenModel,
+        assistantApp: 'axio',
+        systemPrompt,
+        userPrompt: finalUserText,
+        rawUserPrompt: effectiveUserPrompt,
+        history: recentHistory,
+        visualImages: validVisualFrames,
+        videoFrames: validVideoFrames,
+        compactReferenceHint: compactCompanyHint.slice(0, 2600),
+        maxTokens: intent === 'SMALL_TALK' ? 450 : hasUserAttachments ? 1800 : 2400,
+        temperature: intent === 'SMALL_TALK' ? 0.45 : 0.2,
+        onDelta,
+        workshopFallback:
+          rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
+            ? () =>
+                callCreationMenuSdkFast({
+                  rawEnv,
+                  authHeader: request.headers.get('Authorization'),
+                  userId: actorUserId,
+                  conversationId,
+                  assistantApp: 'axio',
+                  systemPrompt,
+                  userPrompt: finalUserText,
+                  history: recentHistory,
+                  attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,
+                  attachedFileName: attachmentsMeta[0]?.name || undefined,
+                  visualImages: validVisualFrames,
+                  videoFrames: validVideoFrames,
+                  audioClips: validAudioClips,
+                  preferredModel: chosenModel._viaWorkshopBackend ? chosenModel.model_id : undefined,
+                  powerMode: true,
+                  timeoutMs: 18_000,
+                })
+            : undefined,
       });
-      if (recoveredRaw) {
-        const recParsed = extractAxioStructuredBlocks(recoveredRaw, {
-          langCode: lang.code,
-          ensureFallbacks: false,
-          perms: ctx.perms,
-        });
-        if (recParsed.proposedActions.length > 0) {
-          structured.proposedActions = recParsed.proposedActions;
+
+      if (pipelineRes.ok) {
+        chosenModel = {
+          ...chosenModel,
+          model_id: pipelineRes.modelId || chosenModel.model_id,
+          provider: pipelineRes.provider || chosenModel.provider,
+          name: selectedDisplayLabel,
+          nickname: selectedDisplayLabel,
+        };
+      }
+
+      let rawAnswer = pipelineRes.ok ? pipelineRes.text : '';
+      if (!rawAnswer) {
+        if (hasUserAttachments) {
+          rawAnswer = `Je n’ai pas pu finaliser la lecture de votre pièce jointe (${attachmentsMeta.map((a) => a.name).join(', ')}) pour le moment en raison d’une indisponibilité temporaire du moteur d’analyse visuelle. Veuillez réessayer dans quelques secondes.`;
+        } else if (companySummary) {
+          rawAnswer = buildDeterministicFallbackAnswer(companySummary, ctx.org.name || 'Entreprise');
+        } else {
+          rawAnswer = `Bonjour ${ctx.actorName} ! Je suis **${selectedDisplayLabel}** dans Axio. Je peux analyser vos présences, créer vos sections et employés, tracer des courbes ou rédiger vos annonces. Que souhaitez-vous faire ?`;
         }
       }
-    }
 
-    const billing = pipelineRes.ok
-      ? await deductUserAiCreditsAtomic(db, actorUserId, chosenModel, pipelineRes.promptTokens, pipelineRes.completionTokens)
-      : { creditsDeducted: 0, creditsRemaining: creditsBefore };
+      const structured = extractAxioStructuredBlocks(rawAnswer, {
+        langCode: lang.code,
+        ensureFallbacks: true,
+        perms: ctx.perms,
+      });
 
-    // Persister les 2 messages (user + assistant) en D1
-    const userMsgId = randomId('axm');
-    const asstMsgId = randomId('axm');
-    const asstTs = Date.now();
-    const preview = cleanStr(structured.cleanAnswer.replace(/```[\s\S]*?```/g, '').replace(/[#*_`]/g, ''), 110);
+      if (
+        pipelineRes.ok &&
+        intent !== 'SMALL_TALK' &&
+        shouldTriggerActionRecovery({
+          userPrompt: effectiveUserPrompt,
+          assistantAnswer: structured.cleanAnswer,
+          hasAttachments: attachmentsMeta.length > 0,
+          existingActionsCount: structured.proposedActions.length,
+        })
+      ) {
+        const axioSchemaHint = [
+          'CREATE_SECTION: { "name": "...", "code": "SEC" }',
+          'UPDATE_SECTION: { "targetName": "...", "name": "..." }',
+          'CREATE_EMPLOYEE: { "firstName": "...", "lastName": "...", "jobTitle": "...", "sectionName": "...", "status": "active|intern|probation", "email": "...", "phone": "...", "baseSalary": 0 }',
+          'UPDATE_EMPLOYEE: { "employeeName": "Prénom Nom", "jobTitle": "...", "sectionName": "...", "status": "..." }',
+          'RECORD_ATTENDANCE: { "employeeName": "Prénom Nom", "eventType": "clock_in|clock_out|remote|mission", "workDate": "YYYY-MM-DD", "note": "..." }',
+          'CREATE_LEAVE_REQUEST: { "employeeName": "Prénom Nom", "leaveTypeName": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "reason": "..." }',
+          'CREATE_CONTRACT: { "employeeName": "Prénom Nom", "contractType": "CDI|CDD|stage", "title": "...", "startDate": "YYYY-MM-DD", "salaryGross": 0 }',
+          'SAVE_PAYROLL_VARIABLE: { "employeeName": "Prénom Nom", "periodMonth": "YYYY-MM", "baseSalary": 0, "bonusAmount": 0 }',
+          'CREATE_ANNOUNCEMENT: { "title": "...", "message": "...", "kind": "info|salary|convocation|event|urgent", "targetScope": "all|section|employee" }',
+          'CREATE_CALENDAR_EVENT: { "title": "...", "eventDate": "YYYY-MM-DD", "startTime": "09:00", "endTime": "10:00", "category": "meeting|training|todo|hr_deadline" }',
+        ].join('\n');
 
-    await db.batch([
-      db
-        .prepare(
-          `INSERT INTO shr_ai_messages (id, conversation_id, tenant_id, user_id, role, content, attachments_json, sources_json, proposed_actions_json, followups_json, model_used, intent, credits_used, created_at)
-           VALUES (?, ?, ?, ?, 'user', ?, ?, '[]', '[]', '[]', '', ?, 0, ?)`
-        )
-        .bind(userMsgId, conversationId, tenantId, actorUserId, rawPrompt || '[Pièce jointe]', JSON.stringify(attachmentsMeta), intent, now),
-      db
-        .prepare(
-          `INSERT INTO shr_ai_messages (id, conversation_id, tenant_id, user_id, role, content, attachments_json, sources_json, proposed_actions_json, followups_json, model_used, intent, credits_used, created_at)
-           VALUES (?, ?, ?, ?, 'assistant', ?, '[]', ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(
-          asstMsgId,
-          conversationId,
-          tenantId,
-          actorUserId,
-          structured.cleanAnswer,
-          JSON.stringify(webSources),
-          JSON.stringify(structured.proposedActions),
-          JSON.stringify(structured.followUpQuestions),
-          selectedDisplayLabel,
-          intent,
-          billing.creditsDeducted,
-          asstTs
-        ),
-      db
-        .prepare(
-          `UPDATE shr_ai_conversations
-           SET message_count = message_count + 2,
-               last_message_preview = ?,
-               model_id = ?,
-               language = ?,
-               title = CASE WHEN message_count = 0 AND (title = 'Nouvelle conversation' OR title = '') THEN ? ELSE title END,
-               updated_at = ?
-           WHERE id = ? AND tenant_id = ? AND user_id = ?`
-        )
-        .bind(preview, selectedPublicModelId, lang.code, convTitleSeed, asstTs, conversationId, tenantId, actorUserId),
-    ]);
+        const recoveredRaw = await recoverActionsWithEdgeSdk({
+          rawEnv,
+          userPrompt: effectiveUserPrompt,
+          assistantAnswer: structured.cleanAnswer,
+          allowedActionsSchema: axioSchemaHint,
+          compactEntitiesHint: compactCompanyHint.slice(0, 2200),
+        });
+        if (recoveredRaw) {
+          const recParsed = extractAxioStructuredBlocks(recoveredRaw, {
+            langCode: lang.code,
+            ensureFallbacks: false,
+            perms: ctx.perms,
+          });
+          if (recParsed.proposedActions.length > 0) {
+            structured.proposedActions = recParsed.proposedActions;
+          }
+        }
+      }
 
-    syncStorage();
-    await ctx.logAudit('ai.assist', 'ai_conversation', conversationId, {
-      intent,
-      actionsProposed: structured.proposedActions.length,
-      creditsUsed: billing.creditsDeducted,
-    });
+      const billing = pipelineRes.ok
+        ? await deductUserAiCreditsAtomic(db, actorUserId, chosenModel, pipelineRes.promptTokens, pipelineRes.completionTokens)
+        : { creditsDeducted: 0, creditsRemaining: creditsBefore };
 
-    return jsonResponse(
-      {
+      const userMsgId = randomId('axm');
+      const asstMsgId = randomId('axm');
+      const asstTs = Date.now();
+      const preview = cleanStr(structured.cleanAnswer.replace(/```[\s\S]*?```/g, '').replace(/[#*_`]/g, ''), 110);
+
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO shr_ai_messages (id, conversation_id, tenant_id, user_id, role, content, attachments_json, sources_json, proposed_actions_json, followups_json, model_used, intent, credits_used, created_at)
+             VALUES (?, ?, ?, ?, 'user', ?, ?, '[]', '[]', '[]', '', ?, 0, ?)`
+          )
+          .bind(userMsgId, conversationId, tenantId, actorUserId, rawPrompt || '[Pièce jointe]', JSON.stringify(attachmentsMeta), intent, now),
+        db
+          .prepare(
+            `INSERT INTO shr_ai_messages (id, conversation_id, tenant_id, user_id, role, content, attachments_json, sources_json, proposed_actions_json, followups_json, model_used, intent, credits_used, created_at)
+             VALUES (?, ?, ?, ?, 'assistant', ?, '[]', ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            asstMsgId,
+            conversationId,
+            tenantId,
+            actorUserId,
+            structured.cleanAnswer,
+            JSON.stringify(webSources),
+            JSON.stringify(structured.proposedActions),
+            JSON.stringify(structured.followUpQuestions),
+            selectedDisplayLabel,
+            intent,
+            billing.creditsDeducted,
+            asstTs
+          ),
+        db
+          .prepare(
+            `UPDATE shr_ai_conversations
+             SET message_count = message_count + 2,
+                 last_message_preview = ?,
+                 model_id = ?,
+                 language = ?,
+                 title = CASE WHEN message_count = 0 AND (title = 'Nouvelle conversation' OR title = '') THEN ? ELSE title END,
+                 updated_at = ?
+             WHERE id = ? AND tenant_id = ? AND user_id = ?`
+          )
+          .bind(preview, selectedPublicModelId, lang.code, convTitleSeed, asstTs, conversationId, tenantId, actorUserId),
+      ]);
+
+      syncStorage();
+      await ctx.logAudit('ai.assist', 'ai_conversation', conversationId, {
+        intent,
+        actionsProposed: structured.proposedActions.length,
+        creditsUsed: billing.creditsDeducted,
+      });
+
+      return {
         conversationId,
         userMessageId: userMsgId,
         assistantMessageId: asstMsgId,
@@ -2765,10 +2749,18 @@ export async function handleStudyHrAiRoutes(
         modelUsed: selectedDisplayLabel,
         creditsUsed: billing.creditsDeducted,
         creditsRemaining: billing.creditsRemaining,
-      },
-      200,
-      origin
-    );
+      };
+    };
+
+    if (wantStream) {
+      return createSseResponse(origin, async (send) => {
+        send('status', { stage: 'analyzing' });
+        const payload = await executeAxioTurn((chunk) => send('delta', { text: chunk }));
+        send('done', payload);
+      });
+    }
+
+    return jsonResponse(await executeAxioTurn(), 200, origin);
   }
 
   return null;

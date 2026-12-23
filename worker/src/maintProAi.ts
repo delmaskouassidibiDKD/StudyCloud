@@ -53,6 +53,7 @@ import {
   type CreationSdkVisualFrame,
 } from './creationSdkBridge';
 import {
+  createSseResponse,
   generateWithEdgeAiSdk,
   recoverActionsWithEdgeSdk,
   transcribeAudioDataUrlEdge,
@@ -2529,6 +2530,8 @@ export async function handleMaintProAiRoutes(
       );
     }
 
+    const wantStream = body.stream === true;
+
     // =========================================================================
     // VOIE EXPRESS ULTRA-RAPIDE POUR SALUTATIONS / PRÉSENTATIONS (SMALL_TALK)
     // =========================================================================
@@ -2544,84 +2547,81 @@ export async function handleMaintProAiRoutes(
         '```',
       ].join('\n');
 
-      const fastMessages: LlmMessageInput[] = [
-        { role: 'system', content: fastPrompt },
-        { role: 'user', content: effectivePrompt },
-      ];
+      const executeSmallTalk = async (onDelta?: (chunk: string) => void) => {
+        let rawSmallTalk = '';
+        let modelUsed = selectedModel;
+        let pTok = 0;
+        let cTok = 0;
 
-      let rawSmallTalk = '';
-      let modelUsed = selectedModel;
-      let pTok = 0;
-      let cTok = 0;
+        const sdkSmallTalk = await generateWithEdgeAiSdk({
+          rawEnv,
+          selectedModel,
+          assistantApp: 'maintpro',
+          systemPrompt: fastPrompt,
+          userPrompt: effectivePrompt,
+          rawUserPrompt: effectivePrompt,
+          history: [],
+          maxTokens: 380,
+          temperature: 0.4,
+          onDelta,
+          workshopFallback: selectedModel._viaWorkshopBackend
+            ? () =>
+                callCreationMenuSdkFast({
+                  rawEnv,
+                  authHeader: request.headers.get('Authorization'),
+                  userId,
+                  conversationId,
+                  assistantApp: 'maintpro',
+                  systemPrompt: fastPrompt,
+                  userPrompt: effectivePrompt,
+                  history: [],
+                  preferredModel: selectedModel.model_id,
+                  powerMode: true,
+                  timeoutMs: 14_000,
+                })
+            : undefined,
+        });
+        if (sdkSmallTalk.ok && sdkSmallTalk.text) {
+          rawSmallTalk = sdkSmallTalk.text;
+          pTok = sdkSmallTalk.promptTokens;
+          cTok = sdkSmallTalk.completionTokens;
+        } else {
+          rawSmallTalk =
+            `Bonjour ! Je suis **${selectedDisplayLabel}**, votre assistant technique **StudyCloud Maintenance**. Comment puis-je vous aider aujourd’hui ? Je peux analyser vos équipements, pannes, stocks et coûts, tracer des tableaux ou graphiques, rechercher une information technique sur Internet, lire un devis, un PDF, une image ou un audio importé, et préparer vos enregistrements avec votre accord.`;
+          onDelta?.(rawSmallTalk);
+        }
 
-      const sdkSmallTalk = await generateWithEdgeAiSdk({
-        rawEnv,
-        selectedModel,
-        assistantApp: 'maintpro',
-        systemPrompt: fastPrompt,
-        userPrompt: effectivePrompt,
-        rawUserPrompt: effectivePrompt,
-        history: [],
-        maxTokens: 380,
-        temperature: 0.4,
-        workshopFallback: selectedModel._viaWorkshopBackend
-          ? () =>
-              callCreationMenuSdkFast({
-                rawEnv,
-                authHeader: request.headers.get('Authorization'),
-                userId,
-                conversationId,
-                assistantApp: 'maintpro',
-                systemPrompt: fastPrompt,
-                userPrompt: effectivePrompt,
-                history: [],
-                preferredModel: selectedModel.model_id,
-                powerMode: true,
-                timeoutMs: 18_000,
-              })
-          : undefined,
-      });
-      if (sdkSmallTalk.ok && sdkSmallTalk.text) {
-        rawSmallTalk = sdkSmallTalk.text;
-        pTok = sdkSmallTalk.promptTokens;
-        cTok = sdkSmallTalk.completionTokens;
-      } else {
-        rawSmallTalk =
-          `Bonjour ! Je suis **${selectedDisplayLabel}**, votre assistant technique **StudyCloud Maintenance**. Comment puis-je vous aider aujourd’hui ? Je peux analyser vos équipements, pannes, stocks et coûts, tracer des tableaux ou graphiques, rechercher une information technique sur Internet, lire un devis, un PDF, une image ou un audio importé, et préparer vos enregistrements avec votre accord.`;
-      }
+        const parsedSmallTalk = extractStructuredBlocks(rawSmallTalk, {
+          langCode: lang.code,
+          ensureFallbacks: true,
+        });
+        const answer = parsedSmallTalk.cleanAnswer || rawSmallTalk;
+        const followUpQuestions = parsedSmallTalk.followUpQuestions;
 
-      const parsedSmallTalk = extractStructuredBlocks(rawSmallTalk, {
-        langCode: lang.code,
-        ensureFallbacks: true,
-      });
-      const answer = parsedSmallTalk.cleanAnswer || rawSmallTalk;
-      const followUpQuestions = parsedSmallTalk.followUpQuestions;
+        const tokensUsed = pTok + cTok;
+        let creditsUsed = 0;
+        let creditsRemaining = currentCredits;
+        if (tokensUsed > 0) {
+          const billing = await deductUserAiCreditsAtomic(db, userId, modelUsed, pTok, cTok);
+          creditsUsed = billing.creditsDeducted;
+          creditsRemaining = billing.creditsRemaining ?? currentCredits;
+        }
 
-      const tokensUsed = pTok + cTok;
-      let creditsUsed = 0;
-      let creditsRemaining = currentCredits;
-      if (tokensUsed > 0) {
-        const billing = await deductUserAiCreditsAtomic(db, userId, modelUsed, pTok, cTok);
-        creditsUsed = billing.creditsDeducted;
-        creditsRemaining = billing.creditsRemaining ?? currentCredits;
-      }
+        const saved = await persistTurn({
+          answer,
+          blockedBySafety: false,
+          uncertainty: 'FAIBLE',
+          sources: [],
+          webSources: [],
+          proposedActions: [],
+          followUpQuestions,
+          dataLimits: [],
+          modelUsed,
+          tokensUsed,
+          creditsUsed,
+        });
 
-      const saved = await persistTurn({
-        answer,
-        blockedBySafety: false,
-        uncertainty: 'FAIBLE',
-        sources: [],
-        webSources: [],
-        proposedActions: [],
-        followUpQuestions,
-        dataLimits: [],
-        modelUsed,
-        tokensUsed,
-        creditsUsed,
-      });
-
-      return jsonResponse(
-        {
+        return {
           success: true,
           aiGenerated: true,
           blockedBySafety: false,
@@ -2644,10 +2644,18 @@ export async function handleMaintProAiRoutes(
           dataLimits: [],
           draft: null,
           ...saved,
-        },
-        200,
-        origin
-      );
+        };
+      };
+
+      if (wantStream) {
+        return createSseResponse(origin, async (send) => {
+          send('status', { stage: 'analyzing' });
+          const payload = await executeSmallTalk((chunk) => send('delta', { text: chunk }));
+          send('done', payload);
+        });
+      }
+
+      return jsonResponse(await executeSmallTalk(), 200, origin);
     }
 
     // =========================================================================
@@ -2829,11 +2837,11 @@ export async function handleMaintProAiRoutes(
         userTextSections.push(`<web_results_readonly>\n${JSON.stringify(webSources)}\n</web_results_readonly>`);
       }
       userTextSections.push(
-        `[RÉFÉRENCE TECHNIQUE UNIQUEMENT POUR CIBLER LES NOMS EXISTANTS LORS D'UNE ACTION — NE PAS RÉSUMER NI COMMENTER CES DONNÉES EXISTANTES À LA PLACE DE L'IMAGE/DU FICHIER JOINT]\n<workshop_data_readonly>\n${compactDocumentContextJson}\n</workshop_data_readonly>`
+        `[RÉFÉRENCE TECHNIQUE UNIQUEMENT POUR CIBLER LES NOMS EXISTANTS LORS D'UNE ACTION — NE PAS RÉSUMER NI COMMENTER CES DONNÉES EXISTANTES À LA PLACE DE L'IMAGE/DU FICHIER JOINT]\n<workshop_data_readonly>\n${compactDocumentContextJson.slice(0, 2600)}\n</workshop_data_readonly>`
       );
     } else {
       userTextSections.push(
-        `<workshop_data_readonly>\n${useCompactContext ? compactDocumentContextJson : contextJson}\n</workshop_data_readonly>`
+        `<workshop_data_readonly>\n${useCompactContext ? compactDocumentContextJson.slice(0, 2600) : contextJson}\n</workshop_data_readonly>`
       );
       if (webSources.length > 0) {
         userTextSections.push(`<web_results_readonly>\n${JSON.stringify(webSources)}\n</web_results_readonly>`);
@@ -2842,176 +2850,158 @@ export async function handleMaintProAiRoutes(
     }
     const combinedUserText = userTextSections.join('\n\n');
 
-    const finalUserContent: LlmMessageInput['content'] =
-      validImages.length > 0
-        ? [
-            { type: 'text', text: combinedUserText },
-            ...validImages.slice(0, MAX_AI_VISUAL_FRAMES).map((img) => ({
-              type: 'image_url' as const,
-              image_url: { url: img.dataUrl },
-            })),
-          ]
-        : combinedUserText;
+    const executeFullTurn = async (onDelta?: (chunk: string) => void) => {
+      const pipelineRes = await generateWithEdgeAiSdk({
+        rawEnv,
+        selectedModel,
+        assistantApp: 'maintpro',
+        systemPrompt,
+        userPrompt: combinedUserText,
+        rawUserPrompt: effectivePrompt,
+        history: priorHistory,
+        visualImages: validVisualFrames,
+        videoFrames: validVideoFrames,
+        compactReferenceHint: compactDocumentContextJson.slice(0, 2600),
+        maxTokens: hasUserAttachments ? 1800 : 2400,
+        temperature: 0.2,
+        onDelta,
+        workshopFallback:
+          rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
+            ? () =>
+                callCreationMenuSdkFast({
+                  rawEnv,
+                  authHeader: request.headers.get('Authorization'),
+                  userId,
+                  conversationId,
+                  assistantApp: 'maintpro',
+                  systemPrompt,
+                  userPrompt: combinedUserText,
+                  history: priorHistory,
+                  attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,
+                  attachedFileName: attachmentMetas[0]?.name || undefined,
+                  visualImages: validVisualFrames,
+                  videoFrames: validVideoFrames,
+                  audioClips: validAudioClips,
+                  preferredModel: selectedModel._viaWorkshopBackend ? selectedModel.model_id : undefined,
+                  powerMode: true,
+                  timeoutMs: 18_000,
+                })
+            : undefined,
+      });
 
-    const llmMessages: LlmMessageInput[] = [
-      { role: 'system', content: systemPrompt },
-      ...priorHistory,
-      { role: 'user', content: finalUserContent },
-    ];
+      let rawAnswer = '';
+      let blockedByOutputSafety = false;
+      let modelUsed: ResolvedMaintAiModel = selectedModel;
+      let promptTokens = pipelineRes.promptTokens || 0;
+      let completionTokens = pipelineRes.completionTokens || 0;
 
-    const pipelineRes = await generateWithEdgeAiSdk({
-      rawEnv,
-      selectedModel,
-      assistantApp: 'maintpro',
-      systemPrompt,
-      userPrompt: combinedUserText,
-      rawUserPrompt: effectivePrompt,
-      history: priorHistory,
-      visualImages: validVisualFrames,
-      videoFrames: validVideoFrames,
-      compactReferenceHint: compactDocumentContextJson,
-      maxTokens: 3000,
-      temperature: 0.2,
-      workshopFallback:
-        rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
-          ? () =>
-              callCreationMenuSdkFast({
-                rawEnv,
-                authHeader: request.headers.get('Authorization'),
-                userId,
-                conversationId,
-                assistantApp: 'maintpro',
-                systemPrompt,
-                userPrompt: combinedUserText,
-                history: priorHistory,
-                attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,
-                attachedFileName: attachmentMetas[0]?.name || undefined,
-                visualImages: validVisualFrames,
-                videoFrames: validVideoFrames,
-                audioClips: validAudioClips,
-                preferredModel: selectedModel._viaWorkshopBackend ? selectedModel.model_id : undefined,
-                powerMode: true,
-                timeoutMs: 26_000,
-              })
-          : undefined,
-    });
-
-    let rawAnswer = '';
-    let blockedByOutputSafety = false;
-    let modelUsed: ResolvedMaintAiModel = selectedModel;
-    let promptTokens = pipelineRes.promptTokens || 0;
-    let completionTokens = pipelineRes.completionTokens || 0;
-
-    if (pipelineRes.ok && pipelineRes.text) {
-      modelUsed = {
-        ...selectedModel,
-        model_id: pipelineRes.modelId || selectedModel.model_id,
-        provider: pipelineRes.provider || selectedModel.provider,
-        name: selectedDisplayLabel,
-        nickname: selectedDisplayLabel,
-      };
-      const outSafety = detectUnsafeIndustrialOutput(pipelineRes.text);
-      if (outSafety.unsafe) {
-        blockedByOutputSafety = true;
-        rawAnswer = `Réponse filtrée par sécurité industrielle (${outSafety.reason}). Toute décision de sûreté, consignation (LOTO) ou remise en service doit être validée physiquement par un professionnel habilité.`;
-      } else {
-        rawAnswer = pipelineRes.text;
+      if (pipelineRes.ok && pipelineRes.text) {
+        modelUsed = {
+          ...selectedModel,
+          model_id: pipelineRes.modelId || selectedModel.model_id,
+          provider: pipelineRes.provider || selectedModel.provider,
+          name: selectedDisplayLabel,
+          nickname: selectedDisplayLabel,
+        };
+        const outSafety = detectUnsafeIndustrialOutput(pipelineRes.text);
+        if (outSafety.unsafe) {
+          blockedByOutputSafety = true;
+          rawAnswer = `Réponse filtrée par sécurité industrielle (${outSafety.reason}). Toute décision de sûreté, consignation (LOTO) ou remise en service doit être validée physiquement par un professionnel habilité.`;
+        } else {
+          rawAnswer = pipelineRes.text;
+        }
       }
-    }
 
-    // Repli déterministe si tous les moteurs sont momentanément injoignables
-    if (!rawAnswer) {
-      if (hasUserAttachments) {
-        rawAnswer = `Je n’ai pas pu finaliser la lecture de votre pièce jointe (${attachmentMetas.map((a) => a.name).join(', ')}) pour le moment en raison d’une indisponibilité temporaire du moteur d’analyse visuelle. Veuillez réessayer dans quelques secondes.`;
-      } else {
-        const lines: string[] = [];
-        lines.push(`Voici la synthèse actuelle de votre espace Maintenance au **${todayIso}** :`);
-        lines.push('');
-        lines.push('| Indicateur | Valeur |');
-        lines.push('|---|---|');
-        lines.push(`| Équipements actifs | ${assets.length} (dont ${stoppedAssets.length} à l’arrêt) |`);
-        lines.push(`| Ordres de travail | ${tasks.length} (dont ${overdueTasks.length} en retard) |`);
-        lines.push(`| Membres d’équipe | ${team.length} |`);
-        lines.push(`| Pièces sous seuil | ${lowStock.length} |`);
-        if (webSources.length > 0) {
+      if (!rawAnswer) {
+        if (hasUserAttachments) {
+          rawAnswer = `Je n’ai pas pu finaliser la lecture de votre pièce jointe (${attachmentMetas.map((a) => a.name).join(', ')}) pour le moment en raison d’une indisponibilité temporaire du moteur d’analyse visuelle. Veuillez réessayer dans quelques secondes.`;
+        } else {
+          const lines: string[] = [];
+          lines.push(`Voici la synthèse actuelle de votre espace Maintenance au **${todayIso}** :`);
           lines.push('');
-          lines.push('**Résultats trouvés sur Internet :**');
-          for (const ws of webSources) {
-            lines.push(`- **${ws.title}** : ${ws.snippet}`);
+          lines.push('| Indicateur | Valeur |');
+          lines.push('|---|---|');
+          lines.push(`| Équipements actifs | ${assets.length} (dont ${stoppedAssets.length} à l’arrêt) |`);
+          lines.push(`| Ordres de travail | ${tasks.length} (dont ${overdueTasks.length} en retard) |`);
+          lines.push(`| Membres d’équipe | ${team.length} |`);
+          lines.push(`| Pièces sous seuil | ${lowStock.length} |`);
+          if (webSources.length > 0) {
+            lines.push('');
+            lines.push('**Résultats trouvés sur Internet :**');
+            for (const ws of webSources) {
+              lines.push(`- **${ws.title}** : ${ws.snippet}`);
+            }
+          }
+          rawAnswer = lines.join('\n');
+        }
+      }
+
+      let { cleanAnswer, proposedActions, followUpQuestions } = blockedByOutputSafety
+        ? { cleanAnswer: rawAnswer, proposedActions: [], followUpQuestions: [] as string[] }
+        : extractStructuredBlocks(rawAnswer, { langCode: lang.code, ensureFallbacks: true });
+
+      if (
+        !blockedByOutputSafety &&
+        pipelineRes.ok &&
+        shouldTriggerActionRecovery({
+          userPrompt: effectivePrompt,
+          assistantAnswer: cleanAnswer,
+          hasAttachments: attachmentMetas.length > 0,
+          existingActionsCount: proposedActions.length,
+        })
+      ) {
+        const recoveredRaw = await recoverActionsWithEdgeSdk({
+          rawEnv,
+          userPrompt: effectivePrompt,
+          assistantAnswer: cleanAnswer,
+          allowedActionsSchema: maintActionsSchemaDoc,
+          compactEntitiesHint: compactDocumentContextJson.slice(0, 2200),
+        });
+        if (recoveredRaw) {
+          const recParsed = extractStructuredBlocks(recoveredRaw, {
+            langCode: lang.code,
+            ensureFallbacks: false,
+          });
+          if (recParsed.proposedActions.length > 0) {
+            proposedActions = recParsed.proposedActions;
           }
         }
-        rawAnswer = lines.join('\n');
       }
-    }
 
-    let { cleanAnswer, proposedActions, followUpQuestions } = blockedByOutputSafety
-      ? { cleanAnswer: rawAnswer, proposedActions: [], followUpQuestions: [] as string[] }
-      : extractStructuredBlocks(rawAnswer, { langCode: lang.code, ensureFallbacks: true });
+      const tokensUsed = promptTokens + completionTokens;
+      let creditsUsed = 0;
+      let creditsRemaining = currentCredits;
+      if (tokensUsed > 0) {
+        const billing = await deductUserAiCreditsAtomic(db, userId, modelUsed, promptTokens, completionTokens);
+        creditsUsed = billing.creditsDeducted;
+        creditsRemaining = billing.creditsRemaining ?? currentCredits;
+      }
 
-    // Passe éclair de récupération d'actions structurées via Vercel AI SDK + workers-ai-provider
-    if (
-      !blockedByOutputSafety &&
-      pipelineRes.ok &&
-      shouldTriggerActionRecovery({
-        userPrompt: effectivePrompt,
-        assistantAnswer: cleanAnswer,
-        hasAttachments: attachmentMetas.length > 0,
-        existingActionsCount: proposedActions.length,
-      })
-    ) {
-      const recoveredRaw = await recoverActionsWithEdgeSdk({
-        rawEnv,
-        userPrompt: effectivePrompt,
-        assistantAnswer: cleanAnswer,
-        allowedActionsSchema: maintActionsSchemaDoc,
-        compactEntitiesHint: compactDocumentContextJson,
+      const saved = await persistTurn({
+        answer: cleanAnswer,
+        blockedBySafety: blockedByOutputSafety,
+        uncertainty: 'FAIBLE',
+        sources,
+        webSources,
+        proposedActions,
+        followUpQuestions,
+        dataLimits: [],
+        modelUsed,
+        tokensUsed,
+        creditsUsed,
       });
-      if (recoveredRaw) {
-        const recParsed = extractStructuredBlocks(recoveredRaw, {
-          langCode: lang.code,
-          ensureFallbacks: false,
-        });
-        if (recParsed.proposedActions.length > 0) {
-          proposedActions = recParsed.proposedActions;
-        }
-      }
-    }
 
-    const tokensUsed = promptTokens + completionTokens;
-    let creditsUsed = 0;
-    let creditsRemaining = currentCredits;
-    if (tokensUsed > 0) {
-      const billing = await deductUserAiCreditsAtomic(db, userId, modelUsed, promptTokens, completionTokens);
-      creditsUsed = billing.creditsDeducted;
-      creditsRemaining = billing.creditsRemaining ?? currentCredits;
-    }
+      await logMaintProAudit(db, {
+        userId,
+        workshopId,
+        actorName,
+        action: 'LIA_QUERY',
+        entityType: 'ai',
+        entityId: conversationId,
+        summary: `Agent Delmas (${intent} · ${lang.code}${proposedActions.length > 0 ? ` · ${proposedActions.length} proposition(s)` : ''}) : ${effectivePrompt.slice(0, 100)}`,
+      });
 
-    const saved = await persistTurn({
-      answer: cleanAnswer,
-      blockedBySafety: blockedByOutputSafety,
-      uncertainty: 'FAIBLE',
-      sources,
-      webSources,
-      proposedActions,
-      followUpQuestions,
-      dataLimits: [],
-      modelUsed,
-      tokensUsed,
-      creditsUsed,
-    });
-
-    await logMaintProAudit(db, {
-      userId,
-      workshopId,
-      actorName,
-      action: 'LIA_QUERY',
-      entityType: 'ai',
-      entityId: conversationId,
-      summary: `Agent Delmas (${intent} · ${lang.code}${proposedActions.length > 0 ? ` · ${proposedActions.length} proposition(s)` : ''}) : ${effectivePrompt.slice(0, 100)}`,
-    });
-
-    return jsonResponse(
-      {
+      return {
         success: true,
         aiGenerated: true,
         blockedBySafety: blockedByOutputSafety,
@@ -3035,10 +3025,18 @@ export async function handleMaintProAiRoutes(
         dataLimits: [],
         draft: null,
         ...saved,
-      },
-      200,
-      origin
-    );
+      };
+    };
+
+    if (wantStream) {
+      return createSseResponse(origin, async (send) => {
+        send('status', { stage: 'analyzing' });
+        const payload = await executeFullTurn((chunk) => send('delta', { text: chunk }));
+        send('done', payload);
+      });
+    }
+
+    return jsonResponse(await executeFullTurn(), 200, origin);
   }
 
   return null;

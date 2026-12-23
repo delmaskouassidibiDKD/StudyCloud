@@ -99,12 +99,12 @@ export function detectAssistantAttachmentKind(file: File): AssistantMediaKind {
 }
 
 /**
- * Optimise une image pour la Vision IA (netteté OCR maximale en JPEG universel < 320 Ko pour réponse Cloudflare ultra-rapide).
+ * Optimise une image pour la Vision IA (netteté OCR maximale en JPEG rapide 1024px < 180 Ko — divise par 2 le temps de lecture Vision).
  */
 export async function compressImageForVisionFast(
   fileOrBlob: Blob,
-  maxSide = 1200,
-  maxBytes = 320_000
+  maxSide = 1024,
+  maxBytes = 180_000
 ): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number }> {
   const objectUrl = URL.createObjectURL(fileOrBlob);
   try {
@@ -126,7 +126,7 @@ export async function compressImageForVisionFast(
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
 
-    let quality = 0.82;
+    let quality = 0.8;
     let dataUrl = canvas.toDataURL('image/jpeg', quality);
     let bytes = approxDataUrlBytes(dataUrl);
     while (bytes > maxBytes && quality > 0.45) {
@@ -141,13 +141,13 @@ export async function compressImageForVisionFast(
 }
 
 /**
- * Compresse et normalise un dataUrl existant en JPEG propre (< 320 Ko, max 1200px)
- * afin d'éviter les timeouts / refus Cloudflare Vision sur les PNG/WebP lourds.
+ * Compresse et normalise un dataUrl existant en JPEG rapide (< 180 Ko, max 1024px)
+ * afin d'accélérer la lecture Vision IA sur tous les fournisseurs.
  */
 export async function ensureCompactVisualDataUrl(
   dataUrl: string,
-  maxSide = 1200,
-  maxBytes = 320_000
+  maxSide = 1024,
+  maxBytes = 180_000
 ): Promise<string> {
   if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
   const isAlreadyCompactJpeg =
@@ -261,39 +261,21 @@ export async function prepareAssistantAttachmentFast(file: File): Promise<Prepar
   const kind = detectAssistantAttachmentKind(file);
   const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-  // 1. IMAGES : compression nette -> validation Edge Hono (magic bytes + Uint8Array/Base64 Vision)
+  // 1. IMAGES : compression instantanée locale 1024px (< 180 Ko) — évite le double upload réseau ;
+  //    le Worker valide directement les magic bytes et convertit en Uint8Array lors de l'appel IA !
   if (kind === 'image') {
     if (file.size > 15 * 1024 * 1024) {
       throw new Error(`L'image « ${file.name} » dépasse 15 Mo.`);
     }
-    const compressed = await compressImageForVisionFast(file);
-    let finalDataUrl = compressed.dataUrl;
-    let finalMime = compressed.mimeType;
-    let finalSize = compressed.sizeBytes;
-
-    try {
-      const resp = await fetch(compressed.dataUrl);
-      const blob = await resp.blob();
-      const baseName = file.name.replace(/\.[^.]+$/, '') || 'image';
-      const compactFile = new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
-      const ingested = await ingestFileViaHonoEdge(compactFile);
-      if (ingested.dataUrl && ingested.dataUrl.startsWith('data:image/')) {
-        finalDataUrl = ingested.dataUrl;
-        finalMime = ingested.mimeType || 'image/jpeg';
-        finalSize = ingested.sizeBytes || compressed.sizeBytes;
-      }
-    } catch {
-      // Secours local si hors-ligne temporaire : l'image compressée est déjà prête en base64 -> Uint8Array côté Worker
-    }
-
+    const compressed = await compressImageForVisionFast(file, 1024, 180_000);
     return {
       id,
       name: file.name,
       kind: 'image',
-      mimeType: finalMime,
-      sizeBytes: finalSize,
-      dataUrl: finalDataUrl,
-      previewUrl: finalDataUrl,
+      mimeType: compressed.mimeType,
+      sizeBytes: compressed.sizeBytes,
+      dataUrl: compressed.dataUrl,
+      previewUrl: compressed.dataUrl,
     };
   }
 
@@ -420,20 +402,27 @@ export async function prepareAssistantAttachmentFast(file: File): Promise<Prepar
     throw new Error(`Le document « ${file.name} » dépasse la limite de 15 Mo.`);
   }
   const isPdf = file.type.includes('pdf') || file.name.toLowerCase().endsWith('.pdf');
+  const isLocalPlainText =
+    /\.(txt|md|csv)$/i.test(file.name) && file.size <= 512 * 1024;
 
   let edgeMarkdown = '';
-  try {
-    const ingested = await ingestFileViaHonoEdge(file, 'fr');
-    edgeMarkdown = String(ingested.markdown || '').trim().slice(0, 24_000);
-  } catch {
-    // Secours local ci-dessous si erreur réseau transitoire
+  if (isLocalPlainText) {
+    // Lecture directe < 1 ms pour TXT/CSV/MD sans aller-retour réseau inutile
+    edgeMarkdown = String(await file.text()).trim().slice(0, 24_000);
+  } else {
+    try {
+      const ingested = await ingestFileViaHonoEdge(file, 'fr');
+      edgeMarkdown = String(ingested.markdown || '').trim().slice(0, 24_000);
+    } catch {
+      // Secours local ci-dessous si erreur réseau transitoire
+    }
   }
 
   let cleanText = edgeMarkdown;
   const compactDocImages: AssistantVisualFrame[] = [];
 
   // Si le document est un PDF scanné (peu ou pas de texte Markdown extrait) ou si l'extraction Edge n'a rien renvoyé,
-  // on complète avec l'extracteur local (qui rend aussi les pages PDF scannées en images Vision).
+  // on complète avec l'extracteur local (qui rend aussi les pages PDF scannées en images Vision compactes).
   if (!cleanText || (isPdf && cleanText.length < 80)) {
     try {
       const details = await extractDocumentDetails({
@@ -451,14 +440,14 @@ export async function prepareAssistantAttachmentFast(file: File): Promise<Prepar
           rawText.startsWith('[Document PDF') && rawText.length < 180 ? '' : rawText.slice(0, 24_000);
       }
 
-      const rawDocImages = Array.isArray(details.documentImages) ? details.documentImages.slice(0, 5) : [];
+      const rawDocImages = Array.isArray(details.documentImages) ? details.documentImages.slice(0, 4) : [];
       for (let i = 0; i < rawDocImages.length; i++) {
         const di = rawDocImages[i];
         if (!di?.base64) continue;
         const normalized = di.base64.startsWith('data:')
           ? di.base64
           : `data:${di.mimeType || 'image/jpeg'};base64,${di.base64}`;
-        const compact = await ensureCompactVisualDataUrl(normalized, 1280, 750_000);
+        const compact = await ensureCompactVisualDataUrl(normalized, 1024, 220_000);
         compactDocImages.push({
           base64: compact,
           mimeType: 'image/jpeg',

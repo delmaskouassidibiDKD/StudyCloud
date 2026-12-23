@@ -7,6 +7,7 @@
 
 import { getWorkerApiUrl } from './api';
 import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
+import { consumeEdgeAiSseStream } from './edgeAiUploadService';
 import type {
   BillingDocument,
   MaintAiAttachmentInput,
@@ -701,20 +702,63 @@ export const MaintProAPI = {
     });
   },
 
-  // Envoi d'un message à Agent Delmas (Maintenance)
-  askLia(payload: {
-    prompt: string;
-    mode?: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT';
-    conversationId?: string;
-    modelId?: string;
-    language?: string;
-    webSearch?: boolean;
-    attachments?: MaintAiAttachmentInput[];
-  }): Promise<LiaAssistResponse> {
-    return mpRequest('/api/maintpro/ai/assist', {
-      method: 'POST',
-      body: payload,
-      notifyStorage: true,
-    });
+  // Envoi d'un message à Agent Delmas (Maintenance) avec streaming temps réel SSE
+  async askLia(
+    payload: {
+      prompt: string;
+      mode?: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT';
+      conversationId?: string;
+      modelId?: string;
+      language?: string;
+      webSearch?: boolean;
+      attachments?: MaintAiAttachmentInput[];
+    },
+    opts?: { onStreamDelta?: (chunk: string) => void }
+  ): Promise<LiaAssistResponse> {
+    if (!opts?.onStreamDelta) {
+      return mpRequest('/api/maintpro/ai/assist', {
+        method: 'POST',
+        body: payload,
+        notifyStorage: true,
+      });
+    }
+
+    const sendOnce = async (tokenOverride?: string | null): Promise<Response> => {
+      const token = tokenOverride !== undefined ? tokenOverride : getMaintProAuthToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
+      };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      return fetch(`${getBaseUrl()}/api/maintpro/ai/assist`, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ ...payload, stream: true }),
+      });
+    };
+
+    let res = await sendOnce();
+    if (res.status === 401) {
+      const refreshedToken = await refreshStudyCloudSession(true);
+      if (refreshedToken) res = await sendOnce(refreshedToken);
+    }
+
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const message =
+        data?.error ||
+        data?.message ||
+        (res.status === 401
+          ? 'Votre session a expiré. Reconnectez-vous à StudyCloud.'
+          : res.status === 429
+            ? 'Trop de requêtes. Patientez quelques secondes.'
+            : `Erreur serveur (${res.status}).`);
+      throw new MaintProApiError(message, res.status, data);
+    }
+
+    const finalData = await consumeEdgeAiSseStream<LiaAssistResponse>(res, opts.onStreamDelta);
+    notifyStudyCloudStorageChanged(false);
+    return finalData;
   },
 };

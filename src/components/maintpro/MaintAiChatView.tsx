@@ -1211,28 +1211,77 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     const runLanguage = selectedLanguage;
     const runWebSearch = webSearchEnabled;
 
-    // Exécution détachée : continue en arrière-plan même si on change de menu ou de conversation
+    // Exécution détachée avec streaming temps réel mot-par-mot : continue même si on change de menu ou de conversation
+    const tempStreamId = `stream_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let streamedAccum = '';
+
     void (async () => {
       try {
-        const res = await MaintProAPI.askLia({
-          prompt: text,
-          conversationId: serverConvIdForApi,
-          modelId: runModelId,
-          language: runLanguage,
-          webSearch: runWebSearch,
-          attachments: attsToSend.map((a) => ({
-            name: a.name,
-            kind: a.kind,
-            mimeType: a.mimeType,
-            sizeBytes: a.sizeBytes,
-            dataUrl: a.dataUrl,
-            textContent: a.textContent,
-            documentImages: a.documentImages,
-            videoFrames: a.videoFrames,
-            audioDataUrl: a.audioDataUrl,
-            audioMimeType: a.audioMimeType,
-          })),
-        });
+        const res = await MaintProAPI.askLia(
+          {
+            prompt: text,
+            conversationId: serverConvIdForApi,
+            modelId: runModelId,
+            language: runLanguage,
+            webSearch: runWebSearch,
+            attachments: attsToSend.map((a) => ({
+              name: a.name,
+              kind: a.kind,
+              mimeType: a.mimeType,
+              sizeBytes: a.sizeBytes,
+              dataUrl: a.dataUrl,
+              textContent: a.textContent,
+              documentImages: a.documentImages,
+              videoFrames: a.videoFrames,
+              audioDataUrl: a.audioDataUrl,
+              audioMimeType: a.audioMimeType,
+            })),
+          },
+          {
+            onStreamDelta: (chunk) => {
+              if (!chunk) return;
+              streamedAccum += chunk;
+              const liveText = streamedAccum;
+              updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+                const list = prev.messagesByConv[targetConvKey] || [];
+                const idx = list.findIndex((m) => m.id === tempStreamId);
+                let nextList: MaintAiChatMessage[];
+                if (idx >= 0) {
+                  nextList = list.map((m) => (m.id === tempStreamId ? { ...m, content: liveText } : m));
+                } else {
+                  const streamingMsg: MaintAiChatMessage = {
+                    id: tempStreamId,
+                    conversationId: serverConvIdForApi || 'draft',
+                    role: 'assistant',
+                    content: liveText,
+                    modelId: runModelId || '',
+                    modelLabel: activeModelLabel,
+                    provider: '',
+                    sources: [],
+                    webSources: [],
+                    proposedActions: [],
+                    followUpQuestions: [],
+                    draft: null,
+                    dataLimits: [],
+                    uncertainty: 'FAIBLE',
+                    blockedBySafety: false,
+                    tokensUsed: 0,
+                    creditsUsed: 0,
+                    createdAt: new Date().toISOString(),
+                  };
+                  nextList = [...list, streamingMsg];
+                }
+                return {
+                  ...prev,
+                  messagesByConv: {
+                    ...prev.messagesByConv,
+                    [targetConvKey]: nextList,
+                  },
+                };
+              });
+            },
+          }
+        );
 
         const resolvedConvId = res.conversationId || serverConvIdForApi;
         const resolvedTitle = res.conversationTitle || draftTitle;
@@ -1269,7 +1318,11 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
 
         updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
           const prevMsgs = prev.messagesByConv[finalKey] || [];
-          const nextMsgs = [...prevMsgs.filter((m) => m.id !== tempUserId), finalUserMsg, finalAiMsg];
+          const nextMsgs = [
+            ...prevMsgs.filter((m) => m.id !== tempUserId && m.id !== tempStreamId),
+            finalUserMsg,
+            finalAiMsg,
+          ];
           const nextRunning = { ...prev.runningByConv };
           delete nextRunning[finalKey];
           delete nextRunning[targetConvKey];
@@ -1332,7 +1385,9 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
           const nextRunning = { ...prev.runningByConv };
           delete nextRunning[targetConvKey];
-          const remaining = (prev.messagesByConv[targetConvKey] || []).filter((m) => m.id !== tempUserId);
+          const remaining = (prev.messagesByConv[targetConvKey] || []).filter(
+            (m) => m.id !== tempUserId && m.id !== tempStreamId
+          );
           return {
             ...prev,
             messagesByConv: {

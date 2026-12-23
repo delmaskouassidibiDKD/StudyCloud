@@ -13,7 +13,7 @@
  */
 
 import { Hono } from 'hono';
-import { generateText, type LanguageModel, type ModelMessage } from 'ai';
+import { generateText, streamText, type LanguageModel, type ModelMessage } from 'ai';
 import { createWorkersAI } from 'workers-ai-provider';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -901,8 +901,13 @@ function buildVercelModelMessages(params: {
   visualBytes: Array<{ bytes: Uint8Array; mimeType: string; name?: string }>;
 }): ModelMessage[] {
   const messages: ModelMessage[] = [];
-  for (const h of params.history.slice(-16)) {
-    const text = String(h.content || '').slice(0, 2400).trim();
+  const hasVisuals = params.visualBytes.length > 0;
+  // Quand une image/pièce jointe visuelle est présente, on garde un historique compact (6 derniers tours max 900 car.)
+  // pour diviser le temps de pré-calcul (prefill) par 2 à 3 tout en préservant le fil de discussion.
+  const maxHist = hasVisuals ? 6 : 14;
+  const maxChars = hasVisuals ? 900 : 2000;
+  for (const h of params.history.slice(-maxHist)) {
+    const text = String(h.content || '').slice(0, maxChars).trim();
     if (!text) continue;
     messages.push({
       role: h.role === 'assistant' ? 'assistant' : 'user',
@@ -910,12 +915,12 @@ function buildVercelModelMessages(params: {
     });
   }
 
-  if (params.visualBytes.length > 0) {
+  if (hasVisuals) {
     const parts: Array<
       | { type: 'text'; text: string }
       | { type: 'image'; image: Uint8Array; mediaType: string }
     > = [{ type: 'text', text: params.userPrompt }];
-    for (const img of params.visualBytes.slice(0, 5)) {
+    for (const img of params.visualBytes.slice(0, 4)) {
       parts.push({
         type: 'image',
         image: img.bytes,
@@ -934,6 +939,221 @@ function buildVercelModelMessages(params: {
   }
 
   return messages;
+}
+
+const SSE_TEXT_ENCODER = new TextEncoder();
+
+export function formatSseChunk(event: string, data: unknown): Uint8Array {
+  return SSE_TEXT_ENCODER.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+export function createSseResponse(
+  origin: string | null,
+  executor: (send: (event: string, data: unknown) => void) => Promise<void>
+): Response {
+  const headers: Record<string, string> = {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  };
+  if (origin) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Access-Control-Allow-Credentials'] = 'true';
+    headers['Vary'] = 'Origin';
+  } else {
+    headers['Access-Control-Allow-Origin'] = '*';
+  }
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let closed = false;
+      const send = (event: string, data: unknown) => {
+        if (closed) return;
+        try {
+          controller.enqueue(formatSseChunk(event, data));
+        } catch {
+          closed = true;
+        }
+      };
+      try {
+        await executor(send);
+      } catch (err: any) {
+        send('error', { error: String(err?.message || 'Erreur lors du streaming IA.') });
+      } finally {
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // ignore close error
+          }
+        }
+      }
+    },
+  });
+
+  return new Response(stream, { status: 200, headers });
+}
+
+/**
+ * Exécute un appel `streamText()` Vercel AI SDK avec émission en direct mot-par-mot (`onDelta`)
+ * tout en masquant proprement les blocs structurés finaux (` ```actions`, ` ```followups`, ` ```chart`).
+ */
+async function runSingleStreamSdkCall(params: {
+  languageModel: LanguageModel;
+  systemPrompt: string;
+  messages: ModelMessage[];
+  maxTokens: number;
+  temperature: number;
+  timeoutMs: number;
+  estPromptTokens: number;
+  engineLabel: string;
+  modelId: string;
+  provider: string;
+  expectVision?: boolean;
+  onDelta?: (visibleChunk: string) => void;
+}): Promise<EdgeGenerateResult & { emittedAny?: boolean }> {
+  let fullText = '';
+  let emittedLength = 0;
+  let stoppedLiveEmit = false;
+  let emittedAny = false;
+
+  const BLOCK_MARKERS = ['```actions', '```followups', '```chart', '```action'];
+  const HOLD_TAIL = 14;
+
+  const flushSafeDelta = (isFinal: boolean) => {
+    if (!params.onDelta || stoppedLiveEmit) return;
+    const lowerFull = fullText.toLowerCase();
+    let blockStart = -1;
+    for (const m of BLOCK_MARKERS) {
+      const idx = lowerFull.indexOf(m, Math.max(0, emittedLength - 2));
+      if (idx >= 0 && (blockStart === -1 || idx < blockStart)) {
+        blockStart = idx;
+      }
+    }
+    if (blockStart >= 0) {
+      if (blockStart > emittedLength) {
+        const chunk = fullText.slice(emittedLength, blockStart);
+        if (chunk) {
+          params.onDelta(chunk);
+          emittedAny = true;
+        }
+        emittedLength = blockStart;
+      }
+      stoppedLiveEmit = true;
+      return;
+    }
+
+    const safeEnd = isFinal ? fullText.length : Math.max(emittedLength, fullText.length - HOLD_TAIL);
+    if (safeEnd > emittedLength) {
+      const chunk = fullText.slice(emittedLength, safeEnd);
+      if (chunk) {
+        params.onDelta(chunk);
+        emittedAny = true;
+      }
+      emittedLength = safeEnd;
+    }
+  };
+
+  try {
+    const result = streamText({
+      model: params.languageModel,
+      system: params.systemPrompt,
+      messages: params.messages,
+      maxOutputTokens: params.maxTokens,
+      temperature: params.temperature,
+      abortSignal: AbortSignal.timeout(params.timeoutMs),
+    });
+
+    for await (const textPart of result.textStream) {
+      if (!textPart) continue;
+      fullText += textPart;
+      flushSafeDelta(false);
+    }
+    flushSafeDelta(true);
+
+    const trimmed = fullText.trim();
+    if (!trimmed || trimmed.length < 2) {
+      return {
+        ok: false,
+        text: '',
+        promptTokens: params.estPromptTokens,
+        completionTokens: 0,
+        engineLabel: params.engineLabel,
+        modelId: params.modelId,
+        provider: params.provider,
+        error: 'Réponse vide du modèle.',
+        emittedAny,
+      };
+    }
+    if (params.expectVision && !emittedAny && isVisionRefusalText(trimmed)) {
+      return {
+        ok: false,
+        text: '',
+        promptTokens: params.estPromptTokens,
+        completionTokens: 0,
+        engineLabel: params.engineLabel,
+        modelId: params.modelId,
+        provider: params.provider,
+        error: 'Le modèle a refusé la lecture visuelle.',
+        emittedAny: false,
+      };
+    }
+
+    const usageAny: any = await Promise.resolve(result.usage).catch(() => ({}));
+    const pTok = Number(usageAny?.inputTokens || usageAny?.promptTokens || params.estPromptTokens);
+    const cTok = Number(usageAny?.outputTokens || usageAny?.completionTokens || Math.ceil(trimmed.length / 4));
+    return {
+      ok: true,
+      text: trimmed,
+      promptTokens: pTok,
+      completionTokens: cTok,
+      engineLabel: params.engineLabel,
+      modelId: params.modelId,
+      provider: params.provider,
+      emittedAny,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      text: '',
+      promptTokens: params.estPromptTokens,
+      completionTokens: 0,
+      engineLabel: params.engineLabel,
+      modelId: params.modelId,
+      provider: params.provider,
+      error: String(err?.message || 'Erreur streaming SDK IA.'),
+      emittedAny,
+    };
+  }
+}
+
+/**
+ * Course parallèle entre 2 modèles Workers AI (le plus rapide gagne immédiatement).
+ */
+async function raceWorkersAiSdkCalls(
+  candidates: Array<() => Promise<EdgeGenerateResult>>
+): Promise<EdgeGenerateResult | null> {
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) {
+    const r = await candidates[0]();
+    return r.ok && r.text ? r : null;
+  }
+  try {
+    const winner = await Promise.any(
+      candidates.map(async (fn) => {
+        const res = await fn();
+        if (!res.ok || !res.text) {
+          throw new Error(res.error || 'empty');
+        }
+        return res;
+      })
+    );
+    return winner;
+  } catch {
+    return null;
+  }
 }
 
 async function runSingleSdkCall(params: {
@@ -1095,7 +1315,8 @@ async function extractVisualMarkdownWithWorkersAiSdk(params: {
 /**
  * Exécute N'IMPORTE QUEL modèle IA sélectionné dans le tableau de bord StudyCloud
  * via Vercel AI SDK (`ai` + `workers-ai-provider` + providers externes),
- * avec gestion native des images en `Uint8Array` et résilience Workers AI Edge.
+ * avec streaming temps réel optionnel (`onDelta`), images en `Uint8Array`,
+ * et course parallèle de secours Workers AI Edge.
  */
 export async function generateWithEdgeAiSdk(params: {
   rawEnv: any;
@@ -1110,14 +1331,16 @@ export async function generateWithEdgeAiSdk(params: {
   compactReferenceHint?: string;
   maxTokens?: number;
   temperature?: number;
+  onDelta?: (visibleChunk: string) => void;
   workshopFallback?: () => Promise<EdgeGenerateResult>;
 }): Promise<EdgeGenerateResult> {
-  const maxTokens = params.maxTokens || 3000;
+  const maxTokens = params.maxTokens || 2200;
   const temperature = params.temperature ?? 0.2;
   const displayLabel = params.selectedModel.nickname || params.selectedModel.name || 'Agent Delmas';
+  const wantStream = typeof params.onDelta === 'function';
 
   // Conversion stricte de toutes les images (et frames extraites côté client par @ffmpeg/ffmpeg) en Uint8Array
-  const allVisuals = [...(params.visualImages || []), ...(params.videoFrames || [])].slice(0, 5);
+  const allVisuals = [...(params.visualImages || []), ...(params.videoFrames || [])].slice(0, 4);
   const visualBytes: Array<{ bytes: Uint8Array; mimeType: string; name?: string }> = [];
   for (const v of allVisuals) {
     const parsed = base64DataUrlToBytes(v.base64, v.mimeType || 'image/jpeg');
@@ -1135,24 +1358,47 @@ export async function generateWithEdgeAiSdk(params: {
     ? createDashboardLanguageModel(params.selectedModel, params.rawEnv)
     : null;
 
+  const invokeModel = async (opts: {
+    languageModel: LanguageModel;
+    systemPrompt: string;
+    messages: ModelMessage[];
+    maxTokens: number;
+    temperature: number;
+    timeoutMs: number;
+    estPromptTokens: number;
+    engineLabel: string;
+    modelId: string;
+    provider: string;
+    expectVision?: boolean;
+  }): Promise<EdgeGenerateResult> => {
+    if (wantStream) {
+      const sr = await runSingleStreamSdkCall({ ...opts, onDelta: params.onDelta });
+      if (sr.ok && sr.text) return sr;
+      // Si un provider ne supporte pas le streaming ou échoue avant d'avoir émis le moindre texte, on laisse le fallback prendre le relais
+      if (!sr.emittedAny) return sr;
+      return sr;
+    }
+    return runSingleSdkCall(opts);
+  };
+
   // ==========================================================================
   // ÉTAPE 1 : MODÈLE EXACT CHOISI DANS LE TABLEAU DE BORD (Vercel AI SDK)
   // ==========================================================================
   if (primaryLanguageModel) {
     if (!hasVisuals || selectedIsVision) {
-      // Appel direct multimodal (texte + Uint8Array images) vers le modèle choisi !
+      // Appel direct multimodal (texte + Uint8Array images) avec streaming temps réel !
       const messages = buildVercelModelMessages({
         history: params.history,
         userPrompt: params.userPrompt,
         visualBytes: hasVisuals ? visualBytes : [],
       });
-      const res = await runSingleSdkCall({
+      const res = await invokeModel({
         languageModel: primaryLanguageModel,
         systemPrompt: params.systemPrompt,
         messages,
         maxTokens,
         temperature,
-        timeoutMs: hasVisuals ? 26_000 : 22_000,
+        timeoutMs: hasVisuals ? 20_000 : 16_000,
         estPromptTokens,
         engineLabel: displayLabel,
         modelId: params.selectedModel.model_id,
@@ -1162,8 +1408,7 @@ export async function generateWithEdgeAiSdk(params: {
       if (res.ok && res.text) return res;
       if (res.error) lastError = res.error;
     } else if (hasVisuals && !selectedIsVision) {
-      // Le modèle choisi dans le tableau de bord est texte-seul (ex: Llama 3.3 70B ou DeepSeek) :
-      // on extrait d'abord le contenu visuel en Markdown via Workers AI Vision, puis on le passe au modèle choisi !
+      // Modèle choisi texte-seul (ex: Llama 3.3 70B / DeepSeek) -> lecture Vision rapide puis streaming avec le modèle choisi
       const ocr = await extractVisualMarkdownWithWorkersAiSdk({
         rawEnv: params.rawEnv,
         visualBytes,
@@ -1175,7 +1420,7 @@ export async function generateWithEdgeAiSdk(params: {
           `DEMANDE DE L'UTILISATEUR :\n${params.rawUserPrompt || params.userPrompt}`,
           `<attached_image_visual_content>\n${ocr.text}\n</attached_image_visual_content>`,
           params.compactReferenceHint
-            ? `[RÉFÉRENCE TECHNIQUE POUR ACTIONS UNIQUEMENT]\n${params.compactReferenceHint.slice(0, 3800)}`
+            ? `[RÉFÉRENCE TECHNIQUE POUR ACTIONS UNIQUEMENT]\n${params.compactReferenceHint.slice(0, 2400)}`
             : '',
         ]
           .filter(Boolean)
@@ -1186,13 +1431,13 @@ export async function generateWithEdgeAiSdk(params: {
           userPrompt: enrichedPrompt,
           visualBytes: [],
         });
-        const res = await runSingleSdkCall({
+        const res = await invokeModel({
           languageModel: primaryLanguageModel,
           systemPrompt: params.systemPrompt,
           messages,
           maxTokens,
           temperature,
-          timeoutMs: 22_000,
+          timeoutMs: 16_000,
           estPromptTokens: estPromptTokens + ocr.promptTokens,
           engineLabel: displayLabel,
           modelId: params.selectedModel.model_id,
@@ -1210,20 +1455,24 @@ export async function generateWithEdgeAiSdk(params: {
     }
   } else if (params.selectedModel._viaWorkshopBackend && params.workshopFallback) {
     const ws = await params.workshopFallback();
-    if (ws.ok && ws.text) return ws;
+    if (ws.ok && ws.text) {
+      if (params.onDelta) params.onDelta(ws.text.split(/```(?:actions|followups|chart)/i)[0]);
+      return ws;
+    }
     if (ws.error) lastError = ws.error;
   }
 
   // ==========================================================================
   // ÉTAPE 2 : SECOURS EDGE CLOUDFLARE WORKERS AI (`workers-ai-provider`)
-  // (Ex: si un modèle externe choisi comme DKD n'a pas encore de crédit OpenRouter)
+  // En mode streaming : stream direct sur le modèle le plus rapide (Llama 4 Scout Vision / Llama 3.3 70B Fast)
+  // En mode non-streaming : course parallèle `Promise.any` pour réponse ultra-rapide !
   // ==========================================================================
   if (params.rawEnv?.AI) {
     const workersai = createWorkersAI({ binding: params.rawEnv.AI });
 
     if (hasVisuals) {
-      // 2A. Essayer les modèles Vision Workers AI natifs via `workers-ai-provider` (Uint8Array)
-      const visionFallbacks = [EDGE_CF_AGENT_DELMAS_ID, EDGE_CF_SCOUT_VISION_ID].filter(
+      // Llama 4 Scout est le modèle Vision Workers AI le plus rapide en latence premier token
+      const visionFallbacks = [EDGE_CF_SCOUT_VISION_ID, EDGE_CF_AGENT_DELMAS_ID].filter(
         (id) => id !== params.selectedModel.model_id
       );
       const visMessages = buildVercelModelMessages({
@@ -1231,32 +1480,49 @@ export async function generateWithEdgeAiSdk(params: {
         userPrompt: params.userPrompt,
         visualBytes,
       });
-      for (const vid of visionFallbacks) {
-        const res = await runSingleSdkCall({
-          languageModel: workersai(vid as any),
-          systemPrompt: params.systemPrompt,
-          messages: visMessages,
-          maxTokens,
-          temperature,
-          timeoutMs: 24_000,
-          estPromptTokens,
-          engineLabel: displayLabel,
-          modelId: vid,
-          provider: 'cloudflare',
-          expectVision: true,
-        });
-        if (res.ok && res.text) return res;
-        if (res.error) lastError = res.error;
+
+      if (wantStream && visionFallbacks.length > 0) {
+        for (const vid of visionFallbacks) {
+          const res = await runSingleStreamSdkCall({
+            languageModel: workersai(vid as any),
+            systemPrompt: params.systemPrompt,
+            messages: visMessages,
+            maxTokens,
+            temperature,
+            timeoutMs: 18_000,
+            estPromptTokens,
+            engineLabel: displayLabel,
+            modelId: vid,
+            provider: 'cloudflare',
+            expectVision: true,
+            onDelta: params.onDelta,
+          });
+          if (res.ok && res.text) return res;
+          if (res.error) lastError = res.error;
+        }
+      } else if (visionFallbacks.length > 0) {
+        const winner = await raceWorkersAiSdkCalls(
+          visionFallbacks.map(
+            (vid) => () =>
+              runSingleSdkCall({
+                languageModel: workersai(vid as any),
+                systemPrompt: params.systemPrompt,
+                messages: visMessages,
+                maxTokens,
+                temperature,
+                timeoutMs: 18_000,
+                estPromptTokens,
+                engineLabel: displayLabel,
+                modelId: vid,
+                provider: 'cloudflare',
+                expectVision: true,
+              })
+          )
+        );
+        if (winner) return winner;
       }
 
-      // 2B. Si un Service Binding Workshop est présent en dernier recours visuel
-      if (params.workshopFallback) {
-        const ws = await params.workshopFallback();
-        if (ws.ok && ws.text) return ws;
-        if (ws.error) lastError = ws.error;
-      }
-
-      // 2C. Ultime secours : extraction OCR -> raisonnement Llama 3.3 70B via `workers-ai-provider`
+      // Ultime secours OCR -> raisonnement Llama 3.3 70B Fast
       const ocr = await extractVisualMarkdownWithWorkersAiSdk({
         rawEnv: params.rawEnv,
         visualBytes,
@@ -1272,19 +1538,20 @@ export async function generateWithEdgeAiSdk(params: {
           ].join('\n\n'),
           visualBytes: [],
         });
-        const r = await runSingleSdkCall({
+        const r = await invokeModel({
           languageModel: workersai(EDGE_CF_FAST_TEXT_ID as any),
           systemPrompt: params.systemPrompt,
           messages: step2Messages,
           maxTokens,
           temperature,
-          timeoutMs: 20_000,
+          timeoutMs: 16_000,
           estPromptTokens: estPromptTokens + ocr.promptTokens,
           engineLabel: displayLabel,
           modelId: EDGE_CF_FAST_TEXT_ID,
           provider: 'cloudflare',
         });
         if (r.ok && r.text) return r;
+        if (params.onDelta) params.onDelta(ocr.text);
         return {
           ok: true,
           text: ocr.text,
@@ -1296,7 +1563,7 @@ export async function generateWithEdgeAiSdk(params: {
         };
       }
     } else {
-      // Texte pur : chaîne rapide Workers AI via `workers-ai-provider`
+      // Texte pur : Llama 3.3 70B fp8-fast en priorité (premier token < 0.8s)
       const textFallbacks = [
         EDGE_CF_FAST_TEXT_ID,
         EDGE_CF_AGENT_DELMAS_ID,
@@ -1307,21 +1574,44 @@ export async function generateWithEdgeAiSdk(params: {
         userPrompt: params.userPrompt,
         visualBytes: [],
       });
-      for (const tid of textFallbacks) {
-        const res = await runSingleSdkCall({
-          languageModel: workersai(tid as any),
-          systemPrompt: params.systemPrompt,
-          messages: txtMessages,
-          maxTokens,
-          temperature,
-          timeoutMs: 20_000,
-          estPromptTokens,
-          engineLabel: displayLabel,
-          modelId: tid,
-          provider: 'cloudflare',
-        });
-        if (res.ok && res.text) return res;
-        if (res.error) lastError = res.error;
+
+      if (wantStream) {
+        for (const tid of textFallbacks.slice(0, 2)) {
+          const res = await runSingleStreamSdkCall({
+            languageModel: workersai(tid as any),
+            systemPrompt: params.systemPrompt,
+            messages: txtMessages,
+            maxTokens,
+            temperature,
+            timeoutMs: 16_000,
+            estPromptTokens,
+            engineLabel: displayLabel,
+            modelId: tid,
+            provider: 'cloudflare',
+            onDelta: params.onDelta,
+          });
+          if (res.ok && res.text) return res;
+          if (res.error) lastError = res.error;
+        }
+      } else {
+        const winner = await raceWorkersAiSdkCalls(
+          textFallbacks.slice(0, 2).map(
+            (tid) => () =>
+              runSingleSdkCall({
+                languageModel: workersai(tid as any),
+                systemPrompt: params.systemPrompt,
+                messages: txtMessages,
+                maxTokens,
+                temperature,
+                timeoutMs: 16_000,
+                estPromptTokens,
+                engineLabel: displayLabel,
+                modelId: tid,
+                provider: 'cloudflare',
+              })
+          )
+        );
+        if (winner) return winner;
       }
     }
   }

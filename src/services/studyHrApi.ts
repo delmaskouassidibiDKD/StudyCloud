@@ -4,6 +4,7 @@
 
 import { getWorkerApiUrl } from './api';
 import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
+import { consumeEdgeAiSseStream } from './edgeAiUploadService';
 import type {
   AxioAiAttachmentInput,
   AxioAiChatMessage,
@@ -421,7 +422,7 @@ export const studyHrApi = {
       { tenantId }
     ),
 
-  askAi: (
+  askAi: async (
     tenantId: string,
     payload: {
       prompt: string;
@@ -430,23 +431,61 @@ export const studyHrApi = {
       language?: string;
       webSearch?: boolean;
       attachments?: AxioAiAttachmentInput[];
+    },
+    opts?: { onStreamDelta?: (chunk: string) => void }
+  ): Promise<{
+    conversationId: string;
+    userMessageId: string;
+    assistantMessageId: string;
+    answer: string;
+    proposedActions: AxioAiProposedAction[];
+    followUpQuestions: string[];
+    sources: AxioAiWebSource[];
+    intent: string;
+    modelUsed: string;
+    creditsUsed: number;
+    creditsRemaining: number | null;
+  }> => {
+    if (!opts?.onStreamDelta) {
+      return studyHrFetch('/api/studyhr/ai/assist', {
+        method: 'POST',
+        tenantId,
+        body: payload,
+      });
     }
-  ) =>
-    studyHrFetch<{
-      conversationId: string;
-      userMessageId: string;
-      assistantMessageId: string;
-      answer: string;
-      proposedActions: AxioAiProposedAction[];
-      followUpQuestions: string[];
-      sources: AxioAiWebSource[];
-      intent: string;
-      modelUsed: string;
-      creditsUsed: number;
-      creditsRemaining: number | null;
-    }>('/api/studyhr/ai/assist', {
-      method: 'POST',
-      tenantId,
-      body: payload,
-    }),
+
+    const base = getWorkerApiUrl().replace(/\/+$/, '');
+    const url = `${base}/api/studyhr/ai/assist?tenantId=${encodeURIComponent(tenantId)}`;
+    const run = async (token: string | null) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
+      };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      return fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, stream: true }),
+      });
+    };
+
+    let res = await run(getUnifiedAuthToken());
+    if (res.status === 401) {
+      const refreshed = await refreshStudyCloudSession().catch(() => null);
+      if (refreshed) res = await run(getUnifiedAuthToken());
+    }
+
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const err: any = new Error(
+        String(data?.error || data?.message || 'Impossible de contacter l’Assistant Axio pour le moment.')
+      );
+      err.status = res.status;
+      err.code = data?.code || null;
+      err.creditsRemaining = data?.creditsRemaining;
+      throw err;
+    }
+
+    return consumeEdgeAiSseStream(res, opts.onStreamDelta);
+  },
 };

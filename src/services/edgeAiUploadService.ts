@@ -88,6 +88,84 @@ async function fetchWithEdgeAuth(
 }
 
 /**
+ * Lit un flux SSE (`text/event-stream`) envoyé par `/api/maintpro/ai/assist` ou `/api/studyhr/ai/assist`
+ * en émettant chaque fragment de texte en direct via `onDelta`, puis résout la réponse finale complète `done`.
+ */
+export async function consumeEdgeAiSseStream<T>(
+  response: Response,
+  onDelta?: (deltaText: string) => void
+): Promise<T> {
+  const ct = String(response.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('text/event-stream') || !response.body) {
+    return (await response.json()) as T;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalPayload: T | null = null;
+  let streamError: string | null = null;
+
+  const processBlock = (rawBlock: string) => {
+    const lines = rawBlock.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    const rawData = dataLines.join('\n').trim();
+    if (!rawData) return;
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      return;
+    }
+    if (eventName === 'delta' && typeof parsed?.text === 'string' && parsed.text) {
+      onDelta?.(parsed.text);
+    } else if (eventName === 'done') {
+      finalPayload = parsed as T;
+    } else if (eventName === 'error') {
+      streamError = String(parsed?.error || 'Erreur lors du streaming IA.');
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || '';
+      for (const blk of blocks) {
+        if (blk.trim()) processBlock(blk);
+      }
+    }
+    if (buffer.trim()) {
+      processBlock(buffer);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+
+  if (streamError) {
+    throw new Error(streamError);
+  }
+  if (!finalPayload) {
+    throw new Error('Réponse incomplète du flux IA.');
+  }
+  return finalPayload;
+}
+
+/**
  * 1. Envoi multipart/form-data vers Hono (`c.req.parseBody()`) dans le Cloudflare Worker.
  */
 export async function ingestFileViaHonoEdge(

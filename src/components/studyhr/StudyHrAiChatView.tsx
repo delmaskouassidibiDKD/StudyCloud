@@ -868,17 +868,57 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     const runLanguage = language;
     const runWebSearch = webSearch;
 
-    // Exécution détachée : continue même si l'utilisateur change de menu ou lance une autre conversation
+    // Exécution détachée avec streaming temps réel mot-par-mot : continue même si l'utilisateur change de menu ou lance une autre conversation
+    const tempStreamId = `stream_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let streamedAccum = '';
+
     void (async () => {
       try {
-        const res = await studyHrApi.askAi(runTenantId, {
-          prompt: textToSend,
-          conversationId: serverConvIdForApi,
-          modelId: runModelId,
-          language: runLanguage,
-          webSearch: runWebSearch,
-          attachments: attsToSend,
-        });
+        const res = await studyHrApi.askAi(
+          runTenantId,
+          {
+            prompt: textToSend,
+            conversationId: serverConvIdForApi,
+            modelId: runModelId,
+            language: runLanguage,
+            webSearch: runWebSearch,
+            attachments: attsToSend,
+          },
+          {
+            onStreamDelta: (chunk) => {
+              if (!chunk) return;
+              streamedAccum += chunk;
+              const liveText = streamedAccum;
+              updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(runScopeKey, (prev) => {
+                const list = prev.messagesByConv[targetConvKey] || [];
+                const idx = list.findIndex((m) => m.id === tempStreamId);
+                let nextList: AxioAiChatMessage[];
+                if (idx >= 0) {
+                  nextList = list.map((m) => (m.id === tempStreamId ? { ...m, content: liveText } : m));
+                } else {
+                  const streamingMsg: AxioAiChatMessage = {
+                    id: tempStreamId,
+                    role: 'assistant',
+                    content: liveText,
+                    sources: [],
+                    proposedActions: [],
+                    followUpQuestions: [],
+                    modelUsed: selectedModelLabel,
+                    createdAt: Date.now(),
+                  };
+                  nextList = [...list, streamingMsg];
+                }
+                return {
+                  ...prev,
+                  messagesByConv: {
+                    ...prev.messagesByConv,
+                    [targetConvKey]: nextList,
+                  },
+                };
+              });
+            },
+          }
+        );
 
         const assistantMsg: AxioAiChatMessage = {
           id: res.assistantMessageId || `asst_${Date.now()}`,
@@ -902,7 +942,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
         updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(runScopeKey, (prev) => {
           const prevList = prev.messagesByConv[finalKey] || [];
           const nextMsgs = [
-            ...prevList.map((m) => (m.id === tempUserId ? { ...m, id: res.userMessageId || tempUserId } : m)),
+            ...prevList
+              .filter((m) => m.id !== tempStreamId)
+              .map((m) => (m.id === tempUserId ? { ...m, id: res.userMessageId || tempUserId } : m)),
             assistantMsg,
           ];
           const nextRunning = { ...prev.runningByConv };
@@ -972,7 +1014,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
         updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(runScopeKey, (prev) => {
           const nextRunning = { ...prev.runningByConv };
           delete nextRunning[targetConvKey];
-          const remaining = (prev.messagesByConv[targetConvKey] || []).filter((m) => m.id !== tempUserId);
+          const remaining = (prev.messagesByConv[targetConvKey] || []).filter(
+            (m) => m.id !== tempUserId && m.id !== tempStreamId
+          );
           return {
             ...prev,
             messagesByConv: {
