@@ -660,7 +660,7 @@ export function extractStructuredBlocks(
   return {
     cleanAnswer: clean,
     proposedActions: extracted.slice(0, 12),
-    followUpQuestions: finalFollowUps,
+    followUpQuestions: extracted.length > 0 ? [] : finalFollowUps,
   };
 }
 

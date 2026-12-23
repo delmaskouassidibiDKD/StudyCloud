@@ -96,6 +96,9 @@ function getCategoryMeta(cat?: string) {
   if (c === 'team') {
     return { label: 'Équipe StudyCloud', bg: 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-500/40' };
   }
+  if (c === 'axio') {
+    return { label: 'Entreprise · Axio', bg: 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 border-indigo-300 dark:border-indigo-500/40' };
+  }
   return { label: 'Notification', bg: 'bg-stone-100 dark:bg-slate-700 text-stone-700 dark:text-slate-200 border-stone-300 dark:border-slate-600' };
 }
 

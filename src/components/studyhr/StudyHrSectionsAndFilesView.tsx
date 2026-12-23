@@ -1,21 +1,27 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
+  ArrowRight,
   Bell,
   Calendar,
   ChevronRight,
   Clock,
   Download,
   Edit3,
+  Eye,
+  FileBadge2,
   FilePlus2,
   FileText,
+  FolderInput,
   FolderPlus,
   Grid,
   KeyRound,
   List,
+  Loader2,
   MapPin,
   Megaphone,
+  MoreVertical,
   Plus,
   Printer,
   Search,
@@ -55,6 +61,7 @@ import {
 } from './StudyHrUi';
 import { DriveProFileIcon, DriveProFolderIcon } from '../drive-pro/DriveProFileIcons';
 import { studyHrApi } from '../../services/studyHrApi';
+import { buildAxioForceDownloadUrl, StudyHrDocumentPreviewModal } from './StudyHrDocumentPreviewModal';
 
 function escapeHtml(raw: string): string {
   return String(raw || '')
@@ -303,6 +310,7 @@ export const EmployeeUnifiedSheetModal: React.FC<{
 }> = ({ employee, workspace, onClose, onEdit, onOpenAccess, onRefresh, onToast }) => {
   const [tab, setTab] = useState<'overview' | 'attendance' | 'payroll' | 'files'>('overview');
   const [quickUploadBusy, setQuickUploadBusy] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<StudyHrDocument | null>(null);
 
   const deptMap = useMemo(() => new Map(workspace.departments.map((d) => [d.id, d])), [workspace.departments]);
   const siteMap = useMemo(() => new Map(workspace.sites.map((s) => [s.id, s])), [workspace.sites]);
@@ -340,35 +348,48 @@ export const EmployeeUnifiedSheetModal: React.FC<{
   const lateDays = dailyAttendance.filter((d) => d.late > 0).length;
   const statusMeta = EMPLOYEE_STATUS_LABELS[employee.status] || EMPLOYEE_STATUS_LABELS.active;
 
-  const handleQuickFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    if (f.size > 8 * 1024 * 1024) {
-      onToast('Fichier trop volumineux (max 8 Mo).', 'error');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      setQuickUploadBusy(true);
-      try {
-        await studyHrApi.uploadDocument(organization.id, {
-          employeeId: employee.id,
-          title: f.name.replace(/\.[^.]+$/, ''),
-          category: 'Dossier personnel',
-          classification: 'standard',
-          fileName: f.name,
-          mimeType: f.type || 'application/octet-stream',
-          contentBase64: typeof reader.result === 'string' ? reader.result : '',
-        });
-        onToast('Fichier ajouté dans le dossier de ce collaborateur.', 'success');
-        await onRefresh();
-      } catch (err: any) {
-        onToast(err?.message || 'Envoi impossible.', 'error');
-      } finally {
-        setQuickUploadBusy(false);
+  const handleQuickFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    setQuickUploadBusy(true);
+    let okCount = 0;
+    let firstError = '';
+    try {
+      for (const f of files) {
+        if (f.size > 15 * 1024 * 1024) {
+          firstError = firstError || `« ${f.name} » dépasse la limite de 15 Mo.`;
+          continue;
+        }
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () => reject(new Error('Lecture impossible'));
+            reader.readAsDataURL(f);
+          });
+          await studyHrApi.uploadDocument(organization.id, {
+            employeeId: employee.id,
+            title: f.name.replace(/\.[^.]+$/, '') || f.name,
+            category: 'Dossier personnel',
+            classification: 'standard',
+            fileName: f.name,
+            mimeType: f.type || 'application/octet-stream',
+            contentBase64: dataUrl,
+          });
+          okCount++;
+        } catch (err: any) {
+          firstError = firstError || err?.message || `Échec pour « ${f.name} ».`;
+        }
       }
-    };
-    reader.readAsDataURL(f);
+      if (okCount > 0) {
+        onToast(`${okCount} fichier(s) ajouté(s) dans le dossier de ${employee.firstName}.`, 'success');
+        await onRefresh();
+      }
+      if (firstError) onToast(firstError, 'error');
+    } finally {
+      setQuickUploadBusy(false);
+    }
   };
 
   return (
@@ -631,7 +652,7 @@ export const EmployeeUnifiedSheetModal: React.FC<{
           </div>
         )}
 
-        {/* Onglet 4 : Fichiers du collaborateur (icônes 3D style Espace Cloud Pro) */}
+        {/* Onglet 4 : Fichiers du collaborateur (icônes 3D style Espace Cloud Pro + lecture intégrée) */}
         {tab === 'files' && (
           <div className="space-y-3 text-xs">
             {permissions.canManageEmployees && (
@@ -639,8 +660,8 @@ export const EmployeeUnifiedSheetModal: React.FC<{
                 <span className="text-[#A3AEC7]">Fichiers enregistrés dans le dossier de {employee.firstName}</span>
                 <label className={`${hrBtnPrimary} cursor-pointer`}>
                   <Upload className="w-3.5 h-3.5" />
-                  <span>{quickUploadBusy ? 'Envoi...' : 'Ajouter un fichier'}</span>
-                  <input type="file" className="hidden" disabled={quickUploadBusy} onChange={handleQuickFileUpload} />
+                  <span>{quickUploadBusy ? 'Envoi...' : 'Importer des fichiers'}</span>
+                  <input type="file" multiple className="hidden" disabled={quickUploadBusy} onChange={handleQuickFileUpload} />
                 </label>
               </div>
             )}
@@ -649,18 +670,27 @@ export const EmployeeUnifiedSheetModal: React.FC<{
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 {empDocs.map((doc) => (
-                  <div key={doc.id} className="p-3 rounded-xl bg-[#10172D] border border-[#293451] flex flex-col items-center text-center gap-2">
+                  <div
+                    key={doc.id}
+                    onClick={() => setPreviewDoc(doc)}
+                    className="p-3 rounded-xl bg-[#10172D] border border-[#293451] hover:border-[#435BFF]/70 flex flex-col items-center text-center gap-2 cursor-pointer transition-colors"
+                  >
                     <DriveProFileIcon extension={getFileExtension(doc.fileName)} mimeType={doc.mimeType} size={42} />
                     <div className="w-full min-w-0">
                       <div className="font-semibold text-[#F4F6FF] truncate" title={doc.title}>{doc.title}</div>
                       <div className="text-[10px] text-[#6E7CA0] truncate">{(doc.sizeBytes / 1024).toFixed(1)} Ko</div>
                     </div>
-                    {doc.downloadUrl && isSafeDownloadUrl(doc.downloadUrl) && (
-                      <a href={doc.downloadUrl} target="_blank" rel="noopener noreferrer" className={`${hrBtnSecondary} w-full text-[11px] h-8`}>
-                        <Download className="w-3 h-3" />
-                        <span>Ouvrir</span>
-                      </a>
-                    )}
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setPreviewDoc(doc);
+                      }}
+                      className={`${hrBtnSecondary} w-full text-[11px] h-8`}
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>Lire</span>
+                    </button>
                   </div>
                 ))}
               </div>
@@ -668,6 +698,19 @@ export const EmployeeUnifiedSheetModal: React.FC<{
           </div>
         )}
       </div>
+
+      <StudyHrDocumentPreviewModal
+        doc={previewDoc}
+        ownerLabel={`${employee.firstName} ${employee.lastName}`}
+        canManage={permissions.canManageEmployees}
+        onClose={() => setPreviewDoc(null)}
+        onDelete={async (d) => {
+          await studyHrApi.deleteDocument(organization.id, d.id);
+          setPreviewDoc(null);
+          onToast('Fichier supprimé.', 'info');
+          await onRefresh();
+        }}
+      />
     </HrModal>
   );
 };
@@ -756,31 +799,31 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
     location: '',
   });
 
-  // --- États Fichiers (Style Espace Cloud Pro) + Contrats ---
+  // --- États Fichiers (Style Espace Cloud Pro : multi-import instantané, menu 3 points, lecteur intégré) ---
   const [filesMainTab, setFilesMainTab] = useState<'files' | 'contracts'>('files');
   const [fileViewMode, setFileViewMode] = useState<'grid' | 'list'>('grid');
   const [fileFolderScope, setFileFolderScope] = useState<{ type: 'root' | 'all' | 'general' | 'section' | 'employee'; id?: string }>({ type: 'root' });
   const [fileSearch, setFileSearch] = useState('');
-  const [uploadModalOpen, setUploadModalOpen] = useState(false);
-  const [docForm, setDocForm] = useState<{
+  const multiFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number; fileName: string } | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<StudyHrDocument | null>(null);
+  const [openDocMenuId, setOpenDocMenuId] = useState<string | null>(null);
+  const [renameDocTarget, setRenameDocTarget] = useState<StudyHrDocument | null>(null);
+  const [renameDocValue, setRenameDocValue] = useState('');
+  const [moveDocTarget, setMoveDocTarget] = useState<StudyHrDocument | null>(null);
+  const [moveDocForm, setMoveDocForm] = useState<{
     employeeId: string;
-    title: string;
     category: string;
     classification: DocumentClassification;
-    expiresAt: string;
-    fileName: string;
-    mimeType: string;
-    contentBase64: string;
-  }>({
-    employeeId: '',
-    title: '',
-    category: 'Document entreprise',
-    classification: 'standard',
-    expiresAt: '',
-    fileName: '',
-    mimeType: '',
-    contentBase64: '',
-  });
+  }>({ employeeId: '', category: 'Document entreprise', classification: 'standard' });
+
+  useEffect(() => {
+    if (!openDocMenuId) return;
+    const onDocClick = () => setOpenDocMenuId(null);
+    window.addEventListener('click', onDocClick);
+    return () => window.removeEventListener('click', onDocClick);
+  }, [openDocMenuId]);
 
   // --- États Contrats ---
   const [ctrModalOpen, setCtrModalOpen] = useState(false);
@@ -1421,46 +1464,69 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
           }
         />
 
-        {/* Raccourcis rapides en 1 clic */}
+        {/* Raccourcis rapides : vrais boutons d'action tactiles avec icônes soignées */}
         {permissions.canManageEmployees && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <button
               type="button"
               onClick={() => openWithTemplate('salary')}
-              className="p-4 rounded-xl bg-[#090E22] border border-[#293451] hover:border-[#27C58A]/60 text-left flex items-start gap-3 transition-colors cursor-pointer"
+              className="group relative p-4 rounded-2xl bg-[#090E22] border-2 border-[#27C58A]/45 hover:border-[#27C58A] shadow-[0_6px_18px_rgba(39,197,138,0.12)] hover:shadow-[0_10px_24px_rgba(39,197,138,0.22)] hover:-translate-y-0.5 active:translate-y-0 text-left flex items-center gap-3.5 transition-all cursor-pointer"
             >
-              <div className="w-10 h-10 rounded-lg bg-[#27C58A]/15 border border-[#27C58A]/35 flex items-center justify-center text-[#27C58A] shrink-0">
-                <Wallet className="w-5 h-5" />
+              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#1FA876] to-[#27C58A] shadow-md flex items-center justify-center text-white shrink-0 group-hover:scale-105 transition-transform">
+                <Wallet className="w-6 h-6" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#F4F6FF]">Notifier salaires prêts</div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-[#F4F6FF] flex items-center justify-between gap-1.5">
+                  <span className="truncate">Notifier salaires prêts</span>
+                  <ArrowRight className="w-4 h-4 text-[#059669] dark:text-[#27C58A] shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                </div>
                 <div className="text-xs text-[#A3AEC7] mt-0.5">Prévenir toute l'équipe ou une section</div>
+                <div className="inline-flex items-center gap-1 mt-2 px-2.5 py-0.5 rounded-md bg-[#27C58A]/15 text-[#059669] dark:text-[#27C58A] text-[11px] font-bold">
+                  <Send className="w-3 h-3" />
+                  <span>Envoyer maintenant</span>
+                </div>
               </div>
             </button>
+
             <button
               type="button"
               onClick={() => openWithTemplate('convocation')}
-              className="p-4 rounded-xl bg-[#090E22] border border-[#293451] hover:border-[#F16B78]/60 text-left flex items-start gap-3 transition-colors cursor-pointer"
+              className="group relative p-4 rounded-2xl bg-[#090E22] border-2 border-[#F16B78]/45 hover:border-[#F16B78] shadow-[0_6px_18px_rgba(241,107,120,0.12)] hover:shadow-[0_10px_24px_rgba(241,107,120,0.22)] hover:-translate-y-0.5 active:translate-y-0 text-left flex items-center gap-3.5 transition-all cursor-pointer"
             >
-              <div className="w-10 h-10 rounded-lg bg-[#F16B78]/15 border border-[#F16B78]/35 flex items-center justify-center text-[#F16B78] shrink-0">
-                <AlertTriangle className="w-5 h-5" />
+              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#D94A5A] to-[#F16B78] shadow-md flex items-center justify-center text-white shrink-0 group-hover:scale-105 transition-transform">
+                <AlertTriangle className="w-6 h-6" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#F4F6FF]">Envoyer une convocation</div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-[#F4F6FF] flex items-center justify-between gap-1.5">
+                  <span className="truncate">Envoyer une convocation</span>
+                  <ArrowRight className="w-4 h-4 text-[#DC2626] dark:text-[#F16B78] shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                </div>
                 <div className="text-xs text-[#A3AEC7] mt-0.5">Privée à une personne ou à une section</div>
+                <div className="inline-flex items-center gap-1 mt-2 px-2.5 py-0.5 rounded-md bg-[#F16B78]/15 text-[#DC2626] dark:text-[#F16B78] text-[11px] font-bold">
+                  <Send className="w-3 h-3" />
+                  <span>Convoquer</span>
+                </div>
               </div>
             </button>
+
             <button
               type="button"
               onClick={() => openWithTemplate('event')}
-              className="p-4 rounded-xl bg-[#090E22] border border-[#293451] hover:border-[#755BFF]/60 text-left flex items-start gap-3 transition-colors cursor-pointer"
+              className="group relative p-4 rounded-2xl bg-[#090E22] border-2 border-[#755BFF]/45 hover:border-[#755BFF] shadow-[0_6px_18px_rgba(117,91,255,0.14)] hover:shadow-[0_10px_24px_rgba(117,91,255,0.24)] hover:-translate-y-0.5 active:translate-y-0 text-left flex items-center gap-3.5 transition-all cursor-pointer"
             >
-              <div className="w-10 h-10 rounded-lg bg-[#755BFF]/15 border border-[#755BFF]/35 flex items-center justify-center text-[#B4A5FF] shrink-0">
-                <Calendar className="w-5 h-5" />
+              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#435BFF] to-[#755BFF] shadow-md flex items-center justify-center text-white shrink-0 group-hover:scale-105 transition-transform">
+                <Calendar className="w-6 h-6" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#F4F6FF]">Annoncer un événement</div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-[#F4F6FF] flex items-center justify-between gap-1.5">
+                  <span className="truncate">Annoncer un événement</span>
+                  <ArrowRight className="w-4 h-4 text-[#5B42F3] dark:text-[#A797FF] shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                </div>
                 <div className="text-xs text-[#A3AEC7] mt-0.5">Réunion, cérémonie, date importante</div>
+                <div className="inline-flex items-center gap-1 mt-2 px-2.5 py-0.5 rounded-md bg-[#755BFF]/15 text-[#5B42F3] dark:text-[#B8AAFF] text-[11px] font-bold">
+                  <Megaphone className="w-3 h-3" />
+                  <span>Publier l'annonce</span>
+                </div>
               </div>
             </button>
           </div>
@@ -1589,7 +1655,7 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
             )}
 
             {annForm.targetScope === 'employee' && (
-              <Field label="Collaborateur destinataire (seul lui verra ce message)" required>
+              <Field label="Collaborateur destinataire (classés par section — seul lui verra ce message)" required>
                 <select
                   required
                   value={annForm.targetEmployeeId}
@@ -1597,11 +1663,24 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
                   className={hrInputClass}
                 >
                   <option value="">— Choisir une personne —</option>
-                  {workspace.employees.map((em) => (
-                    <option key={em.id} value={em.id}>
-                      {em.firstName} {em.lastName} ({em.matricule})
-                    </option>
-                  ))}
+                  {(() => {
+                    const grouped = new Map<string, StudyHrEmployee[]>();
+                    for (const em of workspace.employees) {
+                      const key = em.departmentId ? getSectionBreadcrumb(em.departmentId, deptMap) : 'Sans section';
+                      const arr = grouped.get(key) || [];
+                      arr.push(em);
+                      grouped.set(key, arr);
+                    }
+                    return Array.from(grouped.entries()).map(([secLabel, emps]) => (
+                      <optgroup key={secLabel} label={secLabel}>
+                        {emps.map((em) => (
+                          <option key={em.id} value={em.id}>
+                            {em.firstName} {em.lastName} ({em.matricule})
+                          </option>
+                        ))}
+                      </optgroup>
+                    ));
+                  })()}
                 </select>
               </Field>
             )}
@@ -1668,65 +1747,247 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
     return list;
   }, [workspace.documents, workspace.departments, workspace.employees, fileFolderScope, fileSearch]);
 
-  const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    if (f.size > 8 * 1024 * 1024) {
-      onToast('Fichier trop volumineux (limite 8 Mo).', 'error');
-      return;
+  // Importation directe de plusieurs fichiers en même temps (style Espace Cloud Pro, zéro question avant l'envoi)
+  const uploadMultipleFilesDirect = async (rawFiles: File[]) => {
+    if (!rawFiles || rawFiles.length === 0) return;
+    const targetEmployeeId = fileFolderScope.type === 'employee' && fileFolderScope.id ? fileFolderScope.id : null;
+    const defaultCategory = targetEmployeeId ? 'Dossier personnel' : 'Document entreprise';
+
+    let okCount = 0;
+    const errors: string[] = [];
+
+    for (let i = 0; i < rawFiles.length; i++) {
+      const f = rawFiles[i];
+      setUploadProgress({ current: i + 1, total: rawFiles.length, fileName: f.name });
+      if (f.size === 0) {
+        errors.push(`« ${f.name} » est vide.`);
+        continue;
+      }
+      if (f.size > 15 * 1024 * 1024) {
+        errors.push(`« ${f.name} » dépasse la limite de 15 Mo.`);
+        continue;
+      }
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => reject(new Error(`Impossible de lire « ${f.name} ».`));
+          reader.readAsDataURL(f);
+        });
+        await studyHrApi.uploadDocument(tenantId, {
+          employeeId: targetEmployeeId || '',
+          title: f.name.replace(/\.[^.]+$/, '') || f.name,
+          category: defaultCategory,
+          classification: 'standard',
+          expiresAt: '',
+          fileName: f.name,
+          mimeType: f.type || 'application/octet-stream',
+          contentBase64: dataUrl,
+        });
+        okCount++;
+      } catch (err: any) {
+        errors.push(err?.message || `Échec d'import pour « ${f.name} ».`);
+      }
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setDocForm((prev) => ({
-        ...prev,
-        fileName: f.name,
-        mimeType: f.type || 'application/octet-stream',
-        title: prev.title || f.name.replace(/\.[^.]+$/, ''),
-        contentBase64: typeof reader.result === 'string' ? reader.result : '',
-      }));
-    };
-    reader.readAsDataURL(f);
+
+    setUploadProgress(null);
+    if (okCount > 0) {
+      onToast(
+        okCount === 1
+          ? 'Fichier importé avec succès.'
+          : `${okCount} fichiers importés avec succès.`,
+        'success'
+      );
+      await onRefresh();
+    }
+    if (errors.length > 0) {
+      onToast(errors[0], 'error');
+    }
   };
 
-  const handleUploadDoc = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!docForm.contentBase64) {
-      onToast('Veuillez choisir un fichier.', 'error');
-      return;
-    }
-    setBusy(true);
+  const handleMultiFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    await uploadMultipleFilesDirect(files);
+  };
+
+  const openRenameDocModal = (doc: StudyHrDocument) => {
+    setOpenDocMenuId(null);
+    setRenameDocTarget(doc);
+    setRenameDocValue(doc.title);
+  };
+
+  const openMoveDocModal = (doc: StudyHrDocument) => {
+    setOpenDocMenuId(null);
+    setMoveDocTarget(doc);
+    setMoveDocForm({
+      employeeId: doc.employeeId || '',
+      category: doc.category || 'Document entreprise',
+      classification: (doc.classification as DocumentClassification) || 'standard',
+    });
+  };
+
+  const handleMarkAsContract = async (doc: StudyHrDocument) => {
+    setOpenDocMenuId(null);
     try {
-      await studyHrApi.uploadDocument(tenantId, docForm);
-      setUploadModalOpen(false);
-      setDocForm({ employeeId: '', title: '', category: 'Document entreprise', classification: 'standard', expiresAt: '', fileName: '', mimeType: '', contentBase64: '' });
-      onToast('Fichier enregistré dans l\'espace fichiers de l\'entreprise.', 'success');
+      await studyHrApi.updateDocument(tenantId, doc.id, { category: 'Contrat' });
+      onToast(`« ${doc.title} » classé comme Contrat.`, 'success');
       await onRefresh();
     } catch (err: any) {
-      onToast(err?.message || 'Enregistrement impossible.', 'error');
+      onToast(err?.message || 'Classement impossible.', 'error');
+    }
+  };
+
+  const handleDeleteDoc = async (doc: StudyHrDocument) => {
+    setOpenDocMenuId(null);
+    try {
+      await studyHrApi.deleteDocument(tenantId, doc.id);
+      if (previewDoc?.id === doc.id) setPreviewDoc(null);
+      onToast('Fichier supprimé.', 'info');
+      await onRefresh();
+    } catch (err: any) {
+      onToast(err?.message || 'Suppression impossible.', 'error');
+    }
+  };
+
+  const handleSaveRenameDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renameDocTarget || !renameDocValue.trim()) return;
+    setBusy(true);
+    try {
+      await studyHrApi.updateDocument(tenantId, renameDocTarget.id, { title: renameDocValue.trim() });
+      setRenameDocTarget(null);
+      onToast('Fichier renommé.', 'success');
+      await onRefresh();
+    } catch (err: any) {
+      onToast(err?.message || 'Renommage impossible.', 'error');
     } finally {
       setBusy(false);
     }
   };
 
+  const handleSaveMoveDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!moveDocTarget) return;
+    setBusy(true);
+    try {
+      await studyHrApi.updateDocument(tenantId, moveDocTarget.id, {
+        employeeId: moveDocForm.employeeId || null,
+        category: moveDocForm.category,
+        classification: moveDocForm.classification,
+      });
+      setMoveDocTarget(null);
+      onToast('Fichier déplacé et classé.', 'success');
+      await onRefresh();
+    } catch (err: any) {
+      onToast(err?.message || 'Déplacement impossible.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const renderDocActionMenu = (doc: StudyHrDocument) => {
+    const isOpen = openDocMenuId === doc.id;
+    const dlUrl = buildAxioForceDownloadUrl(doc.downloadUrl);
+    return (
+      <div className="relative" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          onClick={() => setOpenDocMenuId((cur) => (cur === doc.id ? null : doc.id))}
+          aria-label="Options du fichier"
+          title="Options du fichier"
+          className="w-8 h-8 rounded-lg bg-[#10172D] hover:bg-[#1B2645] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+        >
+          <MoreVertical className="w-4 h-4" />
+        </button>
+
+        {isOpen && (
+          <div className="absolute right-0 top-9 z-40 w-52 rounded-xl bg-[#0D142B] border border-[#293451] shadow-2xl py-1.5 text-left text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setOpenDocMenuId(null);
+                setPreviewDoc(doc);
+              }}
+              className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#8DA0FF]" />
+              <span>Ouvrir / Lire</span>
+            </button>
+            {permissions.canManageEmployees && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openRenameDocModal(doc)}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-[#A3AEC7]" />
+                  <span>Renommer</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openMoveDocModal(doc)}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+                >
+                  <FolderInput className="w-3.5 h-3.5 text-[#F4B94F]" />
+                  <span>Déplacer / Classer</span>
+                </button>
+                {doc.category !== 'Contrat' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleMarkAsContract(doc)}
+                    className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+                  >
+                    <FileBadge2 className="w-3.5 h-3.5 text-[#27C58A]" />
+                    <span>Marquer comme Contrat</span>
+                  </button>
+                )}
+              </>
+            )}
+            {dlUrl && (
+              <a
+                href={dlUrl}
+                download={doc.fileName}
+                onClick={() => setOpenDocMenuId(null)}
+                className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F4F6FF] hover:bg-[#192446] cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#29B8D7]" />
+                <span>Télécharger</span>
+              </a>
+            )}
+            {permissions.canManageEmployees && (
+              <div className="my-1 border-t border-[#293451]" />
+            )}
+            {permissions.canManageEmployees && (
+              <button
+                type="button"
+                onClick={() => void handleDeleteDoc(doc)}
+                className="w-full px-3 py-2 flex items-center gap-2.5 text-[#F16B78] hover:bg-[#F16B78]/15 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Supprimer</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderFileCards = (docs: StudyHrDocument[]) => {
     if (docs.length === 0) {
       return (
-        <div className="rounded-xl bg-[#090E22] border border-dashed border-[#293451] p-8 text-center space-y-2">
+        <div className="rounded-xl bg-[#090E22] border border-dashed border-[#293451] p-8 text-center space-y-2.5">
           <p className="text-xs text-[#A3AEC7]">Aucun fichier dans ce dossier pour le moment.</p>
           {permissions.canManageEmployees && (
             <button
               type="button"
-              onClick={() => {
-                setDocForm((prev) => ({
-                  ...prev,
-                  employeeId: fileFolderScope.type === 'employee' && fileFolderScope.id ? fileFolderScope.id : '',
-                }));
-                setUploadModalOpen(true);
-              }}
-              className={hrBtnSecondary}
+              disabled={Boolean(uploadProgress)}
+              onClick={() => multiFileInputRef.current?.click()}
+              className={hrBtnPrimary}
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Déposer un fichier ici</span>
+              <span>Importer un ou plusieurs fichiers ici</span>
             </button>
           )}
         </div>
@@ -1735,69 +1996,67 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
 
     if (fileViewMode === 'list') {
       return (
-        <div className="rounded-xl bg-[#090E22] border border-[#293451] overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#10172D] border-b border-[#293451] text-[#A3AEC7] text-[11px]">
-              <tr>
-                <th className="px-4 py-2.5">Fichier</th>
-                <th className="px-4 py-2.5">Dossier / Personne</th>
-                <th className="px-4 py-2.5">Catégorie</th>
-                <th className="px-4 py-2.5 text-right">Taille</th>
-                <th className="px-4 py-2.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#293451]/60">
-              {docs.map((doc) => {
-                const owner = doc.employeeId ? empMap.get(doc.employeeId) : null;
-                return (
-                  <tr key={doc.id} className="hover:bg-[#10172D]/60">
-                    <td className="px-4 py-2.5">
-                      <div className="flex items-center gap-2.5">
-                        <DriveProFileIcon extension={getFileExtension(doc.fileName)} mimeType={doc.mimeType} size={28} />
-                        <div className="min-w-0">
-                          <div className="font-semibold text-[#F4F6FF] truncate max-w-[260px]">{doc.title}</div>
-                          <div className="text-[11px] text-[#6E7CA0] truncate max-w-[260px]">{doc.fileName}</div>
+        <div className="rounded-xl bg-[#090E22] border border-[#293451] overflow-visible">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#10172D] border-b border-[#293451] text-[#A3AEC7] text-[11px]">
+                <tr>
+                  <th className="px-4 py-2.5">Fichier</th>
+                  <th className="px-4 py-2.5">Dossier / Personne</th>
+                  <th className="px-4 py-2.5">Catégorie</th>
+                  <th className="px-4 py-2.5 text-right">Taille</th>
+                  <th className="px-4 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#293451]/60">
+                {docs.map((doc) => {
+                  const owner = doc.employeeId ? empMap.get(doc.employeeId) : null;
+                  return (
+                    <tr
+                      key={doc.id}
+                      onClick={() => setPreviewDoc(doc)}
+                      className="hover:bg-[#10172D]/60 cursor-pointer transition-colors"
+                    >
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <DriveProFileIcon extension={getFileExtension(doc.fileName)} mimeType={doc.mimeType} size={28} />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#F4F6FF] truncate max-w-[260px]">{doc.title}</div>
+                            <div className="text-[11px] text-[#6E7CA0] truncate max-w-[260px]">{doc.fileName}</div>
+                          </div>
                         </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5 text-[#A3AEC7]">
-                      {owner ? `${owner.firstName} ${owner.lastName}` : 'Général entreprise'}
-                    </td>
-                    <td className="px-4 py-2.5 text-[#A3AEC7]">{doc.category || 'Document'}</td>
-                    <td className="px-4 py-2.5 text-right text-[#6E7CA0] tabular-nums">{(doc.sizeBytes / 1024).toFixed(1)} Ko</td>
-                    <td className="px-4 py-2.5 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        {doc.downloadUrl && isSafeDownloadUrl(doc.downloadUrl) && (
-                          <a href={doc.downloadUrl} target="_blank" rel="noopener noreferrer" className="text-[#8DA0FF] hover:text-white inline-flex items-center gap-1">
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Ouvrir</span>
-                          </a>
-                        )}
-                        {permissions.canManageEmployees && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await studyHrApi.deleteDocument(tenantId, doc.id);
-                              onToast('Fichier supprimé.', 'info');
-                              await onRefresh();
-                            }}
-                            className="text-[#6E7CA0] hover:text-[#F16B78] cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      </td>
+                      <td className="px-4 py-2.5 text-[#A3AEC7]">
+                        {owner ? `${owner.firstName} ${owner.lastName}` : 'Général entreprise'}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                            doc.category === 'Contrat'
+                              ? 'bg-[#27C58A]/15 text-[#27C58A]'
+                              : 'bg-[#10172D] text-[#A3AEC7]'
+                          }`}
+                        >
+                          {doc.category || 'Document'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-[#6E7CA0] tabular-nums">{(doc.sizeBytes / 1024).toFixed(1)} Ko</td>
+                      <td className="px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {renderDocActionMenu(doc)}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       );
     }
 
-    // Mode Grille style Espace Cloud Pro (vrais icônes 3D)
+    // Mode Grille style Espace Cloud Pro (clic = lecture intégrée, bouton 3 points = actions)
     return (
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3.5">
         {docs.map((doc) => {
@@ -1805,43 +2064,51 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
           return (
             <div
               key={doc.id}
-              className="group rounded-2xl bg-[#090E22] border border-[#293451] hover:border-[#435BFF]/70 p-4 flex flex-col items-center text-center justify-between gap-3 transition-colors"
+              onClick={() => setPreviewDoc(doc)}
+              className="group relative rounded-2xl bg-[#090E22] border border-[#293451] hover:border-[#435BFF]/70 p-4 flex flex-col items-center text-center justify-between gap-3 transition-colors cursor-pointer"
             >
-              <div className="pt-1">
+              <div className="absolute top-2.5 right-2.5 z-20">
+                {renderDocActionMenu(doc)}
+              </div>
+
+              <div className="pt-2">
                 <DriveProFileIcon extension={getFileExtension(doc.fileName)} mimeType={doc.mimeType} size={52} />
               </div>
-              <div className="w-full min-w-0 space-y-0.5">
-                <div className="text-xs font-semibold text-[#F4F6FF] truncate" title={doc.title}>{doc.title}</div>
+
+              <div className="w-full min-w-0 space-y-1">
+                <div className="text-xs font-semibold text-[#F4F6FF] truncate" title={doc.title}>
+                  {doc.title}
+                </div>
                 <div className="text-[11px] text-[#6E7CA0] truncate">
                   {owner ? `${owner.firstName} ${owner.lastName}` : 'Entreprise'} · {(doc.sizeBytes / 1024).toFixed(0)} Ko
                 </div>
+                {doc.category && (
+                  <div className="pt-0.5">
+                    <span
+                      className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                        doc.category === 'Contrat'
+                          ? 'bg-[#27C58A]/15 text-[#27C58A]'
+                          : 'bg-[#10172D] text-[#8DA0FF]'
+                      }`}
+                    >
+                      {doc.category}
+                    </span>
+                  </div>
+                )}
               </div>
-              <div className="w-full flex items-center justify-center gap-1.5 pt-1 border-t border-[#293451]/60">
-                {doc.downloadUrl && isSafeDownloadUrl(doc.downloadUrl) && (
-                  <a
-                    href={doc.downloadUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex-1 h-8 rounded-lg bg-[#10172D] hover:bg-[#151E38] border border-[#293451] text-[11px] font-medium text-[#8DA0FF] hover:text-white inline-flex items-center justify-center gap-1"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>Ouvrir</span>
-                  </a>
-                )}
-                {permissions.canManageEmployees && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await studyHrApi.deleteDocument(tenantId, doc.id);
-                      onToast('Fichier supprimé.', 'info');
-                      await onRefresh();
-                    }}
-                    className="w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#6E7CA0] hover:text-[#F16B78] flex items-center justify-center cursor-pointer"
-                    title="Supprimer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
+
+              <div className="w-full pt-1.5 border-t border-[#293451]/60">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPreviewDoc(doc);
+                  }}
+                  className="w-full h-8 rounded-lg bg-[#10172D] hover:bg-[#435BFF] border border-[#293451] hover:border-[#435BFF] text-[11px] font-semibold text-[#8DA0FF] hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Lire dans Axio</span>
+                </button>
               </div>
             </div>
           );
@@ -1860,27 +2127,60 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
       : [];
 
   return (
-    <div className="space-y-5">
+    <div
+      className="space-y-5 relative"
+      onDragOver={(e) => {
+        if (!permissions.canManageEmployees || filesMainTab !== 'files') return;
+        e.preventDefault();
+        setIsDraggingFiles(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingFiles(false);
+      }}
+      onDrop={(e) => {
+        if (!permissions.canManageEmployees || filesMainTab !== 'files') return;
+        e.preventDefault();
+        setIsDraggingFiles(false);
+        const dropped = Array.from(e.dataTransfer?.files || []);
+        if (dropped.length > 0) void uploadMultipleFilesDirect(dropped);
+      }}
+    >
+      {/* Input caché multi-fichiers instantané (style Espace Cloud Pro) */}
+      <input
+        ref={multiFileInputRef}
+        type="file"
+        multiple
+        onChange={handleMultiFileChange}
+        className="hidden"
+      />
+
+      {isDraggingFiles && (
+        <div className="fixed inset-4 z-50 rounded-2xl border-2 border-dashed border-[#435BFF] bg-[#090E22]/90 backdrop-blur-sm flex flex-col items-center justify-center gap-2 pointer-events-none">
+          <Upload className="w-10 h-10 text-[#8DA0FF]" />
+          <div className="text-base font-bold text-white">Déposez vos fichiers ici pour les importer instantanément</div>
+          <div className="text-xs text-[#A3AEC7]">PDF, Word, Excel, PowerPoint, Images, Audio, Vidéo (multi-sélection acceptée)</div>
+        </div>
+      )}
+
       <SectionHeader
         breadcrumb="Fichiers & Contrats"
         title="Fichiers de l'entreprise & Contrats"
-        subtitle="Rangez vos dossiers, pièces d'identité, contrats et attestations comme dans Espace Cloud Pro."
+        subtitle="Importez plusieurs fichiers en un clic, lisez-les directement dans Axio (PDF, Word, Excel, PowerPoint, images, médias) et classez-les via le menu ⋮."
         actions={
           permissions.canManageEmployees && (
             <>
               <button
                 type="button"
-                onClick={() => {
-                  setDocForm((prev) => ({
-                    ...prev,
-                    employeeId: fileFolderScope.type === 'employee' && fileFolderScope.id ? fileFolderScope.id : '',
-                  }));
-                  setUploadModalOpen(true);
-                }}
+                disabled={Boolean(uploadProgress)}
+                onClick={() => multiFileInputRef.current?.click()}
                 className={hrBtnPrimary}
               >
-                <Upload className="w-4 h-4" />
-                <span>Importer un fichier</span>
+                {uploadProgress ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                <span>
+                  {uploadProgress
+                    ? `Import ${uploadProgress.current}/${uploadProgress.total}…`
+                    : 'Importer des fichiers'}
+                </span>
               </button>
               <button
                 type="button"
@@ -1897,6 +2197,20 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
           )
         }
       />
+
+      {uploadProgress && (
+        <div className="rounded-xl bg-[#10172D] border border-[#435BFF]/50 px-4 py-3 flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Loader2 className="w-4 h-4 animate-spin text-[#8DA0FF] shrink-0" />
+            <span className="text-[#F4F6FF] font-semibold truncate">
+              Importation ({uploadProgress.current}/{uploadProgress.total}) : {uploadProgress.fileName}
+            </span>
+          </div>
+          <span className="text-[#8DA0FF] font-bold tabular-nums shrink-0">
+            {Math.round((uploadProgress.current / uploadProgress.total) * 100)}%
+          </span>
+        </div>
+      )}
 
       {/* Onglets Fichiers | Contrats */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2157,41 +2471,115 @@ export const StudyHrSectionsAndFilesView: React.FC<SectionsAndFilesProps> = ({
         )
       )}
 
-      {/* Modale Importer un fichier */}
-      <HrModal open={uploadModalOpen} onClose={() => setUploadModalOpen(false)} title="Importer un fichier">
-        <form onSubmit={handleUploadDoc} className="space-y-3.5">
-          <Field label="Sélectionner le fichier (PDF, Word, Excel, Image — max 8 Mo)" required>
+      {/* Modale Renommer un fichier */}
+      <HrModal
+        open={Boolean(renameDocTarget)}
+        onClose={() => setRenameDocTarget(null)}
+        title="Renommer le fichier"
+        subtitle={renameDocTarget?.fileName || ''}
+      >
+        <form onSubmit={handleSaveRenameDoc} className="space-y-3.5">
+          <Field label="Nouveau nom du document" required>
             <input
-              type="file"
               required
-              onChange={handleFileInput}
-              className="block w-full text-xs text-[#A3AEC7] file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-[#435BFF] file:text-white file:cursor-pointer"
+              autoFocus
+              value={renameDocValue}
+              onChange={(e) => setRenameDocValue(e.target.value)}
+              placeholder="Ex : Contrat CDI signé, Pièce d'identité..."
+              className={hrInputClass}
             />
           </Field>
-          <Field label="Nom du document" required>
-            <input required value={docForm.title} onChange={(e) => setDocForm({ ...docForm, title: e.target.value })} placeholder="Ex : Contrat signé, Pièce d'identité, Attestation de stage..." className={hrInputClass} />
-          </Field>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Ranger dans le dossier de">
-              <select value={docForm.employeeId} onChange={(e) => setDocForm({ ...docForm, employeeId: e.target.value })} className={hrInputClass}>
-                <option value="">Documents généraux de l'entreprise</option>
-                {workspace.employees.map((em) => (
-                  <option key={em.id} value={em.id}>
-                    {em.firstName} {em.lastName} ({em.matricule})
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Catégorie">
-              <input value={docForm.category} onChange={(e) => setDocForm({ ...docForm, category: e.target.value })} placeholder="Contrat, Identité, Stage..." className={hrInputClass} />
-            </Field>
-          </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setUploadModalOpen(false)} className={hrBtnSecondary}>Annuler</button>
-            <button type="submit" disabled={busy || !docForm.contentBase64} className={hrBtnPrimary}>{busy ? 'Envoi...' : 'Enregistrer le fichier'}</button>
+            <button type="button" onClick={() => setRenameDocTarget(null)} className={hrBtnSecondary}>
+              Annuler
+            </button>
+            <button type="submit" disabled={busy || !renameDocValue.trim()} className={hrBtnPrimary}>
+              {busy ? 'Enregistrement…' : 'Renommer'}
+            </button>
           </div>
         </form>
       </HrModal>
+
+      {/* Modale Déplacer / Classer un fichier */}
+      <HrModal
+        open={Boolean(moveDocTarget)}
+        onClose={() => setMoveDocTarget(null)}
+        title="Déplacer / Classer le fichier"
+        subtitle={moveDocTarget?.title || ''}
+      >
+        <form onSubmit={handleSaveMoveDoc} className="space-y-3.5">
+          <Field label="Dossier de destination">
+            <select
+              value={moveDocForm.employeeId}
+              onChange={(e) => setMoveDocForm({ ...moveDocForm, employeeId: e.target.value })}
+              className={hrInputClass}
+            >
+              <option value="">Documents généraux de l'entreprise</option>
+              {workspace.employees.map((em) => (
+                <option key={em.id} value={em.id}>
+                  {em.firstName} {em.lastName} ({em.matricule})
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Catégorie / Étiquette">
+              <select
+                value={moveDocForm.category}
+                onChange={(e) => setMoveDocForm({ ...moveDocForm, category: e.target.value })}
+                className={hrInputClass}
+              >
+                <option value="Document entreprise">Document entreprise</option>
+                <option value="Contrat">Contrat</option>
+                <option value="Dossier personnel">Dossier personnel</option>
+                <option value="Pièce d'identité">Pièce d'identité</option>
+                <option value="Paie & Bulletin">Paie & Bulletin</option>
+                <option value="Attestation / Stage">Attestation / Stage</option>
+                <option value="Important">Important</option>
+              </select>
+            </Field>
+            <Field label="Confidentialité">
+              <select
+                value={moveDocForm.classification}
+                onChange={(e) => setMoveDocForm({ ...moveDocForm, classification: e.target.value as DocumentClassification })}
+                className={hrInputClass}
+              >
+                <option value="standard">Standard</option>
+                <option value="hr_confidential">Confidentiel RH</option>
+                <option value="payroll">Paie</option>
+                <option value="medical">Médical</option>
+                <option value="highly_confidential">Direction uniquement</option>
+              </select>
+            </Field>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setMoveDocTarget(null)} className={hrBtnSecondary}>
+              Annuler
+            </button>
+            <button type="submit" disabled={busy} className={hrBtnPrimary}>
+              {busy ? 'Enregistrement…' : 'Enregistrer le classement'}
+            </button>
+          </div>
+        </form>
+      </HrModal>
+
+      {/* Lecteur intégré plein écran (parité Espace Cloud Pro) */}
+      <StudyHrDocumentPreviewModal
+        doc={previewDoc}
+        ownerLabel={
+          previewDoc?.employeeId
+            ? (() => {
+                const em = empMap.get(previewDoc.employeeId);
+                return em ? `${em.firstName} ${em.lastName}` : 'Collaborateur';
+              })()
+            : 'Documents généraux'
+        }
+        canManage={permissions.canManageEmployees}
+        onClose={() => setPreviewDoc(null)}
+        onRename={(d) => openRenameDocModal(d)}
+        onMove={(d) => openMoveDocModal(d)}
+        onDelete={(d) => void handleDeleteDoc(d)}
+      />
 
       {/* Modale Nouveau contrat */}
       <HrModal open={ctrModalOpen} onClose={() => setCtrModalOpen(false)} title="Nouveau contrat ou convention de stage">

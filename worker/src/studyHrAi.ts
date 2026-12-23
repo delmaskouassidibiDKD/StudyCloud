@@ -750,7 +750,7 @@ export function extractAxioStructuredBlocks(
   return {
     cleanAnswer: clean,
     proposedActions: extracted.slice(0, 12),
-    followUpQuestions: finalFollowUps,
+    followUpQuestions: extracted.length > 0 ? [] : finalFollowUps,
   };
 }
 
@@ -1787,12 +1787,13 @@ function buildAxioSystemPrompt(params: {
     `ACTIONS OPÉRATIONNELLES SUR TOUS LES MENUS AXIO (VALIDATION HUMAINE OBLIGATOIRE) :`,
     `- Quand l'utilisateur demande de créer, enregistrer, inscrire, modifier, pointer, convoquer, annoncer, valider ou supprimer des éléments dans Axio, tu DOIS fournir un bloc \`\`\`actions JSON à la fin de ta réponse afin que l'utilisateur puisse cliquer sur « Accepter et enregistrer ».`,
     `- Chaque élément du tableau JSON a le format : { "type": "...", "label": "Titre court", "summary": "Explication claire de ce qui va être fait", "payload": { ... } }.`,
-    `- Tu peux proposer plusieurs actions d'un coup (ex. créer 2 sections + 5 employés extraits d'une image ou d'un tableau).`,
+    `- Tu peux proposer plusieurs actions d'un coup : par exemple créer des sections et sous-sections, enregistrer des employés directement rattachés à leur section (via \`sectionName\`), ou envoyer une annonce/convocation ciblée à toute l'entreprise, à une section précise (\`targetScope: "section"\` + \`sectionName\`) ou à un employé précis (\`targetScope: "employee"\` + \`employeeName\`).`,
     `- Actions autorisées pour ce rôle :`,
     ...allowedActionsList.map((a) => `  * ${a}`),
     ``,
-    `SUGGESTIONS DE SUITE :`,
-    `- Termine TOUJOURS ta réponse par un bloc \`\`\`followups contenant un tableau JSON de 2 à 3 questions courtes et utiles en ${langName}.`,
+    `ATTENTE DE CONFIRMATION & SUGGESTIONS DE SUITE :`,
+    `- SI tu proposes un bloc \`\`\`actions : termine ta réponse par une phrase courte et polie indiquant que tu attends la confirmation de l'utilisateur pour effectuer ces tâches, et N'ÉMETS PAS de bloc \`\`\`followups.`,
+    `- SI tu ne proposes AUCUNE action : termine TOUJOURS ta réponse par un bloc \`\`\`followups contenant un tableau JSON de 2 à 3 questions courtes et utiles en ${langName}.`,
   ]
     .filter(Boolean)
     .join('\n');

@@ -111,14 +111,27 @@ const SAFE_MIME_BY_EXT: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
   webp: 'image/webp',
+  gif: 'image/gif',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  doc: 'application/msword',
+  xls: 'application/vnd.ms-excel',
   csv: 'text/csv; charset=utf-8',
   txt: 'text/plain; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
 };
 
 const initializedStudyHrDbs = new WeakSet<object>();
-const MAX_DOC_BYTES = 8 * 1024 * 1024; // 8 Mo
+const MAX_DOC_BYTES = 15 * 1024 * 1024; // 15 Mo
 const SIGNED_URL_TTL_SEC = 15 * 60; // 15 minutes
 
 // ============================================================================
@@ -206,9 +219,10 @@ export function redactEmployeeRow(
 
 export function validateMagicBytesForHrDoc(bytes: Uint8Array, mimeType: string, fileName: string): { ok: boolean; ext: string; reason?: string } {
   if (!bytes || bytes.length === 0) return { ok: false, ext: '', reason: 'Fichier vide' };
-  if (bytes.length > MAX_DOC_BYTES) return { ok: false, ext: '', reason: 'Taille maximale 8 Mo dépassée' };
+  if (bytes.length > MAX_DOC_BYTES) return { ok: false, ext: '', reason: 'Taille maximale 15 Mo dépassée' };
 
   const lowerName = (fileName || '').toLowerCase();
+  const lowerMime = (mimeType || '').toLowerCase();
   const forbiddenExt = /\.(exe|bat|cmd|sh|js|mjs|cjs|php|py|rb|html|htm|svg|xhtml|jsp|asp|aspx|ps1|vbs|dll|so|msi)$/i;
   if (forbiddenExt.test(lowerName)) {
     return { ok: false, ext: '', reason: 'Extension de fichier interdite pour raisons de sécurité' };
@@ -226,22 +240,63 @@ export function validateMagicBytesForHrDoc(bytes: Uint8Array, mimeType: string, 
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return { ok: true, ext: 'jpg' };
   }
-  // WEBP: RIFF....WEBP
+  // GIF: GIF8
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return { ok: true, ext: 'gif' };
+  }
+  // WEBP / WAV: RIFF....WEBP or RIFF....WAVE
   if (
     bytes.length >= 12 &&
-    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
   ) {
-    return { ok: true, ext: 'webp' };
+    if (bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+      return { ok: true, ext: 'webp' };
+    }
+    if (bytes[8] === 0x57 && bytes[9] === 0x41 && bytes[10] === 0x56 && bytes[11] === 0x45) {
+      return { ok: true, ext: 'wav' };
+    }
   }
-  // DOCX / XLSX (ZIP PK\x03\x04)
+  // DOCX / XLSX / PPTX (ZIP PK\x03\x04)
   if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
     if (lowerName.endsWith('.xlsx')) return { ok: true, ext: 'xlsx' };
     if (lowerName.endsWith('.docx')) return { ok: true, ext: 'docx' };
-    return { ok: false, ext: '', reason: 'Seuls les documents .docx et .xlsx sont acceptés pour les archives Office' };
+    if (lowerName.endsWith('.pptx')) return { ok: true, ext: 'pptx' };
+    return { ok: false, ext: '', reason: 'Seuls les documents .docx, .xlsx et .pptx sont acceptés pour les archives Office' };
   }
-  // Plain text / CSV (no null bytes, no HTML/script tags)
-  if (mimeType === 'text/plain' || mimeType === 'text/csv' || lowerName.endsWith('.txt') || lowerName.endsWith('.csv')) {
+  // Legacy Office OLE2 (.doc / .xls): D0 CF 11 E0 A1 B1 1A E1
+  if (bytes.length >= 4 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0) {
+    if (lowerName.endsWith('.xls')) return { ok: true, ext: 'xls' };
+    if (lowerName.endsWith('.doc')) return { ok: true, ext: 'doc' };
+  }
+  // MP3 (ID3 or MPEG frame sync)
+  if (
+    (bytes.length >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+    (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0 && (lowerName.endsWith('.mp3') || lowerMime.startsWith('audio/')))
+  ) {
+    return { ok: true, ext: 'mp3' };
+  }
+  // OGG (OggS)
+  if (bytes.length >= 4 && bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+    return { ok: true, ext: 'ogg' };
+  }
+  // MP4 / M4A / MOV (ftyp at offset 4)
+  if (bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    if (lowerName.endsWith('.m4a') || lowerMime.startsWith('audio/')) return { ok: true, ext: 'm4a' };
+    if (lowerName.endsWith('.mov')) return { ok: true, ext: 'mov' };
+    return { ok: true, ext: 'mp4' };
+  }
+  // WEBM (EBML 1A 45 DF A3)
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return { ok: true, ext: 'webm' };
+  }
+  // Plain text / CSV / Markdown / JSON (no null bytes, no HTML/script tags)
+  if (
+    lowerMime === 'text/plain' ||
+    lowerMime === 'text/csv' ||
+    lowerMime === 'text/markdown' ||
+    lowerMime === 'application/json' ||
+    /\.(txt|csv|md|json)$/i.test(lowerName)
+  ) {
     const sampleLen = Math.min(bytes.length, 4096);
     for (let i = 0; i < sampleLen; i++) {
       if (bytes[i] === 0) return { ok: false, ext: '', reason: 'Fichier binaire déguisé en texte' };
@@ -250,10 +305,13 @@ export function validateMagicBytesForHrDoc(bytes: Uint8Array, mimeType: string, 
     if (/<\s*(script|iframe|object|embed|svg|html)/i.test(textSample)) {
       return { ok: false, ext: '', reason: 'Balises HTML/Script interdites dans un document texte' };
     }
-    return { ok: true, ext: lowerName.endsWith('.csv') ? 'csv' : 'txt' };
+    if (lowerName.endsWith('.csv')) return { ok: true, ext: 'csv' };
+    if (lowerName.endsWith('.md')) return { ok: true, ext: 'md' };
+    if (lowerName.endsWith('.json')) return { ok: true, ext: 'json' };
+    return { ok: true, ext: 'txt' };
   }
 
-  return { ok: false, ext: '', reason: 'Format de fichier non autorisé (PDF, PNG, JPG, WEBP, DOCX, XLSX, CSV, TXT uniquement)' };
+  return { ok: false, ext: '', reason: 'Format de fichier non autorisé (PDF, Word, Excel, PowerPoint, Images, Audio, Vidéo, CSV, TXT, MD, JSON)' };
 }
 
 export function checkDateRangeOverlap(startA: string, endA: string, startB: string, endB: string): boolean {
@@ -1305,17 +1363,69 @@ async function createNotification(
   title: string,
   body: string,
   severity: 'info' | 'warning' | 'success' | 'error',
-  linkSection: string
+  linkSection: string,
+  orgName?: string
 ): Promise<void> {
   if (!recipientUserId) return;
+  const cleanTitle = cleanStr(title, 180);
+  const cleanBody = cleanStr(body, 500);
+  const notifId = randomId('ntf');
   try {
     await db
       .prepare(
         `INSERT INTO shr_notifications (id, tenant_id, recipient_user_id, title, body, severity, link_section, is_read, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
       )
-      .bind(randomId('ntf'), tenantId, recipientUserId, cleanStr(title, 180), cleanStr(body, 500), severity, linkSection, Date.now())
+      .bind(notifId, tenantId, recipientUserId, cleanTitle, cleanBody, severity, linkSection, Date.now())
       .run();
+  } catch {}
+
+  // Synchroniser également vers le centre global StudyCloud (menu Notifications + notifications Push PWA)
+  try {
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS notifications (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL,
+          item_ref TEXT,
+          type TEXT DEFAULT 'info',
+          category TEXT DEFAULT 'system',
+          meta_json TEXT,
+          is_read INTEGER DEFAULT 0,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )`
+      )
+      .run();
+    const globalTitle =
+      orgName && !cleanTitle.toLowerCase().includes(orgName.toLowerCase())
+        ? cleanStr(`« ${orgName} » — ${cleanTitle}`, 180)
+        : cleanTitle;
+    const metaJson = JSON.stringify({
+      source: 'axio',
+      tenantId,
+      orgName: orgName || '',
+      linkSection,
+      severity,
+    });
+    try {
+      await db
+        .prepare(
+          `INSERT INTO notifications (id, user_id, title, description, item_ref, type, category, meta_json, is_read, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'axio', ?, 0, CURRENT_TIMESTAMP)`
+        )
+        .bind(`axio_${notifId}`, recipientUserId, globalTitle, cleanBody, tenantId, severity, metaJson)
+        .run();
+    } catch {
+      await db
+        .prepare(
+          `INSERT INTO notifications (id, user_id, title, description, item_ref, type, is_read, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP)`
+        )
+        .bind(`axio_${notifId}`, recipientUserId, globalTitle, cleanBody, tenantId, severity)
+        .run();
+    }
   } catch {}
 }
 
@@ -1777,14 +1887,18 @@ export async function handleStudyHrRoutes(
     const safeFileName = cleanStr(doc.file_name || 'document', 120).replace(/["\r\n;/\\]/g, '_');
     const ext = String(doc.r2_key || '').split('.').pop()?.toLowerCase() || '';
     const safeMime = SAFE_MIME_BY_EXT[ext] || 'application/octet-stream';
+    const forceDownload = url.searchParams.get('dl') === '1';
+    const disposition = forceDownload ? 'attachment' : 'inline';
     const headers: Record<string, string> = {
       ...corsHeaders(origin),
       'Content-Type': safeMime,
-      'Content-Disposition': `attachment; filename="${safeFileName}"`,
+      'Content-Disposition': `${disposition}; filename="${safeFileName}"`,
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; sandbox",
       'Cache-Control': 'private, no-store, max-age=0',
     };
+    if (forceDownload) {
+      headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
+    }
     return new Response(obj.body, { status: 200, headers });
   }
 
@@ -1818,7 +1932,7 @@ export async function handleStudyHrRoutes(
 
   const readBody = async (): Promise<any> => {
     try {
-      const maxBytes = path === '/api/studyhr/documents' ? 16_000_000 : path.startsWith('/api/studyhr/ai/') ? 1_400_000 : 512_000;
+      const maxBytes = path === '/api/studyhr/documents' ? 24_000_000 : path.startsWith('/api/studyhr/ai/') ? 1_400_000 : 512_000;
       const cl = Number(request.headers.get('Content-Length') || 0);
       if (cl > maxBytes) return {};
       const text = await request.text();
@@ -3634,18 +3748,62 @@ export async function handleStudyHrRoutes(
     return jsonResponse({ id, sizeBytes: bytes.length }, 201, origin);
   }
 
-  const docDel = path.match(/^\/api\/studyhr\/documents\/([^/]+)$/);
-  if (docDel && method === 'DELETE') {
+  const docRoute = path.match(/^\/api\/studyhr\/documents\/([^/]+)$/);
+  if (docRoute && (method === 'PATCH' || method === 'PUT')) {
     if (!ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
-    const doc = await db.prepare(`SELECT * FROM shr_documents WHERE id = ? AND tenant_id = ?`).bind(docDel[1], ctx.tenantId).first();
+    const doc = await db.prepare(`SELECT * FROM shr_documents WHERE id = ? AND tenant_id = ?`).bind(docRoute[1], ctx.tenantId).first();
+    if (!doc) return errorResponse('Document introuvable.', 404, origin);
+    const b = await getBody();
+
+    const nextTitle = b.title !== undefined ? cleanStr(b.title, 140) : doc.title;
+    if (!nextTitle) return errorResponse('Le nom du document ne peut pas être vide.', 400, origin);
+
+    const nextCategory = b.category !== undefined ? cleanStr(b.category || 'general', 60) : doc.category;
+    const nextClassification = b.classification !== undefined ? cleanStr(b.classification || 'standard', 32) : doc.classification;
+    if (!VALID_DOC_CLASSIFICATIONS.has(nextClassification)) {
+      return errorResponse('Classification de document invalide.', 400, origin);
+    }
+
+    let nextEmployeeId: string | null = doc.employee_id || null;
+    if (b.employeeId !== undefined) {
+      const candidateEmp = b.employeeId ? cleanStr(b.employeeId, 80) : null;
+      if (candidateEmp && !(await entityExistsInTenant(db, 'shr_employees', candidateEmp, ctx.tenantId))) {
+        return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
+      }
+      nextEmployeeId = candidateEmp;
+    }
+
+    const nextExpiresAt = b.expiresAt !== undefined ? cleanStr(b.expiresAt, 20) : doc.expires_at;
+
+    await db
+      .prepare(
+        `UPDATE shr_documents
+         SET title = ?, employee_id = ?, category = ?, classification = ?, expires_at = ?
+         WHERE id = ? AND tenant_id = ?`
+      )
+      .bind(nextTitle, nextEmployeeId, nextCategory, nextClassification, nextExpiresAt || '', docRoute[1], ctx.tenantId)
+      .run();
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'document.update', 'document', docRoute[1], {
+      title: nextTitle,
+      employeeId: nextEmployeeId,
+      category: nextCategory,
+      classification: nextClassification,
+    });
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (docRoute && method === 'DELETE') {
+    if (!ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const doc = await db.prepare(`SELECT * FROM shr_documents WHERE id = ? AND tenant_id = ?`).bind(docRoute[1], ctx.tenantId).first();
     if (!doc) return errorResponse('Document introuvable.', 404, origin);
     const r2 = bucket || rawEnv?.BUCKET;
     if (r2 && doc.r2_key) {
       await r2.delete(doc.r2_key).catch(() => {});
     }
-    await db.prepare(`DELETE FROM shr_documents WHERE id = ? AND tenant_id = ?`).bind(docDel[1], ctx.tenantId).run();
+    await db.prepare(`DELETE FROM shr_documents WHERE id = ? AND tenant_id = ?`).bind(docRoute[1], ctx.tenantId).run();
     if (recalculateUserStorage) recalculateUserStorage(ctx.org.owner_user_id).catch(() => {});
-    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'document.delete', 'document', docDel[1], { fileName: doc.file_name });
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'document.delete', 'document', docRoute[1], { fileName: doc.file_name });
     return jsonResponse({ ok: true }, 200, origin);
   }
 
@@ -3870,6 +4028,30 @@ export async function handleStudyHrRoutes(
       });
     }
 
+    const notifyEmpUid = targetEmpRow.user_id || (targetEmpId === ctx.myEmployeeId ? ctx.actorUserId : null);
+    if (notifyEmpUid) {
+      const eventLabel =
+        eventType === 'clock_in'
+          ? 'Arrivée enregistrée'
+          : eventType === 'clock_out'
+          ? 'Départ enregistré'
+          : eventType === 'remote'
+          ? 'Télétravail enregistré'
+          : 'Mission enregistrée';
+      const lateDetail = check.lateMinutes > 0 ? ` (retard : ${check.lateMinutes} min)` : '';
+      const workedDetail = eventType === 'clock_out' && workedMinutes > 0 ? ` · ${Math.floor(workedMinutes / 60)}h${String(workedMinutes % 60).padStart(2, '0')} travaillées` : '';
+      await createNotification(
+        db,
+        ctx.tenantId,
+        String(notifyEmpUid),
+        'Pointage enregistré avec succès',
+        `${eventLabel} à ${local.localTimeLabel} le ${workDate}${lateDetail}${workedDetail}.`,
+        'success',
+        'attendance',
+        ctx.org.name
+      );
+    }
+
     return jsonResponse(
       {
         id,
@@ -3914,7 +4096,8 @@ export async function handleStudyHrRoutes(
         'Demande de régularisation de pointage',
         `${ctx.actorName} demande une correction pour le ${cleanStr(b.workDate, 20)}`,
         'warning',
-        'overtime'
+        'overtime',
+        ctx.org.name
       );
     }
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'attendance_correction.submit', 'attendance_correction', id);
@@ -3948,7 +4131,19 @@ export async function handleStudyHrRoutes(
       .prepare(`UPDATE shr_attendance_corrections SET status = ?, approver_user_id = ?, approver_name = ?, approver_comment = ? WHERE id = ? AND tenant_id = ?`)
       .bind(status, ctx.actorUserId, ctx.actorName, cleanStr(b.comment, 300), corr.id, ctx.tenantId)
       .run();
-    await createNotification(db, ctx.tenantId, corr.requester_user_id, `Correction pointage ${status === 'approved' ? 'approuvée' : 'refusée'}`, `Date : ${corr.work_date}`, status === 'approved' ? 'success' : 'warning', 'attendance');
+    const corrRecipients = new Set<string>([String(corr.requester_user_id || ''), String(targetEmp?.user_id || '')].filter(Boolean));
+    for (const ruid of corrRecipients) {
+      await createNotification(
+        db,
+        ctx.tenantId,
+        ruid,
+        `Correction pointage ${status === 'approved' ? 'approuvée' : status === 'needs_info' ? 'complément requis' : 'refusée'}`,
+        `Date : ${corr.work_date}${b.comment ? ` — ${cleanStr(b.comment, 160)}` : ''}`,
+        status === 'approved' ? 'success' : 'warning',
+        'attendance',
+        ctx.org.name
+      );
+    }
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, `attendance_correction.${status}`, 'attendance_correction', corr.id);
     return jsonResponse({ ok: true, status }, 200, origin);
   }
@@ -4044,7 +4239,7 @@ export async function handleStudyHrRoutes(
 
     // Notifier propriétaire / RH
     if (ctx.org.owner_user_id !== ctx.actorUserId) {
-      await createNotification(db, ctx.tenantId, ctx.org.owner_user_id, 'Nouvelle demande de congé', `${ctx.actorName} demande ${daysCount} j (${startDate} → ${endDate})`, 'info', 'leaves');
+      await createNotification(db, ctx.tenantId, ctx.org.owner_user_id, 'Nouvelle demande de congé', `${ctx.actorName} demande ${daysCount} j (${startDate} → ${endDate})`, 'info', 'leaves', ctx.org.name);
     }
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'leave.submit', 'leave_request', id, { daysCount, startDate, endDate });
     return jsonResponse({ id, daysCount }, 201, origin);
@@ -4116,7 +4311,19 @@ export async function handleStudyHrRoutes(
         .run();
     }
 
-    await createNotification(db, ctx.tenantId, lr.requester_user_id, `Demande de congé : ${nextStatus === 'approved' ? 'Approuvée' : nextStatus === 'needs_info' ? 'Complément requis' : 'Refusée'}`, `${lr.start_date} au ${lr.end_date}`, nextStatus === 'approved' ? 'success' : 'warning', 'leaves');
+    const leaveRecipients = new Set<string>([String(lr.requester_user_id || ''), String(targetEmp?.user_id || '')].filter(Boolean));
+    for (const ruid of leaveRecipients) {
+      await createNotification(
+        db,
+        ctx.tenantId,
+        ruid,
+        `Demande de congé : ${nextStatus === 'approved' ? 'Approuvée' : nextStatus === 'needs_info' ? 'Complément requis' : 'Refusée'}`,
+        `${lr.start_date} au ${lr.end_date}${b.comment ? ` — ${cleanStr(b.comment, 160)}` : ''}`,
+        nextStatus === 'approved' ? 'success' : 'warning',
+        'leaves',
+        ctx.org.name
+      );
+    }
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, `leave.${nextStatus}`, 'leave_request', lr.id);
     return jsonResponse({ ok: true, status: nextStatus }, 200, origin);
   }
@@ -4671,8 +4878,19 @@ export async function handleStudyHrRoutes(
 
     const severity: 'info' | 'warning' | 'error' =
       kind === 'urgent' || kind === 'convocation' ? 'error' : kind === 'salary' ? 'warning' : 'info';
+    const kindPrefix =
+      kind === 'convocation'
+        ? 'Convocation'
+        : kind === 'salary'
+        ? 'Salaires'
+        : kind === 'event'
+        ? 'Événement'
+        : kind === 'urgent'
+        ? 'Message urgent'
+        : 'Message';
+    const notifTitle = `« ${ctx.org.name} » vous a envoyé un ${kindPrefix.toLowerCase()} : ${title}`;
     for (const uid of recipientUserIds) {
-      await createNotification(db, ctx.tenantId, uid, title, message.slice(0, 240), severity, 'announcements');
+      await createNotification(db, ctx.tenantId, uid, notifTitle, message.slice(0, 240), severity, 'announcements', ctx.org.name);
     }
 
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'announcement.create', 'announcement', id, {

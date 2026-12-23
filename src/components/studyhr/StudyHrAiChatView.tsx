@@ -92,6 +92,55 @@ function countWords(text: string): number {
   return cleaned.split(/\s+/).filter(Boolean).length;
 }
 
+/**
+ * Calcule un libellé honnête correspondant à l'action réellement en cours par l'Assistant Axio.
+ */
+function resolveAxioThinkingLabel(
+  text: string,
+  atts: AxioAiAttachmentInput[],
+  webSearchOn: boolean
+): string {
+  const norm = String(text || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
+  if (atts.length > 0) {
+    if (atts.some((a) => a.kind === 'image')) return 'Analyse de l’image importée en cours…';
+    if (atts.some((a) => a.kind === 'audio')) return 'Écoute et transcription de l’audio…';
+    if (atts.some((a) => a.kind === 'video')) return 'Analyse visuelle de la vidéo…';
+    return 'Lecture et analyse du document importé…';
+  }
+
+  if (
+    !webSearchOn &&
+    norm.length <= 85 &&
+    /^(salut|bonjour|bonsoir|coucou|hello|hi|hey|merci|ok|d'accord|super|parfait|ca va|comment vas[- ]tu|qui es[- ]tu)[\s!?.]*$/i.test(
+      norm
+    )
+  ) {
+    return 'En train de vous répondre…';
+  }
+
+  if (webSearchOn || /\b(cherche[rz]?\s+sur\s+(internet|le\s+web|google)|recherche\s+(internet|web))\b/i.test(norm)) {
+    return 'Recherche d’informations sur Internet…';
+  }
+  if (/\b(redige[rz]?|ecris|ecrire|annonce|convocation|message|notifie[rz]?|prevenir|lettre|note de service)\b/i.test(norm)) {
+    return 'Rédaction de votre message en cours…';
+  }
+  if (/\b(enregistre[rz]?|ajoute[rz]?|cree[rz]?|inscris|inscrire|modifie[rz]?|supprime[rz]?|mets?\s+a\s+jour|deplace[rz]?)\b/i.test(norm)) {
+    return 'Préparation des enregistrements et modifications…';
+  }
+  if (/\b(courbe|graphique|diagramme|camembert|tableau|statistique|bilan|rapport|resume)\b/i.test(norm)) {
+    return 'Calcul et mise en forme de votre analyse…';
+  }
+  if (/\b(pointage|present|retard|absent|horaire|conge|permission|paie|salaire|contrat)\b/i.test(norm)) {
+    return 'Analyse des données de votre entreprise…';
+  }
+  return 'En train d’écrire sa réponse…';
+}
+
 function formatShortTime(ts?: number): string {
   if (!ts) return '';
   try {
@@ -267,6 +316,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   const [attachments, setAttachments] = useState<AxioAiAttachmentInput[]>([]);
   const [attaching, setAttaching] = useState<boolean>(false);
   const [sending, setSending] = useState<boolean>(false);
+  const [thinkingLabel, setThinkingLabel] = useState<string>('En train d’écrire sa réponse…');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedUserMsgs, setExpandedUserMsgs] = useState<Record<string, boolean>>({});
 
@@ -620,6 +670,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     }
 
     setCreditAlert(null);
+    setThinkingLabel(resolveAxioThinkingLabel(textToSend, attsToSend, webSearch));
     setSending(true);
     if (overrideText === undefined) {
       setPrompt('');
@@ -705,12 +756,37 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     try {
       const results = await onExecuteProposedActions(actions);
       setActionStates((prev) => ({ ...prev, [msgId]: { status: 'done', results } }));
-      const okCount = results.filter((r) => r.ok).length;
-      if (okCount === results.length) {
-        onToast?.(`${okCount} action(s) appliquée(s) dans Axio.`, 'success');
+      const okItems = results.filter((r) => r.ok);
+      const failItems = results.filter((r) => !r.ok);
+
+      if (okItems.length === results.length) {
+        onToast?.(`${okItems.length} action(s) appliquée(s) dans Axio.`, 'success');
       } else {
-        onToast?.(`${okCount}/${results.length} action(s) appliquée(s). Vérifiez le détail ci-dessous.`, 'info');
+        onToast?.(`${okItems.length}/${results.length} action(s) appliquée(s). Vérifiez le détail ci-dessous.`, 'info');
       }
+
+      const summaryLines = results.map((r) => `- ${r.ok ? '✅' : '⚠️'} ${r.message}`).join('\n');
+      const replyContent =
+        failItems.length === 0
+          ? `Vos modifications ont bien été enregistrées avec succès :\n\n${summaryLines}\n\nQue souhaitez-vous faire ensuite ?`
+          : okItems.length > 0
+          ? `Une partie des modifications a été enregistrée (${okItems.length}/${results.length}) :\n\n${summaryLines}\n\nSouhaitez-vous que je corrige ou complète les éléments restants ?`
+          : `Aucune modification n’a pu être enregistrée :\n\n${summaryLines}\n\nSouhaitez-vous vérifier les informations ou essayer autrement ?`;
+
+      const followUpMsg: AxioAiChatMessage = {
+        id: `asst_confirm_${Date.now()}`,
+        role: 'assistant',
+        content: replyContent,
+        modelUsed: selectedModel?.nickname || 'Assistant Axio',
+        followUpQuestions: [
+          'Afficher le résumé actualisé de mon entreprise',
+          'Envoyer une annonce ou notification aux collaborateurs',
+          'Vérifier les présences et pointages du jour',
+        ],
+        createdAt: Date.now(),
+      };
+      setMessages((prev) => [...prev, followUpMsg]);
+      scrollToBottom(true);
     } catch (e: any) {
       setActionStates((prev) => ({ ...prev, [msgId]: { status: 'idle' } }));
       onToast?.(e?.message || 'Erreur lors de l’exécution des actions.', 'error');
@@ -719,6 +795,21 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
   const handleRejectActions = (msgId: string) => {
     setActionStates((prev) => ({ ...prev, [msgId]: { status: 'rejected' } }));
+    const cancelMsg: AxioAiChatMessage = {
+      id: `asst_cancel_${Date.now()}`,
+      role: 'assistant',
+      content:
+        'Votre action a été annulée — aucune modification n’a été appliquée dans Axio.\n\nQue souhaitez-vous faire à la place ?',
+      modelUsed: selectedModel?.nickname || 'Assistant Axio',
+      followUpQuestions: [
+        'Modifier les détails de cette proposition',
+        'Consulter les effectifs et sections actuels',
+        'Voir les présences et retards d’aujourd’hui',
+      ],
+      createdAt: Date.now(),
+    };
+    setMessages((prev) => [...prev, cancelMsg]);
+    scrollToBottom(true);
   };
 
   const filteredConversations = useMemo(() => {
@@ -1197,36 +1288,41 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                         </div>
 
                         {actState.status === 'idle' && (
-                          <div className="mt-3 flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleAcceptActions(msg.id, msg.proposedActions!)}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700"
-                            >
-                              <CheckCircle2 className="h-4 w-4" />
-                              Accepter et enregistrer
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRejectActions(msg.id)}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/15 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10"
-                            >
-                              <XCircle className="h-4 w-4" />
-                              Refuser
-                            </button>
+                          <div className="mt-3 space-y-2.5">
+                            <p className="text-[11.5px] font-medium text-indigo-800 dark:text-indigo-200/90">
+                              J’attends votre confirmation pour effectuer {msg.proposedActions.length > 1 ? 'ces tâches' : 'cette tâche'}.
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleAcceptActions(msg.id, msg.proposedActions!)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 cursor-pointer"
+                              >
+                                <CheckCircle2 className="h-4 w-4" />
+                                Accepter et enregistrer
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRejectActions(msg.id)}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/15 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                              >
+                                <XCircle className="h-4 w-4" />
+                                Refuser
+                              </button>
+                            </div>
                           </div>
                         )}
 
                         {actState.status === 'running' && (
                           <div className="mt-3 flex items-center gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
                             <Loader2 className="h-4 w-4 animate-spin" />
-                            Enregistrement en cours dans votre espace Axio...
+                            Enregistrement de vos modifications en cours dans Axio…
                           </div>
                         )}
 
                         {actState.status === 'rejected' && (
                           <div className="mt-2.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                            Proposition ignorée — aucune modification appliquée.
+                            Action annulée — aucune modification appliquée.
                           </div>
                         )}
 
@@ -1249,7 +1345,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => onNavigate(r.targetSection!)}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/80 px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-white dark:bg-white/15 dark:text-white"
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/80 px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-white dark:bg-white/15 dark:text-white cursor-pointer"
                                   >
                                     Voir <ArrowRight className="h-3 w-3" />
                                   </button>
@@ -1261,23 +1357,26 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                       </div>
                     )}
 
-                    {/* Questions de suivi cliquables */}
-                    {!isUser && msg.followUpQuestions && msg.followUpQuestions.length > 0 && (
-                      <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 dark:border-white/10">
-                        {msg.followUpQuestions.map((fq, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            disabled={sending}
-                            onClick={() => handleSend(fq)}
-                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-left text-[11px] font-medium text-slate-700 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-indigo-400/50 dark:hover:bg-indigo-500/15 dark:hover:text-white"
-                          >
-                            <MessageSquare className="h-3 w-3 shrink-0 text-indigo-500" />
-                            <span>{fq}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    {/* Questions de suivi cliquables (masquées tant qu'une confirmation d'action est en attente) */}
+                    {!isUser &&
+                      !(msg.proposedActions && msg.proposedActions.length > 0 && actState.status === 'idle') &&
+                      msg.followUpQuestions &&
+                      msg.followUpQuestions.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 dark:border-white/10">
+                          {msg.followUpQuestions.map((fq, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              disabled={sending}
+                              onClick={() => handleSend(fq)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-left text-[11px] font-medium text-slate-700 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-indigo-400/50 dark:hover:bg-indigo-500/15 dark:hover:text-white cursor-pointer"
+                            >
+                              <MessageSquare className="h-3 w-3 shrink-0 text-indigo-500" />
+                              <span>{fq}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                   </div>
                 </div>
               );
@@ -1287,8 +1386,8 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           {sending && (
             <div className="flex justify-start">
               <div className="flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs font-semibold text-slate-600 shadow-sm dark:border-white/10 dark:bg-[#0B122A] dark:text-slate-300">
-                <DelmasRobot size={24} variant="blue" />
-                <span>L’Assistant Axio analyse vos données en direct...</span>
+                <DelmasRobot size={24} variant="blue" floating />
+                <span>{thinkingLabel}</span>
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
               </div>
             </div>

@@ -222,6 +222,22 @@ export const studyHrApi = {
 
   uploadDocument: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string; sizeBytes: number }>('/api/studyhr/documents', { method: 'POST', tenantId, body: payload }),
+  updateDocument: (
+    tenantId: string,
+    id: string,
+    payload: {
+      title?: string;
+      employeeId?: string | null;
+      category?: string;
+      classification?: string;
+      expiresAt?: string;
+    }
+  ) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/documents/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      tenantId,
+      body: payload,
+    }),
   deleteDocument: (tenantId: string, id: string) =>
     studyHrFetch<{ ok: boolean }>(`/api/studyhr/documents/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
 

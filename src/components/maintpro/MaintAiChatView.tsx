@@ -255,7 +255,7 @@ function formatCompactSize(bytes: number): string {
  */
 function resolveHonestThinkingLabel(
   text: string,
-  hasAttachments: boolean,
+  atts: PendingAttachment[],
   webSearchOn: boolean
 ): string {
   const norm = text
@@ -264,7 +264,12 @@ function resolveHonestThinkingLabel(
     .toLowerCase()
     .trim();
 
-  if (hasAttachments) return 'Lecture et analyse du document importé…';
+  if (atts.length > 0) {
+    if (atts.some((a) => a.kind === 'image')) return 'Analyse de l’image importée en cours…';
+    if (atts.some((a) => a.kind === 'audio')) return 'Écoute et transcription de l’audio…';
+    if (atts.some((a) => a.kind === 'video')) return 'Analyse visuelle de la vidéo…';
+    return 'Lecture et analyse du document importé…';
+  }
 
   if (
     !webSearchOn &&
@@ -273,7 +278,7 @@ function resolveHonestThinkingLabel(
       norm
     )
   ) {
-    return 'Agent Delmas répond…';
+    return 'En train de vous répondre…';
   }
 
   if (
@@ -285,8 +290,11 @@ function resolveHonestThinkingLabel(
     return 'Recherche technique sur Internet…';
   }
 
-  if (/\b(ajoute[rz]?|cree[rz]?|enregistre[rz]?|planifie[rz]?|emploi du temps|renseigne[rz]?|inscrire|nouveau tableau)\b/i.test(norm)) {
-    return 'Préparation de votre proposition d’action…';
+  if (/\b(redige[rz]?|ecris|ecrire|rapport|compte[- ]rendu|note|procedure)\b/i.test(norm)) {
+    return 'Rédaction en cours…';
+  }
+  if (/\b(ajoute[rz]?|cree[rz]?|enregistre[rz]?|modifie[rz]?|supprime[rz]?|planifie[rz]?|emploi du temps|renseigne[rz]?|inscrire|nouveau tableau)\b/i.test(norm)) {
+    return 'Préparation des enregistrements et modifications…';
   }
   if (/\b(devis|facture|cout|budget|depense|montant)\b/i.test(norm)) {
     return 'Analyse des devis, factures et coûts…';
@@ -300,10 +308,10 @@ function resolveHonestThinkingLabel(
   if (/\b(tableau|suivi|planning|ronde|inspection)\b/i.test(norm)) {
     return 'Analyse des tableaux et suivis en cours…';
   }
-  if (/\b(equipement|machine|panne|retard|ot|ordre|di|demande|preventif|statistique|graphique)\b/i.test(norm)) {
+  if (/\b(equipement|machine|panne|retard|ot|ordre|di|demande|preventif|statistique|graphique|courbe)\b/i.test(norm)) {
     return 'Analyse des équipements et interventions…';
   }
-  return 'Agent Delmas prépare sa réponse…';
+  return 'En train d’écrire sa réponse…';
 }
 
 /**
@@ -995,7 +1003,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     }
     setErrorMsg(null);
     setInsufficientCredits(false);
-    setThinkingLabel(resolveHonestThinkingLabel(text, attsToSend.length > 0, webSearchEnabled));
+    setThinkingLabel(resolveHonestThinkingLabel(text, attsToSend, webSearchEnabled));
 
     const tempUserId = `tmp_u_${Date.now()}`;
     const optimisticUser: MaintAiChatMessage = {
@@ -1154,15 +1162,88 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     try {
       const results = await onExecuteActions(actions);
       setActionResultsByMsg((prev) => ({ ...prev, [msgId]: results }));
-      const okCount = results.filter((r) => r.ok).length;
-      if (okCount > 0) {
-        onToast?.(`${okCount} action(s) enregistrée(s) avec succès.`);
+      const okItems = results.filter((r) => r.ok);
+      const failItems = results.filter((r) => !r.ok);
+      if (okItems.length > 0) {
+        onToast?.(`${okItems.length} action(s) enregistrée(s) avec succès.`);
       }
+
+      const summaryLines = results
+        .map((r) => {
+          const matchedAct = actions.find((a) => a.id === r.actionId);
+          return `- ${r.ok ? '✅' : '⚠️'} ${r.detail || matchedAct?.label || 'Action'}`;
+        })
+        .join('\n');
+
+      const replyContent =
+        failItems.length === 0
+          ? `Vos modifications ont bien été enregistrées avec succès :\n\n${summaryLines}\n\nQue souhaitez-vous faire ensuite ?`
+          : okItems.length > 0
+          ? `Une partie des modifications a été enregistrée (${okItems.length}/${results.length}) :\n\n${summaryLines}\n\nSouhaitez-vous que je complète ou corrige les éléments restants ?`
+          : `Aucune modification n’a pu être enregistrée :\n\n${summaryLines}\n\nSouhaitez-vous réessayer ou ajuster les détails ?`;
+
+      const followUpMsg: MaintAiChatMessage = {
+        id: `ai_confirm_${Date.now()}`,
+        conversationId: activeConvId || 'conv',
+        role: 'assistant',
+        content: replyContent,
+        modelId: selectedModelId,
+        modelLabel: 'Agent Delmas',
+        provider: '',
+        sources: [],
+        webSources: [],
+        proposedActions: [],
+        followUpQuestions: [
+          'Voir l’état actualisé de mes interventions',
+          'Planifier une maintenance préventive ou un suivi',
+          'Afficher les statistiques et graphiques de l’atelier',
+        ],
+        draft: null,
+        dataLimits: [],
+        uncertainty: 'FAIBLE',
+        blockedBySafety: false,
+        tokensUsed: 0,
+        creditsUsed: 0,
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, followUpMsg]);
+      scrollToBottom(true);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erreur lors de l’enregistrement des actions.');
     } finally {
       setExecutingMsgId(null);
     }
+  };
+
+  const handleRejectActions = (msgId: string) => {
+    setDismissedActionsByMsg((prev) => ({ ...prev, [msgId]: true }));
+    const cancelMsg: MaintAiChatMessage = {
+      id: `ai_cancel_${Date.now()}`,
+      conversationId: activeConvId || 'conv',
+      role: 'assistant',
+      content:
+        'Votre action a été annulée — aucune modification n’a été appliquée.\n\nQue souhaitez-vous faire à la place ?',
+      modelId: selectedModelId,
+      modelLabel: 'Agent Delmas',
+      provider: '',
+      sources: [],
+      webSources: [],
+      proposedActions: [],
+      followUpQuestions: [
+        'Modifier les détails de cette proposition',
+        'Consulter mes équipements et pannes en cours',
+        'Vérifier les pièces en stock au magasin',
+      ],
+      draft: null,
+      dataLimits: [],
+      uncertainty: 'FAIBLE',
+      blockedBySafety: false,
+      tokensUsed: 0,
+      creditsUsed: 0,
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, cancelMsg]);
+    scrollToBottom(true);
   };
 
   const handleCopy = (id: string, content: string) => {
@@ -1599,59 +1680,65 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                           </div>
 
                           {!execResults && (
-                            <div className="flex flex-wrap items-center gap-2 pt-1">
-                              <button
-                                type="button"
-                                disabled={executingMsgId === msg.id}
-                                onClick={() => void handleAcceptActions(msg.id, proposed)}
-                                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
-                              >
-                                {executingMsgId === msg.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <CheckCircle2 className="w-4 h-4" />
-                                )}
-                                <span>
-                                  {executingMsgId === msg.id ? 'Enregistrement…' : 'Accepter et enregistrer'}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={executingMsgId === msg.id}
-                                onClick={() =>
-                                  setDismissedActionsByMsg((prev) => ({ ...prev, [msg.id]: true }))
-                                }
-                                className="h-9 px-3.5 rounded-md border border-slate-300 dark:border-[#354857] bg-white dark:bg-[#141E27] hover:bg-slate-50 dark:hover:bg-[#1F2C39] text-xs font-semibold text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
-                              >
-                                Refuser
-                              </button>
+                            <div className="space-y-2.5 pt-1">
+                              <p className="text-[11.5px] font-medium text-[#1D46B3] dark:text-blue-200/90">
+                                J’attends votre confirmation pour effectuer {proposed.length > 1 ? 'ces tâches' : 'cette tâche'}.
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={executingMsgId === msg.id}
+                                  onClick={() => void handleAcceptActions(msg.id, proposed)}
+                                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
+                                >
+                                  {executingMsgId === msg.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-4 h-4" />
+                                  )}
+                                  <span>
+                                    {executingMsgId === msg.id ? 'Enregistrement en cours…' : 'Accepter et enregistrer'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={executingMsgId === msg.id}
+                                  onClick={() => handleRejectActions(msg.id)}
+                                  className="h-9 px-3.5 rounded-md border border-slate-300 dark:border-[#354857] bg-white dark:bg-[#141E27] hover:bg-slate-50 dark:hover:bg-[#1F2C39] text-xs font-semibold text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
+                                >
+                                  Refuser
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>
                       )}
 
-                      {/* 2 à 3 questions de suivi cliquables proposées par Agent Delmas */}
-                      {msg.followUpQuestions && msg.followUpQuestions.length > 0 && !msg.blockedBySafety && (
-                        <div className="pt-2 space-y-2">
-                          <div className="text-[11.5px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
-                            Questions suggérées pour continuer
+                      {/* 2 à 3 questions de suivi cliquables (masquées tant qu'une confirmation d'action est en attente) */}
+                      {!(proposed.length > 0 && !execResults && !isDismissed) &&
+                        msg.followUpQuestions &&
+                        msg.followUpQuestions.length > 0 &&
+                        !msg.blockedBySafety && (
+                          <div className="pt-2 space-y-2">
+                            <div className="text-[11.5px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+                              Questions suggérées pour continuer
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              {msg.followUpQuestions.slice(0, 3).map((q, qi) => (
+                                <button
+                                  key={`${msg.id}_fq_${qi}`}
+                                  type="button"
+                                  disabled={sending}
+                                  onClick={() => void handleSend(q)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-slate-50/80 dark:bg-[#1B2632] hover:border-[#2457D6] dark:hover:border-blue-400 hover:text-[#2457D6] dark:hover:text-blue-300 disabled:opacity-50 text-left text-xs font-medium text-slate-700 dark:text-[#C6D4DF] transition-colors cursor-pointer"
+                                >
+                                  <span>{q}</span>
+                                  <ArrowRight className="w-3 h-3 shrink-0 opacity-70" />
+                                </button>
+                              ))}
+                            </div>
                           </div>
-                          <div className="flex flex-wrap gap-2">
-                            {msg.followUpQuestions.slice(0, 3).map((q, qi) => (
-                              <button
-                                key={`${msg.id}_fq_${qi}`}
-                                type="button"
-                                disabled={sending}
-                                onClick={() => void handleSend(q)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-slate-50/80 dark:bg-[#1B2632] hover:border-[#2457D6] dark:hover:border-blue-400 hover:text-[#2457D6] dark:hover:text-blue-300 disabled:opacity-50 text-left text-xs font-medium text-slate-700 dark:text-[#C6D4DF] transition-colors cursor-pointer"
-                              >
-                                <span>{q}</span>
-                                <ArrowRight className="w-3 h-3 shrink-0 opacity-70" />
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                        )}
                     </div>
                   </div>
                 );

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, BookOpen, ChevronDown, ChevronUp, MessageCircle, X, Trash2 } from 'lucide-react';
-import { fetchClipTokConversations } from '../services/api';
+import { fetchClipTokConversations, StudyCloudAPI } from '../services/api';
 import { PushNotificationService } from '../services/pushNotifications';
 import { decryptTextMessage } from '../utils/cliptokCrypto';
 import { playClipTokReceiveSound } from '../utils/cliptokSounds';
@@ -130,7 +130,9 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
 
   const lastSeenMapRef = useRef<Map<string, string>>(new Map());
   const seenCreationNotifIdsRef = useRef<Set<string>>(new Set());
+  const seenGlobalNotifIdsRef = useRef<Set<string>>(new Set());
   const hasBootstrappedRef = useRef<boolean>(false);
+  const hasBootstrappedGlobalRef = useRef<boolean>(false);
   const touchStartYRef = useRef<number | null>(null);
 
   const rememberCreationNotifId = useCallback((key: string) => {
@@ -439,6 +441,97 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
     return () => {
       cancelled = true;
       document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(timer);
+    };
+  }, [isAuthenticated, notifEnabled]);
+
+  // Polling léger des notifications globales StudyCloud (annonces Axio, pointage, congés, système) -> Bannières Heads-Up + Push OS/PWA
+  useEffect(() => {
+    if (!isAuthenticated || !notifEnabled) {
+      hasBootstrappedGlobalRef.current = false;
+      seenGlobalNotifIdsRef.current.clear();
+      return;
+    }
+
+    let cancelled = false;
+    const pollGlobalNotifications = async () => {
+      try {
+        const userId = localStorage.getItem('unifolder_user_id') || '';
+        if (!userId) return;
+        const res = await StudyCloudAPI.getNotifications(userId, 'recent');
+        if (cancelled || !res?.success || !Array.isArray(res.data)) return;
+
+        const list = res.data as any[];
+        if (!hasBootstrappedGlobalRef.current) {
+          list.forEach((n) => {
+            if (n?.id) seenGlobalNotifIdsRef.current.add(String(n.id));
+          });
+          hasBootstrappedGlobalRef.current = true;
+          return;
+        }
+
+        const freshUnread = list.filter((n) => {
+          const id = String(n?.id || '');
+          if (!id || seenGlobalNotifIdsRef.current.has(id)) return false;
+          seenGlobalNotifIdsRef.current.add(id);
+          return Number(n?.is_read || 0) === 0;
+        });
+
+        if (freshUnread.length === 0) return;
+
+        window.dispatchEvent(new Event('studycloud_notifications_updated'));
+        playClipTokReceiveSound();
+
+        const unreadTotal = Number(res.unreadCount || freshUnread.length);
+        if (unreadTotal > 0) {
+          PushNotificationService.setAppBadge(unreadTotal).catch(() => {});
+        }
+
+        for (const n of freshUnread.slice(0, 3)) {
+          const id = String(n.id);
+          const isAxio = String(n.category || '').toLowerCase() === 'axio' || id.startsWith('axio_');
+          const title = String(n.title || 'Nouvelle notification StudyCloud');
+          const body = String(n.description || '');
+
+          setItems((prev) => {
+            const nextItem: HeadsUpNotificationItem = {
+              id: `hu_g_${id}`,
+              title,
+              body,
+              appLabel: isAxio ? 'Axio · Entreprise' : 'StudyCloud',
+              kind: 'notifications',
+              section: 'all',
+              createdAt: Date.now(),
+            };
+            const deduped = prev.filter((x) => x.id !== nextItem.id);
+            return [nextItem, ...deduped].slice(0, 12);
+          });
+
+          PushNotificationService.showNotification(title, {
+            body: body || 'Ouvrez StudyCloud pour consulter cette notification.',
+            tag: `sc-notif-${id}`,
+            renotify: true,
+            data: {
+              type: 'OPEN_NOTIFICATIONS',
+              url: '/?view=notifications',
+            },
+          }).catch(() => {});
+        }
+      } catch {
+        // silencieux hors-ligne
+      }
+    };
+
+    const onVisibilityGlobal = () => {
+      if (document.visibilityState === 'visible') void pollGlobalNotifications();
+    };
+    document.addEventListener('visibilitychange', onVisibilityGlobal);
+
+    void pollGlobalNotifications();
+    const timer = window.setInterval(pollGlobalNotifications, 7000);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityGlobal);
       window.clearInterval(timer);
     };
   }, [isAuthenticated, notifEnabled]);
