@@ -208,7 +208,7 @@ function isNonChatModel(modelId: string): boolean {
 function isVisionCapableModel(model: ResolvedMaintAiModel): boolean {
   const id = model.model_id.toLowerCase();
   if (model.provider === 'cloudflare') {
-    return id.includes('gemma-4') || id.includes('llama-4') || id.includes('vision');
+    return id.includes('gemma-4') || id.includes('llama-4') || id.includes('qwen3.8') || id.includes('vision');
   }
   if (model.provider === 'openai' || model.provider === 'anthropic' || model.provider === 'google') return true;
   if (model.provider === 'openrouter') {
@@ -646,7 +646,7 @@ export function extractStructuredBlocks(
   clean = clean
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<think>[\s\S]*$/gi, '')
-    .replace(/<\/?(?:workshop_data_readonly|web_results_readonly|imported_file_readonly)>/gi, '')
+    .replace(/<\/?(?:workshop_data_readonly|web_results_readonly|imported_file_readonly|imported_audio_transcript_readonly|attached_image_visual_content)[^>]*>/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
@@ -2781,6 +2781,8 @@ export async function handleMaintProAiRoutes(
       assistantApp: 'maintpro',
       systemPrompt,
       userPrompt: combinedUserText,
+      rawUserPrompt: effectivePrompt,
+      compactReferenceHint: compactDocumentContextJson,
       history: priorHistory,
       llmMessages,
       attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,

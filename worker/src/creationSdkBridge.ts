@@ -12,6 +12,7 @@
  */
 
 export const DEFAULT_CREATION_SDK_URL = 'https://workshop-backend.delmaskouassidibi.workers.dev';
+export const QWEN_VISION_MODEL_ID = '@cf/qwen/qwen3.8-27b';
 export const FAST_VISION_MODEL_ID = '@cf/meta/llama-4-scout-17b-16e-instruct';
 export const BACKUP_VISION_MODEL_ID = '@cf/meta/llama-3.2-11b-vision-instruct';
 export const FAST_TEXT_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
@@ -97,47 +98,77 @@ export async function runWorkersAiBounded(
   }
 }
 
+function normalizeTextCandidate(val: unknown): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  if (Array.isArray(val)) {
+    return val
+      .map((part: any) => (typeof part === 'string' ? part : String(part?.text || part?.content || '')))
+      .join('')
+      .trim();
+  }
+  if (typeof val === 'object') {
+    const obj = val as Record<string, any>;
+    const inner = obj.content ?? obj.text ?? obj.response ?? obj.answer ?? obj.description;
+    if (typeof inner === 'string') return inner.trim();
+  }
+  return '';
+}
+
 export function extractWorkersAiText(raw: any): string {
   if (!raw) return '';
   if (typeof raw === 'string') return raw.trim();
-  const direct =
-    raw?.response ??
-    raw?.choices?.[0]?.message?.content ??
-    raw?.result?.choices?.[0]?.message?.content ??
-    raw?.result?.response ??
-    raw?.text ??
-    '';
-  if (typeof direct === 'string') return direct.trim();
-  if (Array.isArray(direct)) {
-    return direct
-      .map((part: any) => (typeof part === 'string' ? part : String(part?.text || '')))
-      .join('')
-      .trim();
+  const candidates = [
+    raw?.choices?.[0]?.message?.content,
+    raw?.result?.choices?.[0]?.message?.content,
+    raw?.response,
+    raw?.result?.response,
+    raw?.answer,
+    raw?.result?.answer,
+    raw?.description,
+    raw?.result?.description,
+    raw?.output_text,
+    raw?.text,
+  ];
+  for (const c of candidates) {
+    const txt = normalizeTextCandidate(c);
+    if (txt) return txt;
   }
   return '';
 }
 
 function isVisionRefusalText(text: string): boolean {
   if (!text) return false;
-  return /\b(je ne peux pas voir|je n['’]ai pas acc[èe]s [àa] l['’]image|impossible de voir l['’]image|je ne vois pas l['’]image|aucune image n['’]a [ée]t[ée] fournie|cannot view images|cannot see the image|don['’]t have the ability to view images|no image was provided)\b/i.test(
-    text
+  const trimmed = text.trim();
+  if (trimmed.length < 8) return true;
+  return /\b(je ne peux pas voir|je n['’]ai pas acc[èe]s [àa] l['’]image|je n['’]ai pas pu lire l['’]image|je ne peux pas traiter ou analyser des images|je ne peux pas analyser d['’]images|impossible de voir l['’]image|je ne vois pas l['’]image|aucune image n['’]a [ée]t[ée] fournie|je suis d[ée]sol[ée],? mais je ne peux pas r[ée]pondre|cannot view images|cannot see the image|unable to view the image|unable to read the image|don['’]t have the ability to view images|no image was provided|i['’]m sorry,? i can['’]t assist)\b/i.test(
+    trimmed
   );
 }
 
-function buildSingleImageMessages(messages: CreationSdkChatMessage[]): CreationSdkChatMessage[] {
-  let keptOne = false;
-  return messages.map((m) => {
-    if (typeof m.content === 'string') return m;
-    const parts = m.content.filter((part) => {
-      if (part.type === 'text') return true;
-      if (!keptOne) {
-        keptOne = true;
-        return true;
-      }
-      return false;
-    });
-    return { ...m, content: parts };
-  });
+function normalizeImageDataUrl(raw: string, mimeType = 'image/jpeg'): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('data:image/')) return s;
+  return `data:${mimeType || 'image/jpeg'};base64,${s}`;
+}
+
+function decodeImageDataUrlToBytes(dataUrl: string, maxBytes = 1_500_000): Uint8Array | null {
+  if (typeof dataUrl !== 'string' || !dataUrl) return null;
+  const commaIdx = dataUrl.indexOf(',');
+  const b64 = (commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl).replace(/\s+/g, '');
+  if (!b64 || b64.length > Math.ceil((maxBytes * 4) / 3) + 64) return null;
+  try {
+    const binary = atob(b64);
+    if (binary.length === 0 || binary.length > maxBytes) return null;
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
 }
 
 function decodeAudioDataUrlToBytes(dataUrl: string, maxBytes = 4 * 1024 * 1024): Uint8Array | null {
@@ -387,12 +418,207 @@ export async function callCreationMenuSdkFast(params: {
 }
 
 /**
+ * Lance plusieurs promesses en parallèle et résout IMMÉDIATEMENT dès que la première
+ * retourne une valeur non-nulle (sans attendre la plus lente).
+ */
+async function raceFirstTruthy<T>(tasks: Array<Promise<T | null>>): Promise<T | null> {
+  if (tasks.length === 0) return null;
+  return new Promise<T | null>((resolve) => {
+    let settled = false;
+    let remaining = tasks.length;
+    for (const p of tasks) {
+      p.then((val) => {
+        if (!settled && val) {
+          settled = true;
+          resolve(val);
+          return;
+        }
+        remaining--;
+        if (!settled && remaining === 0) {
+          settled = true;
+          resolve(null);
+        }
+      }).catch(() => {
+        remaining--;
+        if (!settled && remaining === 0) {
+          settled = true;
+          resolve(null);
+        }
+      });
+    }
+  });
+}
+
+/**
+ * Étape 1 dédiée à la Vision / OCR haute précision :
+ * Envoie UNIQUEMENT un prompt OCR concis + les images (sans les 6 500 caractères de prompt système métier
+ * ni le JSON de l'atelier/entreprise qui provoquent des timeouts ou refus sur les modèles vision).
+ * - Vague 1 (course parallèle rapide) : Qwen 3.8 27B (sans réflexion) + Llama 4 Scout 17B
+ * - Vague 2 (secours garanti) : Llama 3.2 11B Vision (`messages`), puis `prompt + image bytes`
+ */
+async function extractVisualContentFast(params: {
+  aiBinding: any;
+  frames: CreationSdkVisualFrame[];
+  rawUserPrompt: string;
+  assistantApp: 'maintpro' | 'axio';
+}): Promise<{
+  ok: boolean;
+  text: string;
+  modelId: string;
+  label: string;
+  promptTokens: number;
+  completionTokens: number;
+  error?: string;
+}> {
+  const { aiBinding, frames, rawUserPrompt, assistantApp } = params;
+  const normalizedFrames = frames
+    .slice(0, 4)
+    .map((f, idx) => ({
+      url: normalizeImageDataUrl(f.base64, f.mimeType || 'image/jpeg'),
+      mimeType: f.mimeType || 'image/jpeg',
+      name: f.name || `image_${idx + 1}.jpg`,
+    }))
+    .filter((f) => Boolean(f.url));
+
+  if (normalizedFrames.length === 0) {
+    return { ok: false, text: '', modelId: QWEN_VISION_MODEL_ID, label: 'Vision', promptTokens: 0, completionTokens: 0, error: 'Aucune image valide.' };
+  }
+
+  const domainHint =
+    assistantApp === 'maintpro'
+      ? 'dates, numéros, zones/machines (ZON./MAC.), problèmes, actions effectuées ou à faire, équipes/responsables, délais, statuts (OK/Fait/En cours), prix/montants FCFA, lieux/villes, références pièces ou devis/factures'
+      : 'noms et prénoms, matricules, postes, sections/départements, téléphones, emails, horaires/pointages, dates de congés, contrats, salaires/primes, annonces ou tableaux RH';
+
+  const cleanUserGoal = String(rawUserPrompt || '').trim().slice(0, 380);
+  const ocrPrompt = [
+    'Tu es un lecteur visuel et OCR haute précision.',
+    `Observe attentivement ${normalizedFrames.length > 1 ? `ces ${normalizedFrames.length} images` : 'cette image'} et transcris FIDÈLEMENT en français TOUT ce qui est visible :`,
+    '1) Type de document ou scène visible (tableau manuscrit/imprimé, capture d’écran, devis, facture, liste, fiche, photo terrain…).',
+    `2) Transcription EXHAUSTIVE et EXACTE de tout le texte et de toutes les lignes/colonnes de tableaux visibles (en tableau Markdown propre si c’est un tableau), sans rien omettre ni inventer (${domainHint}).`,
+    cleanUserGoal ? `Demande de l’utilisateur à propos de cette image : « ${cleanUserGoal} ».` : '',
+    'Ne refuse pas et ne commente rien en dehors de ce qui est réellement visible sur l’image.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const multiImageUserContent: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }> = [
+    { type: 'text', text: ocrPrompt },
+    ...normalizedFrames.map((f) => ({
+      type: 'image_url' as const,
+      image_url: { url: f.url },
+    })),
+  ];
+
+  const singleImageUserContent: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }> = [
+    { type: 'text', text: ocrPrompt },
+    { type: 'image_url' as const, image_url: { url: normalizedFrames[0].url } },
+  ];
+
+  const estVisionPromptTokens = approxTokens(ocrPrompt, normalizedFrames.length);
+  const errors: string[] = [];
+
+  const tryVisionModel = async (opts: {
+    modelId: string;
+    label: string;
+    payload: Record<string, any>;
+    timeoutMs: number;
+  }) => {
+    const res = await runWorkersAiBounded(aiBinding, opts.modelId, opts.payload, opts.timeoutMs);
+    if (!res.ok) {
+      errors.push(`${opts.modelId}: ${res.error || 'err'}`);
+      return null;
+    }
+    const text = extractWorkersAiText(res.data);
+    if (!text || isVisionRefusalText(text)) {
+      errors.push(`${opts.modelId}: empty_or_refusal`);
+      return null;
+    }
+    return {
+      ok: true,
+      text,
+      modelId: opts.modelId,
+      label: opts.label,
+      promptTokens: Number(res.data?.usage?.prompt_tokens || estVisionPromptTokens),
+      completionTokens: Number(res.data?.usage?.completion_tokens || Math.ceil(text.length / 4)),
+    };
+  };
+
+  // Vague 1 : Course parallèle entre Qwen 3.8 27B (no-thinking, ultra-précis en OCR) et Llama 4 Scout 17B (multi-images)
+  const wave1Winner = await raceFirstTruthy([
+    tryVisionModel({
+      modelId: QWEN_VISION_MODEL_ID,
+      label: 'Agent Delmas Vision HD',
+      payload: {
+        messages: [{ role: 'user', content: multiImageUserContent }],
+        max_tokens: 1800,
+        temperature: 0.1,
+        chat_template_kwargs: { enable_thinking: false },
+      },
+      timeoutMs: 18_000,
+    }),
+    tryVisionModel({
+      modelId: FAST_VISION_MODEL_ID,
+      label: 'Agent Delmas Vision Rapide',
+      payload: {
+        messages: [{ role: 'user', content: multiImageUserContent }],
+        max_tokens: 1800,
+        temperature: 0.1,
+      },
+      timeoutMs: 18_000,
+    }),
+  ]);
+  if (wave1Winner) return wave1Winner;
+
+  // Vague 2a : Secours ultra-stable Llama 3.2 11B Vision (format messages OpenAI, 1 image)
+  const llama32Msg = await tryVisionModel({
+    modelId: BACKUP_VISION_MODEL_ID,
+    label: 'Agent Delmas Vision',
+    payload: {
+      messages: [{ role: 'user', content: singleImageUserContent }],
+      max_tokens: 1600,
+      temperature: 0.1,
+    },
+    timeoutMs: 18_000,
+  });
+  if (llama32Msg) return llama32Msg;
+
+  // Vague 2b : Secours natif Llama 3.2 11B Vision (format binaire octets `prompt + image`)
+  const primaryBytes = decodeImageDataUrlToBytes(normalizedFrames[0].url);
+  if (primaryBytes) {
+    const llama32Bytes = await tryVisionModel({
+      modelId: BACKUP_VISION_MODEL_ID,
+      label: 'Agent Delmas Vision',
+      payload: {
+        prompt: ocrPrompt,
+        image: Array.from(primaryBytes),
+        max_tokens: 1400,
+        temperature: 0.1,
+      },
+      timeoutMs: 16_000,
+    });
+    if (llama32Bytes) return llama32Bytes;
+  }
+
+  return {
+    ok: false,
+    text: '',
+    modelId: QWEN_VISION_MODEL_ID,
+    label: 'Vision',
+    promptTokens: estVisionPromptTokens,
+    completionTokens: 0,
+    error: errors.join(' | ') || 'Lecture visuelle indisponible.',
+  };
+}
+
+/**
  * Exécute la chaîne multimodale ultra-rapide :
- * 1) Si un modèle externe payant/personnalisé (OpenRouter/Gemini/OpenAI/Anthropic...) est explicitement sélectionné avec sa clé -> appel direct borné (20s)
- * 2) Sinon (ou en repli) -> SDK Multimodal Rapide du Menu de Création (`workshop-backend/api/ai/chat`, timeout 18s)
- *    Note : lorsque des visuels (images / pages PDF scannées / frames vidéo) sont présents, on privilégie directement
- *    la Vision rapide native (`@cf/meta/llama-4-scout-17b-16e-instruct`) si le SDK échoue ou renvoie un refus vision.
- * 3) Repli natif Workers AI strictement borné : Llama 4 Scout Vision (18s) / Llama 3.3 70B FP8 Fast (15s) / Gemma 4 (16s).
+ * 1) Si un modèle externe payant/personnalisé (OpenRouter/Gemini/OpenAI/Anthropic...) est explicitement sélectionné avec sa clé -> appel direct borné
+ * 2) Si des visuels (images / pages PDF scannées / frames vidéo) sont présents :
+ *    -> Architecture 2 étapes ultra-fiable :
+ *       (2a) Extraction visuelle / OCR propre (prompt concis, zéro surcharge système) via course Qwen 3.8 27B + Llama 4 Scout -> secours Llama 3.2 Vision
+ *       (2b) Raisonnement métier + tableau Markdown + bloc ```actions JSON via Llama 3.3 70B FP8 Fast (1-3s)
+ * 3) Sans visuels -> Llama 3.3 70B FP8 Fast -> Llama 4 Scout -> Gemma 4
+ * 4) Ultime repli -> SDK externe du Menu de Création
  */
 export async function invokeFastMultimodalPipeline(params: {
   rawEnv: any;
@@ -402,6 +628,8 @@ export async function invokeFastMultimodalPipeline(params: {
   assistantApp: 'maintpro' | 'axio';
   systemPrompt: string;
   userPrompt: string;
+  rawUserPrompt?: string;
+  compactReferenceHint?: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   llmMessages: CreationSdkChatMessage[];
   attachedFileContent?: string;
@@ -416,12 +644,13 @@ export async function invokeFastMultimodalPipeline(params: {
 }): Promise<CreationSdkCallResult> {
   const visuals = Array.isArray(params.visualImages) ? params.visualImages : [];
   const vFrames = Array.isArray(params.videoFrames) ? params.videoFrames : [];
-  const hasVisuals = visuals.length > 0 || vFrames.length > 0;
+  const allVisualFrames = [...visuals, ...vFrames];
+  const hasVisuals = allVisualFrames.length > 0;
   const maxTokens = params.maxTokens || 2800;
   const temperature = params.temperature ?? 0.22;
   const estPromptTokens = approxTokens(
     params.systemPrompt + '\n' + params.userPrompt,
-    visuals.length + vFrames.length
+    allVisualFrames.length
   );
 
   // Étape 1 : Modèle externe explicitement configuré par l'administrateur (OpenRouter, Gemini, OpenAI, Anthropic...)
@@ -440,53 +669,134 @@ export async function invokeFastMultimodalPipeline(params: {
     }
   }
 
-  // Étape 2 : Moteur natif Cloudflare Workers AI (zéro blocage 1042 worker-to-worker, vision ultra-rapide ~0.5s-2s)
   const aiBinding = params.rawEnv?.AI;
-  const cfChain = hasVisuals
-    ? [
-        { modelId: FAST_VISION_MODEL_ID, timeoutMs: 24_000, label: 'Agent Delmas Vision Rapide', maxTok: maxTokens, singleImgFallback: false },
-        { modelId: BACKUP_VISION_MODEL_ID, timeoutMs: 20_000, label: 'Agent Delmas Vision', maxTok: maxTokens, singleImgFallback: true },
-        { modelId: GEMMA_MULTIMODAL_MODEL_ID, timeoutMs: 22_000, label: 'Agent Delmas Multimodal', maxTok: Math.max(maxTokens, 4096), singleImgFallback: false },
-      ]
-    : [
-        { modelId: FAST_TEXT_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Rapide 70B', maxTok: maxTokens, singleImgFallback: false },
-        { modelId: FAST_VISION_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Rapide', maxTok: maxTokens, singleImgFallback: false },
-        { modelId: GEMMA_MULTIMODAL_MODEL_ID, timeoutMs: 20_000, label: 'Agent Delmas', maxTok: Math.max(maxTokens, 4096), singleImgFallback: false },
+  let lastError = '';
+
+  // Étape 2A : Voie VISUELLE 2-étapes (Vision OCR dédiée propre -> Llama 3.3 70B FP8 Fast pour analyse + actions JSON)
+  if (hasVisuals) {
+    const cleanGoal = String(params.rawUserPrompt || '').trim() || params.userPrompt.slice(0, 500);
+    const vis = await extractVisualContentFast({
+      aiBinding,
+      frames: allVisualFrames,
+      rawUserPrompt: cleanGoal,
+      assistantApp: params.assistantApp,
+    });
+
+    if (vis.ok && vis.text) {
+      const namesList = allVisualFrames.map((f, i) => f.name || `image_${i + 1}.jpg`).join(', ');
+      const step2UserParts: string[] = [
+        `DEMANDE DE L’UTILISATEUR (PRIORITÉ ABSOLUE) :\n${cleanGoal}`,
+        `<attached_image_visual_content files="${namesList}">\n${vis.text}\n</attached_image_visual_content>`,
+      ];
+      if (params.attachedFileContent) {
+        step2UserParts.push(params.attachedFileContent.slice(0, 18_000));
+      }
+      step2UserParts.push(
+        [
+          'CONSIGNES STRICTES POUR TA RÉPONSE :',
+          '- Le contenu réel de l’image jointe vient d’être lu avec précision et figure intégralement dans `<attached_image_visual_content>` ci-dessus.',
+          '- Réponds DIRECTEMENT à partir de ce contenu visuel (ne dis JAMAIS que tu ne vois pas l’image et ne résume JAMAIS les données existantes de l’espace à la place !).',
+          '- Restitue clairement toutes les données extraites de l’image (en tableau Markdown propre si c’est un tableau ou une liste).',
+          '- Si la demande de l’utilisateur implique d’enregistrer, ajouter, mettre, importer ou créer des éléments dans le tableau de suivi ou un autre menu, génère IMMÉDIATEMENT le bloc ` ```actions ` JSON complet avec TOUTES les lignes/éléments extraits, prêt à être validé en un clic !',
+        ].join('\n')
+      );
+      if (params.compactReferenceHint) {
+        step2UserParts.push(
+          `[RÉFÉRENCE TECHNIQUE UNIQUEMENT POUR CIBLER LES NOMS EXISTANTS LORS D’UNE ACTION — NE PAS RÉSUMER CES DONNÉES À LA PLACE DE L’IMAGE]\n${params.compactReferenceHint.slice(0, 3800)}`
+        );
+      }
+
+      const step2Messages: CreationSdkChatMessage[] = [
+        { role: 'system', content: params.systemPrompt },
+        ...params.history.slice(-6).map((h) => ({ role: h.role, content: String(h.content || '').slice(0, 1400) })),
+        { role: 'user', content: step2UserParts.join('\n\n') },
       ];
 
-  let lastError = '';
-  for (const step of cfChain) {
-    const messagesToSend = step.singleImgFallback
-      ? buildSingleImageMessages(params.llmMessages)
-      : params.llmMessages;
-    const cfRes = await runWorkersAiBounded(
-      aiBinding,
-      step.modelId,
-      {
-        messages: messagesToSend,
-        max_tokens: step.maxTok,
-        temperature,
-      },
-      step.timeoutMs
-    );
-    if (cfRes.ok) {
-      const text = extractWorkersAiText(cfRes.data);
-      if (text && !(hasVisuals && isVisionRefusalText(text))) {
-        const pTok = Number(cfRes.data?.usage?.prompt_tokens || estPromptTokens);
-        const cTok = Number(cfRes.data?.usage?.completion_tokens || Math.ceil(text.length / 4));
-        return {
-          ok: true,
-          text,
-          promptTokens: pTok,
-          completionTokens: cTok,
-          engineLabel: step.label,
-          modelId: step.modelId,
-          provider: 'cloudflare',
-        };
+      const reasoningChain = [
+        { modelId: FAST_TEXT_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Vision + 70B' },
+        { modelId: FAST_VISION_MODEL_ID, timeoutMs: 16_000, label: 'Agent Delmas Vision' },
+      ];
+
+      for (const rStep of reasoningChain) {
+        const rRes = await runWorkersAiBounded(
+          aiBinding,
+          rStep.modelId,
+          {
+            messages: step2Messages,
+            max_tokens: maxTokens,
+            temperature,
+          },
+          rStep.timeoutMs
+        );
+        if (rRes.ok) {
+          const finalTxt = extractWorkersAiText(rRes.data);
+          if (finalTxt && !isVisionRefusalText(finalTxt)) {
+            const pTok = vis.promptTokens + Number(rRes.data?.usage?.prompt_tokens || Math.ceil(step2UserParts.join('\n').length / 4));
+            const cTok = vis.completionTokens + Number(rRes.data?.usage?.completion_tokens || Math.ceil(finalTxt.length / 4));
+            return {
+              ok: true,
+              text: finalTxt,
+              promptTokens: pTok,
+              completionTokens: cTok,
+              engineLabel: rStep.label,
+              modelId: vis.modelId,
+              provider: 'cloudflare',
+            };
+          }
+        }
       }
-      lastError = 'Réponse vide ou refus vision.';
-    } else if (cfRes.error) {
-      lastError = cfRes.error;
+
+      // Même si la passe 70B échoue, on retourne l'extraction visuelle brute (jamais d'erreur "indisponible"!)
+      return {
+        ok: true,
+        text: vis.text,
+        promptTokens: vis.promptTokens,
+        completionTokens: vis.completionTokens,
+        engineLabel: vis.label,
+        modelId: vis.modelId,
+        provider: 'cloudflare',
+      };
+    }
+
+    lastError = vis.error || 'Extraction visuelle vide.';
+  } else {
+    // Étape 2B : Voie TEXTE rapide (zéro visuel)
+    const cfTextChain = [
+      { modelId: FAST_TEXT_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Rapide 70B', maxTok: maxTokens },
+      { modelId: FAST_VISION_MODEL_ID, timeoutMs: 18_000, label: 'Agent Delmas Rapide', maxTok: maxTokens },
+      { modelId: GEMMA_MULTIMODAL_MODEL_ID, timeoutMs: 20_000, label: 'Agent Delmas', maxTok: Math.max(maxTokens, 4096) },
+    ];
+
+    for (const step of cfTextChain) {
+      const cfRes = await runWorkersAiBounded(
+        aiBinding,
+        step.modelId,
+        {
+          messages: params.llmMessages,
+          max_tokens: step.maxTok,
+          temperature,
+        },
+        step.timeoutMs
+      );
+      if (cfRes.ok) {
+        const text = extractWorkersAiText(cfRes.data);
+        if (text) {
+          const pTok = Number(cfRes.data?.usage?.prompt_tokens || estPromptTokens);
+          const cTok = Number(cfRes.data?.usage?.completion_tokens || Math.ceil(text.length / 4));
+          return {
+            ok: true,
+            text,
+            promptTokens: pTok,
+            completionTokens: cTok,
+            engineLabel: step.label,
+            modelId: step.modelId,
+            provider: 'cloudflare',
+          };
+        }
+        lastError = 'Réponse texte vide.';
+      } else if (cfRes.error) {
+        lastError = cfRes.error;
+      }
     }
   }
 

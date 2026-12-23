@@ -91,12 +91,12 @@ export function detectAssistantAttachmentKind(file: File): AssistantMediaKind {
 }
 
 /**
- * Optimise une image pour la Vision IA (netteté OCR maximale en JPEG universel < 600 Ko pour réponse Cloudflare en 2-4s).
+ * Optimise une image pour la Vision IA (netteté OCR maximale en JPEG universel < 320 Ko pour réponse Cloudflare ultra-rapide).
  */
 export async function compressImageForVisionFast(
   fileOrBlob: Blob,
-  maxSide = 1360,
-  maxBytes = 600_000
+  maxSide = 1200,
+  maxBytes = 320_000
 ): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number }> {
   const objectUrl = URL.createObjectURL(fileOrBlob);
   try {
@@ -118,11 +118,11 @@ export async function compressImageForVisionFast(
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
 
-    let quality = 0.84;
+    let quality = 0.82;
     let dataUrl = canvas.toDataURL('image/jpeg', quality);
     let bytes = approxDataUrlBytes(dataUrl);
     while (bytes > maxBytes && quality > 0.45) {
-      quality -= 0.1;
+      quality -= 0.09;
       dataUrl = canvas.toDataURL('image/jpeg', quality);
       bytes = approxDataUrlBytes(dataUrl);
     }
@@ -133,13 +133,13 @@ export async function compressImageForVisionFast(
 }
 
 /**
- * Compresse et normalise un dataUrl existant en JPEG propre (< 600 Ko, max 1360px)
+ * Compresse et normalise un dataUrl existant en JPEG propre (< 320 Ko, max 1200px)
  * afin d'éviter les timeouts / refus Cloudflare Vision sur les PNG/WebP lourds.
  */
 export async function ensureCompactVisualDataUrl(
   dataUrl: string,
-  maxSide = 1360,
-  maxBytes = 600_000
+  maxSide = 1200,
+  maxBytes = 320_000
 ): Promise<string> {
   if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
   const isAlreadyCompactJpeg =
