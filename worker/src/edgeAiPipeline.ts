@@ -13,7 +13,7 @@
  */
 
 import { Hono } from 'hono';
-import { generateText, streamText, type LanguageModel, type ModelMessage } from 'ai';
+import { generateText, stepCountIs, streamText, type LanguageModel, type ModelMessage } from 'ai';
 import { createWorkersAI } from 'workers-ai-provider';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -1084,8 +1084,10 @@ async function runSingleStreamSdkCall(params: {
   modelId: string;
   provider: string;
   expectVision?: boolean;
+  tools?: Record<string, any>;
+  maxSteps?: number;
   onDelta?: (visibleChunk: string) => void;
-}): Promise<EdgeGenerateResult & { emittedAny?: boolean }> {
+}): Promise<EdgeGenerateResult & { emittedAny?: boolean; toolCallCount?: number }> {
   let fullText = '';
   let emittedLength = 0;
   let stoppedLiveEmit = false;
@@ -1129,12 +1131,19 @@ async function runSingleStreamSdkCall(params: {
   };
 
   try {
+    const hasTools = Boolean(params.tools && Object.keys(params.tools).length > 0);
     const result = streamText({
       model: params.languageModel,
       system: params.systemPrompt,
       messages: params.messages,
       maxOutputTokens: params.maxTokens,
       temperature: params.temperature,
+      ...(hasTools
+        ? {
+            tools: params.tools,
+            stopWhen: stepCountIs(Math.max(2, Math.min(params.maxSteps || 5, 7))),
+          }
+        : {}),
       abortSignal: AbortSignal.timeout(params.timeoutMs),
     });
 
@@ -1145,8 +1154,13 @@ async function runSingleStreamSdkCall(params: {
     }
     flushSafeDelta(true);
 
+    const stepsAny: any[] = await Promise.resolve((result as any).steps).catch(() => []);
+    const toolCallCount = Array.isArray(stepsAny)
+      ? stepsAny.reduce((acc, st) => acc + (Array.isArray(st?.toolCalls) ? st.toolCalls.length : 0), 0)
+      : 0;
+
     const trimmed = fullText.trim();
-    if (!trimmed || trimmed.length < 2) {
+    if ((!trimmed || trimmed.length < 2) && toolCallCount === 0) {
       return {
         ok: false,
         text: '',
@@ -1157,9 +1171,10 @@ async function runSingleStreamSdkCall(params: {
         provider: params.provider,
         error: 'Réponse vide du modèle.',
         emittedAny,
+        toolCallCount,
       };
     }
-    if (params.expectVision && !emittedAny && isVisionRefusalText(trimmed)) {
+    if (params.expectVision && !emittedAny && toolCallCount === 0 && isVisionRefusalText(trimmed)) {
       return {
         ok: false,
         text: '',
@@ -1170,6 +1185,7 @@ async function runSingleStreamSdkCall(params: {
         provider: params.provider,
         error: 'Le modèle a refusé la lecture visuelle.',
         emittedAny: false,
+        toolCallCount,
       };
     }
 
@@ -1185,6 +1201,7 @@ async function runSingleStreamSdkCall(params: {
       modelId: params.modelId,
       provider: params.provider,
       emittedAny,
+      toolCallCount,
     };
   } catch (err: any) {
     return {
@@ -1240,18 +1257,32 @@ async function runSingleSdkCall(params: {
   modelId: string;
   provider: string;
   expectVision?: boolean;
-}): Promise<EdgeGenerateResult> {
+  tools?: Record<string, any>;
+  maxSteps?: number;
+}): Promise<EdgeGenerateResult & { toolCallCount?: number }> {
   try {
+    const hasTools = Boolean(params.tools && Object.keys(params.tools).length > 0);
     const res = await generateText({
       model: params.languageModel,
       system: params.systemPrompt,
       messages: params.messages,
       maxOutputTokens: params.maxTokens,
       temperature: params.temperature,
+      ...(hasTools
+        ? {
+            tools: params.tools,
+            stopWhen: stepCountIs(Math.max(2, Math.min(params.maxSteps || 5, 7))),
+          }
+        : {}),
       abortSignal: AbortSignal.timeout(params.timeoutMs),
     });
+    const stepsAny: any[] = Array.isArray((res as any).steps) ? (res as any).steps : [];
+    const toolCallCount = stepsAny.reduce(
+      (acc, st) => acc + (Array.isArray(st?.toolCalls) ? st.toolCalls.length : 0),
+      0
+    );
     const text = String(res.text || '').trim();
-    if (!text || text.length < 2) {
+    if ((!text || text.length < 2) && toolCallCount === 0) {
       return {
         ok: false,
         text: '',
@@ -1261,9 +1292,10 @@ async function runSingleSdkCall(params: {
         modelId: params.modelId,
         provider: params.provider,
         error: 'Réponse vide du modèle.',
+        toolCallCount,
       };
     }
-    if (params.expectVision && isVisionRefusalText(text)) {
+    if (params.expectVision && toolCallCount === 0 && isVisionRefusalText(text)) {
       return {
         ok: false,
         text: '',
@@ -1273,6 +1305,7 @@ async function runSingleSdkCall(params: {
         modelId: params.modelId,
         provider: params.provider,
         error: 'Le modèle a refusé la lecture visuelle.',
+        toolCallCount,
       };
     }
     const usageAny: any = res.usage || {};
@@ -1286,6 +1319,7 @@ async function runSingleSdkCall(params: {
       engineLabel: params.engineLabel,
       modelId: params.modelId,
       provider: params.provider,
+      toolCallCount,
     };
   } catch (err: any) {
     return {
@@ -1423,6 +1457,8 @@ export async function generateWithEdgeAiSdk(params: {
   compactReferenceHint?: string;
   maxTokens?: number;
   temperature?: number;
+  tools?: Record<string, any>;
+  maxSteps?: number;
   onDelta?: (visibleChunk: string) => void;
   workshopFallback?: () => Promise<EdgeGenerateResult>;
 }): Promise<EdgeGenerateResult> {
@@ -1430,6 +1466,8 @@ export async function generateWithEdgeAiSdk(params: {
   const temperature = params.temperature ?? 0.2;
   const displayLabel = params.selectedModel.nickname || params.selectedModel.name || 'Agent Delmas';
   const wantStream = typeof params.onDelta === 'function';
+  const hasTools = Boolean(params.tools && Object.keys(params.tools).length > 0);
+  const maxSteps = params.maxSteps || 5;
 
   // Conversion stricte de toutes les images (et frames extraites côté client par @ffmpeg/ffmpeg) en Uint8Array
   const allVisuals = [...(params.visualImages || []), ...(params.videoFrames || [])].slice(0, 4);
@@ -1463,14 +1501,24 @@ export async function generateWithEdgeAiSdk(params: {
     provider: string;
     expectVision?: boolean;
   }): Promise<EdgeGenerateResult> => {
+    const toolOpts = hasTools ? { tools: params.tools, maxSteps } : {};
     if (wantStream) {
-      const sr = await runSingleStreamSdkCall({ ...opts, onDelta: params.onDelta });
-      if (sr.ok && sr.text) return sr;
-      // Si un provider ne supporte pas le streaming ou échoue avant d'avoir émis le moindre texte, on laisse le fallback prendre le relais
-      if (!sr.emittedAny) return sr;
+      const sr = await runSingleStreamSdkCall({ ...opts, ...toolOpts, onDelta: params.onDelta });
+      if (sr.ok && (sr.text || (sr.toolCallCount || 0) > 0)) return sr;
+      // Si le modèle a rejeté les tools natifs avant d'émettre du texte, réessayer proprement sans tools (fallback ```actions garanti)
+      if (hasTools && !sr.emittedAny && (sr.toolCallCount || 0) === 0) {
+        const retryNoTools = await runSingleStreamSdkCall({ ...opts, onDelta: params.onDelta });
+        if (retryNoTools.ok && retryNoTools.text) return retryNoTools;
+      }
       return sr;
     }
-    return runSingleSdkCall(opts);
+    const r = await runSingleSdkCall({ ...opts, ...toolOpts });
+    if (r.ok && (r.text || (r.toolCallCount || 0) > 0)) return r;
+    if (hasTools && (r.toolCallCount || 0) === 0) {
+      const retryNoTools = await runSingleSdkCall(opts);
+      if (retryNoTools.ok && retryNoTools.text) return retryNoTools;
+    }
+    return r;
   };
 
   // ==========================================================================
@@ -1490,14 +1538,14 @@ export async function generateWithEdgeAiSdk(params: {
         messages,
         maxTokens,
         temperature,
-        timeoutMs: hasVisuals ? 20_000 : 16_000,
+        timeoutMs: hasVisuals ? 24_000 : hasTools ? 24_000 : 16_000,
         estPromptTokens,
         engineLabel: displayLabel,
         modelId: params.selectedModel.model_id,
         provider: params.selectedModel.provider,
         expectVision: hasVisuals,
       });
-      if (res.ok && res.text) return res;
+      if (res.ok && (res.text || hasTools)) return res;
       if (res.error) lastError = res.error;
     } else if (hasVisuals && !selectedIsVision) {
       // Modèle choisi texte-seul (ex: Llama 3.3 70B / DeepSeek) -> lecture Vision rapide puis streaming avec le modèle choisi

@@ -93,7 +93,8 @@ async function fetchWithEdgeAuth(
  */
 export async function consumeEdgeAiSseStream<T>(
   response: Response,
-  onDelta?: (deltaText: string) => void
+  onDelta?: (deltaText: string) => void,
+  onStatus?: (statusPayload: { stage?: string; label?: string; trace?: any }) => void
 ): Promise<T> {
   const ct = String(response.headers.get('content-type') || '').toLowerCase();
   if (!ct.includes('text/event-stream') || !response.body) {
@@ -127,6 +128,8 @@ export async function consumeEdgeAiSseStream<T>(
     }
     if (eventName === 'delta' && typeof parsed?.text === 'string' && parsed.text) {
       onDelta?.(parsed.text);
+    } else if (eventName === 'status' && parsed && typeof parsed === 'object') {
+      onStatus?.(parsed);
     } else if (eventName === 'done') {
       finalPayload = parsed as T;
     } else if (eventName === 'error') {

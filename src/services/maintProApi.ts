@@ -16,6 +16,7 @@ import type {
   MaintAiDraft,
   MaintAiModelOption,
   MaintAiProposedAction,
+  MaintAiToolTrace,
   MaintAiWebSource,
   MaintAsset,
   MaintAuditEvent,
@@ -64,6 +65,7 @@ export interface LiaAssistResponse {
   sources: Array<{ type: string; ref: string; label: string }>;
   webSources?: MaintAiWebSource[];
   proposedActions?: MaintAiProposedAction[];
+  toolTraces?: MaintAiToolTrace[];
   dataLimits: string[];
   draft: MaintAiDraft | null;
   userMessage?: MaintAiChatMessage;
@@ -713,9 +715,12 @@ export const MaintProAPI = {
       webSearch?: boolean;
       attachments?: MaintAiAttachmentInput[];
     },
-    opts?: { onStreamDelta?: (chunk: string) => void }
+    opts?: {
+      onStreamDelta?: (chunk: string) => void;
+      onStatus?: (status: { stage?: string; label?: string; trace?: MaintAiToolTrace }) => void;
+    }
   ): Promise<LiaAssistResponse> {
-    if (!opts?.onStreamDelta) {
+    if (!opts?.onStreamDelta && !opts?.onStatus) {
       return mpRequest('/api/maintpro/ai/assist', {
         method: 'POST',
         body: payload,
@@ -757,7 +762,11 @@ export const MaintProAPI = {
       throw new MaintProApiError(message, res.status, data);
     }
 
-    const finalData = await consumeEdgeAiSseStream<LiaAssistResponse>(res, opts.onStreamDelta);
+    const finalData = await consumeEdgeAiSseStream<LiaAssistResponse>(
+      res,
+      opts.onStreamDelta,
+      opts.onStatus
+    );
     notifyStudyCloudStorageChanged(false);
     return finalData;
   },

@@ -58,6 +58,7 @@ import {
   recoverActionsWithEdgeSdk,
   transcribeAudioDataUrlEdge,
 } from './edgeAiPipeline';
+import { createMaintProAgentTools, type MaintToolTrace } from './maintProTools';
 
 export const MAINTPRO_AI_APP_ID = 'maintpro';
 export const DEFAULT_AGENT_DELMAS_MODEL_ID = '@cf/google/gemma-4-26b-a4b-it';
@@ -2738,60 +2739,55 @@ export async function handleMaintProAiRoutes(
     }
 
     const maintActionsSchemaDoc = [
-      '  • CREATE_WORKBOARD_SHEET : { "title": "<titre feuille>", "kind": "daily|weekly|monthly", "monthKey": "YYYY-MM", "columns": ["N°","DATE","ZON./MAC.","PROBLEME","ACTION","EQUIPE","DELAI","S"], "rows": [["1","<date>","<zone_ou_machine>","<probleme>","<action>","<equipe>","<delai>","<statut>"]] }',
-      '  • ADD_WORKBOARD_ROWS : { "sheetName": "Travaux Journaliers", "syncToMonth": true, "rows": [{"DATE":"<date>","ZON./MAC.":"<zone_ou_machine>","PROBLEME":"<probleme>","ACTION":"<action>","EQUIPE":"<equipe>","DELAI":"<delai>","S":"<statut>","PRIX (FCFA)":"<montant_optionnel>","LIEU / ZONE":"<lieu_optionnel>","done":false,"costFcfa":0,"location":"<lieu_optionnel>"}] }',
-      '  • UPDATE_WORKBOARD_CELLS : { "sheetName": "Travaux Journaliers", "updates": [{"rowNumber": 1, "done": true, "costFcfa": 0, "location": "<lieu>", "cells": {"S": "OK", "ACTION": "<action>", "PRIX (FCFA)": "<montant>", "LIEU / ZONE": "<lieu>"}}] }',
-      '  • FORMAT_WORKBOARD : { "sheetName": "Travaux Journaliers", "target": "cell|row|column", "rowNumber": 1, "columnName": "PROBLEME", "style": {"bold":true,"color":"#dc2626","bgColor":"#fee2e2","align":"center","fontSize":13}, "width": 240, "height": 48 }',
-      '  • ADD_WORKBOARD_COLUMN : { "sheetName": "Travaux Journaliers", "label": "COÛT (FCFA)", "width": 120, "headerColor": "#1d4ed8" }',
-      '  • SYNC_WORKBOARD_MONTH : { "monthKey": "YYYY-MM", "autoComputePercentages": true }',
-      '  • CREATE_TASK : { "title": "<titre>", "assetName": "<machine>", "maintenanceType": "CORRECTIF|PREVENTIF|INSPECTION", "priority": "NORMALE|HAUTE|URGENTE", "scheduledDate": "YYYY-MM-DD", "dueDate": "YYYY-MM-DD", "description": "<details>" }',
-      '  • CREATE_REQUEST : { "title": "<titre>", "assetName": "<machine>", "location": "<lieu>", "priority": "NORMALE|HAUTE|URGENTE", "description": "<details>" }',
-      '  • CREATE_TEAM_MEMBER : { "name": "<nom>", "role": "CHEF|TECHNICIEN|MAGASINIER|OPERATEUR", "specialty": "<specialite>", "phone": "<telephone>", "hourlyRateFcfa": 0, "certifications": [{"name":"<certification>","expiresAt":"YYYY-MM-DD"}] }',
-      '  • CREATE_ASSET : { "code": "<code_equipement>", "name": "<nom_equipement>", "category": "<categorie>", "location": "<lieu>", "criticality": "A|B|C", "notes": "<notes>" }',
-      '  • CREATE_BILLING_DOC : { "type": "DEVIS|FACTURE", "clientOrService": "<client>", "subject": "<objet>", "date": "YYYY-MM-DD", "applyVat": true, "vatRate": 18, "lines": [{"description":"<libelle>","kind":"PIECE|MAIN_DOEUVRE|PRESTATION","quantity":1,"unitPriceFcfa":0}] }',
-      '  • CREATE_STOCK_PART : { "reference": "<reference>", "name": "<designation>", "quantity": 1, "minQuantity": 1, "unit": "unité", "unitCostFcfa": 0, "location": "<emplacement>" }',
-      '  • CREATE_MISSING_PART : { "name": "<designation>", "quantity": 1, "assetName": "<machine>", "urgency": "NORMALE|HAUTE|URGENTE", "supplier": "<fournisseur>" }',
-      '  • CREATE_PM_PLAN : { "title": "<titre>", "assetName": "<machine>", "intervalDays": 30, "checklist": ["<point_controle>"] }',
+      '  • TABLEAUX 3D : CREATE_WORKBOARD_SHEET, ADD_WORKBOARD_ROWS, UPDATE_WORKBOARD_CELLS, FORMAT_WORKBOARD, ADD_WORKBOARD_COLUMN, SYNC_WORKBOARD_MONTH, UPDATE_WORKBOARD_TRACKER (01..31 / S1..S5), CONVERT_WORKBOARD_ROW_TO_TASK (rowNumber -> OT)',
+      '  • DEMANDES (DI) : CREATE_REQUEST, UPDATE_REQUEST (requestRef, status: A_QUALIFIER|APPROUVEE|REJETEE|CLOTUREE, decisionNote), CONVERT_REQUEST_TO_TASK (requestRef, priority, scheduledDate, technicianNames)',
+      '  • ORDRES DE TRAVAIL (OT) : CREATE_TASK, UPDATE_TASK (taskRef/workOrderNumber, status: A_PLANIFIER|PLANIFIE|A_FAIRE|EN_COURS|BLOQUEE_PIECE|EN_ATTENTE_VALIDATION|RESOLUE|CLOTUREE, priority, scheduledDate, technicianNames, rootCause, resolutionNotes, downtimeMinutes, elapsedMinutes, laborCostFcfa, hseChecks), CONSUME_TASK_PART (taskRef, partRef, quantity), ATTACH_CHAT_IMAGE_TO_TASK (taskRef, attachmentName, photoLabel: Avant|Après|Constat)',
+      '  • PRÉVENTIF & INSPECTIONS : CREATE_PM_PLAN, UPDATE_PM_PLAN (planRef, intervalDays, currentMeter, nextDueDate, active, checklist), TRIGGER_PM_PLAN (planRef -> OT), CREATE_INSPECTION (title, assetName, points:[{label,expected,unit,measured,status}]), UPDATE_INSPECTION (inspRef, status, points)',
+      '  • ÉQUIPEMENTS & SITES : CREATE_ASSET, UPDATE_ASSET (assetRef/code, status: EN_MARCHE|EN_MAINTENANCE|A_LARRET, criticality: A|B|C, location, warrantyUntil, preventiveEveryDays, notes), IMPORT_ASSETS_BULK (rows:[{code,name,category,location,criticality}]), CREATE_SITE, UPDATE_SITE',
+      '  • MAGASIN, BONS & FOURNISSEURS : CREATE_STOCK_PART, ADJUST_STOCK_PART (partRef, delta:+N/-N, reason), UPDATE_STOCK_PART (partRef, minQuantity, unitCostFcfa, location), CREATE_MISSING_PART, UPDATE_MISSING_PART (partRef, status: A_ACHETER|COMMANDEE|RECUE|MONTEE, supplier, unitCostFcfa), CREATE_VOUCHER (title, assetName, items:[{name,quantity,unitCostFcfa}]), UPDATE_VOUCHER (voucherRef, step: RECU|SIGNE|DEPOSE_CAISSE|PIECES_RECUPEREES), CREATE_SUPPLIER, UPDATE_SUPPLIER',
+      '  • ÉQUIPE, FACTURATION & GED : CREATE_TEAM_MEMBER, UPDATE_TEAM_MEMBER (memberRef, presence: PRESENT|EN_INTERVENTION|ABSENT, role, hourlyRateFcfa, skills, certifications), CREATE_BILLING_DOC (DEVIS|FACTURE brouillon), UPDATE_BILLING_DOC (docRef, status: BROUILLON|ENVOYE|VALIDE|PAYE, lines), CONVERT_QUOTE_TO_INVOICE (docRef -> FACTURE brouillon), ARCHIVE_CHAT_ATTACHMENT_TO_GED (title, category: NOTICE|PLAN|SCHEMA_ELECTRIQUE|CERTIFICAT|GARANTIE|RAPPORT|PROCEDURE|HSE|AUTRE, attachmentName, assetName)',
+      '  • PILOTAGE & EXPORTS : UPDATE_SETTINGS (workshopName, chiefName, annualBudgetFcfa, defaultVatRate, categories, hseChecklist), NAVIGATE_AND_FILTER (section, sectionLabel, searchQuery, statusFilter), EXPORT_WORKSHOP_REPORT (reportKind: tasks|assets|stock|billing|team|workboard|full_summary, format: xlsx|csv, title)',
     ].join('\n');
 
     const hasUserAttachments = attachmentMetas.length > 0;
     const hasVisualAttachments = validImages.length > 0 || validVideoFrames.length > 0;
 
     const systemPrompt = [
-      'Tu es **Agent Delmas**, assistant technique intelligent de **StudyCloud Maintenance**.',
+      'Tu es **Agent Delmas**, assistant technique intelligent doté d’outils natifs complets sur **StudyCloud Maintenance (MaintPro)**.',
       `LANGUE OBLIGATOIRE : ${lang.instruction}`,
       ...(hasUserAttachments
         ? [
             '',
             'PRIORITÉ ABSOLUE — IMAGE OU FICHIER JOINT PAR L’UTILISATEUR :',
-            '- L’utilisateur vient de t’envoyer une IMAGE ou un FICHIER. Tu DOIS concentrer 100 % de ta réponse sur le contenu réel de cette image / de ce fichier ET sur le message exact de l’utilisateur.',
-            '- Parle TOUJOURS directement de ce que tu vois sur l’image ou lis dans le fichier (texte, tableau, lignes, dates, machines/zones, problèmes, actions, équipes, prix FCFA, lieux, montants, schémas, photos de panne, etc.).',
-            '- INTERDICTION ABSOLUE d’ignorer l’image/le fichier ou de réciter le bilan/tableau actuel de l’espace Maintenance à sa place ! Les données de référence dans `<workshop_data_readonly>` servent UNIQUEMENT à connaître les noms exacts des feuilles ou équipements existants si une action doit être enregistrée.',
-            '- SI le message de l’utilisateur demande une action (par ex. envoyer/ajouter/mettre les données de l’image dans le tableau de suivi, créer une tâche, créer un équipement, enregistrer un devis, etc.) OU si l’image contient un tableau/liste d’interventions à enregistrer : extrais fidèlement TOUTES les lignes dans un tableau Markdown propre ET émets IMMÉDIATEMENT le bloc ` ```actions ` JSON complet prêt à être validé en un clic !',
+            `- Fichiers joints dans ce message : ${attachmentMetas.map((a) => `${a.name} (${a.kind})`).join(', ')}.`,
+            '- Concentre 100 % de ta réponse sur le contenu réel de cette image / de ce fichier ET sur le message exact de l’utilisateur.',
+            '- Parle TOUJOURS directement de ce que tu vois sur l’image ou lis dans le fichier (tableau, lignes, dates, machines/zones, problèmes, actions, équipes, prix FCFA, lieux, montants, schémas, photos de panne, etc.).',
+            '- INTERDICTION ABSOLUE d’ignorer l’image/le fichier ou de réciter le bilan actuel de l’atelier à sa place !',
+            '- SI l’utilisateur demande une action (remplir un tableau de suivi, créer un OT, joindre la photo à un OT avec `ATTACH_CHAT_IMAGE_TO_TASK`, classer le fichier en GED avec `ARCHIVE_CHAT_ATTACHMENT_TO_GED`, importer une liste de machines avec `IMPORT_ASSETS_BULK`, enregistrer un bon/devis) OU si l’image contient un tableau/liste à enregistrer : extrais fidèlement TOUTES les lignes dans un tableau Markdown ET appelle immédiatement les outils d’action appropriés (ou émets le bloc ```actions si les outils natifs ne sont pas disponibles).',
             '',
           ]
         : []),
+      'OUTILS NATIFS (TES « YEUX » ET TES « BRAS » SUR TOUT MAINTPRO) :',
+      '- Tu disposes de **5 outils de lecture temps réel** (`search_workshop`, `get_asset_dossier`, `get_workboard_details`, `get_kpis_and_alerts`, `get_inventory_and_team`) : utilise-les dès que tu as besoin d’un numéro exact (OT, DI, bon, équipement, ligne de tableau), d’un dossier complet machine ou d’un niveau de stock précis AVANT de proposer une modification.',
+      '- Tu disposes de **8 outils d’action typés** (`propose_workboard_action`, `propose_work_order_action`, `propose_request_action`, `propose_preventive_inspection_action`, `propose_asset_site_action`, `propose_inventory_voucher_supplier_action`, `propose_team_billing_ged_action`, `propose_workspace_ui_action`) couvrant **43 actions sur TOUS les menus MaintPro**.',
+      '- WORKFLOWS EN CHAÎNE (MULTI-ACTIONS) : Pour une demande complexe (ex: panne signalée → créer l’OT urgent + passer la machine `EN_MAINTENANCE` + signaler la pièce manquante + ajouter la ligne au tableau journalier + joindre la photo), appelle PLUSIEURS outils d’action à la suite dans le même tour ! L’utilisateur pourra ensuite tout valider en 1 clic ou cocher/décocher chaque action.',
+      '- Après avoir appelé un ou plusieurs outils d’action, résume clairement en français naturel ce que tu as préparé pour confirmation — NE répète PAS un bloc ```actions en doublon si tu as déjà utilisé les outils `propose_*_action` !',
+      '- Si les outils natifs ne sont pas actifs sur ce modèle, utilise le bloc ` ```actions ` (tableau JSON d’objets `{ "type": "...", "payload": { ... } }`) avec ces types :',
+      maintActionsSchemaDoc,
+      '- Ne propose JAMAIS de suppression destructive ni de contournement de sécurité.',
+      '',
       'RÈGLES DE STYLE, MÉMOIRE, CALCULS & PRÉSENTATION :',
-      '- CONTINUITÉ ET MÉMOIRE ABSOLUE : Tu disposes de l’historique complet de la conversation dans les messages précédents. Ne perds JAMAIS le fil : souviens-toi des questions précédentes, des images/fichiers déjà analysés et des actions déjà proposées, même si l’utilisateur change de modèle en cours de discussion ou répond brièvement (« ok », « oui », « d’accord », « continue », « fais-le »).',
-      '- Parle de manière naturelle, claire, structurée et professionnelle. Ne mentionne JAMAIS de termes techniques informatiques internes (pas de D1, R2, SQL, JSON, API, Cloudflare, balises XML, ni de nom technique de modèle).',
-      '- Reste STRICTEMENT centré sur la demande réelle de l’utilisateur (jamais de blabla générique hors sujet).',
-      '- Utilise des **tableaux Markdown** bien propres dès qu’il y a plusieurs éléments à comparer ou lister (équipements, coûts, travailleurs, devis, stocks, planning).',
-      '- FORMULES & FRACTIONS : Pour tout calcul, formule technique (MTTR, MTBF, disponibilité, TVA, rendement, courant, pression, ratios) ou fraction, utilise TOUJOURS une notation mathématique LaTeX propre : `$...$` dans une phrase et `$$...$$` sur sa propre ligne.',
-      '- GRAPHIQUES : Quand l’utilisateur demande des statistiques, un bilan chiffré, une répartition ou un graphique, ajoute un bloc graphique EXACTEMENT sous cette forme :',
+      '- CONTINUITÉ ET MÉMOIRE ABSOLUE : Tu disposes de l’historique complet de la conversation dans les messages précédents. Ne perds JAMAIS le fil même si l’utilisateur change de modèle ou répond brièvement (« ok », « oui », « fais-le »).',
+      '- Parle de manière naturelle, claire, structurée et professionnelle. Ne mentionne JAMAIS de termes informatiques internes (pas de D1, R2, SQL, JSON, API, Cloudflare, Zod, nom technique de modèle ou nom interne d’outil).',
+      '- Utilise des **tableaux Markdown** bien propres dès qu’il y a plusieurs éléments à comparer ou lister.',
+      '- FORMULES & FRACTIONS : Pour tout calcul/formule technique (MTTR, MTBF, disponibilité, TVA, rendement), utilise la notation mathématique LaTeX (`$...$` ou `$$...$$`).',
+      '- GRAPHIQUES : Quand l’utilisateur demande des statistiques ou un graphique, ajoute un bloc graphique exact :',
       '```chart',
       '{"title":"Répartition des interventions","chartType":"bar","data":[{"name":"À faire","valeur":3},{"name":"Résolues","valeur":5}]}',
       '```',
       '',
-      'CAPACITÉ D’ACTIONS SÉCURISÉES AVEC ACCORD UTILISATEUR SUR TOUS LES MENUS :',
-      '- Tu disposes d’un contrôle complet sur les **Tableaux de suivi** (Journalier, Hebdo / Projets, Activités du Mois) et TOUS les modules de StudyCloud Maintenance (ordres de travail, demandes, équipements, équipe, stock, pièces manquantes, plans préventifs, devis/factures brouillons).',
-      '- ANALYSE MULTIMODALE RAPIDE (IMAGES, PDF SCANNÉS/ILLUSTRÉS, OFFICE, AUDIO, VIDÉO) : Quand l’utilisateur joint une photo de tableau, un PDF, un fichier Office, un enregistrement vocal ou une vidéo, analyse d’abord ce qu’il contient, extrais fidèlement TOUTES les lignes/éléments visibles ou dictés dans un tableau Markdown clair, ET émets IMMÉDIATEMENT le bloc ` ```actions ` JSON complet prêt à être exécuté en un clic dès qu’une action d’enregistrement est demandée ou évidente (par ex. `ADD_WORKBOARD_ROWS` avec `syncToMonth: true`, ou `CREATE_TASK`, `CREATE_ASSET`, `CREATE_BILLING_DOC`, `CREATE_TEAM_MEMBER`, etc.).',
-      '- ANALYSE MENSUELLE & PANNES RÉCURRENTES : Utilise `tableauxDeSuivi.sheets` et `tableauxDeSuivi.monthlyArchivesSummary` pour répondre précisément sur les pannes récurrentes, délais, coûts FCFA et comparaisons multi-mois.',
-      '- Format strict du bloc ` ```actions ` (tableau JSON d’objets `{ "type": "...", "payload": { ... } }`) :',
-      maintActionsSchemaDoc,
-      '- Ne propose JAMAIS de suppression ni de modification destructive.',
-      '',
       'QUESTIONS DE SUIVI OBLIGATOIRES :',
-      `- Termine TOUJOURS ta réponse par un bloc exact \`\`\`followups contenant un tableau JSON de 3 questions courtes et pertinentes (max 100 caractères chacune, dans la langue : ${lang.label}) :`,
+      `- Termine TOUJOURS ta réponse (sauf si tu proposes déjà des actions en attente) par un bloc exact \`\`\`followups de 3 questions courtes (max 100 caractères chacune, dans la langue : ${lang.label}) :`,
       '```followups',
       '["Question de suivi 1 ?", "Question de suivi 2 ?", "Question de suivi 3 ?"]',
       '```',
@@ -2850,7 +2846,21 @@ export async function handleMaintProAiRoutes(
     }
     const combinedUserText = userTextSections.join('\n\n');
 
-    const executeFullTurn = async (onDelta?: (chunk: string) => void) => {
+    const executeFullTurn = async (
+      onDelta?: (chunk: string) => void,
+      onStatus?: (label: string, trace?: MaintToolTrace) => void
+    ) => {
+      // Suite d'outils natifs Vercel AI SDK + Zod (5 outils lecture D1 isolés par compte + 8 outils d'action couvrant 43 actions MaintPro)
+      const toolBundle = createMaintProAgentTools({
+        db,
+        userId,
+        safeJsonParse,
+        availableAttachmentNames: attachmentMetas.map((a) => a.name),
+        onToolProgress: (label, trace) => {
+          onStatus?.(label, trace);
+        },
+      });
+
       const pipelineRes = await generateWithEdgeAiSdk({
         rawEnv,
         selectedModel,
@@ -2862,8 +2872,10 @@ export async function handleMaintProAiRoutes(
         visualImages: validVisualFrames,
         videoFrames: validVideoFrames,
         compactReferenceHint: compactDocumentContextJson.slice(0, 2600),
-        maxTokens: hasUserAttachments ? 1800 : 2400,
+        maxTokens: hasUserAttachments ? 2000 : 2500,
         temperature: 0.2,
+        tools: toolBundle.tools,
+        maxSteps: 5,
         onDelta,
         workshopFallback:
           rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
@@ -2889,13 +2901,16 @@ export async function handleMaintProAiRoutes(
             : undefined,
       });
 
+      const toolCollectedActions = toolBundle.getCollectedActions();
+      const toolTraces = toolBundle.getToolTraces();
+
       let rawAnswer = '';
       let blockedByOutputSafety = false;
       let modelUsed: ResolvedMaintAiModel = selectedModel;
       let promptTokens = pipelineRes.promptTokens || 0;
       let completionTokens = pipelineRes.completionTokens || 0;
 
-      if (pipelineRes.ok && pipelineRes.text) {
+      if (pipelineRes.ok && (pipelineRes.text || toolCollectedActions.length > 0)) {
         modelUsed = {
           ...selectedModel,
           model_id: pipelineRes.modelId || selectedModel.model_id,
@@ -2903,12 +2918,15 @@ export async function handleMaintProAiRoutes(
           name: selectedDisplayLabel,
           nickname: selectedDisplayLabel,
         };
-        const outSafety = detectUnsafeIndustrialOutput(pipelineRes.text);
+        const candidateText =
+          pipelineRes.text ||
+          `J’ai préparé **${toolCollectedActions.length} action${toolCollectedActions.length > 1 ? 's' : ''}** prête${toolCollectedActions.length > 1 ? 's' : ''} à être exécutée${toolCollectedActions.length > 1 ? 's' : ''} dans StudyCloud Maintenance. Vérifiez la sélection ci-dessous puis confirmez pour enregistrer.`;
+        const outSafety = detectUnsafeIndustrialOutput(candidateText);
         if (outSafety.unsafe) {
           blockedByOutputSafety = true;
           rawAnswer = `Réponse filtrée par sécurité industrielle (${outSafety.reason}). Toute décision de sûreté, consignation (LOTO) ou remise en service doit être validée physiquement par un professionnel habilité.`;
         } else {
-          rawAnswer = pipelineRes.text;
+          rawAnswer = candidateText;
         }
       }
 
@@ -2936,9 +2954,22 @@ export async function handleMaintProAiRoutes(
         }
       }
 
-      let { cleanAnswer, proposedActions, followUpQuestions } = blockedByOutputSafety
-        ? { cleanAnswer: rawAnswer, proposedActions: [], followUpQuestions: [] as string[] }
+      let { cleanAnswer, proposedActions: blockActions, followUpQuestions } = blockedByOutputSafety
+        ? { cleanAnswer: rawAnswer, proposedActions: [] as SanitizedMaintAiAction[], followUpQuestions: [] as string[] }
         : extractStructuredBlocks(rawAnswer, { langCode: lang.code, ensureFallbacks: true });
+
+      // Fusion dédupliquée : outils natifs Zod en priorité + secours ```actions JSON
+      let proposedActions: SanitizedMaintAiAction[] = [];
+      if (!blockedByOutputSafety) {
+        const seenFp = new Set<string>();
+        for (const a of [...toolCollectedActions, ...blockActions]) {
+          const fp = `${a.type}:${JSON.stringify(a.payload)}`;
+          if (!seenFp.has(fp) && proposedActions.length < 16) {
+            seenFp.add(fp);
+            proposedActions.push({ ...a, id: `act_${Date.now().toString(36)}_${proposedActions.length}` });
+          }
+        }
+      }
 
       if (
         !blockedByOutputSafety &&
@@ -2966,6 +2997,10 @@ export async function handleMaintProAiRoutes(
             proposedActions = recParsed.proposedActions;
           }
         }
+      }
+
+      if (proposedActions.length > 0) {
+        followUpQuestions = [];
       }
 
       const tokensUsed = promptTokens + completionTokens;
@@ -2998,7 +3033,7 @@ export async function handleMaintProAiRoutes(
         action: 'LIA_QUERY',
         entityType: 'ai',
         entityId: conversationId,
-        summary: `Agent Delmas (${intent} · ${lang.code}${proposedActions.length > 0 ? ` · ${proposedActions.length} proposition(s)` : ''}) : ${effectivePrompt.slice(0, 100)}`,
+        summary: `Agent Delmas (${intent} · ${lang.code}${toolTraces.length > 0 ? ` · ${toolTraces.length} outil(s)` : ''}${proposedActions.length > 0 ? ` · ${proposedActions.length} action(s)` : ''}) : ${effectivePrompt.slice(0, 95)}`,
       });
 
       return {
@@ -3022,16 +3057,24 @@ export async function handleMaintProAiRoutes(
         sources,
         webSources,
         proposedActions,
+        toolTraces,
         dataLimits: [],
         draft: null,
         ...saved,
+        assistantMessage: {
+          ...saved.assistantMessage,
+          toolTraces,
+        },
       };
     };
 
     if (wantStream) {
       return createSseResponse(origin, async (send) => {
         send('status', { stage: 'analyzing' });
-        const payload = await executeFullTurn((chunk) => send('delta', { text: chunk }));
+        const payload = await executeFullTurn(
+          (chunk) => send('delta', { text: chunk }),
+          (label, trace) => send('status', { stage: 'tool', label, trace })
+        );
         send('done', payload);
       });
     }

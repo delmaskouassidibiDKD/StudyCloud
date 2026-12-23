@@ -54,6 +54,7 @@ import type {
   MaintAiProposedAction,
   MaintSection,
 } from './types';
+import type { MaintAiChatAttachmentMap } from './maintAiActionExecutor';
 import {
   ASSISTANT_MULTIMODAL_ACCEPT,
   extractFilesFromClipboard,
@@ -205,7 +206,10 @@ export interface MaintAiActionExecResult {
 }
 
 interface MaintAiChatViewProps {
-  onExecuteActions: (actions: MaintAiProposedAction[]) => Promise<MaintAiActionExecResult[]>;
+  onExecuteActions: (
+    actions: MaintAiProposedAction[],
+    recentAttachments?: MaintAiChatAttachmentMap
+  ) => Promise<MaintAiActionExecResult[]>;
   onNavigate?: (section: MaintSection) => void;
   onOpenAiCredits?: () => void;
   onStorageChanged?: () => void;
@@ -558,6 +562,23 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [insufficientCredits, setInsufficientCredits] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  // Cache mémoire léger (12 derniers fichiers envoyés) pour ATTACH_CHAT_IMAGE_TO_TASK et ARCHIVE_CHAT_ATTACHMENT_TO_GED
+  const recentAttachmentsRef = useRef<MaintAiChatAttachmentMap>({});
+  // Sélection par action dans les cartes de proposition multi-étapes (cochées par défaut)
+  const [uncheckedActionIdsByMsg, setUncheckedActionIdsByMsg] = useState<Record<string, Record<string, boolean>>>({});
+
+  const rememberChatAttachment = useCallback(
+    (name: string, mimeType: string, dataUrl: string | undefined, kind: string) => {
+      if (!name || !dataUrl) return;
+      const cache = recentAttachmentsRef.current;
+      cache[name] = { name, mimeType: mimeType || 'application/octet-stream', dataUrl, kind };
+      const keys = Object.keys(cache);
+      if (keys.length > 12) {
+        delete cache[keys[0]];
+      }
+    },
+    []
+  );
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState<string>('');
   const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
@@ -1062,6 +1083,23 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           continue;
         }
         const prepared = await prepareAssistantAttachmentFast(file);
+        if (prepared.dataUrl) {
+          rememberChatAttachment(prepared.name, prepared.mimeType, prepared.dataUrl, prepared.kind);
+        } else if (file.size <= 12 * 1024 * 1024) {
+          try {
+            const rawDataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+              reader.onerror = () => reject(new Error('read failed'));
+              reader.readAsDataURL(file);
+            });
+            if (rawDataUrl) {
+              rememberChatAttachment(prepared.name, prepared.mimeType || file.type, rawDataUrl, prepared.kind);
+            }
+          } catch {
+            // ignore non-critical local cache failure
+          }
+        }
         added.push({
           id: prepared.id,
           name: prepared.name,
@@ -1238,6 +1276,20 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
             })),
           },
           {
+            onStatus: (st) => {
+              if (!st?.label) return;
+              updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => {
+                const existingRun = prev.runningByConv[targetConvKey];
+                if (!existingRun) return prev;
+                return {
+                  ...prev,
+                  runningByConv: {
+                    ...prev.runningByConv,
+                    [targetConvKey]: { ...existingRun, label: st.label! },
+                  },
+                };
+              });
+            },
             onStreamDelta: (chunk) => {
               if (!chunk) return;
               streamedAccum += chunk;
@@ -1290,26 +1342,32 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           ...optimisticUser,
           conversationId: resolvedConvId || 'conv',
         };
-        const finalAiMsg: MaintAiChatMessage = res.assistantMessage || {
-          id: `ai_${Date.now()}`,
-          conversationId: resolvedConvId || 'conv',
-          role: 'assistant',
-          content: res.answer,
-          modelId: res.modelId || runModelId || '',
-          modelLabel: res.modelLabel || activeModelLabel,
-          provider: res.provider || '',
-          sources: res.sources || [],
-          webSources: res.webSources || [],
-          proposedActions: res.proposedActions || [],
-          followUpQuestions: res.followUpQuestions || [],
-          draft: null,
-          dataLimits: [],
-          uncertainty: 'FAIBLE',
-          blockedBySafety: Boolean(res.blockedBySafety),
-          tokensUsed: Number(res.tokensUsed || 0),
-          creditsUsed: Number(res.creditsUsed || 0),
-          createdAt: new Date().toISOString(),
-        };
+        const finalAiMsg: MaintAiChatMessage = res.assistantMessage
+          ? {
+              ...res.assistantMessage,
+              toolTraces: res.toolTraces || res.assistantMessage.toolTraces || [],
+            }
+          : {
+              id: `ai_${Date.now()}`,
+              conversationId: resolvedConvId || 'conv',
+              role: 'assistant',
+              content: res.answer,
+              modelId: res.modelId || runModelId || '',
+              modelLabel: res.modelLabel || activeModelLabel,
+              provider: res.provider || '',
+              sources: res.sources || [],
+              webSources: res.webSources || [],
+              proposedActions: res.proposedActions || [],
+              toolTraces: res.toolTraces || [],
+              followUpQuestions: res.followUpQuestions || [],
+              draft: null,
+              dataLimits: [],
+              uncertainty: 'FAIBLE',
+              blockedBySafety: Boolean(res.blockedBySafety),
+              tokensUsed: Number(res.tokensUsed || 0),
+              creditsUsed: Number(res.creditsUsed || 0),
+              createdAt: new Date().toISOString(),
+            };
 
         if (resolvedConvId && isDraftConvKey(targetConvKey)) {
           migrateDraftConvKey<MaintAiConversation, MaintAiChatMessage>(scopeKey, targetConvKey, resolvedConvId);
@@ -1420,11 +1478,11 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   };
 
   const handleAcceptActions = async (msgId: string, actions: MaintAiProposedAction[]) => {
-    if (executingMsgId) return;
+    if (executingMsgId || actions.length === 0) return;
     const convKeyAtStart = getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey).activeConvKey;
     setExecutingMsgId(msgId);
     try {
-      const results = await onExecuteActions(actions);
+      const results = await onExecuteActions(actions, { ...recentAttachmentsRef.current });
       const okItems = results.filter((r) => r.ok);
       const failItems = results.filter((r) => !r.ok);
       if (okItems.length > 0) {
@@ -1951,94 +2009,160 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                         </div>
                       )}
 
-                      {/* Proposition d'actions avec accord explicite de l'utilisateur */}
-                      {proposed.length > 0 && !isDismissed && (
-                        <div className="rounded-xl border border-[#2457D6]/30 dark:border-blue-500/35 bg-blue-50/60 dark:bg-[#1B2A3C] p-4 space-y-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[13px] font-bold text-[#1D46B3] dark:text-blue-300">
-                              Proposition d’enregistrement ({proposed.length} action{proposed.length > 1 ? 's' : ''})
-                            </span>
-                          </div>
+                      {/* Proposition d'actions avec accord explicite et sélection unitaire */}
+                      {proposed.length > 0 && !isDismissed && (() => {
+                        const uncheckedMap = uncheckedActionIdsByMsg[msg.id] || {};
+                        const selectedActions = proposed.filter((a) => !uncheckedMap[a.id]);
+                        const selectedCount = selectedActions.length;
+                        const isMulti = proposed.length > 1;
 
-                          <div className="space-y-2">
-                            {proposed.map((act) => {
-                              const resItem = execResults?.find((r) => r.actionId === act.id);
-                              return (
-                                <div
-                                  key={act.id}
-                                  className="p-2.5 rounded-lg bg-white/90 dark:bg-[#141E27] border border-slate-200/80 dark:border-[#293746] flex items-center justify-between gap-3"
-                                >
-                                  <div className="min-w-0">
-                                    <div className="text-[13px] font-semibold text-slate-800 dark:text-[#E7EDF2]">
-                                      {act.label}
-                                    </div>
-                                    <div className="text-xs text-slate-500 dark:text-[#9AAAB6]">
-                                      {resItem ? resItem.detail || act.summary : act.summary}
-                                    </div>
-                                  </div>
-                                  {resItem && (
-                                    <div className="flex items-center gap-2 shrink-0">
-                                      <span
-                                        className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                                          resItem.ok
-                                            ? 'text-emerald-600 dark:text-emerald-400'
-                                            : 'text-red-600 dark:text-red-400'
-                                        }`}
-                                      >
-                                        {resItem.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
-                                        <span>{resItem.ok ? 'Enregistré' : 'Échec'}</span>
-                                      </span>
-                                      {resItem.ok && onNavigate && resItem.targetSection && (
+                        const toggleActionCheck = (actionId: string) => {
+                          setUncheckedActionIdsByMsg((prev) => {
+                            const cur = prev[msg.id] || {};
+                            return {
+                              ...prev,
+                              [msg.id]: { ...cur, [actionId]: !cur[actionId] },
+                            };
+                          });
+                        };
+
+                        return (
+                          <div className="rounded-xl border border-[#2457D6]/30 dark:border-blue-500/35 bg-blue-50/60 dark:bg-[#1B2A3C] p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[13px] font-bold text-[#1D46B3] dark:text-blue-300">
+                                Proposition d’actions ({proposed.length} action{proposed.length > 1 ? 's' : ''})
+                              </span>
+                              {!execResults && isMulti && (
+                                <span className="text-[11px] font-semibold text-slate-600 dark:text-blue-200/80">
+                                  {selectedCount}/{proposed.length} sélectionnée{selectedCount > 1 ? 's' : ''}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="space-y-2">
+                              {proposed.map((act) => {
+                                const resItem = execResults?.find((r) => r.actionId === act.id);
+                                const isChecked = !uncheckedMap[act.id];
+                                const wasSkipped = Boolean(execResults) && !resItem;
+
+                                return (
+                                  <div
+                                    key={act.id}
+                                    className={`p-2.5 rounded-lg border flex items-start justify-between gap-3 transition-opacity ${
+                                      wasSkipped || (!execResults && !isChecked)
+                                        ? 'bg-white/50 dark:bg-[#141E27]/50 border-slate-200/60 dark:border-[#293746]/60 opacity-60'
+                                        : 'bg-white/95 dark:bg-[#141E27] border-slate-200/80 dark:border-[#293746]'
+                                    }`}
+                                  >
+                                    <div className="flex items-start gap-2.5 min-w-0">
+                                      {!execResults && isMulti && (
                                         <button
                                           type="button"
-                                          onClick={() => onNavigate(resItem.targetSection!)}
-                                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] text-xs font-semibold text-[#2457D6] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-[#1B2632] cursor-pointer"
+                                          onClick={() => toggleActionCheck(act.id)}
+                                          disabled={executingMsgId === msg.id}
+                                          aria-label={isChecked ? 'Désélectionner cette action' : 'Sélectionner cette action'}
+                                          className={`mt-0.5 w-4.5 h-4.5 rounded border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                                            isChecked
+                                              ? 'bg-[#2457D6] border-[#2457D6] text-white'
+                                              : 'bg-white dark:bg-[#1B2632] border-slate-300 dark:border-[#3A4D60]'
+                                          }`}
                                         >
-                                          <span>Voir</span>
-                                          <ArrowRight className="w-3 h-3" />
+                                          {isChecked && <Check className="w-3 h-3 stroke-[2.8]" />}
                                         </button>
                                       )}
+                                      <div className="min-w-0 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          {act.category && (
+                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#223244] text-[10px] font-bold uppercase tracking-wide text-slate-600 dark:text-blue-200">
+                                              {act.category}
+                                            </span>
+                                          )}
+                                          {act.changePreview && (
+                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-700/50 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                              {act.changePreview}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[13px] font-semibold text-slate-800 dark:text-[#E7EDF2]">
+                                          {act.label}
+                                        </div>
+                                        <div className="text-xs text-slate-500 dark:text-[#9AAAB6]">
+                                          {resItem ? resItem.detail || act.summary : wasSkipped ? 'Ignorée par votre sélection' : act.summary}
+                                        </div>
+                                      </div>
                                     </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-
-                          {!execResults && (
-                            <div className="space-y-2.5 pt-1">
-                              <p className="text-[11.5px] font-medium text-[#1D46B3] dark:text-blue-200/90">
-                                J’attends votre confirmation pour effectuer {proposed.length > 1 ? 'ces tâches' : 'cette tâche'}.
-                              </p>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={executingMsgId === msg.id}
-                                  onClick={() => void handleAcceptActions(msg.id, proposed)}
-                                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
-                                >
-                                  {executingMsgId === msg.id ? (
-                                    <AiBreathingLoader size="sm" tone="white" />
-                                  ) : (
-                                    <CheckCircle2 className="w-4 h-4" />
-                                  )}
-                                  <span>
-                                    {executingMsgId === msg.id ? 'Enregistrement en cours…' : 'Accepter et enregistrer'}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={executingMsgId === msg.id}
-                                  onClick={() => handleRejectActions(msg.id)}
-                                  className="h-9 px-3.5 rounded-md border border-slate-300 dark:border-[#354857] bg-white dark:bg-[#141E27] hover:bg-slate-50 dark:hover:bg-[#1F2C39] text-xs font-semibold text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
-                                >
-                                  Refuser
-                                </button>
-                              </div>
+                                    {resItem && (
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        <span
+                                          className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                            resItem.ok
+                                              ? 'text-emerald-600 dark:text-emerald-400'
+                                              : 'text-red-600 dark:text-red-400'
+                                          }`}
+                                        >
+                                          {resItem.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+                                          <span>{resItem.ok ? 'Enregistré' : 'Échec'}</span>
+                                        </span>
+                                        {resItem.ok && onNavigate && resItem.targetSection && (
+                                          <button
+                                            type="button"
+                                            onClick={() => onNavigate(resItem.targetSection!)}
+                                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] text-xs font-semibold text-[#2457D6] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-[#1B2632] cursor-pointer"
+                                          >
+                                            <span>Voir</span>
+                                            <ArrowRight className="w-3 h-3" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
-                          )}
-                        </div>
-                      )}
+
+                            {!execResults && (
+                              <div className="space-y-2.5 pt-1">
+                                <p className="text-[11.5px] font-medium text-[#1D46B3] dark:text-blue-200/90">
+                                  {isMulti
+                                    ? 'Décochez une ligne si nécessaire, puis confirmez pour exécuter dans MaintPro.'
+                                    : 'J’attends votre confirmation pour effectuer cette tâche.'}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={executingMsgId === msg.id || selectedCount === 0}
+                                    onClick={() => void handleAcceptActions(msg.id, selectedActions)}
+                                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
+                                  >
+                                    {executingMsgId === msg.id ? (
+                                      <AiBreathingLoader size="sm" tone="white" />
+                                    ) : (
+                                      <CheckCircle2 className="w-4 h-4" />
+                                    )}
+                                    <span>
+                                      {executingMsgId === msg.id
+                                        ? 'Exécution en cours…'
+                                        : !isMulti
+                                        ? 'Accepter et enregistrer'
+                                        : selectedCount === proposed.length
+                                        ? `Tout exécuter (${proposed.length})`
+                                        : `Exécuter la sélection (${selectedCount}/${proposed.length})`}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={executingMsgId === msg.id}
+                                    onClick={() => handleRejectActions(msg.id)}
+                                    className="h-9 px-3.5 rounded-md border border-slate-300 dark:border-[#354857] bg-white dark:bg-[#141E27] hover:bg-slate-50 dark:hover:bg-[#1F2C39] text-xs font-semibold text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
+                                  >
+                                    Refuser
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* 2 à 3 questions de suivi cliquables (masquées tant qu'une confirmation d'action est en attente) */}
                       {!(proposed.length > 0 && !execResults && !isDismissed) &&

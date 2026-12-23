@@ -466,20 +466,62 @@ export interface MaintAiAttachmentInput {
 }
 
 export type MaintAiActionType =
+  // Tableaux de suivi 3D
   | 'CREATE_WORKBOARD_SHEET'
   | 'ADD_WORKBOARD_ROWS'
   | 'UPDATE_WORKBOARD_CELLS'
   | 'FORMAT_WORKBOARD'
   | 'ADD_WORKBOARD_COLUMN'
   | 'SYNC_WORKBOARD_MONTH'
-  | 'CREATE_TASK'
+  | 'UPDATE_WORKBOARD_TRACKER'
+  | 'CONVERT_WORKBOARD_ROW_TO_TASK'
+  // Demandes d'intervention (DI)
   | 'CREATE_REQUEST'
-  | 'CREATE_TEAM_MEMBER'
+  | 'UPDATE_REQUEST'
+  | 'CONVERT_REQUEST_TO_TASK'
+  // Ordres de travail (OT)
+  | 'CREATE_TASK'
+  | 'UPDATE_TASK'
+  | 'CONSUME_TASK_PART'
+  | 'ATTACH_CHAT_IMAGE_TO_TASK'
+  // Maintenance préventive
+  | 'CREATE_PM_PLAN'
+  | 'UPDATE_PM_PLAN'
+  | 'TRIGGER_PM_PLAN'
+  // Inspections & Rondes
+  | 'CREATE_INSPECTION'
+  | 'UPDATE_INSPECTION'
+  // Parc équipements
   | 'CREATE_ASSET'
-  | 'CREATE_BILLING_DOC'
+  | 'UPDATE_ASSET'
+  | 'IMPORT_ASSETS_BULK'
+  // Sites & Zones
+  | 'CREATE_SITE'
+  | 'UPDATE_SITE'
+  // Magasin, Stock, Pièces manquantes & Bons
   | 'CREATE_STOCK_PART'
+  | 'ADJUST_STOCK_PART'
+  | 'UPDATE_STOCK_PART'
   | 'CREATE_MISSING_PART'
-  | 'CREATE_PM_PLAN';
+  | 'UPDATE_MISSING_PART'
+  | 'CREATE_VOUCHER'
+  | 'UPDATE_VOUCHER'
+  // Fournisseurs
+  | 'CREATE_SUPPLIER'
+  | 'UPDATE_SUPPLIER'
+  // Équipe & Habilitations
+  | 'CREATE_TEAM_MEMBER'
+  | 'UPDATE_TEAM_MEMBER'
+  // Devis & Factures
+  | 'CREATE_BILLING_DOC'
+  | 'UPDATE_BILLING_DOC'
+  | 'CONVERT_QUOTE_TO_INVOICE'
+  // Documents techniques GED
+  | 'ARCHIVE_CHAT_ATTACHMENT_TO_GED'
+  // Paramètres, Pilotage UI & Exports
+  | 'UPDATE_SETTINGS'
+  | 'NAVIGATE_AND_FILTER'
+  | 'EXPORT_WORKSHOP_REPORT';
 
 export interface MaintAiProposedAction {
   id: string;
@@ -487,7 +529,15 @@ export interface MaintAiProposedAction {
   label: string;
   summary: string;
   targetSection: MaintSection;
+  category?: string;
+  changePreview?: string;
   payload: Record<string, any>;
+}
+
+export interface MaintAiToolTrace {
+  toolName: string;
+  label: string;
+  status: 'done' | 'queued';
 }
 
 export interface MaintAiChatMessage {
@@ -502,6 +552,7 @@ export interface MaintAiChatMessage {
   webSources?: MaintAiWebSource[];
   attachments?: MaintAiAttachmentMeta[];
   proposedActions?: MaintAiProposedAction[];
+  toolTraces?: MaintAiToolTrace[];
   followUpQuestions?: string[];
   draft: MaintAiDraft | null;
   dataLimits: string[];
