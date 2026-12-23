@@ -12,6 +12,7 @@ import * as XLSX from 'xlsx';
 import { MaintProAPI } from '../../services/maintProApi';
 import type {
   BillingDocument,
+  InspectionPoint,
   MaintAiProposedAction,
   MaintAsset,
   MaintInspection,
@@ -35,11 +36,17 @@ import {
   createEmptyDailyTracker,
   createEmptyWeeklyTracker,
   getCurrentMonthKey,
+  hasLocationColumn,
+  hasPriceColumn,
   makeWorkBoardId,
+  parseCostCellValue,
   renumberSheetRows,
   resizeColumnInSheet,
   resizeRowInSheet,
   sanitizeLoadedWorkbook,
+  sanitizeSpreadsheetFormulaCell,
+  toggleOptionalLocationColumnInSheet,
+  toggleOptionalPriceColumnInSheet,
   toggleRowDoneInSheet,
   updateCellStyleInSheet,
   updateCellValueInSheet,
@@ -118,18 +125,129 @@ function findTargetSheet(wb: WorkBoardsWorkbook, rawName: unknown): WorkBoardShe
   return wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
 }
 
-function findTargetColumn(sheet: WorkBoardSheet, rawColName: unknown): WorkBoardColumn | undefined {
+const WORKBOARD_COL_SYNONYM_GROUPS: Array<{ keys: string[]; aliases: string[] }> = [
+  { keys: ['num', 'n', 'no'], aliases: ['num', 'n', 'no', 'numero', 'rang', 'ligne', 'index'] },
+  { keys: ['date'], aliases: ['date', 'jour', 'datedebut', 'dateintervention', 'quand'] },
+  {
+    keys: ['zone', 'zonmac'],
+    aliases: ['zonmac', 'zone', 'machine', 'equipement', 'materiel', 'appareil', 'installation', 'poste', 'atelier', 'ligne'],
+  },
+  {
+    keys: ['problem', 'probleme'],
+    aliases: ['probleme', 'problemes', 'panne', 'anomalie', 'defaut', 'symptome', 'constat', 'description', 'motif', 'sujet', 'travaux', 'designation', 'intitule', 'libelle'],
+  },
+  { keys: ['e', 'etat'], aliases: ['e', 'etat', 'etatmachine', 'arret', 'fonctionnement'] },
+  {
+    keys: ['action', 'actions'],
+    aliases: ['action', 'actions', 'intervention', 'solution', 'operation', 'reparation', 'tache', 'mesure', 'travailafaire', 'correctif'],
+  },
+  { keys: ['p', 'prio', 'priorite'], aliases: ['p', 'prio', 'priorite', 'urgence'] },
+  { keys: ['r', 'report'], aliases: ['r', 'report', 'reporte', 'remarque', 'observation', 'obs'] },
+  {
+    keys: ['team', 'equipe'],
+    aliases: ['equipe', 'team', 'technicien', 'techniciens', 'intervenant', 'responsable', 'executant', 'operateur', 'agent'],
+  },
+  { keys: ['deadline', 'delai'], aliases: ['delai', 'deadline', 'echeance', 'datefin', 'datedelai', 'cible', 'prevu'] },
+  { keys: ['s', 'statut', 'status'], aliases: ['s', 'statut', 'status', 'avancement', 'resultat', 'fait', 'cloture'] },
+  {
+    keys: ['cost', 'cout', 'prix'],
+    aliases: ['cost', 'cout', 'prix', 'montant', 'budget', 'tarif', 'fcfa', 'costfcfa', 'depense', 'total', 'valeur', 'prixfcfa', 'coutfcfa'],
+  },
+  {
+    keys: ['location', 'lieu', 'endroit'],
+    aliases: ['location', 'lieu', 'endroit', 'emplacement', 'site', 'secteur', 'localisation', 'batiment', 'adresse'],
+  },
+  {
+    keys: ['qty', 'quantite', 'qte', 'nombre'],
+    aliases: ['qty', 'quantite', 'qte', 'nombre', 'nb', 'effectif', 'unites'],
+  },
+];
+
+export function formatWorkBoardCellValue(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? String(val) : '';
+  }
+  if (typeof val === 'boolean') {
+    return val ? 'OK' : '';
+  }
+  return sanitizeSpreadsheetFormulaCell(String(val).trim());
+}
+
+export function findWorkBoardColumnSemantic(
+  sheet: WorkBoardSheet,
+  rawColName: unknown
+): WorkBoardColumn | undefined {
   const cNorm = normKey(rawColName);
   if (!cNorm) return undefined;
-  return sheet.columns.find((col) => {
-    const lNorm = normKey(col.label);
-    const kNorm = normKey(col.key);
-    return (
-      lNorm === cNorm ||
-      kNorm === cNorm ||
-      (lNorm.length >= 2 && (cNorm.includes(lNorm) || lNorm.includes(cNorm)))
-    );
-  });
+
+  // 1. Correspondance exacte label ou clé
+  const exact = sheet.columns.find((col) => normKey(col.label) === cNorm || normKey(col.key) === cNorm);
+  if (exact) return exact;
+
+  // 2. Correspondance sémantique par famille de synonymes
+  const matchingGroup = WORKBOARD_COL_SYNONYM_GROUPS.find(
+    (g) => g.keys.includes(cNorm) || g.aliases.includes(cNorm)
+  );
+  if (matchingGroup) {
+    const byGroup = sheet.columns.find((col) => {
+      const lNorm = normKey(col.label);
+      const kNorm = normKey(col.key);
+      return (
+        matchingGroup.keys.includes(kNorm) ||
+        matchingGroup.keys.includes(lNorm) ||
+        matchingGroup.aliases.includes(kNorm) ||
+        matchingGroup.aliases.includes(lNorm) ||
+        (lNorm.length >= 3 && matchingGroup.aliases.some((a) => a.length >= 3 && (lNorm.includes(a) || a.includes(lNorm))))
+      );
+    });
+    if (byGroup) return byGroup;
+  }
+
+  // 3. Correspondance partielle prudente (au moins 3 caractères pour éviter les faux positifs sur E/P/R/S)
+  if (cNorm.length >= 3) {
+    return sheet.columns.find((col) => {
+      const lNorm = normKey(col.label);
+      const kNorm = normKey(col.key);
+      return (
+        (lNorm.length >= 3 && (cNorm.includes(lNorm) || lNorm.includes(cNorm))) ||
+        (kNorm.length >= 3 && (cNorm.includes(kNorm) || kNorm.includes(cNorm)))
+      );
+    });
+  }
+  return undefined;
+}
+
+function findTargetColumn(sheet: WorkBoardSheet, rawColName: unknown): WorkBoardColumn | undefined {
+  return findWorkBoardColumnSemantic(sheet, rawColName);
+}
+
+function extractNumericCostFromRow(rowObj: Record<string, any>): number | null {
+  if (rowObj?.costFcfa !== undefined && rowObj?.costFcfa !== null && String(rowObj.costFcfa).trim() !== '') {
+    const parsed = parseCostCellValue(String(rowObj.costFcfa));
+    if (parsed !== null && Number.isFinite(parsed)) return Math.max(0, Math.round(parsed));
+  }
+  for (const [k, v] of Object.entries(rowObj || {})) {
+    const nk = normKey(k);
+    if (['cost', 'cout', 'prix', 'montant', 'budget', 'tarif', 'fcfa', 'prixfcfa', 'coutfcfa', 'depense'].includes(nk)) {
+      if (v === undefined || v === null || String(v).trim() === '') continue;
+      const parsed = parseCostCellValue(String(v));
+      if (parsed !== null && Number.isFinite(parsed)) return Math.max(0, Math.round(parsed));
+    }
+  }
+  return null;
+}
+
+function extractLocationFromRow(rowObj: Record<string, any>): string {
+  if (typeof rowObj?.location === 'string' && rowObj.location.trim()) return rowObj.location.trim();
+  for (const [k, v] of Object.entries(rowObj || {})) {
+    const nk = normKey(k);
+    if (['lieu', 'endroit', 'emplacement', 'localisation'].includes(nk) && v !== undefined && v !== null) {
+      const s = String(v).trim();
+      if (s) return s;
+    }
+  }
+  return '';
 }
 
 function triggerBrowserDownload(blob: Blob, fileName: string): void {
@@ -312,14 +430,17 @@ export async function executeMaintProAiActions(
   const resolveVoucher = (p: Record<string, any>): MaintVoucher | null => {
     const idRaw = String(p.voucherId || '').trim();
     const numRaw = normKey(p.number);
-    const refAll = normKey(p.voucherRef || p.title);
+    const refAll = normKey(p.voucherRef || p.title || p.assetName);
     return (
       state.vouchers.find((v) => {
         if (idRaw && v.id === idRaw) return true;
         if (numRaw && normKey(v.number) === numRaw) return true;
         if (refAll) {
           if (normKey(v.number) === refAll) return true;
-          if (normKey(v.title).includes(refAll) || refAll.includes(normKey(v.title))) return true;
+          const haystack = normKey(
+            `${v.number} ${v.assetName || ''} ${v.notes || ''} ${(v.lines || []).map((l) => l.designation).join(' ')}`
+          );
+          if (haystack && (haystack.includes(refAll) || refAll.includes(normKey(v.number)))) return true;
         }
         return false;
       }) || null
@@ -474,7 +595,7 @@ export async function executeMaintProAiActions(
           const cells: Record<string, string> = {};
           columns.forEach((col, ci) => {
             const val = Array.isArray(r) ? r[ci] : r?.[col.label] ?? '';
-            cells[col.id] = String(val ?? '');
+            cells[col.id] = formatWorkBoardCellValue(val);
           });
           return { id: makeWorkBoardId('row'), cells, styles: {} };
         });
@@ -507,61 +628,100 @@ export async function executeMaintProAiActions(
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Tableau « ${title} » créé (${rows.length} ligne(s)).`,
           targetSection: 'workboards',
+          sheetName: title,
+          rowNumbers: rows.map((_, i) => i + 1),
         });
       } else if (act.type === 'ADD_WORKBOARD_ROWS') {
         const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
         const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook) || createDefaultWorkbook(false);
-        const targetSheet = findTargetSheet(currentWb, p.sheetName);
+        let targetSheet = findTargetSheet(currentWb, p.sheetName);
 
         const rawRows: Array<Record<string, any>> = Array.isArray(p.rows) ? p.rows : [];
+        // Activer automatiquement les colonnes optionnelles Prix (FCFA) / Lieu si les données envoyées en contiennent
+        const anyHasCost = rawRows.some((r) => {
+          const c = extractNumericCostFromRow(r || {});
+          return c !== null && c > 0;
+        });
+        const anyHasLoc = rawRows.some((r) => Boolean(extractLocationFromRow(r || {})));
+        if (anyHasCost && !hasPriceColumn(targetSheet)) {
+          targetSheet = toggleOptionalPriceColumnInSheet(targetSheet, true).sheet;
+        }
+        if (anyHasLoc && !hasLocationColumn(targetSheet)) {
+          targetSheet = toggleOptionalLocationColumnInSheet(targetSheet, true).sheet;
+        }
+
+        const unmappedFieldSet = new Set<string>();
+        const metaKeys = new Set(['done', 'costFcfa', 'location', 'rowBg', 'completedAt']);
+
         const addedRows: WorkBoardRow[] = rawRows.map((rowObj, rIdx) => {
           const cells: Record<string, string> = {};
-          const metaKeys = new Set(['done', 'costFcfa', 'location', 'rowBg', 'completedAt']);
-          const objEntries = Object.entries(rowObj || {})
-            .filter(([k]) => !metaKeys.has(k))
-            .map(([k, v]) => [normKey(k), String(v ?? '')] as const);
           let statusIsDone = false;
+          const entries = Object.entries(rowObj || {});
+
+          // Initialiser toutes les cellules vides
           targetSheet.columns.forEach((col, cIdx) => {
             const cNorm = normKey(col.label);
             const kNorm = normKey(col.key);
-            const found = objEntries.find(
-              ([ek]) => ek === cNorm || ek === kNorm || (cNorm.length >= 3 && (ek.includes(cNorm) || cNorm.includes(ek)))
-            );
-            if (found) {
-              cells[col.id] = found[1];
-              if ((kNorm === 's' || cNorm === 's') && ['OK', 'FAIT', 'CLOS'].includes(found[1].trim().toUpperCase())) {
-                statusIsDone = true;
-              }
-            } else if (cIdx === 0 && (cNorm === 'n' || cNorm === 'no' || kNorm === 'num')) {
+            if (col.isRowIndex || (cIdx === 0 && (cNorm === 'n' || cNorm === 'no' || kNorm === 'num'))) {
               cells[col.id] = String(targetSheet.rows.length + rIdx + 1);
             } else {
               cells[col.id] = '';
             }
           });
+
+          // Mapper chaque champ de la ligne sur la colonne la plus pertinente (exacte puis sémantique)
+          for (const [rawKey, rawVal] of entries) {
+            if (metaKeys.has(rawKey)) continue;
+            const formatted = formatWorkBoardCellValue(rawVal);
+            if (!formatted) continue;
+            const matchedCol = findWorkBoardColumnSemantic(targetSheet, rawKey);
+            if (matchedCol && !matchedCol.isRowIndex) {
+              if (!cells[matchedCol.id]) {
+                cells[matchedCol.id] = formatted;
+              }
+              const kNorm = normKey(matchedCol.key);
+              const cNorm = normKey(matchedCol.label);
+              if ((kNorm === 's' || cNorm === 's') && ['OK', 'FAIT', 'CLOS', 'TERMINE', 'TERMINÉ'].includes(formatted.toUpperCase())) {
+                statusIsDone = true;
+              }
+            } else if (!matchedCol) {
+              unmappedFieldSet.add(String(rawKey).trim().slice(0, 40));
+            }
+          }
+
           const isDone = rowObj?.done !== undefined ? Boolean(rowObj.done) : statusIsDone;
           const sCol = targetSheet.columns.find((c) => c.key === 's' || c.label.trim().toUpperCase() === 'S');
           if (isDone && sCol && !cells[sCol.id]) cells[sCol.id] = 'OK';
-          const costNum = Number(rowObj?.costFcfa || 0);
+
+          const extractedCost = extractNumericCostFromRow(rowObj || {});
+          const costNum = extractedCost !== null ? extractedCost : 0;
           const costCol = targetSheet.columns.find(
             (c) => c.key === 'cost' || normKey(c.label).includes('cout') || normKey(c.label).includes('prix')
           );
-          if (costNum > 0 && costCol && !cells[costCol.id]) cells[costCol.id] = String(Math.round(costNum));
-          const locText = typeof rowObj?.location === 'string' ? rowObj.location.trim() : '';
+          if (extractedCost !== null && costCol && !cells[costCol.id]) {
+            cells[costCol.id] = String(extractedCost);
+          }
+
+          const locText = extractLocationFromRow(rowObj || {});
           const locCol = targetSheet.columns.find(
             (c) => c.key === 'location' || normKey(c.label).includes('lieu') || normKey(c.label).includes('endroit')
           );
-          if (locText && locCol && !cells[locCol.id]) cells[locCol.id] = locText;
+          if (locText && locCol && !cells[locCol.id]) {
+            cells[locCol.id] = formatWorkBoardCellValue(locText);
+          }
           const finalLoc = locText || (locCol ? String(cells[locCol.id] || '').trim() : '');
+
           return {
             id: makeWorkBoardId('row'),
             cells,
             styles: {},
             ...(isDone ? { done: true, completedAt: rowObj?.completedAt || todayIso } : {}),
-            ...(costNum > 0 ? { costFcfa: Math.round(costNum) } : {}),
+            ...(costNum > 0 ? { costFcfa: costNum } : {}),
             ...(finalLoc ? { location: finalLoc.slice(0, 140) } : {}),
             ...(typeof rowObj?.rowBg === 'string' && rowObj.rowBg ? { rowBg: rowObj.rowBg } : {}),
           };
@@ -572,10 +732,16 @@ export async function executeMaintProAiActions(
           !r.done &&
           !Object.entries(r.cells).some(([cid, v]) => !indexIds.has(cid) && String(v || '').trim().length > 0);
         const mergedRows = [...targetSheet.rows];
+        const writtenRowNumbers: number[] = [];
         for (const newRow of addedRows) {
           const firstBlankIdx = mergedRows.findIndex(isRowBlank);
-          if (firstBlankIdx >= 0) mergedRows[firstBlankIdx] = newRow;
-          else mergedRows.push(newRow);
+          if (firstBlankIdx >= 0) {
+            mergedRows[firstBlankIdx] = newRow;
+            writtenRowNumbers.push(firstBlankIdx + 1);
+          } else {
+            mergedRows.push(newRow);
+            writtenRowNumbers.push(mergedRows.length);
+          }
         }
 
         const updatedTarget = renumberSheetRows({
@@ -592,12 +758,21 @@ export async function executeMaintProAiActions(
         await MaintProAPI.saveWorkboards(nextWb);
         notifyWorkboardsUpdated();
         mutated = true;
+        const unmappedFields = Array.from(unmappedFieldSet).slice(0, 8);
+        const linesBadge =
+          writtenRowNumbers.length > 0
+            ? ` (ligne${writtenRowNumbers.length > 1 ? 's' : ''} ${writtenRowNumbers.slice(0, 10).join(', ')})`
+            : '';
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
-          detail: `${addedRows.length} ligne(s) ajoutée(s) dans « ${targetSheet.tabLabel} »${p.syncToMonth !== false ? ' et consolidées dans Activités du Mois' : ''}.`,
+          detail: `${addedRows.length} ligne(s) ajoutée(s) dans « ${targetSheet.tabLabel} »${linesBadge}${p.syncToMonth !== false ? ' et consolidées dans Activités du Mois' : ''}.`,
           targetSection: 'workboards',
+          sheetName: targetSheet.tabLabel,
+          rowNumbers: writtenRowNumbers,
+          ...(unmappedFields.length > 0 ? { unmappedFields } : {}),
         });
       } else if (act.type === 'UPDATE_WORKBOARD_CELLS') {
         const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
@@ -605,16 +780,28 @@ export async function executeMaintProAiActions(
         let targetSheet = findTargetSheet(currentWb, p.sheetName);
         const updates: Array<any> = Array.isArray(p.updates) ? p.updates : [];
         let touched = 0;
+        const touchedRowNumbers: number[] = [];
+        const unmappedFieldSet = new Set<string>();
+
+        if (updates.some((u) => u?.costFcfa !== undefined && Number(u.costFcfa) > 0) && !hasPriceColumn(targetSheet)) {
+          targetSheet = toggleOptionalPriceColumnInSheet(targetSheet, true).sheet;
+        }
+        if (updates.some((u) => typeof u?.location === 'string' && u.location.trim()) && !hasLocationColumn(targetSheet)) {
+          targetSheet = toggleOptionalLocationColumnInSheet(targetSheet, true).sheet;
+        }
 
         for (const upd of updates) {
-          const rowIdx = Math.max(0, Number(upd?.rowNumber || 1) - 1);
+          const rowNum = Math.max(1, Number(upd?.rowNumber || 1));
+          const rowIdx = rowNum - 1;
           const row = targetSheet.rows[rowIdx];
           if (!row) continue;
           if (upd.cells && typeof upd.cells === 'object') {
-            for (const [colKey, val] of Object.entries(upd.cells as Record<string, string>)) {
+            for (const [colKey, val] of Object.entries(upd.cells as Record<string, any>)) {
               const col = findTargetColumn(targetSheet, colKey);
               if (col && !col.isRowIndex) {
-                targetSheet = updateCellValueInSheet(targetSheet, row.id, col.id, String(val ?? ''));
+                targetSheet = updateCellValueInSheet(targetSheet, row.id, col.id, formatWorkBoardCellValue(val));
+              } else if (!col) {
+                unmappedFieldSet.add(String(colKey).trim().slice(0, 40));
               }
             }
           }
@@ -622,8 +809,13 @@ export async function executeMaintProAiActions(
             targetSheet = toggleRowDoneInSheet(targetSheet, row.id, Boolean(upd.done));
           }
           if (upd.costFcfa !== undefined || upd.location !== undefined || upd.completedAt) {
-            const costVal = upd.costFcfa !== undefined ? Math.max(0, Math.round(Number(upd.costFcfa))) : undefined;
-            const locVal = upd.location !== undefined ? String(upd.location || '').trim().slice(0, 140) : undefined;
+            const parsedCost =
+              upd.costFcfa !== undefined ? parseCostCellValue(String(upd.costFcfa)) : null;
+            const costVal =
+              upd.costFcfa !== undefined
+                ? Math.max(0, Math.round(parsedCost !== null ? parsedCost : Number(upd.costFcfa || 0)))
+                : undefined;
+            const locVal = upd.location !== undefined ? formatWorkBoardCellValue(upd.location).slice(0, 140) : undefined;
             const costCol = targetSheet.columns.find(
               (c) => c.key === 'cost' || normKey(c.label).includes('cout') || normKey(c.label).includes('prix')
             );
@@ -635,7 +827,7 @@ export async function executeMaintProAiActions(
               rows: targetSheet.rows.map((r) => {
                 if (r.id !== row.id) return r;
                 const nextCells = { ...r.cells };
-                if (costVal !== undefined && costCol) nextCells[costCol.id] = costVal > 0 ? String(costVal) : '';
+                if (costVal !== undefined && costCol) nextCells[costCol.id] = String(costVal);
                 if (locVal !== undefined && locCol) nextCells[locCol.id] = locVal;
                 return {
                   ...r,
@@ -649,6 +841,7 @@ export async function executeMaintProAiActions(
             };
           }
           touched++;
+          touchedRowNumbers.push(rowNum);
         }
 
         const syncedWb = syncWorkbookToMonthly({
@@ -659,12 +852,20 @@ export async function executeMaintProAiActions(
         await MaintProAPI.saveWorkboards(syncedWb);
         notifyWorkboardsUpdated();
         mutated = true;
+        const unmappedFields = Array.from(unmappedFieldSet).slice(0, 8);
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
-          ok: true,
-          detail: `${touched} ligne(s) mise(s) à jour dans « ${targetSheet.tabLabel} ».`,
+          ok: touched > 0,
+          detail:
+            touched > 0
+              ? `${touched} ligne(s) mise(s) à jour dans « ${targetSheet.tabLabel} » (ligne${touchedRowNumbers.length > 1 ? 's' : ''} ${touchedRowNumbers.join(', ')}).`
+              : `Aucune ligne correspondante trouvée dans « ${targetSheet.tabLabel} ».`,
           targetSection: 'workboards',
+          sheetName: targetSheet.tabLabel,
+          rowNumbers: touchedRowNumbers,
+          ...(unmappedFields.length > 0 ? { unmappedFields } : {}),
         });
       } else if (act.type === 'FORMAT_WORKBOARD') {
         const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
@@ -1036,7 +1237,9 @@ export async function executeMaintProAiActions(
         if (p.title) patch.title = p.title;
         if (p.intervalDays !== undefined) patch.intervalDays = Number(p.intervalDays);
         if (p.currentMeter !== undefined) patch.currentMeter = Number(p.currentMeter);
-        if (p.meterInterval !== undefined) patch.meterInterval = Number(p.meterInterval);
+        if (p.meterThreshold !== undefined || p.meterInterval !== undefined) {
+          patch.meterThreshold = Number(p.meterThreshold ?? p.meterInterval);
+        }
         if (p.nextDueDate) patch.nextDueDate = p.nextDueDate;
         if (p.active !== undefined) patch.active = Boolean(p.active);
         if (Array.isArray(p.checklist)) patch.checklist = p.checklist;
@@ -1045,10 +1248,12 @@ export async function executeMaintProAiActions(
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Plan préventif ${plan.code || plan.title} mis à jour.`,
           targetSection: 'preventive',
+          entityRef: plan.code || plan.title,
         });
       } else if (act.type === 'TRIGGER_PM_PLAN') {
         const plan = resolvePmPlan(p);
@@ -1058,59 +1263,103 @@ export async function executeMaintProAiActions(
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Plan ${plan.code} déclenché → ${res.workOrderNumber} créé (prochaine échéance : ${res.nextDueDate}).`,
           targetSection: 'preventive',
+          entityRef: res.workOrderNumber,
         });
       } else if (act.type === 'CREATE_INSPECTION') {
         const matchedAsset = p.assetName ? resolveAsset(p) : null;
-        const points = Array.isArray(p.points) ? p.points : [];
-        const anomaliesCount = points.filter((pt: any) => pt.status === 'ANOMALIE').length;
+        const rawPoints = Array.isArray(p.items) ? p.items : Array.isArray(p.points) ? p.points : [];
+        const items: InspectionPoint[] = rawPoints.map((pt: any, idx: number) => {
+          const rawRes = String(pt?.result || pt?.status || 'CONFORME').toUpperCase();
+          const result: InspectionPoint['result'] =
+            rawRes === 'ANOMALIE' || rawRes === 'NOK' || rawRes === 'NON_CONFORME'
+              ? 'ANOMALIE'
+              : rawRes === 'NA'
+              ? 'NA'
+              : 'CONFORME';
+          return {
+            id: String(pt?.id || `pt_${idx + 1}`),
+            label: String(pt?.label || `Point ${idx + 1}`).slice(0, 140),
+            expected: String(pt?.expected || '').slice(0, 80),
+            unit: String(pt?.unit || '').slice(0, 24),
+            measured: String(pt?.measured || '').slice(0, 80),
+            result,
+            comment: String(pt?.comment || '').slice(0, 220),
+          };
+        });
+        const hasAnomaly = items.some((pt) => pt.result === 'ANOMALIE');
+        const resolvedStatus =
+          p.status === 'NON_CONFORME'
+            ? 'ANOMALIE'
+            : p.status || (hasAnomaly ? 'ANOMALIE' : 'PLANIFIEE');
         const res = await MaintProAPI.createInspection({
           title: p.title,
           assetId: matchedAsset?.id,
           assetName: matchedAsset?.name || p.assetName || '',
           inspectorName: p.inspectorName || displayName,
           scheduledDate: p.scheduledDate || todayIso,
-          status: p.status || 'PLANIFIEE',
-          points,
-          anomaliesCount,
-          notes: p.notes || '',
+          status: resolvedStatus,
+          items,
+          summary: String(p.summary || p.notes || ''),
         });
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
-          detail: `Inspection ${res.code || ''} créée (${points.length} point(s) de contrôle).`,
+          detail: `Inspection ${res.code || ''} créée (${items.length} point(s) de contrôle).`,
           targetSection: 'inspections',
+          entityRef: res.code || p.title,
         });
       } else if (act.type === 'UPDATE_INSPECTION') {
         const insp = resolveInspection(p);
         if (!insp) throw new Error(`Inspection « ${p.inspRef || p.code} » introuvable.`);
         const patch: Partial<MaintInspection> = {};
         if (p.status) {
-          patch.status = p.status;
-          if (p.status === 'TERMINEE' || p.status === 'NON_CONFORME') {
-            patch.completedDate = todayIso;
+          patch.status = p.status === 'NON_CONFORME' ? 'ANOMALIE' : p.status;
+          if (p.status === 'TERMINEE' || p.status === 'NON_CONFORME' || p.status === 'ANOMALIE') {
+            patch.completedAt = todayIso;
           }
         }
-        if (Array.isArray(p.points)) {
-          patch.points = p.points;
-          patch.anomaliesCount = p.points.filter((pt: any) => pt.status === 'ANOMALIE').length;
-        } else if (p.anomaliesCount !== undefined) {
-          patch.anomaliesCount = Number(p.anomaliesCount);
+        const rawPoints = Array.isArray(p.items) ? p.items : Array.isArray(p.points) ? p.points : null;
+        if (rawPoints) {
+          patch.items = rawPoints.map((pt: any, idx: number) => {
+            const rawRes = String(pt?.result || pt?.status || 'CONFORME').toUpperCase();
+            const result: InspectionPoint['result'] =
+              rawRes === 'ANOMALIE' || rawRes === 'NOK' || rawRes === 'NON_CONFORME'
+                ? 'ANOMALIE'
+                : rawRes === 'NA'
+                ? 'NA'
+                : 'CONFORME';
+            return {
+              id: String(pt?.id || `pt_${idx + 1}`),
+              label: String(pt?.label || `Point ${idx + 1}`).slice(0, 140),
+              expected: String(pt?.expected || '').slice(0, 80),
+              unit: String(pt?.unit || '').slice(0, 24),
+              measured: String(pt?.measured || '').slice(0, 80),
+              result,
+              comment: String(pt?.comment || '').slice(0, 220),
+            };
+          });
         }
-        if (p.notes !== undefined) patch.notes = p.notes;
+        if (p.summary !== undefined || p.notes !== undefined) {
+          patch.summary = String(p.summary ?? p.notes ?? '');
+        }
         await MaintProAPI.updateInspection(insp.id, patch);
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Inspection ${insp.code || insp.title} mise à jour.`,
           targetSection: 'inspections',
+          entityRef: insp.code || insp.title,
         });
 
       // ======================================================================
@@ -1177,22 +1426,24 @@ export async function executeMaintProAiActions(
           targetSection: 'assets',
         });
       } else if (act.type === 'CREATE_SITE') {
+        const siteCode = p.code || `SITE-${Date.now().toString(36).slice(-3).toUpperCase()}`;
         await MaintProAPI.createSite({
-          code: p.code || `SITE-${Date.now().toString(36).slice(-3).toUpperCase()}`,
+          code: siteCode,
           name: p.name,
           building: p.building || '',
           zone: p.zone || '',
           address: p.address || '',
           managerName: p.managerName || '',
-          notes: p.notes || '',
         });
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Site / zone « ${p.name} » enregistré.`,
           targetSection: 'sites',
+          entityRef: siteCode,
         });
       } else if (act.type === 'UPDATE_SITE') {
         const site = resolveSite(p);
@@ -1203,15 +1454,16 @@ export async function executeMaintProAiActions(
         if (p.zone !== undefined) patch.zone = p.zone;
         if (p.address !== undefined) patch.address = p.address;
         if (p.managerName !== undefined) patch.managerName = p.managerName;
-        if (p.notes !== undefined) patch.notes = p.notes;
         await MaintProAPI.updateSite(site.id, patch);
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Site « ${site.name} » mis à jour.`,
           targetSection: 'sites',
+          entityRef: site.code || site.name,
         });
 
       // ======================================================================
@@ -1258,15 +1510,20 @@ export async function executeMaintProAiActions(
         if (p.minQuantity !== undefined) patch.minQuantity = Number(p.minQuantity);
         if (p.unitCostFcfa !== undefined) patch.unitCostFcfa = Number(p.unitCostFcfa);
         if (p.location !== undefined) patch.location = p.location;
-        if (p.supplierName !== undefined) patch.supplierName = p.supplierName;
+        if (p.supplierName || p.supplier) {
+          const matchedSup = resolveSupplier({ supplierRef: p.supplierName || p.supplier });
+          if (matchedSup) patch.supplierId = matchedSup.id;
+        }
         await MaintProAPI.updateStockPart(part.id, patch);
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Fiche magasin « ${part.name} » mise à jour.`,
           targetSection: 'vouchers',
+          entityRef: part.reference || part.name,
         });
       } else if (act.type === 'CREATE_MISSING_PART') {
         await MaintProAPI.createMissingPart({
@@ -1309,63 +1566,81 @@ export async function executeMaintProAiActions(
       } else if (act.type === 'CREATE_VOUCHER') {
         const linkedTask = p.taskRef ? resolveTask({ taskRef: p.taskRef }) : null;
         const linkedAsset = p.assetName ? resolveAsset({ assetName: p.assetName }) : null;
+        const rawLines = Array.isArray(p.lines) ? p.lines : Array.isArray(p.items) ? p.items : [];
+        const lines = rawLines.map((it: any, idx: number) => ({
+          id: String(it?.id || `vl_${idx + 1}`),
+          ref: String(it?.ref || it?.reference || '').slice(0, 48),
+          designation: String(it?.designation || it?.name || 'Pièce').slice(0, 140),
+          quantity: Math.max(1, Number(it?.quantity || 1)),
+          unitPriceFcfa: Number(it?.unitPriceFcfa ?? it?.unitCostFcfa ?? 0),
+        }));
         const res = await MaintProAPI.createVoucher({
           number: '',
           date: todayIso,
           mode: p.mode || 'NUMERIQUE',
           step: 'RECU',
-          title: p.title || 'Bon de sortie magasin',
           assetId: linkedAsset?.id,
           assetName: linkedAsset?.name || p.assetName || '',
           taskId: linkedTask?.id,
-          requestedBy: p.requestedBy || displayName,
-          cashierRecipient: p.cashierRecipient || '',
-          items: Array.isArray(p.items) ? p.items : [],
-          notes: p.notes || '',
+          operatorName: p.operatorName || p.requestedBy || displayName,
+          technicianName: p.technicianName || p.requestedBy || displayName,
+          caisseRecipient: p.caisseRecipient || p.cashierRecipient || '',
+          lines,
+          notes: [p.title && p.title !== 'Bon de sortie magasin' ? String(p.title) : '', p.notes || '']
+            .filter(Boolean)
+            .join(' — '),
         });
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Bon de sortie ${res.number || ''} créé (étape REÇU).`,
           targetSection: 'vouchers',
+          entityRef: res.number || res.id,
         });
       } else if (act.type === 'UPDATE_VOUCHER') {
         const voucher = resolveVoucher(p);
         if (!voucher) throw new Error(`Bon de sortie « ${p.voucherRef || p.number} » introuvable.`);
         const patch: Partial<MaintVoucher> = {};
         if (p.step) patch.step = p.step;
-        if (p.cashierRecipient !== undefined) patch.cashierRecipient = p.cashierRecipient;
+        if (p.caisseRecipient !== undefined || p.cashierRecipient !== undefined) {
+          patch.caisseRecipient = String(p.caisseRecipient ?? p.cashierRecipient ?? '');
+        }
         if (p.notes !== undefined) patch.notes = p.notes;
         await MaintProAPI.updateVoucher(voucher.id, patch);
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
-          detail: `Bon ${voucher.number || voucher.title} mis à jour${p.step ? ` → ${p.step}` : ''}.`,
+          detail: `Bon ${voucher.number || voucher.assetName || voucher.id} mis à jour${p.step ? ` → ${p.step}` : ''}.`,
           targetSection: 'vouchers',
+          entityRef: voucher.number || voucher.id,
         });
       } else if (act.type === 'CREATE_SUPPLIER') {
+        const mergedNotes = [p.address ? `Adresse : ${p.address}` : '', p.notes || ''].filter(Boolean).join('\n');
         await MaintProAPI.createSupplier({
           name: p.name,
           category: p.category || 'Pièces détachées',
           contactName: p.contactName || '',
           phone: p.phone || '',
           email: p.email || '',
-          address: p.address || '',
           leadTimeDays: Number(p.leadTimeDays || 3),
           contractRef: p.contractRef || '',
-          notes: p.notes || '',
+          notes: mergedNotes,
         });
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Fournisseur « ${p.name} » ajouté.`,
           targetSection: 'suppliers',
+          entityRef: p.name,
         });
       } else if (act.type === 'UPDATE_SUPPLIER') {
         const sup = resolveSupplier(p);
@@ -1501,7 +1776,6 @@ export async function executeMaintProAiActions(
           date: todayIso,
           clientOrService: quote.clientOrService,
           contactPhone: quote.contactPhone || '',
-          assetId: quote.assetId,
           assetName: quote.assetName || '',
           subject: quote.subject,
           applyVat: quote.applyVat,
@@ -1513,10 +1787,12 @@ export async function executeMaintProAiActions(
         mutated = true;
         results.push({
           actionId: act.id,
+          type: act.type,
           label: act.label,
           ok: true,
           detail: `Devis ${quote.number} converti en Facture Brouillon ${res.number || ''}.`,
           targetSection: 'billing',
+          entityRef: res.number || quote.number,
         });
       } else if (act.type === 'ARCHIVE_CHAT_ATTACHMENT_TO_GED') {
         const att = resolveChatAttachment(p.attachmentName, false);

@@ -704,6 +704,36 @@ export const MaintProAPI = {
     });
   },
 
+  logAiActionExecution(
+    conversationId: string,
+    payload: {
+      status: 'applied' | 'partial' | 'failed' | 'cancelled';
+      sourceMessageId?: string;
+      replyContent: string;
+      modelId?: string;
+      modelLabel?: string;
+      followUpQuestions?: string[];
+      items: Array<{
+        actionId: string;
+        type?: string;
+        label: string;
+        ok: boolean;
+        detail?: string;
+        targetSection?: string;
+        sheetName?: string;
+        rowNumbers?: number[];
+        entityRef?: string;
+        unmappedFields?: string[];
+      }>;
+    }
+  ): Promise<{ success: boolean; messageId?: string }> {
+    return mpRequest(`/api/maintpro/ai/conversations/${encodeURIComponent(conversationId)}/action-log`, {
+      method: 'POST',
+      body: payload,
+      notifyStorage: false,
+    });
+  },
+
   // Envoi d'un message à Agent Delmas (Maintenance) avec streaming temps réel SSE
   async askLia(
     payload: {

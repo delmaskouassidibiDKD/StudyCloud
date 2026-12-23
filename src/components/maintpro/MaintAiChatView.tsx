@@ -199,10 +199,15 @@ interface PendingAttachment extends MaintAiAttachmentInput {
 
 export interface MaintAiActionExecResult {
   actionId: string;
+  type?: string;
   label: string;
   ok: boolean;
   detail?: string;
   targetSection?: MaintSection;
+  sheetName?: string;
+  rowNumbers?: number[];
+  entityRef?: string;
+  unmappedFields?: string[];
 }
 
 interface MaintAiChatViewProps {
@@ -1492,16 +1497,40 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       const summaryLines = results
         .map((r) => {
           const matchedAct = actions.find((a) => a.id === r.actionId);
-          return `- ${r.ok ? '✅' : '⚠️'} ${r.detail || matchedAct?.label || 'Action'}`;
+          const unmappedNote =
+            r.unmappedFields && r.unmappedFields.length > 0
+              ? ` (données sans colonne correspondante : ${r.unmappedFields.join(', ')})`
+              : '';
+          return `- [${r.ok ? 'Enregistré' : 'Échec'}] ${r.detail || matchedAct?.label || 'Action'}${unmappedNote}`;
         })
         .join('\n');
 
+      const hasUnmapped = results.some((r) => (r.unmappedFields?.length || 0) > 0);
       const replyContent =
         failItems.length === 0
-          ? `Vos modifications ont bien été enregistrées avec succès :\n\n${summaryLines}\n\nQue souhaitez-vous faire ensuite ?`
+          ? `Vos modifications ont bien été enregistrées :\n\n${summaryLines}${
+              hasUnmapped
+                ? '\n\nCertaines données n’avaient pas de colonne exacte dans le tableau — indiquez-moi où les placer ou si je dois créer une colonne dédiée.'
+                : ''
+            }\n\nSi vous remarquez une erreur ou un ajustement à faire, dites-le-moi directement.`
           : okItems.length > 0
           ? `Une partie des modifications a été enregistrée (${okItems.length}/${results.length}) :\n\n${summaryLines}\n\nSouhaitez-vous que je complète ou corrige les éléments restants ?`
           : `Aucune modification n’a pu être enregistrée :\n\n${summaryLines}\n\nSouhaitez-vous réessayer ou ajuster les détails ?`;
+
+      const followUpQuestions = hasUnmapped
+        ? [
+            'Créer les colonnes manquantes et compléter ces données',
+            'Corriger une ligne que tu viens d’enregistrer',
+            'Afficher le tableau mis à jour',
+          ]
+        : [
+            'Corriger un détail sur ce que tu viens d’enregistrer',
+            'Voir l’état actualisé de mes interventions',
+            'Afficher les statistiques et graphiques de l’atelier',
+          ];
+
+      const execStatus: 'applied' | 'partial' | 'failed' =
+        failItems.length === 0 ? 'applied' : okItems.length > 0 ? 'partial' : 'failed';
 
       const followUpMsg: MaintAiChatMessage = {
         id: `ai_confirm_${Date.now()}`,
@@ -1514,11 +1543,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         sources: [],
         webSources: [],
         proposedActions: [],
-        followUpQuestions: [
-          'Voir l’état actualisé de mes interventions',
-          'Planifier une maintenance préventive ou un suivi',
-          'Afficher les statistiques et graphiques de l’atelier',
-        ],
+        followUpQuestions,
         draft: null,
         dataLimits: [],
         uncertainty: 'FAIBLE',
@@ -1538,6 +1563,33 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         };
       });
       scrollToBottom(true);
+
+      // Persister la trace exacte d'exécution dans D1 pour qu'Agent Delmas garde la mémoire complète au tour suivant
+      if (convKeyAtStart && !isDraftConvKey(convKeyAtStart)) {
+        void MaintProAPI.logAiActionExecution(convKeyAtStart, {
+          status: execStatus,
+          sourceMessageId: msgId,
+          replyContent,
+          modelId: selectedModelId,
+          modelLabel: activeModelLabel,
+          followUpQuestions,
+          items: results.map((r) => {
+            const matchedAct = actions.find((a) => a.id === r.actionId);
+            return {
+              actionId: r.actionId,
+              type: r.type || matchedAct?.type || '',
+              label: r.label || matchedAct?.label || 'Action',
+              ok: r.ok,
+              detail: r.detail,
+              targetSection: r.targetSection || matchedAct?.targetSection,
+              sheetName: r.sheetName,
+              rowNumbers: r.rowNumbers,
+              entityRef: r.entityRef,
+              unmappedFields: r.unmappedFields,
+            };
+          }),
+        }).catch(() => {});
+      }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erreur lors de l’enregistrement des actions.');
     } finally {
@@ -1546,23 +1598,26 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   };
 
   const handleRejectActions = (msgId: string) => {
+    const convKeyAtReject = getAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey).activeConvKey;
+    const cancelContent =
+      'Votre action a été annulée — aucune modification n’a été appliquée.\n\nQue souhaitez-vous ajuster ou faire à la place ?';
+    const cancelFollowUps = [
+      'Modifier les détails de cette proposition',
+      'Consulter mes équipements et pannes en cours',
+      'Vérifier les pièces en stock au magasin',
+    ];
     const cancelMsg: MaintAiChatMessage = {
       id: `ai_cancel_${Date.now()}`,
-      conversationId: activeConvId || 'conv',
+      conversationId: convKeyAtReject || activeConvId || 'conv',
       role: 'assistant',
-      content:
-        'Votre action a été annulée — aucune modification n’a été appliquée.\n\nQue souhaitez-vous faire à la place ?',
+      content: cancelContent,
       modelId: selectedModelId,
       modelLabel: activeModelLabel,
       provider: '',
       sources: [],
       webSources: [],
       proposedActions: [],
-      followUpQuestions: [
-        'Modifier les détails de cette proposition',
-        'Consulter mes équipements et pannes en cours',
-        'Vérifier les pièces en stock au magasin',
-      ],
+      followUpQuestions: cancelFollowUps,
       draft: null,
       dataLimits: [],
       uncertainty: 'FAIBLE',
@@ -1582,6 +1637,27 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       };
     });
     scrollToBottom(true);
+
+    if (convKeyAtReject && !isDraftConvKey(convKeyAtReject)) {
+      const targetMsg = messages.find((m) => m.id === msgId);
+      const cancelledActs = targetMsg?.proposedActions || [];
+      void MaintProAPI.logAiActionExecution(convKeyAtReject, {
+        status: 'cancelled',
+        sourceMessageId: msgId,
+        replyContent: cancelContent,
+        modelId: selectedModelId,
+        modelLabel: activeModelLabel,
+        followUpQuestions: cancelFollowUps,
+        items: cancelledActs.slice(0, 15).map((a) => ({
+          actionId: a.id,
+          type: a.type,
+          label: a.label,
+          ok: false,
+          detail: 'Annulée par l’utilisateur',
+          targetSection: a.targetSection,
+        })),
+      }).catch(() => {});
+    }
   };
 
   const handleCopy = (id: string, content: string) => {

@@ -611,7 +611,15 @@ export async function sendChatMessageToAi(params: {
             return { response: "*(Tâche annulée par l'utilisateur)*", success: false, mode: 'chat' };
           }
         }
-        throw new Error("Veuillez vérifier que votre appareil est bien connecté à Internet (Wi-Fi ou données mobiles).");
+        const isTrulyOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (isTrulyOffline) {
+          const offlineErr: any = new Error("Veuillez vérifier que votre appareil est bien connecté à Internet (Wi-Fi ou données mobiles).");
+          offlineErr.isOffline = true;
+          throw offlineErr;
+        }
+        const serverErr: any = new Error("Le serveur IA du Menu Création est momentanément injoignable malgré votre connexion Internet. Réessayez dans quelques secondes.");
+        serverErr.isServerUnreachable = true;
+        throw serverErr;
       }
     }
 

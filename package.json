@@ -9,7 +9,7 @@
     "build": "GOMAXPROCS=1 GOGC=20 node --max-old-space-size=2048 ./node_modules/vite/bin/vite.js build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "NODE_OPTIONS=--max-old-space-size=1280 tsc --noEmit",
+    "lint": "NODE_OPTIONS=--max-old-space-size=2048 tsc --noEmit",
     "build:worker": "node build-worker.cjs",
     "postinstall": "node patch-html2canvas.cjs"
   },

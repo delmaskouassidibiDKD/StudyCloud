@@ -1364,20 +1364,19 @@ function getLiveAiActivity(prompt: string, docNames: string[], elapsedSec: numbe
 
 // Détection professionnelle des coupures réseau et absence de connexion
 export function isNetworkError(err: any): boolean {
+  if (err?.isServerUnreachable) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (err?.isOffline) return true;
   if (!err) return false;
   const msg = String(err?.message || err || '').toLowerCase();
+  if (msg.includes('serveur ia') || msg.includes('injoignable malgré')) return false;
   return (
-    msg.includes('failed to fetch') ||
-    msg.includes('networkerror') ||
-    msg.includes('network request failed') ||
     msg.includes('network_disconnected') ||
     msg.includes('connexion internet') ||
     msg.includes('hors ligne') ||
     msg.includes('offline') ||
-    msg.includes('load failed') ||
-    msg.includes('net::err') ||
-    (err?.name === 'TypeError' && (msg.includes('fetch') || msg.includes('network')))
+    msg.includes('net::err_internet_disconnected') ||
+    msg.includes('net::err_network_changed')
   );
 }
 

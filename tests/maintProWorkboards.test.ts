@@ -457,3 +457,41 @@ test('10. Data audit, auto-fix & true verified analytics: detects empty-OK, dupl
   assert.equal(fixedDaily.dailyTracker?.['05'], '50%');
 });
 
+test('11. AI WorkBoards smart semantic mapping, numeric preservation, formula-injection neutralization & error-correction intent routing', async () => {
+  const { findWorkBoardColumnSemantic, formatWorkBoardCellValue } = await import(
+    '../src/components/maintpro/maintAiActionExecutor'
+  );
+  const { classifyMaintAiIntent } = await import('../worker/src/maintProAi');
+
+  let sheet = createDailyBoardSheet({ withSampleData: false, rowCount: 3 });
+  sheet = addColumnToSheet(sheet, 'PRIX (FCFA)').sheet;
+  sheet = addColumnToSheet(sheet, 'LIEU').sheet;
+
+  // Semantic synonym matching across common French/English column labels
+  assert.equal(findWorkBoardColumnSemantic(sheet, 'Machine')?.id, 'col_zone');
+  assert.equal(findWorkBoardColumnSemantic(sheet, 'Équipement')?.id, 'col_zone');
+  assert.equal(findWorkBoardColumnSemantic(sheet, 'Panne')?.id, 'col_problem');
+  assert.equal(findWorkBoardColumnSemantic(sheet, 'Technicien')?.id, 'col_team');
+  assert.equal(findWorkBoardColumnSemantic(sheet, 'Montant')?.label, 'PRIX (FCFA)');
+  assert.equal(findWorkBoardColumnSemantic(sheet, 'Emplacement')?.label, 'LIEU');
+  assert.equal(findWorkBoardColumnSemantic(sheet, 'Statut')?.id, 'col_s');
+  assert.equal(findWorkBoardColumnSemantic(sheet, 'ColonneInconnueXYZ'), undefined);
+
+  // Numeric preservation (including 0) & spreadsheet formula injection neutralization
+  assert.equal(formatWorkBoardCellValue(0), '0');
+  assert.equal(formatWorkBoardCellValue(45000), '45000');
+  assert.equal(formatWorkBoardCellValue('=CMD|"/C calc"!A0'), '\'=CMD|"/C calc"!A0');
+  assert.equal(formatWorkBoardCellValue('+2+3'), "'+2+3");
+  assert.equal(formatWorkBoardCellValue(null), '');
+
+  // Error/correction/table follow-ups route to ACTION_PROPOSAL (never SMALL_TALK)
+  assert.equal(classifyMaintAiIntent({ prompt: 'Tu as fait une erreur sur la ligne 2' }), 'ACTION_PROPOSAL');
+  assert.equal(classifyMaintAiIntent({ prompt: 'Corrige le prix de la pompe' }), 'ACTION_PROPOSAL');
+  assert.equal(classifyMaintAiIntent({ prompt: 'C est faux, rectifie le montant' }), 'ACTION_PROPOSAL');
+  assert.equal(
+    classifyMaintAiIntent({ prompt: 'Tu t es trompe, c est pas bon', hasPriorHistory: true }),
+    'ACTION_PROPOSAL'
+  );
+});
+
+
