@@ -102,12 +102,7 @@ export class PushNotificationService {
       n.onclick = () => {
         try {
           window.focus();
-          const d = notifOptions.data || {};
-          if (d.type === 'OPEN_CLIPTOK') {
-            window.dispatchEvent(new CustomEvent('studycloud_open_cliptok', { detail: d }));
-          } else {
-            window.dispatchEvent(new Event('studycloud_open_notifications'));
-          }
+          window.dispatchEvent(new Event('studycloud_open_notifications'));
           n.close();
         } catch {}
       };

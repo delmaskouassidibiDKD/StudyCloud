@@ -1086,7 +1086,6 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                               <option value="account">Problème de compte</option>
                               <option value="billing">Paiement &amp; Abonnement</option>
                               <option value="storage">Stockage Cloud</option>
-                              <option value="shop">Ma Boutique / Marketplace</option>
                               <option value="moderation">Contestation / Modération</option>
                               <option value="other">Autre problème personnel</option>
                             </select>

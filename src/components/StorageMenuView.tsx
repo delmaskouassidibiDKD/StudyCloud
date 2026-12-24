@@ -703,32 +703,6 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
               </div>
             )}
 
-            {/* Détail spécifique : Boutique StudyMarket, Seller Center & ClipChat */}
-            {studyMarketStorage && (studyMarketStorage.totalBytes > 0 || studyMarketStorage.hasShop) && (
-              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-orange-50/40 dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="p-2 rounded-xl bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-900 shrink-0">
-                    <Store className="w-4 h-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
-                      Boutique StudyMarket, Seller Center &amp; ClipChat
-                    </h3>
-                    <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5 truncate">
-                      {studyMarketStorage.summary.productsCount} produit(s) · {studyMarketStorage.summary.ordersCount} commande(s) · {studyMarketStorage.summary.adsCount} pub(s) · Inclus dans votre quota
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-sm font-black text-orange-700 dark:text-orange-400">
-                    {studyMarketStorage.totalFormatted}
-                  </span>
-                  <span className="px-2 py-0.5 bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 font-bold text-[10px] rounded-lg border border-orange-200 dark:border-orange-900">
-                    {studyMarketStorage.percentage}% du quota
-                  </span>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* ── ONGLETS DEMANDES ── */}

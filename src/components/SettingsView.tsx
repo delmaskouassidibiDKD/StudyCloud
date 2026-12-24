@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { User, Share2, Crown, Settings as SettingsIcon, GraduationCap, Mail, Bell, Headphones, MessageCircle, Store, Users, AlertTriangle, X, Check, BookOpen, Home, Youtube, LogOut, Camera, Briefcase, Building2, Scale, CreditCard } from 'lucide-react';
+import { User, Share2, Crown, Settings as SettingsIcon, GraduationCap, Mail, Bell, Headphones, MessageCircle, Users, AlertTriangle, X, Check, BookOpen, Home, Youtube, LogOut, Camera, Briefcase, Building2, Scale, CreditCard } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getLegalPortalUrl, StudyCloudAPI } from '../services/api';
+import { getLegalPortalUrl } from '../services/api';
 import { checkMonetizationAdminAuth } from '../services/paystackBillingApi';
 import studentLogo from '../assets/student-logo.jpg';
 import proLogo from '../assets/pro-logo.jpg';
@@ -11,7 +11,6 @@ import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
 const PromotionView = React.lazy(() => import('./PromotionView').then((m) => ({ default: m.PromotionView })));
 const SettingsPricingView = React.lazy(() => import('./SettingsPricingView').then((m) => ({ default: m.SettingsPricingView })));
 const UserSettingsView = React.lazy(() => import('./UserSettingsView').then((m) => ({ default: m.UserSettingsView })));
-const ServiceProposalView = React.lazy(() => import('./ServiceProposalView').then((m) => ({ default: m.ServiceProposalView })));
 const AppMonetizationAdminView = React.lazy(() => import('./AppMonetizationAdminView').then((m) => ({ default: m.AppMonetizationAdminView })));
 
 const SettingsSubViewFallback: React.FC = () => (
@@ -26,7 +25,7 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) => {
   const { user, logout } = useAuth();
-  const [activeSubView, setActiveSubView] = useState<'none' | 'promotion' | 'pricing' | 'user-settings' | 'service' | 'app-monetization-admin'>(() => {
+  const [activeSubView, setActiveSubView] = useState<'none' | 'promotion' | 'pricing' | 'user-settings' | 'app-monetization-admin'>(() => {
     try {
       const saved = localStorage.getItem('studycloud_settings_subview') || localStorage.getItem('studycloud_open_subview');
       if (saved === 'notifications') {
@@ -37,7 +36,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) =
         }, 0);
         return 'none';
       }
-      if (saved && ['promotion', 'pricing', 'user-settings', 'service', 'app-monetization-admin'].includes(saved)) {
+      if (saved === 'service') {
+        localStorage.removeItem('studycloud_settings_subview');
+        localStorage.removeItem('studycloud_open_subview');
+        return 'none';
+      }
+      if (saved && ['promotion', 'pricing', 'user-settings', 'app-monetization-admin'].includes(saved)) {
         return saved as any;
       }
     } catch {}
@@ -85,29 +89,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) =
   useBackHandler(isActive && activeSubView !== 'none', () => setActiveSubView('none'), 'settings-subview');
   useBackHandler(isActive && showContactMenu, () => setShowContactMenu(false), 'settings-contact-menu');
 
-  // Ouverture directe de l'espace boutique / création boutique depuis StudyMarket (bouton "Créer ma boutique")
-  useEffect(() => {
-    const onActivateService = async () => {
-      const uid = user?.id || localStorage.getItem('unifolder_user_id') || '';
-      if (uid && uid !== 'default-user') {
-        try {
-          const st = await StudyCloudAPI.getMyModerationStatus(uid);
-          if (st?.shopBlocked) {
-            window.dispatchEvent(
-              new CustomEvent('studycloud_shop_blocked', {
-                detail: { reason: st.shopBlockReason || '' },
-              })
-            );
-            return;
-          }
-        } catch {}
-      }
-      setActiveSubView('service');
-    };
-    window.addEventListener('studycloud_settings_activate_service', onActivateService);
-    return () => window.removeEventListener('studycloud_settings_activate_service', onActivateService);
-  }, [user?.id]);
-
   if (activeSubView === 'promotion') {
     return (
       <React.Suspense fallback={<SettingsSubViewFallback />}>
@@ -128,14 +109,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) =
     return (
       <React.Suspense fallback={<SettingsSubViewFallback />}>
         <UserSettingsView onBack={() => setActiveSubView('none')} />
-      </React.Suspense>
-    );
-  }
-
-  if (activeSubView === 'service') {
-    return (
-      <React.Suspense fallback={<SettingsSubViewFallback />}>
-        <ServiceProposalView onBack={() => setActiveSubView('none')} />
       </React.Suspense>
     );
   }
@@ -302,34 +275,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) =
               <span className="truncate">Partager StudyCloud</span>
             </button>
 
-            {/* 3. Proposer un service (Boutique) */}
-            <button 
-              onClick={async () => {
-                const uid = user?.id || localStorage.getItem('unifolder_user_id') || '';
-                if (uid && uid !== 'default-user') {
-                  try {
-                    const st = await StudyCloudAPI.getMyModerationStatus(uid);
-                    if (st?.shopBlocked) {
-                      window.dispatchEvent(
-                        new CustomEvent('studycloud_shop_blocked', {
-                          detail: { reason: st.shopBlockReason || '' },
-                        })
-                      );
-                      return;
-                    }
-                  } catch {}
-                }
-                setActiveSubView('service');
-              }}
-              className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-orange-50 dark:hover:bg-orange-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
-            >
-              <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-orange-500/15 flex items-center justify-center shrink-0">
-                <Store className="w-5 h-5 md:w-6 md:h-6 text-[#EA580C] dark:text-orange-400" />
-              </div>
-              <span className="truncate">Proposer un service</span>
-            </button>
-
-            {/* 4. Abonnement */}
+            {/* 3. Abonnement */}
             <button 
               onClick={() => setActiveSubView('pricing')}
               className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-amber-50 dark:hover:bg-amber-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"

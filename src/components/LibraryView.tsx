@@ -1,11 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { BookOpen, Search, FileText, Download, Folder, FolderOpen, Eye, Sparkles, Building2, Menu, X, GraduationCap, Package, ChevronDown, ChevronRight, ArrowLeft, Share2, Copy, Check, ShoppingCart, RefreshCw, Globe, Hash, RotateCcw, Link2, CloudDownload, MonitorDown, Flag, Store, HardDrive } from 'lucide-react';
+import { BookOpen, Search, FileText, Download, Folder, FolderOpen, Eye, Sparkles, Building2, Menu, X, GraduationCap, Package, ChevronDown, ChevronRight, ArrowLeft, Share2, Copy, Check, ShoppingCart, RefreshCw, Globe, Hash, RotateCcw, Link2, CloudDownload, MonitorDown, Flag, HardDrive } from 'lucide-react';
 import { ReportContentModal, ReportContentTarget } from './ReportContentModal';
 import { SharedLinkFileStack, formatLinkCardDate, formatLinkCardSize } from './FolderCard';
-import { MarketplaceStorefront } from './MarketplaceStorefront';
 import { MarketplaceCheckoutModal, CheckoutProductItem } from './MarketplaceCheckoutModal';
-import { ProductDetailView } from './ProductDetailView';
-import { type ClipTokInitialTarget } from './ClipTokView';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -408,8 +405,6 @@ interface LibraryViewProps {
   onSelectFolder: (folder: SharedFolder) => void;
   setActivePreviewItem: (file: any) => void;
   onOpenCreateShareLink?: (items: any[]) => void;
-  clipTokUnreadCount?: number;
-  onOpenClipTok?: (target?: ClipTokInitialTarget) => void;
 }
 
 const DEFAULT_PRODUCTS: ProductItem[] = [];
@@ -421,8 +416,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onSelectFolder,
   setActivePreviewItem,
   onOpenCreateShareLink,
-  clipTokUnreadCount = 0,
-  onOpenClipTok,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>(() => {
     try {
@@ -437,20 +430,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     } catch {}
   }, [selectedCategory]);
 
-  const [activeSubTab, setActiveSubTab] = useState<'librairie' | 'ressources' | 'liens'>(() => {
+  const [activeSubTab, setActiveSubTab] = useState<'ressources' | 'liens'>(() => {
     try {
-      const migrated = localStorage.getItem('studycloud_library_default_v2');
-      if (!migrated) {
-        localStorage.setItem('studycloud_library_default_v2', '1');
-        localStorage.setItem('studycloud_library_subtab', 'librairie');
-        return 'librairie';
-      }
       const saved = localStorage.getItem('studycloud_library_subtab');
-      if (saved === 'librairie' || saved === 'ressources' || saved === 'liens') {
+      if (saved === 'ressources' || saved === 'liens') {
         return saved;
       }
+      if (saved === 'librairie') {
+        localStorage.setItem('studycloud_library_subtab', 'ressources');
+      }
     } catch {}
-    return 'librairie';
+    return 'ressources';
   });
 
   useEffect(() => {
@@ -531,46 +521,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, []);
 
   const [downloadMenuTarget, setDownloadMenuTarget] = useState<{ doc: any; rect: DOMRect } | null>(null);
-
-  // Ouverture de ClipTok via l'hôte Keep-Alive global monté dans App.tsx (0 ms, aucun rechargement)
-  const handleOpenClipTok = useCallback(
-    (target?: ClipTokInitialTarget) => {
-      if (onOpenClipTok) {
-        onOpenClipTok(target);
-      } else {
-        window.dispatchEvent(new CustomEvent('studycloud_open_cliptok', { detail: target || {} }));
-      }
-    },
-    [onOpenClipTok]
-  );
-
-  // Ouvrir la fiche d'un produit sélectionné depuis ClipTok Keep-Alive
-  useEffect(() => {
-    const openProductFromClipTok = (item: any) => {
-      if (!item || !item.id) return;
-      setActiveSubTab('librairie');
-      setSelectedDetailProduct(item as ProductItem);
-      setActiveDetailImageIndex(0);
-      setIsDescriptionExpanded(false);
-    };
-
-    try {
-      const pendingRaw = sessionStorage.getItem('studycloud_pending_select_product');
-      if (pendingRaw) {
-        sessionStorage.removeItem('studycloud_pending_select_product');
-        openProductFromClipTok(JSON.parse(pendingRaw));
-      }
-    } catch {}
-
-    const onSelectFromClipTok = (e: Event) => {
-      try {
-        sessionStorage.removeItem('studycloud_pending_select_product');
-      } catch {}
-      openProductFromClipTok((e as CustomEvent)?.detail);
-    };
-    window.addEventListener('studycloud_select_library_product', onSelectFromClipTok);
-    return () => window.removeEventListener('studycloud_select_library_product', onSelectFromClipTok);
-  }, []);
 
   const handleOpenDownloadMenu = (e: React.MouseEvent, doc: any) => {
     e.stopPropagation();
@@ -1284,26 +1234,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         setProductsList(mapped);
         setHasMoreProducts(Boolean(res.pagination?.hasMore));
         markMarketplaceProductsSeen(mapped.map((p: ProductItem) => p.id));
-
-        // Détection d'un produit spécifique depuis l'URL (?product=123) -> charge en direct par ID depuis D1
-        try {
-          const targetProductId = new URLSearchParams(window.location.search).get('product');
-          if (targetProductId) {
-            setActiveSubTab('librairie');
-            const found = mapped.find((p: ProductItem) => p.id === targetProductId);
-            if (found) {
-              setSelectedDetailProduct(found);
-              setActiveDetailImageIndex(0);
-            } else {
-              StudyCloudAPI.getProductById(targetProductId).then(r => {
-                if (r?.success && r.data) {
-                  setSelectedDetailProduct(mapRowToProduct(r.data));
-                  setActiveDetailImageIndex(0);
-                }
-              }).catch(() => {});
-            }
-          }
-        } catch (e) {}
       }
     } catch (e) {
       console.warn('Erreur chargement produits librairie:', e);
@@ -1347,53 +1277,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   }, [isLoadingProducts, isLoadingMoreProducts, hasMoreProducts, productsPage, selectedCategory, mapRowToProduct]);
 
-  // Observer pour défilement infini progressif de l'Accueil UNIQUEMENT (jamais si un autre menu est actif)
+  // Observer désactivé tant que Study Market est retiré de l'interface Explorer
   useEffect(() => {
-    if (
-      activeSubTab !== 'librairie' ||
-      activeMarketSection !== 'accueil' ||
-      !infiniteProductsSentinelRef.current ||
-      !hasMoreProducts ||
-      isLoadingMoreProducts ||
-      isLoadingProducts
-    ) {
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting) {
-          loadMoreProducts();
-        }
-      },
-      { threshold: 0.1, rootMargin: '250px' }
-    );
-    observer.observe(infiniteProductsSentinelRef.current);
-    return () => observer.disconnect();
+    return;
   }, [activeSubTab, activeMarketSection, hasMoreProducts, isLoadingMoreProducts, isLoadingProducts, loadMoreProducts]);
-
-  // Charge l'Accueil en direct depuis D1 UNIQUEMENT lorsqu'on est sur Accueil (zéro rafraîchissement 30s en arrière-plan)
-  useEffect(() => {
-    if (activeSubTab === 'librairie' && activeMarketSection === 'accueil') {
-      loadProducts();
-    }
-  }, [activeSubTab, activeMarketSection, loadProducts]);
-
-  // Écouter l'événement temps réel émis lors de la publication d'un produit ou clic sur « Voir la boutique »
-  useEffect(() => {
-    const handleProductsUpdated = () => {
-      loadProducts();
-    };
-    const handleOpenShopPreview = () => {
-      setActiveSubTab('librairie');
-      loadProducts();
-    };
-    window.addEventListener('studycloud_products_updated', handleProductsUpdated);
-    window.addEventListener('studycloud_open_shop_preview', handleOpenShopPreview);
-    return () => {
-      window.removeEventListener('studycloud_products_updated', handleProductsUpdated);
-      window.removeEventListener('studycloud_open_shop_preview', handleOpenShopPreview);
-    };
-  }, [loadProducts]);
 
   // Charger les abonnements vendeurs et le panier
   useEffect(() => {
@@ -1437,7 +1324,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   // État de rafraîchissement global pour le sous-menu actif
   const isGlobalRefreshing = (activeSubTab === 'ressources' && isLoadingDocs) ||
-                             (activeSubTab === 'librairie' && isLoadingProducts) ||
                              (activeSubTab === 'liens' && isLoadingPublicFolders);
 
   // Fonction d'actualisation globale selon le sous-menu actif
@@ -1453,12 +1339,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           if (Array.isArray(res.matieres)) setAvailableMatieres(res.matieres);
         }
       }).catch(() => {});
-    } else if (activeSubTab === 'librairie') {
-      await loadProducts();
     } else if (activeSubTab === 'liens') {
       await loadPublicFolders();
     }
-  }, [activeSubTab, loadPublishedDocs, loadProducts, loadPublicFolders]);
+  }, [activeSubTab, loadPublishedDocs, loadPublicFolders]);
 
   const formatSize = (bytes: number) => {
     if (!bytes) return '0 o';
@@ -1665,29 +1549,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   return (
     <div
-      className={`flex flex-col animate-fadeIn w-full min-h-dvh transition-colors ${
-        activeSubTab === 'librairie'
-          ? 'bg-[#FAF8F6] dark:bg-[#0b0f19] p-0'
-          : 'space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19]'
-      }`}
+      className="flex flex-col animate-fadeIn w-full min-h-dvh transition-colors space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19]"
     >
-      {/* Bande d'en-tête Bibliothèque fixe (sobre et raffinée en mode Marketplace, hauteur exacte 48px mobile / 52px desktop) */}
+      {/* Bande d'en-tête Bibliothèque fixe (Ressources & Liens publics) */}
       <div
-        className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 backdrop-blur-xl transition-all ${
-          activeSubTab === 'librairie'
-            ? 'h-[48px] md:h-[52px] flex items-center px-3 sm:px-4 md:px-5 bg-[#FAF8F6]/96 dark:bg-[#0f131f]/95 border-b border-stone-200/80 dark:border-slate-800 shadow-[0_4px_14px_-12px_rgba(0,0,0,0.12)]'
-            : 'px-3 sm:px-5 md:px-8 py-2.5 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)]'
-        }`}
+        className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 backdrop-blur-xl transition-all px-3 sm:px-5 md:px-8 py-2.5 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)]`}
       >
         <div
-          className={`flex ${
-            activeSubTab === 'librairie'
-              ? 'flex-row items-center justify-between gap-2 w-full'
-              : `flex-col md:flex-row md:items-center md:justify-between gap-2.5 w-full ${isSidebarHidden ? 'max-w-none' : 'max-w-7xl mx-auto'}`
-          }`}
+          className={`flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 w-full ${isSidebarHidden ? 'max-w-none' : 'max-w-7xl mx-auto'}`}
         >
-          {/* Gauche : Actualiser + (Recherche & boutons contextuels uniquement pour Ressources / Liens publics) */}
-          <div className={`flex items-center gap-2 sm:gap-2.5 ${activeSubTab === 'librairie' ? 'shrink-0' : 'w-full md:w-auto md:flex-1 min-w-0'}`}>
+          {/* Gauche : Actualiser + Recherche & boutons contextuels */}
+          <div className="flex items-center gap-2 sm:gap-2.5 w-full md:w-auto md:flex-1 min-w-0">
             {/* Bouton Actualiser 3D blanc */}
             <button
               type="button"
@@ -1696,47 +1568,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               title={
                 activeSubTab === 'ressources'
                   ? "Actualiser et découvrir d'autres recommandations adaptées"
-                  : activeSubTab === 'librairie'
-                  ? "Actualiser la marketplace"
                   : "Actualiser les liens publics"
               }
-              className={`${activeSubTab === 'librairie' ? 'h-8 px-2 sm:px-3' : 'h-9 px-2.5 sm:px-3.5'} text-xs font-bold rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-4px_rgba(15,23,42,0.11),0_2px_4px_-1px_rgba(15,23,42,0.06)] hover:-translate-y-[1px] active:translate-y-0 transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50`}
+              className="h-9 px-2.5 sm:px-3.5 text-xs font-bold rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-4px_rgba(15,23,42,0.11),0_2px_4px_-1px_rgba(15,23,42,0.06)] hover:-translate-y-[1px] active:translate-y-0 transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 ${
-                  activeSubTab === 'librairie'
-                    ? `text-stone-700 dark:text-slate-200 transition-opacity ${isGlobalRefreshing ? 'opacity-45' : ''}`
-                    : `text-[#EF4B34] dark:text-orange-400 ${isGlobalRefreshing ? 'animate-spin' : ''}`
-                }`}
+                className={`w-3.5 h-3.5 text-[#EF4B34] dark:text-orange-400 ${isGlobalRefreshing ? 'animate-spin' : ''}`}
               />
               <span className="hidden sm:inline">Actualiser</span>
             </button>
 
-            {/* Champ de recherche (uniquement pour Ressources et Liens publics — StudyMarket a sa propre barre centrée juste dessous) */}
-            {activeSubTab !== 'librairie' && (
-              <div className="relative flex-1 min-w-0 md:w-56 lg:w-68 md:flex-initial group">
-                <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400 group-focus-within:text-[#EF4B34] dark:group-focus-within:text-orange-400 transition-colors">
-                  <Search className="w-4 h-4" />
-                </span>
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={activeSubTab === 'ressources' ? "Rechercher un fichier..." : "Rechercher un lien..."}
-                  className="w-full h-9 bg-white dark:bg-[#141E34] text-slate-800 dark:text-white placeholder-slate-400 dark:placeholder-slate-400 border border-white/90 dark:border-white/10 focus:border-[#FF7552]/70 dark:focus:border-orange-400/60 focus:ring-2 focus:ring-[#FF7552]/25 rounded-xl pl-10 pr-8 text-xs font-semibold outline-none shadow-[0_6px_18px_-4px_rgba(15,23,42,0.09),inset_0_1px_2px_rgba(15,23,42,0.03)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.45)] transition-all"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition cursor-pointer"
-                    title="Effacer la recherche"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
+            {/* Champ de recherche (Ressources et Liens publics) */}
+            <div className="relative flex-1 min-w-0 md:w-56 lg:w-68 md:flex-initial group">
+              <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400 group-focus-within:text-[#EF4B34] dark:group-focus-within:text-orange-400 transition-colors">
+                <Search className="w-4 h-4" />
+              </span>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={activeSubTab === 'ressources' ? "Rechercher un fichier..." : "Rechercher un lien..."}
+                className="w-full h-9 bg-white dark:bg-[#141E34] text-slate-800 dark:text-white placeholder-slate-400 dark:placeholder-slate-400 border border-white/90 dark:border-white/10 focus:border-[#FF7552]/70 dark:focus:border-orange-400/60 focus:ring-2 focus:ring-[#FF7552]/25 rounded-xl pl-10 pr-8 text-xs font-semibold outline-none shadow-[0_6px_18px_-4px_rgba(15,23,42,0.09),inset_0_1px_2px_rgba(15,23,42,0.03)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.45)] transition-all"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition cursor-pointer"
+                  title="Effacer la recherche"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
             {/* Boutons contextuels Ressources sur mobile */}
             {activeSubTab === 'ressources' && (
@@ -1779,26 +1643,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             )}
           </div>
 
-          {/* Droite : Les 3 onglets 3D + Boutons contextuels Ressources desktop + Bouton Plein écran */}
-          <div className={`flex items-center gap-1.5 sm:gap-2 ${activeSubTab === 'librairie' ? 'flex-1 md:flex-initial justify-end' : 'w-full md:w-auto justify-between md:justify-end'} shrink-0`}>
-            <button
-              type="button"
-              onClick={() => { setActiveSubTab('librairie'); setIsRecentFilterActive(false); }}
-              className={`${activeSubTab === 'librairie' ? 'flex-1 md:flex-initial h-8 px-2 sm:px-3.5' : 'flex-1 md:flex-initial h-9 px-2.5 sm:px-3.5'} justify-center text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
-                activeSubTab === 'librairie'
-                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_8px_20px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
-                  : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10),0_2px_5px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px] font-bold'
-              }`}
-            >
-              <Store className="w-3.5 h-3.5 stroke-[2.2] shrink-0" />
-              <span className="truncate">Marketplace</span>
-              {activeSubTab === 'librairie' && <ChevronRight className="hidden lg:inline w-3.5 h-3.5 opacity-90 shrink-0" />}
-            </button>
-
+          {/* Droite : Onglets Ressources & Liens publics + Boutons contextuels Ressources desktop + Bouton Plein écran */}
+          <div className="flex items-center gap-1.5 sm:gap-2 w-full md:w-auto justify-between md:justify-end shrink-0">
             <button
               type="button"
               onClick={() => { setActiveSubTab('ressources'); setIsCartViewOpen(false); }}
-              className={`${activeSubTab === 'librairie' ? 'flex-1 md:flex-initial h-8 px-2 sm:px-3.5' : 'flex-1 md:flex-initial h-9 px-2.5 sm:px-3.5'} justify-center text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
+              className={`flex-1 md:flex-initial h-9 px-2.5 sm:px-3.5 justify-center text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
                 activeSubTab === 'ressources'
                   ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_8px_20px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
                   : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10),0_2px_5px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px] font-bold'
@@ -1812,7 +1662,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <button
               type="button"
               onClick={() => { setActiveSubTab('liens'); setIsCartViewOpen(false); setIsRecentFilterActive(false); }}
-              className={`${activeSubTab === 'librairie' ? 'flex-1 md:flex-initial h-8 px-2 sm:px-3.5' : 'flex-1 md:flex-initial h-9 px-2.5 sm:px-3.5'} justify-center text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
+              className={`flex-1 md:flex-initial h-9 px-2.5 sm:px-3.5 justify-center text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
                 activeSubTab === 'liens'
                   ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_8px_20px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
                   : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10),0_2px_5px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px] font-bold'
@@ -1872,8 +1722,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <ViewerSuperExpandButton
                 expandLevel={isSidebarHidden ? 2 : 1}
                 onExpandChange={(nextLevel) => setViewerExpandLevel(nextLevel >= 2 ? 2 : 0)}
-                accent={activeSubTab === 'librairie' ? 'orange' : 'default'}
-                className={activeSubTab === 'librairie' ? 'h-8 px-3 rounded-xl' : 'h-9 px-3 rounded-xl'}
+                accent="default"
+                className="h-9 px-3 rounded-xl"
               />
             </div>
           </div>
@@ -2079,60 +1929,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* Main Content Scrollable Area */}
       <div className="w-full min-w-0 max-w-full overflow-x-clip">
-        {/* ONGLET MARKETPLACE (Vitrine e-commerce complète StudyMarket) */}
-        {activeSubTab === 'librairie' && (
-          <MarketplaceStorefront
-            productsList={productsList}
-            isLoadingProducts={isLoadingProducts}
-            isLoadingMoreProducts={isLoadingMoreProducts}
-            infiniteProductsSentinelRef={infiniteProductsSentinelRef}
-            searchQuery={searchQuery}
-            setSearchQuery={setSearchQuery}
-            cartItemIds={cartItemIds}
-            isCartViewOpen={isCartViewOpen}
-            setIsCartViewOpen={setIsCartViewOpen}
-            followedSellerIds={followedSellerIds}
-            onToggleFollowSeller={async (sellerId) => {
-              const uid = localStorage.getItem('unifolder_user_id') || '';
-              if (!uid || uid === 'default-user') {
-                triggerToast('Connectez-vous pour vous abonner à une boutique.');
-                return;
-              }
-              if (uid === sellerId) {
-                triggerToast('Vous ne pouvez pas vous abonner à votre propre boutique.');
-                return;
-              }
-              const res = await StudyCloudAPI.toggleSellerFollow(uid, sellerId);
-              if (res?.success) {
-                setFollowedSellerIds((prev) =>
-                  res.isFollowing
-                    ? Array.from(new Set([...prev, sellerId]))
-                    : prev.filter((id) => id !== sellerId)
-                );
-                triggerToast(res.isFollowing ? 'Abonné à la boutique !' : 'Désabonné de la boutique.');
-                return { isFollowing: res.isFollowing, subscriberCount: res.subscriberCount };
-              }
-            }}
-            isSidebarHidden={isSidebarHidden}
-            clipTokUnreadCount={clipTokUnreadCount}
-            onOpenClipTok={handleOpenClipTok}
-            onToggleCartItem={toggleCartItem}
-            onOrderProduct={handleOrderProduct}
-            onOrderCartProducts={handleOrderCartProducts}
-            onSelectProduct={(item) => {
-              setSelectedDetailProduct(item as ProductItem);
-              setActiveDetailImageIndex(0);
-              setIsDescriptionExpanded(false);
-              const userId = localStorage.getItem('unifolder_user_id') || 'default-user';
-              StudyCloudAPI.trackProductInteraction(userId, item.id, 'view').catch(() => {});
-            }}
-            onRefresh={handleGlobalRefresh}
-            onActiveSectionChange={setActiveMarketSection}
-            requestedShop={requestedMarketShop}
-            onConsumeRequestedShop={() => setRequestedMarketShop(null)}
-          />
-        )}
-
         {/* ONGLET RESSOURCES (Actuel) */}
         {activeSubTab === 'ressources' && (
           <div className="space-y-3">
@@ -2942,47 +2738,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           );
         })()}
       </div>
-
-      {/* Product Detail Full Screen View */}
-      {selectedDetailProduct && (
-        <ProductDetailView
-          product={selectedDetailProduct}
-          productsList={productsList}
-          isSidebarHidden={isSidebarHidden}
-          cartItemIds={cartItemIds}
-          followedSellerIds={followedSellerIds}
-          isSubscribed={isSubscribed}
-          setIsSubscribed={setIsSubscribed}
-          setFollowedSellerIds={setFollowedSellerIds}
-          shopName={shopName}
-          shopPhone={shopPhone}
-          shopAvatarUrl={shopAvatarUrl}
-          onClose={() => {
-            setShowProductActionMenu(false);
-            setSelectedDetailProduct(null);
-            setActiveDetailImageIndex(0);
-            setIsDescriptionExpanded(false);
-          }}
-          onSelectProduct={(item) => {
-            setSelectedDetailProduct(item);
-            setActiveDetailImageIndex(0);
-            setIsDescriptionExpanded(false);
-          }}
-          onToggleCart={toggleCartItem}
-          onOrderProduct={handleOrderProduct}
-          onReport={(target) => setReportTarget(target)}
-          onOpenClipTok={handleOpenClipTok}
-          onVisitShop={(shop) => {
-            setShowProductActionMenu(false);
-            setSelectedDetailProduct(null);
-            setActiveDetailImageIndex(0);
-            setIsDescriptionExpanded(false);
-            setActiveSubTab('librairie');
-            setRequestedMarketShop({ id: shop.id, name: shop.name, ts: Date.now() });
-          }}
-          triggerToast={triggerToast}
-        />
-      )}
 
       {/* Menu déroulant de téléchargement vertical vers le bas (Design néo-brutaliste StudyCloud, zéro débordement) */}
       {downloadMenuTarget && (

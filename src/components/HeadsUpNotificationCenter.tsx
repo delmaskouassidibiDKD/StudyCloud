@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, BookOpen, ChevronDown, ChevronUp, MessageCircle, X, Trash2 } from 'lucide-react';
-import { fetchClipTokConversations, StudyCloudAPI } from '../services/api';
+import { StudyCloudAPI } from '../services/api';
 import { PushNotificationService } from '../services/pushNotifications';
-import { decryptTextMessage } from '../utils/cliptokCrypto';
 import { playClipTokReceiveSound } from '../utils/cliptokSounds';
-import { ClipChatLogo } from './ClipChatLogo';
 
 export const CLIPTOK_NOTIF_PREF_KEY = 'cliptok_notifications_enabled';
 
@@ -105,7 +103,7 @@ function stripSparkleSymbols(text?: string): string {
 
 interface HeadsUpNotificationCenterProps {
   isAuthenticated: boolean;
-  onOpenClipTok: (detail: {
+  onOpenClipTok?: (detail: {
     convId?: string;
     targetUserId?: string;
     targetName?: string;
@@ -128,10 +126,8 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
   const [notifEnabled, setNotifEnabled] = useState<boolean>(() => isClipTokNotificationsEnabled());
   const [isHovered, setIsHovered] = useState(false);
 
-  const lastSeenMapRef = useRef<Map<string, string>>(new Map());
   const seenCreationNotifIdsRef = useRef<Set<string>>(new Set());
   const seenGlobalNotifIdsRef = useRef<Set<string>>(new Set());
-  const hasBootstrappedRef = useRef<boolean>(false);
   const hasBootstrappedGlobalRef = useRef<boolean>(false);
   const touchStartYRef = useRef<number | null>(null);
 
@@ -226,223 +222,10 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
     };
   }, [rememberCreationNotifId]);
 
-  // Supprimer immédiatement toute bannière et notification système de la discussion que l'utilisateur vient d'ouvrir
+  // Enregistrer le Service Worker pour les notifications StudyCloud (polling ClipChat désactivé dans StudyCloud)
   useEffect(() => {
-    const onActiveConv = (e: Event) => {
-      const cid = String((e as CustomEvent)?.detail?.convId || '');
-      if (!cid) return;
-      setItems((prev) => prev.filter((x) => x.convId !== cid));
-      PushNotificationService.closeConversationNotifications(cid).catch(() => {});
-    };
-    window.addEventListener('cliptok_active_conv_changed', onActiveConv);
-    return () => window.removeEventListener('cliptok_active_conv_changed', onActiveConv);
-  }, []);
-
-  // Polling léger en arrière-plan des nouveaux messages ClipTok (bannières Heads-Up + Push OS)
-  useEffect(() => {
-    if (!isAuthenticated || !notifEnabled) {
-      hasBootstrappedRef.current = false;
-      lastSeenMapRef.current.clear();
-      return;
-    }
-
-    let cancelled = false;
-
-    // Enregistrer immédiatement le Service Worker pour que les notifications système (Android/iOS PWA/Desktop) fonctionnent
+    if (!isAuthenticated || !notifEnabled) return;
     PushNotificationService.registerServiceWorker().catch(() => {});
-
-    const pollClipTok = async () => {
-      try {
-        const res = await fetchClipTokConversations();
-        if (cancelled) return;
-        const myId = res.me?.id || '';
-        const convs = res.conversations || [];
-
-        const totalUnread = Number(res.totalUnread || convs.reduce((acc, c) => acc + (c.unreadCount || 0), 0));
-
-        if (!hasBootstrappedRef.current) {
-          // Snapshot initial : ne pas notifier les anciens messages déjà existants
-          convs.forEach((c) => {
-            if (c.id && c.lastMessageAt) {
-              lastSeenMapRef.current.set(c.id, `${c.lastMessageAt}::${c.unreadCount}`);
-            }
-          });
-          if (res.delmasMeta?.lastAiMessageId) {
-            lastSeenMapRef.current.set('delmas-ia', `${res.delmasMeta.lastAiMessageId}::${res.delmasMeta.lastAiMessageAt}`);
-          }
-          hasBootstrappedRef.current = true;
-          if (totalUnread === 0) {
-            PushNotificationService.clearAppBadge().catch(() => {});
-          }
-          return;
-        }
-
-        const activeOpenConvId = (window as any).__cliptokActiveConvId || '';
-        const isPageVisible = document.visibilityState === 'visible';
-        if (totalUnread === 0) {
-          PushNotificationService.clearAppBadge().catch(() => {});
-          window.dispatchEvent(new CustomEvent('studycloud_cliptok_badge_sync', { detail: { totalUnread: 0, restored: true } }));
-        }
-
-        for (const conv of convs) {
-          if (!conv.id || !conv.lastMessageAt) continue;
-          const sig = `${conv.lastMessageAt}::${conv.unreadCount}`;
-          const prevSig = lastSeenMapRef.current.get(conv.id);
-          lastSeenMapRef.current.set(conv.id, sig);
-
-          if (prevSig === sig) continue;
-          const isSelfConv = Boolean(conv.isSelf) || (myId && conv.peerId === myId);
-          // Pour une conversation normale, notifier uniquement les messages non lus d'autrui.
-          // Pour sa propre conversation "(vous)", notifier si un nouveau message arrive (ex: depuis un autre appareil).
-          if (!isSelfConv) {
-            if (conv.unreadCount <= 0) {
-              PushNotificationService.closeConversationNotifications(conv.id).catch(() => {});
-              continue;
-            }
-            if (myId && conv.lastMessageSenderId === myId) continue;
-          }
-
-          // Ne pas afficher la bannière in-app si l'utilisateur lit déjà cette discussion à l'écran
-          const isReadingThisNow = isPageVisible && activeOpenConvId && activeOpenConvId === conv.id;
-          if (isReadingThisNow) continue;
-
-          // Déchiffrer silencieusement jusqu'aux 5 derniers messages non lus de cette personne
-          const decryptLine = async (raw: string): Promise<string> => {
-            const clean = String(raw || '').trim();
-            if (!clean) return 'Nouveau message ClipChat';
-            if (clean.startsWith('enc1:') && conv.encryptionKey) {
-              return (await decryptTextMessage(clean, conv.encryptionKey)) || 'Nouveau message ClipChat';
-            }
-            return clean;
-          };
-
-          const rawRecent = Array.isArray(conv.recentUnreadMessages) && conv.recentUnreadMessages.length > 0
-            ? conv.recentUnreadMessages.slice(-5)
-            : [conv.lastMessageText || 'Nouveau message ClipChat'];
-          const decryptedLines = (await Promise.all(rawRecent.map(decryptLine))).filter(Boolean).slice(-5);
-          const previewText = decryptedLines[decryptedLines.length - 1] || 'Nouveau message ClipChat';
-
-          playClipTokReceiveSound();
-
-          // Un nouveau message vient d'arriver : réafficher le badge avec TOUS les messages non lus (comportement WhatsApp)
-          window.dispatchEvent(
-            new CustomEvent('studycloud_cliptok_badge_sync', { detail: { totalUnread, restored: true } })
-          );
-
-          setItems((prev) => {
-            const existingSame = prev.find((x) => x.convId === conv.id);
-            let mergedLines = decryptedLines;
-            if (decryptedLines.length <= 1 && existingSame) {
-              const prevMsgs = existingSame.messages && existingSame.messages.length > 0
-                ? existingSame.messages
-                : [existingSame.body];
-              mergedLines = [...prevMsgs, previewText].slice(-5);
-            }
-            const notifItem: HeadsUpNotificationItem = {
-              id: `ct_${conv.id}`,
-              title: conv.peerName || 'ClipChat',
-              body: previewText,
-              messages: mergedLines.slice(-5),
-              unreadCount: Math.max(conv.unreadCount || 0, mergedLines.length),
-              appLabel: 'ClipChat',
-              avatar: conv.peerAvatar || '',
-              createdAt: Date.now(),
-              kind: 'cliptok',
-              convId: conv.id,
-              targetUserId: conv.peerId,
-              targetName: conv.peerName,
-              targetAvatar: conv.peerAvatar,
-              targetPhone: conv.peerPhone,
-              targetRole: conv.peerRole,
-            };
-            const withoutSameConv = prev.filter((x) => x.convId !== conv.id);
-            return [notifItem, ...withoutSameConv].slice(0, 12);
-          });
-
-          // Notification système groupée par expéditeur (déroulable avec les 5 derniers messages) + badge icône
-          PushNotificationService.showGroupedChatNotification({
-            convId: conv.id,
-            senderName: conv.peerName || 'ClipChat',
-            latestText: previewText,
-            recentMessages: decryptedLines,
-            unreadCount: Math.max(conv.unreadCount || 1, decryptedLines.length),
-            totalUnread,
-            icon: conv.peerAvatar && conv.peerAvatar.startsWith('http') ? conv.peerAvatar : '/icons/clipchat-logo.png',
-            badge: '/icons/icon-72x72.png',
-            data: {
-              type: 'OPEN_CLIPTOK',
-              convId: conv.id,
-              targetUserId: conv.peerId,
-              targetName: conv.peerName,
-              targetAvatar: conv.peerAvatar,
-              targetPhone: conv.peerPhone,
-              targetRole: conv.peerRole,
-              url: `/?open=cliptok&convId=${encodeURIComponent(conv.id)}`,
-            },
-          }).catch(() => {});
-        }
-
-        // Notifier également quand Assistant Delmas envoie une nouvelle réponse (sauf si l'utilisateur est déjà dedans)
-        if (res.delmasMeta?.lastAiMessageId) {
-          const dSig = `${res.delmasMeta.lastAiMessageId}::${res.delmasMeta.lastAiMessageAt}`;
-          const prevDSig = lastSeenMapRef.current.get('delmas-ia');
-          lastSeenMapRef.current.set('delmas-ia', dSig);
-          const isReadingDelmas = isPageVisible && activeOpenConvId === 'delmas-ia';
-          if (prevDSig !== dSig && !isReadingDelmas) {
-            const aiText = String(res.delmasMeta.lastAiMessageText || 'Nouvelle réponse IA').replace(/[#*_`]+/g, '').trim() || 'Nouvelle réponse IA';
-            playClipTokReceiveSound();
-            setItems((prev) => {
-              const old = prev.find((x) => x.convId === 'delmas-ia');
-              const prevLines = old?.messages && old.messages.length > 0 ? old.messages : old?.body ? [old.body] : [];
-              const merged = [...prevLines, aiText].slice(-5);
-              const notifItem: HeadsUpNotificationItem = {
-                id: 'ct_delmas-ia',
-                title: 'Assistant Delmas',
-                body: aiText,
-                messages: merged,
-                unreadCount: (old?.unreadCount || 0) + 1,
-                appLabel: 'ClipChat',
-                avatar: '',
-                createdAt: Date.now(),
-                kind: 'cliptok',
-                convId: 'delmas-ia',
-                targetName: 'Assistant Delmas',
-              };
-              return [notifItem, ...prev.filter((x) => x.convId !== 'delmas-ia')].slice(0, 12);
-            });
-            PushNotificationService.showGroupedChatNotification({
-              convId: 'delmas-ia',
-              senderName: 'Assistant Delmas',
-              latestText: aiText,
-              unreadCount: 1,
-              totalUnread: Math.max(1, totalUnread + 1),
-              icon: '/icons/clipchat-logo.png',
-              badge: '/icons/icon-72x72.png',
-              data: {
-                type: 'OPEN_CLIPTOK',
-                convId: 'delmas-ia',
-                url: '/?open=cliptok&convId=delmas-ia',
-              },
-            }).catch(() => {});
-          }
-        }
-      } catch {
-        // silencieux hors-ligne
-      }
-    };
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') pollClipTok();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-
-    pollClipTok();
-    const timer = window.setInterval(pollClipTok, 4500);
-    return () => {
-      cancelled = true;
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.clearInterval(timer);
-    };
   }, [isAuthenticated, notifEnabled]);
 
   // Polling léger des notifications globales StudyCloud (annonces Axio, pointage, congés, système) -> Bannières Heads-Up + Push OS/PWA
@@ -552,14 +335,16 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
       if (items.length <= 2) setIsExpanded(false);
 
       if (item.kind === 'cliptok') {
-        onOpenClipTok({
-          convId: item.convId,
-          targetUserId: item.targetUserId,
-          targetName: item.targetName,
-          targetAvatar: item.targetAvatar,
-          targetPhone: item.targetPhone,
-          targetRole: item.targetRole,
-        });
+        if (onOpenClipTok) {
+          onOpenClipTok({
+            convId: item.convId,
+            targetUserId: item.targetUserId,
+            targetName: item.targetName,
+            targetAvatar: item.targetAvatar,
+            targetPhone: item.targetPhone,
+            targetRole: item.targetRole,
+          });
+        }
       } else if (item.kind === 'ai_creation') {
         try {
           (window as any).__studycloudPendingOpenCreation = {
@@ -607,7 +392,6 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
       }
       if (next.length === 0) {
         PushNotificationService.clearAppBadge().catch(() => {});
-        window.dispatchEvent(new CustomEvent('studycloud_cliptok_badge_sync', { detail: { dismissed: true } }));
       }
       if (next.length <= 1) setIsExpanded(false);
       return next;
@@ -775,8 +559,8 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
                       getInitials(item.title)
                     )}
                   </div>
-                  <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full overflow-hidden border border-[#140F22] flex items-center justify-center">
-                    <ClipChatLogo className="w-full h-full rounded-full" />
+                  <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full overflow-hidden border border-[#140F22] bg-purple-600 flex items-center justify-center">
+                    <MessageCircle className="w-2.5 h-2.5 text-white" />
                   </span>
                 </div>
 
@@ -784,7 +568,7 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-black uppercase tracking-wider text-[#E879F9] truncate">
-                      {item.appLabel || 'ClipChat'}
+                      {item.appLabel || 'StudyCloud'}
                     </span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {item.unreadCount && item.unreadCount > 1 && (

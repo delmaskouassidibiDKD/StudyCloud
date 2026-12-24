@@ -47,7 +47,6 @@ import {
   NoteFlow3DIcon,
   Notifications3DIcon,
 } from './HomeApp3DIcons';
-import { ClipChatLogo } from './ClipChatLogo';
 import { MaintPro3DIcon } from './maintpro/MaintPro3DIcon';
 import { StudyHr3DIcon } from './studyhr/StudyHr3DIcon';
 import { DriveProAppIcon } from './drive-pro/DriveProAppIcon';
@@ -72,8 +71,6 @@ interface FoldersViewProps {
   activePreviewItem?: any;
   onOpenCreateShareLink?: (items: any[]) => void;
   onOpenStudySpace?: (file?: any, folderName?: string, folderFiles?: any[], isFullscreen?: boolean) => void;
-  onOpenClipChat?: () => void;
-  clipChatUnreadCount?: number;
   isActive?: boolean;
 }
 
@@ -88,8 +85,6 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   activePreviewItem,
   onOpenCreateShareLink,
   onOpenStudySpace,
-  onOpenClipChat,
-  clipChatUnreadCount = 0,
   isActive = true,
 }) => {
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
@@ -3131,43 +3126,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                     </span>
                   </div>
 
-                  {/* Application ClipChat (Messagerie instantanée — placée juste derrière NoteFlow) */}
-                  <div
-                    onClick={(e) => {
-                      if (hasMovedRef.current) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        return;
-                      }
-                      onOpenClipChat?.();
-                    }}
-                    className="group flex flex-col items-center cursor-pointer select-none transition-transform duration-200 hover:scale-105 active:scale-[0.98] w-full max-w-[76px] sm:max-w-[84px] md:max-w-none md:w-full"
-                    title="Ouvrir ClipChat"
-                  >
-                    <div className="relative w-14 h-14 sm:w-16 sm:h-16 md:w-18 md:h-18 lg:w-20 lg:h-20 flex items-center justify-center overflow-visible filter drop-shadow-[0_8px_18px_rgba(236,72,153,0.45)] dark:drop-shadow-[0_10px_24px_rgba(236,72,153,0.55)] group-hover:drop-shadow-[0_14px_28px_rgba(236,72,153,0.75)] group-hover:scale-110 active:scale-95 transition-all duration-300">
-                      <ClipChatLogo className="w-[92%] h-[92%]" />
-                      {clipChatUnreadCount > 0 && (
-                        <span className="absolute -top-1 -right-1 min-w-[20px] h-[20px] px-1 rounded-full bg-[#FF1E7A] text-white text-[10px] font-black flex items-center justify-center border-2 border-slate-900 shadow-lg leading-none">
-                          {clipChatUnreadCount >= 99 ? (
-                            <span className="inline-flex items-start leading-none">
-                              99<sup className="text-[7px] font-black leading-none -mt-0.5 ml-[0.5px]">+</sup>
-                            </span>
-                          ) : (
-                            clipChatUnreadCount
-                          )}
-                        </span>
-                      )}
-                    </div>
-
-                    <span className={`text-[8.5px] sm:text-[9.5px] md:text-[10.5px] font-bold mt-1 md:mt-1.5 text-center tracking-tight transition-colors line-clamp-2 leading-tight w-full ${dashboardWallpaper
-                        ? 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] bg-black/50 px-1 md:px-1.5 py-0.5 rounded-full border border-white/10'
-                        : 'text-stone-900 dark:text-stone-100'
-                      }`}>
-                      ClipChat
-                    </span>
-                  </div>
-
-                  {/* Application MaintPro (Gestion de Maintenance & Atelier — placée juste derrière ClipChat) */}
+                  {/* Application MaintPro (Gestion de Maintenance & Atelier — placée juste derrière NoteFlow) */}
                   <div
                     onClick={(e) => {
                       if (hasMovedRef.current) {
