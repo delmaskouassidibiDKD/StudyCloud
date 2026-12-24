@@ -1465,6 +1465,8 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
         apiKey: getGeminiApiKey() || undefined,
         isOrchestratorChat: false,
         skipChatHistory: true,
+        assistantContext: 'teacher_gradebook',
+        useAgentToolLoop: false,
         attachedFileName: currentAttachments[0]?.fileName,
         attachedFileContent: combinedDocText || undefined,
         imageBase64: targetImage?.imageBase64,

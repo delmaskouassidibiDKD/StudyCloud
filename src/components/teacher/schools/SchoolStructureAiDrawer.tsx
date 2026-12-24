@@ -236,6 +236,8 @@ Assure-toi que chaque "targetLevels" contient exactement les noms présents dans
         prompt: `${systemInstruction}\n\nDemande utilisateur : ${query}`,
         message: query,
         appId: 'moyennes',
+        assistantContext: 'teacher_gradebook',
+        useAgentToolLoop: false,
         delmasMode: effectivePower !== 'standard' ? 'powerful' : 'standard',
         model: activeModel?.model_id,
         selectedModel: activeModel?.model_id,
