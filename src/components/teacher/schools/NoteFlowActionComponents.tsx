@@ -325,9 +325,14 @@ export const NoteFlowCompactFileCard: React.FC<NoteFlowCompactFileCardProps> = (
   const effectiveFileName = fileName || (title && title.includes('.') ? title : undefined);
 
   const finalHref = (() => {
-    if (!download || !href) return href;
+    if (!href || /^(javascript|data|vbscript):/i.test(href.trim())) return '#';
+    if (!download) return href;
     try {
-      const u = new URL(href, typeof window !== 'undefined' ? window.location.origin : 'https://studycloud.app');
+      const u = new URL(
+        href,
+        typeof window !== 'undefined' ? window.location.origin : 'https://studycloud.dkd-technologies.com'
+      );
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return '#';
       if (u.pathname.includes('/api/noteflow/media')) {
         u.searchParams.set('dl', '1');
         if (effectiveFileName) {
@@ -335,8 +340,9 @@ export const NoteFlowCompactFileCard: React.FC<NoteFlowCompactFileCardProps> = (
         }
         return u.toString();
       }
+      return u.toString();
     } catch {}
-    return href;
+    return '#';
   })();
 
   return (

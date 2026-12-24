@@ -2322,9 +2322,12 @@ export default {
         let resolvedOpenRouterKey = "";
         let resolvedOpenRouterSecretName = DEFAULT_OPENROUTER_SECRET_NAME;
 
+        const hasExplicitClientModel = Boolean(
+          String(body.selectedModel || body.modelId || body.model || "").trim()
+        );
         if (isTeacherGradebookTop || isSellerCenterTop || delmasModeRequested === "standard" || isOpenRouterRequested) {
           orGlobalCfg = await getOpenRouterGlobalConfig(db);
-          if ((isTeacherGradebookTop || isSellerCenterTop) && !isOpenRouterRequested && orGlobalCfg.standard_model_id) {
+          if ((isTeacherGradebookTop || isSellerCenterTop) && !isOpenRouterRequested && !hasExplicitClientModel && orGlobalCfg.standard_model_id) {
             targetModel = orGlobalCfg.standard_model_id;
           }
         }

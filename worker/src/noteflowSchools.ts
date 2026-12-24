@@ -224,6 +224,13 @@ export async function ensureNoteFlowSchoolTables(db: any): Promise<void> {
     )`,
     `CREATE INDEX IF NOT EXISTS idx_nf_export_packs_school ON nf_official_export_packs(school_space_id, created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_nf_export_packs_token ON nf_official_export_packs(share_token)`,
+
+    `CREATE TABLE IF NOT EXISTS nf_secret_code_attempts (
+      scope_key TEXT PRIMARY KEY,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until INTEGER DEFAULT NULL,
+      updated_at INTEGER NOT NULL
+    )`,
   ];
 
   for (const sql of statements) {
@@ -402,14 +409,75 @@ function isValidOfficeZipBytes(bytes: Uint8Array): boolean {
   return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05) && (bytes[3] === 0x04 || bytes[3] === 0x06);
 }
 
+const SAFE_NOTEFLOW_MEDIA_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+]);
+
+const SAFE_NOTEFLOW_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
 function sanitizeSafeFileName(raw: string, fallback: string): string {
   const cleaned = String(raw || fallback)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^\.+/, '')
     .replace(/_+/g, '_')
     .slice(0, 96);
   return cleaned || fallback;
+}
+
+function ensureFileExtension(name: string, requiredExt: string): string {
+  const cleanExt = requiredExt.replace(/^\.+/, '').toLowerCase();
+  const base = sanitizeSafeFileName(name, `document.${cleanExt}`);
+  if (base.toLowerCase().endsWith(`.${cleanExt}`)) return base;
+  const stripped = base.replace(/\.[a-zA-Z0-9]{1,8}$/, '');
+  return `${stripped || 'document'}.${cleanExt}`.slice(0, 96);
+}
+
+async function checkScopedSecretRateLimit(db: any, scopeKey: string, now: number): Promise<{ locked: boolean; waitMins: number }> {
+  try {
+    const row: any = await db
+      .prepare(`SELECT failed_attempts, locked_until FROM nf_secret_code_attempts WHERE scope_key = ? LIMIT 1`)
+      .bind(scopeKey)
+      .first();
+    if (row?.locked_until && Number(row.locked_until) > now) {
+      return { locked: true, waitMins: Math.max(1, Math.ceil((Number(row.locked_until) - now) / 60_000)) };
+    }
+  } catch {}
+  return { locked: false, waitMins: 0 };
+}
+
+async function recordScopedSecretFailure(db: any, scopeKey: string, now: number): Promise<void> {
+  try {
+    const row: any = await db
+      .prepare(`SELECT failed_attempts, locked_until FROM nf_secret_code_attempts WHERE scope_key = ? LIMIT 1`)
+      .bind(scopeKey)
+      .first();
+    const prev = row && (!row.locked_until || Number(row.locked_until) <= now) ? Number(row.failed_attempts || 0) : 0;
+    const next = prev + 1;
+    const lockUntil = next >= MAX_FAILED_ATTEMPTS ? now + LOCKOUT_MS : null;
+    await db
+      .prepare(
+        `INSERT INTO nf_secret_code_attempts (scope_key, failed_attempts, locked_until, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(scope_key) DO UPDATE SET failed_attempts = excluded.failed_attempts, locked_until = excluded.locked_until, updated_at = excluded.updated_at`
+      )
+      .bind(scopeKey, next, lockUntil, now)
+      .run();
+  } catch {}
+}
+
+async function clearScopedSecretFailures(db: any, scopeKey: string): Promise<void> {
+  try {
+    await db.prepare(`DELETE FROM nf_secret_code_attempts WHERE scope_key = ?`).bind(scopeKey).run();
+  } catch {}
 }
 
 function parseJsonArray(raw: unknown): string[] {
@@ -1014,14 +1082,30 @@ export async function handleNoteFlowSchoolRoutes(
     const obj = await bucket.get(key);
     if (!obj) return errorResponse('Fichier introuvable.', 404, origin);
 
+    const rawContentType = String(obj.httpMetadata?.contentType || 'application/octet-stream')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const servedContentType = SAFE_NOTEFLOW_MEDIA_MIMES.has(rawContentType)
+      ? rawContentType
+      : 'application/octet-stream';
+    const isSafeImage = SAFE_NOTEFLOW_IMAGE_MIMES.has(servedContentType);
+    const storedExtMatch = key.match(/\.([a-zA-Z0-9]{1,8})$/);
+    const storedExt = storedExtMatch ? storedExtMatch[1].toLowerCase() : '';
+
     const headers: Record<string, string> = {
       ...corsHeaders(origin),
-      'Content-Type': obj.httpMetadata?.contentType || 'application/octet-stream',
+      'Content-Type': servedContentType,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cross-Origin-Resource-Policy': 'cross-origin',
       'Cache-Control': 'private, max-age=3600',
     };
-    if (forceDownload || dlName) {
-      const safeName = sanitizeSafeFileName(dlName || key.split('/').pop() || 'document', 'document');
-      headers['Content-Disposition'] = `${forceDownload ? 'attachment' : 'inline'}; filename="${safeName}"`;
+    const mustAttach = forceDownload || !isSafeImage;
+    if (mustAttach || dlName) {
+      const baseName = sanitizeSafeFileName(dlName || key.split('/').pop() || 'document', 'document');
+      const safeName = storedExt ? ensureFileExtension(baseName, storedExt) : baseName;
+      headers['Content-Disposition'] = `${mustAttach ? 'attachment' : 'inline'}; filename="${safeName}"`;
     }
     return new Response(obj.body, { status: 200, headers });
   }
@@ -1200,6 +1284,19 @@ export async function handleNoteFlowSchoolRoutes(
           return errorResponse('Accès temporairement verrouillé suite à plusieurs codes erronés.', 429, origin);
         }
         verified = await verifySecretCode(body.secretCode, teacher.secret_code_salt, teacher.secret_code_hash);
+        if (!verified) {
+          const nextFails = Number(teacher.failed_attempts || 0) + 1;
+          const lockUntil = nextFails >= MAX_FAILED_ATTEMPTS ? now + LOCKOUT_MS : null;
+          await db
+            .prepare(`UPDATE nf_school_teachers SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?`)
+            .bind(nextFails, lockUntil, now, teacher.id)
+            .run();
+        } else if (Number(teacher.failed_attempts || 0) > 0 || teacher.locked_until) {
+          await db
+            .prepare(`UPDATE nf_school_teachers SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?`)
+            .bind(now, teacher.id)
+            .run();
+        }
       }
       if (!verified) {
         return errorResponse('Session expirée ou identifiant secret invalide. Veuillez vous ré-identifier.', 401, origin);
@@ -1458,8 +1555,17 @@ export async function handleNoteFlowSchoolRoutes(
       if (!school) {
         return errorResponse('Établissement introuvable ou inactif.', 404, origin);
       }
+      const rateScope = `verify:${userId}:${school.id}`;
+      const rateCheck = await checkScopedSecretRateLimit(db, rateScope, now);
+      if (rateCheck.locked) {
+        return errorResponse(
+          `Trop de tentatives incorrectes. Réessayez dans ${rateCheck.waitMins} minute(s).`,
+          429,
+          origin
+        );
+      }
       const teachersRes: any = await db
-        .prepare(`SELECT * FROM nf_school_teachers WHERE school_space_id = ? AND status = 'active'`)
+        .prepare(`SELECT * FROM nf_school_teachers WHERE school_space_id = ? AND status = 'active' LIMIT 50`)
         .bind(school.id)
         .all();
       const candidates = teachersRes?.results || [];
@@ -1471,8 +1577,10 @@ export async function handleNoteFlowSchoolRoutes(
         }
       }
       if (!matchedTeacher) {
+        await recordScopedSecretFailure(db, rateScope, now);
         return errorResponse("Identifiant secret non reconnu dans cet établissement. Vérifiez le code remis par la direction.", 401, origin);
       }
+      await clearScopedSecretFailures(db, rateScope);
     } else {
       return errorResponse("Sélectionnez une école ou collez le lien reçu de l'école.", 400, origin);
     }
@@ -1560,6 +1668,7 @@ export async function handleNoteFlowSchoolRoutes(
     }
 
     let teacher: any = null;
+    const nowSubmit = Date.now();
     if (teacherId) {
       const candidate: any = await db
         .prepare(`SELECT * FROM nf_school_teachers WHERE id = ? AND school_space_id = ? AND status = 'active' LIMIT 1`)
@@ -1567,23 +1676,52 @@ export async function handleNoteFlowSchoolRoutes(
         .first();
       if (candidate) {
         const isAlreadyLinked = candidate.linked_user_id && String(candidate.linked_user_id) === userId;
-        const isCodeValid = secretCode
-          ? await verifySecretCode(secretCode, candidate.secret_code_salt, candidate.secret_code_hash)
-          : false;
-        if (isAlreadyLinked || isCodeValid) {
+        if (isAlreadyLinked) {
           teacher = candidate;
+        } else if (secretCode) {
+          if (candidate.locked_until && Number(candidate.locked_until) > nowSubmit) {
+            return errorResponse('Accès temporairement verrouillé suite à plusieurs codes erronés.', 429, origin);
+          }
+          const isCodeValid = await verifySecretCode(secretCode, candidate.secret_code_salt, candidate.secret_code_hash);
+          if (isCodeValid) {
+            teacher = candidate;
+            if (Number(candidate.failed_attempts || 0) > 0 || candidate.locked_until) {
+              await db
+                .prepare(`UPDATE nf_school_teachers SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?`)
+                .bind(nowSubmit, candidate.id)
+                .run();
+            }
+          } else {
+            const nextFails = Number(candidate.failed_attempts || 0) + 1;
+            const lockUntil = nextFails >= MAX_FAILED_ATTEMPTS ? nowSubmit + LOCKOUT_MS : null;
+            await db
+              .prepare(`UPDATE nf_school_teachers SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?`)
+              .bind(nextFails, lockUntil, nowSubmit, candidate.id)
+              .run();
+          }
         }
       }
     } else if (secretCode) {
+      const submitScope = `submit:${userId}:${school.id}`;
+      const rateCheck = await checkScopedSecretRateLimit(db, submitScope, nowSubmit);
+      if (rateCheck.locked) {
+        return errorResponse(`Trop de tentatives incorrectes. Réessayez dans ${rateCheck.waitMins} minute(s).`, 429, origin);
+      }
       const res: any = await db
-        .prepare(`SELECT * FROM nf_school_teachers WHERE school_space_id = ? AND status = 'active'`)
+        .prepare(`SELECT * FROM nf_school_teachers WHERE school_space_id = ? AND status = 'active' LIMIT 50`)
         .bind(school.id)
         .all();
       for (const cand of res?.results || []) {
+        if (cand.locked_until && Number(cand.locked_until) > nowSubmit) continue;
         if (await verifySecretCode(secretCode, cand.secret_code_salt, cand.secret_code_hash)) {
           teacher = cand;
           break;
         }
+      }
+      if (!teacher) {
+        await recordScopedSecretFailure(db, submitScope, nowSubmit);
+      } else {
+        await clearScopedSecretFailures(db, submitScope);
       }
     }
 
@@ -1926,10 +2064,10 @@ export async function handleNoteFlowSchoolRoutes(
       return jsonResponse({ success: true, logoUrl: await createSignedMediaPath(logoR2Key, jwtSecret) }, 200, origin);
     }
 
-    // DELETE /api/noteflow/schools/:id — Supprimer l'espace école (director uniquement)
+    // DELETE /api/noteflow/schools/:id — Supprimer l'espace école (propriétaire fondateur uniquement)
     if (!subPath && method === 'DELETE') {
-      if (role !== 'director') {
-        return errorResponse("Seul le Directeur principal peut supprimer l'espace établissement.", 403, origin);
+      if (role !== 'director' || String(school.owner_user_id) !== String(userId)) {
+        return errorResponse("Seul le Directeur propriétaire créateur peut supprimer l'espace établissement.", 403, origin);
       }
       const bucket = getPrimaryBucket(rawEnv);
       if (bucket) {
@@ -2138,7 +2276,7 @@ export async function handleNoteFlowSchoolRoutes(
         normalizeNameForComparison(memberFullName) !== normalizeNameForComparison(foundUser.name)
       ) {
         return errorResponse(
-          `Le nom saisi ne correspond pas exactement au nom du compte StudyCloud associé à cet email (nom attendu : « ${foundUser.name} »).`,
+          "Le nom saisi ne correspond pas au nom enregistré sur ce compte StudyCloud. Vérifiez l'orthographe exacte avec le collaborateur.",
           400,
           origin
         );
@@ -2351,7 +2489,7 @@ export async function handleNoteFlowSchoolRoutes(
       const now = Date.now();
 
       const existingRes: any = await db
-        .prepare(`SELECT academic_year, kind, parent_id, name FROM nf_school_structure WHERE school_space_id = ?`)
+        .prepare(`SELECT id, academic_year, kind, parent_id, name FROM nf_school_structure WHERE school_space_id = ?`)
         .bind(schoolId)
         .all();
       const existingKeys = new Set<string>(
@@ -2360,12 +2498,17 @@ export async function handleNoteFlowSchoolRoutes(
         )
       );
 
+      const existingIdSet = new Set<string>(
+        (existingRes?.results || []).map((r: any) => String(r.id || '')).filter(Boolean)
+      );
       for (const item of items.slice(0, 200)) {
         const kind = String(item.kind || '').trim();
         const name = String(item.name || '').trim().slice(0, 90);
         if (!['level', 'class', 'term', 'subject'].includes(kind) || !name) continue;
         const academicYear = String(item.academicYear || school.active_academic_year || '2026 - 2027').trim().slice(0, 40);
-        const parentId = item.parentId ? String(item.parentId).trim().slice(0, 80) : null;
+        const rawParentId = item.parentId ? String(item.parentId).trim().slice(0, 80) : null;
+        if (rawParentId && !existingIdSet.has(rawParentId)) continue;
+        const parentId = rawParentId;
         const dedupKey = `${academicYear}|${kind}|${parentId || ''}|${name.toLowerCase()}`;
         if (existingKeys.has(dedupKey)) continue;
         existingKeys.add(dedupKey);
@@ -2430,6 +2573,16 @@ export async function handleNoteFlowSchoolRoutes(
             ? String(body.parentId).trim().slice(0, 80)
             : null
           : existing.parent_id;
+      if (nextParentId && nextParentId !== existing.parent_id) {
+        const validParent: any = await db
+          .prepare(`SELECT id FROM nf_school_structure WHERE id = ? AND school_space_id = ? LIMIT 1`)
+          .bind(nextParentId, schoolId)
+          .first()
+          .catch(() => null);
+        if (!validParent?.id) {
+          return errorResponse('Élément parent introuvable dans cet établissement.', 400, origin);
+        }
+      }
       const nextCoeff =
         body.coefficient !== undefined
           ? body.coefficient !== null && body.coefficient !== ''
@@ -2506,18 +2659,21 @@ export async function handleNoteFlowSchoolRoutes(
           origin
         );
       }
+      const hasFullNameInput = fullName.length >= 2;
       const nameMatches =
-        !fullName ||
-        !foundUser.name ||
-        normalizeNameForComparison(fullName) === normalizeNameForComparison(foundUser.name);
+        hasFullNameInput &&
+        (!foundUser.name ||
+          normalizeNameForComparison(fullName) === normalizeNameForComparison(foundUser.name));
       return jsonResponse(
         {
           success: true,
           verified: nameMatches,
           studyCloudEmail: foundUser.email,
-          studyCloudName: foundUser.name || '',
+          studyCloudName: nameMatches ? foundUser.name || '' : '',
           nameMatches,
-          message: nameMatches
+          message: !hasFullNameInput
+            ? 'Compte StudyCloud détecté. Saisissez le nom complet du professeur pour confirmer la correspondance.'
+            : nameMatches
             ? 'Compte StudyCloud vérifié : nom et email correspondent.'
             : "Compte StudyCloud trouvé pour cet email, mais le nom ne correspond pas exactement au profil StudyCloud.",
         },
@@ -2574,7 +2730,7 @@ export async function handleNoteFlowSchoolRoutes(
         normalizeNameForComparison(fullName) !== normalizeNameForComparison(foundUser.name)
       ) {
         return errorResponse(
-          `Le nom saisi ne correspond pas au nom du compte StudyCloud associé à cet email (vérifiez le nom exact : « ${foundUser.name} »).`,
+          "Le nom saisi ne correspond pas au nom enregistré sur ce compte StudyCloud. Vérifiez l'orthographe exacte avec le professeur.",
           400,
           origin
         );
@@ -2726,7 +2882,7 @@ export async function handleNoteFlowSchoolRoutes(
             normalizeNameForComparison(nextFullName) !== normalizeNameForComparison(foundUser.name)
           ) {
             return errorResponse(
-              `Le nom saisi ne correspond pas au nom du compte StudyCloud associé à cet email (vérifiez le nom exact : « ${foundUser.name} »).`,
+              "Le nom saisi ne correspond pas au nom enregistré sur ce compte StudyCloud. Vérifiez l'orthographe exacte avec le professeur.",
               400,
               origin
             );
@@ -3082,9 +3238,9 @@ export async function handleNoteFlowSchoolRoutes(
       let excelKey: string | null = null;
       let pdfKey: string | null = null;
       let wordKey: string | null = null;
-      const excelName = sanitizeSafeFileName(body.excelFileName || `Dossier_Ministere_${termLabel}.xlsx`, 'Dossier_Ministere.xlsx');
-      const pdfName = sanitizeSafeFileName(body.pdfFileName || `Dossier_Ministere_${termLabel}.pdf`, 'Dossier_Ministere.pdf');
-      const wordName = sanitizeSafeFileName(body.wordFileName || `Dossier_Ministere_${termLabel}.docx`, 'Dossier_Ministere.docx');
+      const excelName = ensureFileExtension(body.excelFileName || `Dossier_Ministere_${termLabel}.xlsx`, 'xlsx');
+      const pdfName = ensureFileExtension(body.pdfFileName || `Dossier_Ministere_${termLabel}.pdf`, 'pdf');
+      const wordName = ensureFileExtension(body.wordFileName || `Dossier_Ministere_${termLabel}.docx`, 'docx');
 
       if (excelBytes) {
         excelKey = `noteflow-schools/${schoolId}/export-packs/${packId}/${excelName}`;

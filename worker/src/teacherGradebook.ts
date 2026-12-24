@@ -493,7 +493,22 @@ async function runBatchChunked(db: any, stmts: any[], chunkSize = 80): Promise<v
   }
 }
 
+const ALLOWED_SAFE_ID_TABLES = new Set([
+  'teacher_school_years',
+  'teacher_schools',
+  'teacher_study_levels',
+  'teacher_classes',
+  'teacher_terms',
+  'teacher_subjects',
+  'teacher_delmas_conversations',
+  'teacher_delmas_messages',
+  'teacher_delmas_files',
+]);
+
 async function resolveSafeNewId(db: any, table: string, candidate: any, prefix: string): Promise<string> {
+  if (!ALLOWED_SAFE_ID_TABLES.has(table)) {
+    throw new Error(`Invalid table name: ${table}`);
+  }
   const raw = typeof candidate === 'string' ? candidate.trim() : '';
   if (!raw || raw.length > 80 || raw === 'year-default' || !/^[a-zA-Z0-9_-]+$/.test(raw)) {
     return makeId(prefix);

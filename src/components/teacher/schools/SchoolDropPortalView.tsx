@@ -33,6 +33,7 @@ import {
 } from '../../../services/noteflowSchoolsApi';
 import { NoteFlowThemeToggleButton } from './SchoolWorkspaceShell';
 import { formatDateTimeFr, getNfTokens, useNoteFlowSchoolTheme } from './noteflowSchoolTheme';
+import { NoteFlow3DIcon } from '../../HomeApp3DIcons';
 
 interface SchoolDropPortalViewProps {
   dropToken: string;
@@ -110,8 +111,13 @@ export const SchoolDropPortalView: React.FC<SchoolDropPortalViewProps> = ({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 12 * 1024 * 1024) {
-      setSubmitError('Le fichier ne doit pas dépasser 12 Mo.');
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.pdf') && !lower.endsWith('.docx') && !lower.endsWith('.xlsx')) {
+      setSubmitError('Formats acceptés uniquement : PDF (.pdf), Word (.docx) ou Excel (.xlsx).');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setSubmitError('Le fichier ne doit pas dépasser 8 Mo.');
       return;
     }
     const reader = new FileReader();
@@ -140,8 +146,8 @@ export const SchoolDropPortalView: React.FC<SchoolDropPortalViewProps> = ({
     try {
       const lower = fileName.toLowerCase();
       const isPdf = lower.endsWith('.pdf');
-      const isWord = lower.endsWith('.doc') || lower.endsWith('.docx');
-      const isExcel = lower.endsWith('.xls') || lower.endsWith('.xlsx') || lower.endsWith('.csv');
+      const isWord = lower.endsWith('.docx');
+      const isExcel = lower.endsWith('.xlsx');
 
       const res = await submitGradesViaPublicDrop(dropToken, {
         dropSessionToken: session.dropSessionToken,
@@ -232,12 +238,17 @@ export const SchoolDropPortalView: React.FC<SchoolDropPortalViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <div className="hidden md:flex items-center gap-1.5 mr-1">
+            <NoteFlow3DIcon className="w-6 h-6" />
+            <span className={`text-xs font-extrabold tracking-tight ${tk.heading}`}>NoteFlow</span>
+          </div>
           <NoteFlowThemeToggleButton isBlack={isBlack} onToggle={toggleBlack} />
           <button
             type="button"
             onClick={() => onOpenInNoteFlow(dropToken)}
             className={`h-8 px-3 rounded-lg text-xs inline-flex items-center gap-1.5 whitespace-nowrap ${tk.btnSecondary}`}
           >
+            <NoteFlow3DIcon className="w-4 h-4 md:hidden shrink-0" />
             <span className="hidden sm:inline">Ouvrir dans NoteFlow</span>
             <span className="sm:hidden">NoteFlow</span>
             <ArrowRight className="w-3.5 h-3.5" />
@@ -331,7 +342,7 @@ export const SchoolDropPortalView: React.FC<SchoolDropPortalViewProps> = ({
                       Déposer un relevé de notes — {session.teacher.fullName}
                     </h2>
                     <p className={`text-xs ${tk.muted}`}>
-                      Année scolaire {session.school.activeAcademicYear} · Formats acceptés : PDF, Word (.docx), Excel (.xlsx / .csv)
+                      Année scolaire {session.school.activeAcademicYear} · Formats acceptés : PDF (.pdf), Word (.docx), Excel (.xlsx)
                     </p>
                   </div>
                   <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400">
@@ -436,10 +447,10 @@ export const SchoolDropPortalView: React.FC<SchoolDropPortalViewProps> = ({
                     <div className={`text-xs font-extrabold ${tk.heading}`}>
                       {fileName ? `Fichier sélectionné : ${fileName}` : 'Cliquez pour choisir votre relevé (PDF, Word ou Excel)'}
                     </div>
-                    <div className={`text-[11px] mt-0.5 ${tk.muted}`}>Taille maximale : 12 Mo</div>
+                    <div className={`text-[11px] mt-0.5 ${tk.muted}`}>Taille maximale : 8 Mo (PDF, .docx, .xlsx)</div>
                     <input
                       type="file"
-                      accept=".pdf,.doc,.docx,.xls,.xlsx,.csv"
+                      accept=".pdf,.docx,.xlsx"
                       onChange={handleFileChange}
                       className="hidden"
                     />

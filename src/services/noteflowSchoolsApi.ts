@@ -341,9 +341,27 @@ function notifyStorageRefresh() {
  */
 export function resolveNoteFlowMediaUrl(signedPath: string | null | undefined): string | null {
   if (!signedPath) return null;
-  if (/^https?:\/\//i.test(signedPath)) return signedPath;
+  const trimmed = String(signedPath).trim();
+  if (!trimmed) return null;
+  if (/^(javascript|data|vbscript):/i.test(trimmed)) return null;
   const base = getWorkerApiUrl().replace(/\/+$/, '');
-  const cleanPath = signedPath.startsWith('/') ? signedPath : `/${signedPath}`;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const baseOrigin = new URL(base).origin;
+      const appOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+      const isTrusted =
+        parsed.origin === baseOrigin ||
+        (appOrigin && parsed.origin === appOrigin) ||
+        parsed.hostname.endsWith('.dkd-technologies.com') ||
+        parsed.hostname.endsWith('.workers.dev');
+      return isTrusted ? parsed.toString() : null;
+    } catch {
+      return null;
+    }
+  }
+  if (trimmed.startsWith('//')) return null;
+  const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
   return `${base}${cleanPath}`;
 }
 
@@ -378,7 +396,7 @@ export function buildTeacherDropLinkUrl(dropLinkToken: string): string {
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
-      : 'https://studycloud.app';
+      : 'https://studycloud.dkd-technologies.com';
   return `${origin}/?noteflow_depot=${encodeURIComponent(dropLinkToken)}`;
 }
 

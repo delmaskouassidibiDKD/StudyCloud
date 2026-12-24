@@ -31,6 +31,7 @@ import {
   type SchoolStructurePlanInput,
 } from '../../../services/noteflowSchoolsApi';
 import { getNfTokens, useNoteFlowSchoolTheme } from './noteflowSchoolTheme';
+import { NoteFlow3DIcon } from '../../HomeApp3DIcons';
 
 interface SchoolStructureAiDrawerProps {
   open: boolean;
@@ -185,8 +186,16 @@ export const SchoolStructureAiDrawer: React.FC<SchoolStructureAiDrawerProps> = (
       } catch {}
     };
     void syncModels();
+    const handleLiveRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      void syncModels();
+    };
+    window.addEventListener('focus', handleLiveRefresh);
+    document.addEventListener('visibilitychange', handleLiveRefresh);
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', handleLiveRefresh);
+      document.removeEventListener('visibilitychange', handleLiveRefresh);
     };
   }, [open]);
 
@@ -209,6 +218,12 @@ export const SchoolStructureAiDrawer: React.FC<SchoolStructureAiDrawerProps> = (
         aiModels.find((m) => m.model_id === selectedModelId || m.id === selectedModelId) ||
         aiModels.find((m) => Number(m.is_default) === 1) ||
         aiModels[0];
+
+      if (activeModel?.paid_credits_only && !hasPurchasedCredits) {
+        setError('Ce modèle nécessite des crédits IA achetés. Achetez des crédits ou choisissez un modèle accessible avec les crédits gratuits.');
+        setGenerating(false);
+        return;
+      }
 
       const systemInstruction = `Tu es l'architecte pédagogique de NoteFlow pour l'établissement "${schoolName}" (année ${academicYear}).
 L'utilisateur te décrit la structure scolaire souhaitée (niveaux, classes, périodes, matières et coefficients).
@@ -306,8 +321,8 @@ Assure-toi que chaque "targetLevels" contient exactement les noms présents dans
         {/* Header */}
         <div className={`px-5 py-4 flex items-center justify-between gap-3 shrink-0 ${tk.modalHeader}`}>
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-[#0051c3] text-white flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4" />
+            <div className="w-9 h-9 rounded-lg bg-[#0051c3]/10 border border-[#0051c3]/25 flex items-center justify-center shrink-0">
+              <NoteFlow3DIcon className="w-6 h-6" />
             </div>
             <div className="min-w-0">
               <h2 className={`text-sm font-bold truncate ${tk.heading}`}>

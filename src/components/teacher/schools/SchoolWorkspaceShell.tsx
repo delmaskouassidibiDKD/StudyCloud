@@ -247,8 +247,12 @@ export const SchoolWorkspaceShell: React.FC<SchoolWorkspaceShellProps> = ({
   const handleLogoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 1.8 * 1024 * 1024) {
-      setCreateError('Le logo doit faire moins de 1,8 Mo.');
+    if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type)) {
+      setCreateError('Format de logo invalide. Utilisez une image PNG, JPG, WebP ou GIF.');
+      return;
+    }
+    if (file.size > 600 * 1024) {
+      setCreateError('Le logo ne doit pas dépasser 600 Ko.');
       return;
     }
     const reader = new FileReader();

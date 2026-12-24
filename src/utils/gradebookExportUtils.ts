@@ -684,6 +684,14 @@ export async function exportGradebookToWord(dataset: GradebookExportDataset): Pr
   triggerBlobDownload(blob, `${sanitizeExportFileName(dataset.fileBaseName)}.docx`);
 }
 
+function neutralizeSpreadsheetFormula(value: string): string {
+  if (!value) return '';
+  if (/^[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
 /**
  * Construit les formats presse-papiers TSV (pour Excel/Sheets) et HTML stylé (pour Word/Docs/Mail).
  */
@@ -692,10 +700,12 @@ export function buildGradebookClipboardPayloads(dataset: GradebookExportDataset)
   html: string;
 } {
   const sanitizeTsvCell = (v: unknown) =>
-    String(v ?? '')
-      .replace(/\t+/g, ' ')
-      .replace(/\r?\n+/g, ' ')
-      .trim();
+    neutralizeSpreadsheetFormula(
+      String(v ?? '')
+        .replace(/\t+/g, ' ')
+        .replace(/\r?\n+/g, ' ')
+        .trim()
+    );
 
   const lines: string[] = [
     dataset.headers.map(sanitizeTsvCell).join('\t'),
@@ -829,14 +839,14 @@ function sanitizeSheetName(raw: string, fallback = 'Feuille'): string {
  */
 export function buildGradebookXlsxBytes(dataset: GradebookExportDataset): Uint8Array {
   const aoa: Array<Array<string | number>> = [];
-  aoa.push([dataset.title || 'RELEVÉ DE MOYENNES']);
+  aoa.push([neutralizeSpreadsheetFormula(dataset.title || 'RELEVÉ DE MOYENNES')]);
   const sub = [dataset.schoolName, dataset.subtitle].filter(Boolean).join(' • ');
-  if (sub) aoa.push([sub]);
+  if (sub) aoa.push([neutralizeSpreadsheetFormula(sub)]);
   if (dataset.metaBadges && dataset.metaBadges.length > 0) {
-    aoa.push([dataset.metaBadges.join('  •  ')]);
+    aoa.push([neutralizeSpreadsheetFormula(dataset.metaBadges.join('  •  '))]);
   }
   aoa.push([]);
-  aoa.push(dataset.headers);
+  aoa.push(dataset.headers.map((h) => neutralizeSpreadsheetFormula(String(h ?? ''))));
 
   for (const r of dataset.rows) {
     aoa.push(
@@ -846,17 +856,17 @@ export function buildGradebookXlsxBytes(dataset: GradebookExportDataset): Uint8A
           const parsed = Number(val.replace(',', '.'));
           if (Number.isFinite(parsed)) return parsed;
         }
-        return val;
+        return neutralizeSpreadsheetFormula(val);
       })
     );
   }
 
   if (dataset.footerRow && dataset.footerRow.length > 0) {
-    aoa.push(dataset.headers.map((_, idx) => String(dataset.footerRow?.[idx] ?? '')));
+    aoa.push(dataset.headers.map((_, idx) => neutralizeSpreadsheetFormula(String(dataset.footerRow?.[idx] ?? ''))));
   }
   if (dataset.summaryNote) {
     aoa.push([]);
-    aoa.push([dataset.summaryNote]);
+    aoa.push([neutralizeSpreadsheetFormula(dataset.summaryNote)]);
   }
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -911,7 +921,8 @@ export async function buildGradebookMultiFormatPack(dataset: GradebookExportData
  */
 export function exportOfficialCsvFile(dataset: GradebookExportDataset): void {
   const escapeCsv = (v: unknown) => {
-    const s = String(v ?? '').replace(/\r?\n/g, ' ').trim();
+    const raw = String(v ?? '').replace(/\r?\n/g, ' ').trim();
+    const s = /^-?\d+([.,]\d+)?$/.test(raw) ? raw : neutralizeSpreadsheetFormula(raw);
     if (s.includes(';') || s.includes('"') || s.includes(',')) {
       return `"${s.replace(/"/g, '""')}"`;
     }
@@ -949,12 +960,12 @@ export function buildOfficialConsolidatedXlsxBytes(input: OfficialConsolidatedEx
 
   const appendDatasetSheet = (ds: GradebookExportDataset, rawName: string) => {
     const aoa: Array<Array<string | number>> = [];
-    aoa.push([ds.title]);
+    aoa.push([neutralizeSpreadsheetFormula(ds.title)]);
     const sub = [ds.schoolName, ds.subtitle].filter(Boolean).join(' • ');
-    if (sub) aoa.push([sub]);
-    if (ds.metaBadges && ds.metaBadges.length > 0) aoa.push([ds.metaBadges.join('  •  ')]);
+    if (sub) aoa.push([neutralizeSpreadsheetFormula(sub)]);
+    if (ds.metaBadges && ds.metaBadges.length > 0) aoa.push([neutralizeSpreadsheetFormula(ds.metaBadges.join('  •  '))]);
     aoa.push([]);
-    aoa.push(ds.headers);
+    aoa.push(ds.headers.map((h) => neutralizeSpreadsheetFormula(String(h ?? ''))));
     for (const r of ds.rows) {
       aoa.push(
         ds.headers.map((_, idx) => {
@@ -963,16 +974,16 @@ export function buildOfficialConsolidatedXlsxBytes(input: OfficialConsolidatedEx
             const n = Number(val.replace(',', '.'));
             if (Number.isFinite(n)) return n;
           }
-          return val;
+          return neutralizeSpreadsheetFormula(val);
         })
       );
     }
     if (ds.footerRow && ds.footerRow.length > 0) {
-      aoa.push(ds.headers.map((_, idx) => String(ds.footerRow?.[idx] ?? '')));
+      aoa.push(ds.headers.map((_, idx) => neutralizeSpreadsheetFormula(String(ds.footerRow?.[idx] ?? ''))));
     }
     if (ds.summaryNote) {
       aoa.push([]);
-      aoa.push([ds.summaryNote]);
+      aoa.push([neutralizeSpreadsheetFormula(ds.summaryNote)]);
     }
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws['!cols'] = ds.headers.map((h, idx) => {
