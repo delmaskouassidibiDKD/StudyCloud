@@ -179,13 +179,15 @@ export const AiModelPowerSelector: React.FC<AiModelPowerSelectorProps> = ({
       <div
         ref={popoverRef}
         role="listbox"
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
         style={{
           position: 'fixed',
           top: popoverPos.top,
           bottom: popoverPos.bottom,
           left: popoverPos.left,
           width: popoverPos.width,
-          zIndex: 99999,
+          zIndex: 2147483000,
         }}
         className={`rounded-xl p-1.5 ${popoverClasses}`}
       >

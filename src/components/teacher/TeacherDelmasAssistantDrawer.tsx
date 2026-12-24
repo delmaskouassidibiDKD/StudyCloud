@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Clock,
@@ -177,6 +177,7 @@ interface UiChatMessage {
   credits_deducted?: number;
   isStreaming?: boolean;
   isError?: boolean;
+  truncated?: boolean;
   createdAt: number;
 }
 
@@ -651,6 +652,15 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
   const purchasedCreditsRef = useRef<number | null>(null);
   const [giftCredits, setGiftCredits] = useState<number | null>(null);
   const [showPaidCreditsModal, setShowPaidCreditsModal] = useState<boolean>(false);
+  const [delmasMode, setDelmasMode] = useState<'standard' | 'powerful'>(() => {
+    try {
+      return localStorage.getItem('studycloud_teacher_delmas_mode') === 'powerful'
+        ? 'powerful'
+        : 'standard';
+    } catch {
+      return 'standard';
+    }
+  });
   const [powerModeStatus, setPowerModeStatus] = useState<OpenRouterPublicStatus>({
     powerModeEnabled: true,
     isBudgetAvailable: true,
@@ -660,37 +670,28 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     minUserCreditsRequired: 0.5,
   });
   const [powerModeNotice, setPowerModeNotice] = useState<string | null>(null);
+  const [workspaceSnapshot, setWorkspaceSnapshot] =
+    useState<TeacherDelmasWorkspaceSnapshot | null>(null);
   const [moyennesAppModels, setMoyennesAppModels] = useState<AppAiModelOption[]>([]);
   const [selectedMoyennesModelId, setSelectedMoyennesModelId] = useState<string>('');
   const [moyennesPowerLevel, setMoyennesPowerLevel] = useState<AiPowerLevel>('standard');
 
-  const activeMoyennesModel = useMemo(
-    () =>
-      moyennesAppModels.find(
-        (m) => m.id === selectedMoyennesModelId || m.model_id === selectedMoyennesModelId
-      ) ||
-      moyennesAppModels.find((m) => Number(m.is_default) === 1) ||
-      moyennesAppModels[0] ||
-      null,
-    [moyennesAppModels, selectedMoyennesModelId]
-  );
+  const activeMoyennesModel =
+    moyennesAppModels.find((m) => m.id === selectedMoyennesModelId || m.model_id === selectedMoyennesModelId) ||
+    moyennesAppModels.find((m) => Number(m.is_default) === 1) ||
+    moyennesAppModels[0] ||
+    null;
 
-  const [workspaceSnapshot, setWorkspaceSnapshot] =
-    useState<TeacherDelmasWorkspaceSnapshot | null>(null);
-
-  const handleFallbackToFreeModel = () => {
-    const freeModel =
-      moyennesAppModels.find((m) => !m.paid_credits_only) || moyennesAppModels[0] || null;
-    if (freeModel) {
-      const freeId = freeModel.model_id || freeModel.id;
-      const starredId = getStarredDefaultModel(moyennesAppModels)?.model_id || null;
-      setSelectedMoyennesModelId(freeId);
-      setMoyennesPowerLevel('standard');
-      saveAppAiSelection('moyennes', freeId, 'standard', starredId);
-    } else {
-      setMoyennesPowerLevel('standard');
+  const handleSelectDelmasMode = (mode: 'standard' | 'powerful') => {
+    if (mode === 'powerful' && !powerModeStatus.powerModeEnabled) {
+      setPowerModeNotice("Le Mode Puissant est temporairement désactivé par l'administrateur.");
+      return;
     }
+    setDelmasMode(mode);
     setPowerModeNotice(null);
+    try {
+      localStorage.setItem('studycloud_teacher_delmas_mode', mode);
+    } catch {}
   };
 
   const toggleCreditsVisibility = (msgId: string) => {
@@ -774,11 +775,11 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     };
   }, []);
 
-  // Contrôle en direct du solde D1 (user_ai_credits : payé vs gratuit) + modèles IA `moyennes` du tableau de bord à chaque ouverture
+  // Contrôle en direct du solde D1 (user_ai_credits : payé vs gratuit) + modèles assignés dans Applications IA -> moyennes
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
-    const sync = async () => {
+    const syncMoyennesModelsAndCredits = async () => {
       let paidLive = purchasedCreditsRef.current ?? 0;
       const uid = resolveActiveUserId();
       if (!uid) {
@@ -817,12 +818,16 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
 
       getOpenRouterPublicStatus()
         .then((st) => {
-          if (!cancelled) setPowerModeStatus(st);
+          if (cancelled) return;
+          setPowerModeStatus(st);
+          if (!st.powerModeEnabled) {
+            setDelmasMode((prev) => (prev === 'powerful' ? 'standard' : prev));
+          }
         })
         .catch(() => {});
     };
 
-    void sync();
+    void syncMoyennesModelsAndCredits();
     return () => {
       cancelled = true;
     };
@@ -1794,14 +1799,18 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
   };
 
   // Envoi d'un message à l'Assistant Delmas (facturation en crédits IA selon les tokens consommés, identique au Menu Création)
-  const handleSendMessage = async () => {
-    const rawText = inputValue.trim();
+  const handleSendMessage = async (overridePrompt?: string) => {
+    const rawText = (typeof overridePrompt === 'string' ? overridePrompt : inputValue).trim();
     if ((!rawText && pendingAttachments.length === 0) || isGenerating || isImportingFiles) {
       return;
     }
 
-    // Garde stricte si le modèle sélectionné dans le tableau de bord exige uniquement du crédit acheté
-    if (activeMoyennesModel?.paid_credits_only) {
+    // Garde crédits payants : vérifie soit la case "Crédits payants uniquement" du modèle assigné dans Moyennes, soit le Mode Puissant legacy
+    const requiresPaidForThisSend = activeMoyennesModel
+      ? Boolean(activeMoyennesModel.paid_credits_only)
+      : delmasMode === 'powerful' && powerModeStatus.powerModeEnabled;
+
+    if (requiresPaidForThisSend) {
       const uid = resolveActiveUserId();
       if (!uid) {
         purchasedCreditsRef.current = 0;
@@ -1828,10 +1837,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
           }
         } catch {}
       }
-      const minPaidRequired = Math.max(
-        0.01,
-        Number(activeMoyennesModel.min_credits_per_call || powerModeStatus.minUserCreditsRequired || 0.01)
-      );
+      const minPaidRequired = Math.max(0.01, Number(powerModeStatus.minUserCreditsRequired || 0.01));
       if (livePaid === null || livePaid <= 0 || livePaid < minPaidRequired) {
         setShowPaidCreditsModal(true);
         return;
@@ -1927,7 +1933,9 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     upsertOptimisticConversation(targetConversationId, autoTitle, liveContext);
 
     setMessages(messagesWithUser);
-    setInputValue('');
+    if (typeof overridePrompt !== 'string') {
+      setInputValue('');
+    }
     setPendingAttachments([]);
     setFileUploadWarning(null);
 
@@ -2053,22 +2061,27 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
       })),
     });
 
-    const effectivePower: AiPowerLevel = activeMoyennesModel?.supports_power_levels
-      ? moyennesPowerLevel
-      : 'standard';
-    const activeSendMode: 'standard' | 'powerful' =
-      effectivePower !== 'standard' ? 'powerful' : 'standard';
-    const activeModelDisplayName =
-      activeMoyennesModel?.nickname || activeMoyennesModel?.name || 'Assistant Delmas';
+    const activeModelIsOpenRouter = activeMoyennesModel
+      ? activeMoyennesModel.provider === 'openrouter' ||
+        (activeMoyennesModel.id.includes('/') && !activeMoyennesModel.id.startsWith('@cf/'))
+      : delmasMode === 'powerful' && powerModeStatus.powerModeEnabled;
+    const activeSendMode: 'standard' | 'powerful' = activeModelIsOpenRouter ? 'powerful' : 'standard';
+    const effectiveMoyennesPowerLevel: AiPowerLevel =
+      activeMoyennesModel?.supports_power_levels ? moyennesPowerLevel : 'standard';
+    const effectiveMoyennesModelId = activeMoyennesModel
+      ? activeMoyennesModel.id
+      : activeSendMode === 'powerful'
+      ? powerModeStatus.activeModelId || 'google/gemini-4-neon'
+      : resolvedKimiModelRef.current.modelId;
 
     setConvRunningLabel(
       targetConversationId,
       activeSendMode === 'powerful'
         ? hasNewAttachments
-          ? `${activeModelDisplayName} (${effectivePower === 'ultra' ? 'Ultra' : 'Puissant'}) lit vos fichiers...`
+          ? 'Mode Puissant lit vos fichiers...'
           : intentResult.intent === 'action'
-          ? `${activeModelDisplayName} (${effectivePower === 'ultra' ? 'Ultra' : 'Puissant'}) prépare votre tableau...`
-          : `${activeModelDisplayName} (${effectivePower === 'ultra' ? 'Ultra' : 'Puissant'}) analyse...`
+          ? 'Mode Puissant prépare votre tableau...'
+          : 'Mode Puissant analyse...'
         : hasNewAttachments
         ? 'Lecture du fichier en cours...'
         : intentResult.intent === 'action'
@@ -2324,13 +2337,6 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
           }
         : undefined;
 
-      const effectiveModelId =
-        activeMoyennesModel?.model_id ||
-        activeMoyennesModel?.id ||
-        selectedMoyennesModelId ||
-        kimiModel.modelId;
-      const effectiveDirectFileMode = Boolean(activeMoyennesModel?.direct_file_mode);
-
       const aiRes = await sendChatMessageToAi({
         messages: historyPayload,
         history: historyPayload,
@@ -2338,13 +2344,10 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         message: promptText,
         userId: activeUserId,
         conversationId: targetConversationId,
-        appId: 'moyennes',
         delmasMode: activeSendMode,
-        powerLevel: effectivePower,
-        model: effectiveModelId,
-        selectedModel: effectiveModelId,
-        modelId: effectiveModelId,
-        directFileMode: effectiveDirectFileMode,
+        powerLevel: effectiveMoyennesPowerLevel,
+        model: activeMoyennesModel ? effectiveMoyennesModelId : (activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId),
+        selectedModel: activeMoyennesModel ? effectiveMoyennesModelId : (activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId),
         apiKey: configuredToken || getGeminiApiKey() || undefined,
         apiToken: configuredToken,
         isOrchestratorChat: false,
@@ -2526,13 +2529,10 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
               messages: recoveryHistory,
               message: recoveryPrompt,
               history: recoveryHistory,
-              appId: 'moyennes',
               delmasMode: activeSendMode,
-              powerLevel: effectivePower,
-              model: effectiveModelId,
-              selectedModel: effectiveModelId,
-              modelId: effectiveModelId,
-              directFileMode: effectiveDirectFileMode,
+              powerLevel: effectiveMoyennesPowerLevel,
+              model: effectiveMoyennesModelId,
+              selectedModel: effectiveMoyennesModelId,
               apiKey: resolvedKimiModelRef.current.apiToken || getGeminiApiKey() || undefined,
               userId: resolveActiveUserId(),
               assistantContext: 'teacher_gradebook',
@@ -2708,6 +2708,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
           credits: respCredits,
           credits_deducted: respCredits,
           isStreaming: false,
+          truncated: Boolean(aiRes?.truncated),
           createdAt: Date.now(),
         };
         const baseLive = liveMessagesByConvRef.current.get(targetConversationId) || messagesWithUser;
@@ -3069,10 +3070,10 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         />
 
         {/* =================================================================== */}
-        {/* 1. EN-TÊTE SUPÉRIEUR (Historique | + | Dossier | Modèle IA | Langue | Fermer) */}
+        {/* 1. EN-TÊTE SUPÉRIEUR (Historique | + | FR FR | Fermer — SANS MODÈLE) */}
         {/* =================================================================== */}
         <div className="flex items-center justify-between px-2 sm:px-3.5 py-2 bg-[#23252a] border-b border-zinc-700/60 shrink-0 relative z-30 shadow-sm w-full max-w-full flex-nowrap gap-1 sm:gap-1.5">
-          {/* Groupe Gauche : Historique, + Nouvelle discussion, Dossier fichiers, Modèle IA */}
+          {/* Groupe Gauche : Historique, + Nouvelle discussion, Dossier fichiers */}
           <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-nowrap shrink">
             {/* Bouton Historique (avec indicateur discret des tâches en cours/terminées dans d'autres discussions) */}
             <button
@@ -3136,7 +3137,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
               </span>
             </button>
 
-            {/* Sélecteur dynamique des modèles IA assignés à NoteFlow / Moyennes dans le tableau de bord */}
+            {/* Sélecteur unifié multi-modèles & niveaux de puissance (derrière le bouton Dossier, piloté par Applications IA -> moyennes) */}
             <div className="relative shrink min-w-0">
               <AiModelPowerSelector
                 models={moyennesAppModels}
@@ -3160,20 +3161,17 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                 onSelectPowerLevel={(level) => {
                   const starredId = getStarredDefaultModel(moyennesAppModels)?.model_id || null;
                   setMoyennesPowerLevel(level);
-                  saveAppAiSelection(
-                    'moyennes',
-                    activeMoyennesModel?.model_id || selectedMoyennesModelId,
-                    level,
-                    starredId
-                  );
+                  saveAppAiSelection('moyennes', activeMoyennesModel?.model_id || selectedMoyennesModelId, level, starredId);
                 }}
-                onRequirePaidCredits={() => setShowPaidCreditsModal(true)}
+                onRequirePaidCredits={() => {
+                  setShowPaidCreditsModal(true);
+                }}
               />
             </div>
           </div>
 
-          {/* Groupe Droite : Sélecteur Langue (🌐 FR FR ⌄) + Bouton [🤖 Fermer] */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-nowrap">
+          {/* Groupe Droite : Sélecteur Langue (🌐 FR ⌄) + Bouton [🤖 Fermer] */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0 flex-nowrap">
             {/* Sélecteur de langue qui force l'IA à travailler dans la langue choisie */}
             <div className="relative" ref={mainLangMenuRef}>
               <button
@@ -3182,15 +3180,15 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                   e.stopPropagation();
                   setIsMainLangMenuOpen((prev) => !prev);
                 }}
-                className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-[#282a2f] hover:bg-[#32353b] border border-zinc-700/80 text-zinc-200 text-[11px] sm:text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95 touch-manipulation"
+                className="flex items-center gap-1 px-1.5 sm:px-2.5 py-1 rounded-lg bg-[#282a2f] hover:bg-[#32353b] border border-zinc-700/80 text-zinc-200 text-[10.5px] sm:text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95 touch-manipulation"
                 title={`Langue imposée à l'IA : ${currentChatLangObj.name}`}
               >
-                <Globe className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                <Globe className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-orange-400 shrink-0 hidden sm:inline" />
                 <span className="text-xs">{currentChatLangObj.flag}</span>
-                <span className="text-[11px] font-semibold">
+                <span className="hidden sm:inline text-[11px] font-semibold">
                   {currentChatLangObj.code.toUpperCase()}
                 </span>
-                <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+                <ChevronDown className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-zinc-400 shrink-0" />
               </button>
 
               {isMainLangMenuOpen && (
@@ -3831,6 +3829,26 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
 
                     {!msg.isStreaming && msg.content && !msg.isError && (
                       <div className="flex flex-col mt-2.5 pl-1">
+                        {msg.sender === 'ai' &&
+                          msg.id === messages[messages.length - 1]?.id &&
+                          Boolean(msg.truncated) &&
+                          !isGenerating && (
+                            <div className="mb-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleSendMessage(
+                                    'Continue exactement là où tu t’es arrêté, sans répéter ce que tu as déjà écrit.'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 hover:text-white text-xs font-bold transition-colors cursor-pointer"
+                              >
+                                <span>Continuer la réponse</span>
+                                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                              </button>
+                            </div>
+                          )}
+
                         {/* Pastille de consommation en crédits IA (identique au Menu Création) */}
                         {openCreditsMsgIds.has(msg.id) && (
                           <div className="mb-2 px-2.5 py-1 rounded-lg bg-zinc-900/95 border border-amber-500/35 text-amber-300 inline-flex items-center gap-1.5 text-xs animate-fadeIn shadow-xs w-fit">
@@ -4196,7 +4214,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                   )}
                 </div>
 
-                {/* Droite : Bouton Envoyer ou Arrêter */}
+                {/* Droite : Bouton Envoyer ou Arrêter (sélecteur IA déplacé dans l'en-tête) */}
                 <div className="flex items-center gap-1.5 shrink-0 self-end">
                   {isGenerating ? (
                     <button
@@ -4321,12 +4339,12 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                 <button
                   type="button"
                   onClick={() => {
-                    handleFallbackToFreeModel();
+                    handleSelectDelmasMode('standard');
                     setShowPaidCreditsModal(false);
                   }}
                   className="w-full py-1.5 text-[11px] font-semibold text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
                 >
-                  Utiliser un modèle compatible crédit gratuit
+                  Passer en Mode Standard (crédit gratuit)
                 </button>
               </div>
             </div>
