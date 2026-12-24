@@ -1322,6 +1322,11 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
     const currentAttachments = [...pendingAttachments];
     if ((!rawText && currentAttachments.length === 0) || isThinking || isImportingFiles) return;
 
+    if (activeMoyennesModel?.paid_credits_only && (purchasedCreditsRef.current ?? purchasedCredits ?? 0) <= 0) {
+      setShowPaidCreditsModal(true);
+      return;
+    }
+
     const promptText =
       rawText ||
       `Analyse ${currentAttachments.length > 1 ? 'ces fichiers joints' : 'ce fichier joint'} et dis-moi ce que tu proposes d'enregistrer dans mon établissement.`;
@@ -1403,10 +1408,9 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
 
       const effectiveModelId =
         activeMoyennesModel?.model_id || activeMoyennesModel?.id || selectedMoyennesModelId || undefined;
-      const effectivePower: AiPowerLevel =
-        moyennesPowerLevel !== 'standard' && (purchasedCredits ?? 0) <= 0
-          ? 'standard'
-          : moyennesPowerLevel;
+      const effectivePower: AiPowerLevel = activeMoyennesModel?.supports_power_levels
+        ? moyennesPowerLevel
+        : 'standard';
 
       const aiRes = await sendChatMessageToAi({
         messages: historyPayload,
@@ -1415,10 +1419,13 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
         message: promptText,
         userId: resolveActiveUserId(),
         conversationId: currentConversationId,
+        appId: 'moyennes',
         delmasMode: effectivePower !== 'standard' ? 'powerful' : 'standard',
         powerLevel: effectivePower,
         model: effectiveModelId,
         selectedModel: effectiveModelId,
+        modelId: effectiveModelId,
+        directFileMode: Boolean(activeMoyennesModel?.direct_file_mode),
         apiKey: getGeminiApiKey() || undefined,
         isOrchestratorChat: false,
         skipChatHistory: true,

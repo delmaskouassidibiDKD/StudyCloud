@@ -346,7 +346,6 @@ export async function sendChatMessageToAi(params: {
   file_name?: string;
   fileName?: string;
   powerMode?: boolean;
-  powerLevel?: 'standard' | 'puissant' | 'ultra';
   delmasMode?: 'standard' | 'powerful';
   engine?: 'gemini' | 'standard' | string;
   geminiApiKey?: string;
@@ -410,8 +409,6 @@ export async function sendChatMessageToAi(params: {
   power_mode_used?: boolean;
   power_mode_fallback_reason?: string;
   openrouter_model?: string;
-  finish_reason?: string;
-  truncated?: boolean;
   usage?: any;
 }> {
   const isPowerMode = Boolean(params.powerMode || params.engine === 'gemini');
@@ -437,9 +434,10 @@ export async function sendChatMessageToAi(params: {
     aiMsgId: params.aiMsgId || undefined,
     perceptionReport: params.perceptionReport || undefined,
     delmasMode: params.delmasMode || undefined,
-    powerLevel: params.powerLevel || undefined,
     model:
-      params.delmasMode === 'powerful'
+      params.model && params.model.startsWith('@cf/')
+        ? params.model
+        : params.delmasMode === 'powerful'
         ? params.model && params.model.includes('/') && !params.model.startsWith('@cf/')
           ? params.model
           : undefined
@@ -448,9 +446,15 @@ export async function sendChatMessageToAi(params: {
         : !params.model || params.model.includes('gemini')
         ? 'agent-delmas'
         : params.model || params.selectedModel,
-    powerMode: params.delmasMode === 'powerful' || params.powerLevel === 'puissant' || params.powerLevel === 'ultra',
-    isPowerMode: params.delmasMode === 'powerful' || params.powerLevel === 'puissant' || params.powerLevel === 'ultra',
-    engine: params.delmasMode === 'powerful' ? 'openrouter' : 'standard',
+    powerMode: params.delmasMode === 'powerful',
+    isPowerMode: params.delmasMode === 'powerful',
+    engine:
+      params.model && params.model.startsWith('@cf/')
+        ? 'standard'
+        : params.delmasMode === 'powerful' ||
+          (params.model && params.model.includes('/') && !params.model.startsWith('@cf/'))
+        ? 'openrouter'
+        : 'standard',
     geminiApiKey: undefined,
     apiKey: cleanExplicitKey || undefined,
     apiToken: cleanExplicitKey || undefined,
@@ -615,15 +619,7 @@ export async function sendChatMessageToAi(params: {
             return { response: "*(Tâche annulée par l'utilisateur)*", success: false, mode: 'chat' };
           }
         }
-        const isTrulyOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-        if (isTrulyOffline) {
-          const offlineErr: any = new Error("Veuillez vérifier que votre appareil est bien connecté à Internet (Wi-Fi ou données mobiles).");
-          offlineErr.isOffline = true;
-          throw offlineErr;
-        }
-        const serverErr: any = new Error("Le serveur IA du Menu Création est momentanément injoignable malgré votre connexion Internet. Réessayez dans quelques secondes.");
-        serverErr.isServerUnreachable = true;
-        throw serverErr;
+        throw new Error("Veuillez vérifier que votre appareil est bien connecté à Internet (Wi-Fi ou données mobiles).");
       }
     }
 
@@ -941,14 +937,6 @@ export async function sendChatMessageToAi(params: {
     tokens: typeof data.tokens === 'number' ? data.tokens : (typeof data.credits === 'number' ? data.credits : (data.usage?.totalTokens || (typeof data.tokens === 'string' ? parseInt(data.tokens, 10) : undefined))),
     credits: typeof data.credits === 'number' ? data.credits : (typeof data.tokens === 'number' ? data.tokens : (data.usage?.totalTokens || undefined)),
     credits_deducted: respCreditsDeducted,
-    finish_reason: data.finish_reason || data.finishReason || undefined,
-    truncated: Boolean(
-      data.truncated ||
-      data.finish_reason === 'length' ||
-      data.finish_reason === 'max_tokens' ||
-      data.finishReason === 'length' ||
-      data.finishReason === 'max_tokens'
-    ),
     usage: data.usage || undefined,
   };
 }
@@ -1379,9 +1367,6 @@ export async function sendDelmasChatMessage(params: {
   message: string;
   history?: Array<{ role: string; content: string }>;
   geminiApiKey?: string;
-  selectedModel?: string;
-  powerLevel?: 'standard' | 'puissant' | 'ultra';
-  delmasMode?: 'standard' | 'powerful';
   signal?: AbortSignal;
 }): Promise<{
   response: string;
@@ -1395,50 +1380,6 @@ export async function sendDelmasChatMessage(params: {
 }> {
   const dedicatedAiUrl = getAiWorkerUrl().replace(/\/+$/, '');
   const userGeminiApiKey = (params.geminiApiKey || getGeminiApiKey()).trim();
-
-  // Si un modèle spécifique ou un niveau de puissance est choisi dans l'en-tête d'Assistant Delmas,
-  // passer directement par le routeur IA StudyCloud unifié (respecte crédits payants & niveaux de puissance)
-  if (params.selectedModel && params.selectedModel.trim()) {
-    try {
-      const uid =
-        (typeof window !== 'undefined' &&
-          (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id'))) ||
-        undefined;
-      const unified = await sendChatMessageToAi({
-        prompt: params.message,
-        message: params.message,
-        messages: params.history || [],
-        history: params.history || [],
-        userId: uid && uid !== 'default-user' ? uid : undefined,
-        selectedModel: params.selectedModel.trim(),
-        model: params.selectedModel.trim(),
-        delmasMode: params.delmasMode || (params.selectedModel.startsWith('@cf/') ? 'standard' : 'powerful'),
-        powerLevel: params.powerLevel || 'standard',
-        skipChatHistory: true,
-        apiKey: userGeminiApiKey || undefined,
-        signal: params.signal,
-        abortSignal: params.signal,
-      });
-      if (unified && (unified.response || (unified as any).chat_response)) {
-        return {
-          success: true,
-          response: String(unified.response || (unified as any).chat_response || ''),
-          model: unified.model || params.selectedModel,
-          truncated: Boolean(unified.truncated),
-        } as any;
-      }
-    } catch (unifiedErr: any) {
-      if (
-        params.signal?.aborted ||
-        unifiedErr?.name === 'AbortError' ||
-        unifiedErr?.code === 'PURCHASED_CREDITS_REQUIRED' ||
-        unifiedErr?.isPurchasedCreditsRequired ||
-        unifiedErr?.status === 402
-      ) {
-        throw unifiedErr;
-      }
-    }
-  }
 
   // 0. Tente en priorité le cerveau neuronal Cloudflare Agent
   try {
@@ -1460,8 +1401,6 @@ export async function sendDelmasChatMessage(params: {
     history: params.history || [],
     delmasChat: true,
     mode: 'delmas',
-    selectedModel: params.selectedModel || undefined,
-    powerLevel: params.powerLevel || undefined,
     skipChatHistory: true, // Empêche explicitement tout enregistrement D1
     isDirectCreation: false,
     geminiApiKey: userGeminiApiKey,

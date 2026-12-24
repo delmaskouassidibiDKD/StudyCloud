@@ -19,12 +19,13 @@ import {
 import { AiModelPowerSelector } from '../../AiModelPowerSelector';
 import {
   fetchAppAiModels,
+  getStarredDefaultModel,
   resolveInitialAppAiSelection,
   saveAppAiSelection,
   type AiPowerLevel,
   type AppAiModelOption,
 } from '../../../services/appAiModelsService';
-import { sendChatMessageToAi } from '../../../services/api';
+import { getUserAiCreditsLive, sendChatMessageToAi } from '../../../services/api';
 import {
   applySchoolStructurePlan,
   type SchoolStructurePlanInput,
@@ -143,6 +144,7 @@ export const SchoolStructureAiDrawer: React.FC<SchoolStructureAiDrawerProps> = (
   const [aiModels, setAiModels] = useState<AppAiModelOption[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>('');
   const [powerLevel, setPowerLevel] = useState<AiPowerLevel>('standard');
+  const [hasPurchasedCredits, setHasPurchasedCredits] = useState<boolean>(true);
 
   const [prompt, setPrompt] = useState('');
   const [generating, setGenerating] = useState(false);
@@ -154,15 +156,35 @@ export const SchoolStructureAiDrawer: React.FC<SchoolStructureAiDrawerProps> = (
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    fetchAppAiModels('teacher-classes')
-      .then((list) => {
-        if (cancelled) return;
+    const syncModels = async () => {
+      let paidOk = true;
+      try {
+        const uid =
+          localStorage.getItem('unifolder_user_id') ||
+          localStorage.getItem('studycloud_user_id') ||
+          '';
+        if (uid && uid !== 'default-user') {
+          const creditsRes = await getUserAiCreditsLive(uid);
+          if (!cancelled && creditsRes?.success && creditsRes.credits) {
+            paidOk = Number(creditsRes.credits.purchased_remaining ?? 0) > 0;
+            setHasPurchasedCredits(paidOk);
+          }
+        } else {
+          paidOk = false;
+          if (!cancelled) setHasPurchasedCredits(false);
+        }
+      } catch {}
+
+      try {
+        const list = await fetchAppAiModels('moyennes', { force: true });
+        if (cancelled || !Array.isArray(list) || list.length === 0) return;
         setAiModels(list);
-        const init = resolveInitialAppAiSelection('teacher-classes', list);
+        const init = resolveInitialAppAiSelection('moyennes', list, paidOk);
         if (init.model?.model_id) setSelectedModelId(init.model.model_id);
         setPowerLevel(init.powerLevel);
-      })
-      .catch(() => {});
+      } catch {}
+    };
+    void syncModels();
     return () => {
       cancelled = true;
     };
@@ -202,6 +224,10 @@ RÉPONDS UNIQUEMENT avec un objet JSON valide (sans texte avant ni après) respe
 }
 Assure-toi que chaque "targetLevels" contient exactement les noms présents dans "levels".`;
 
+      const effectivePower: AiPowerLevel = activeModel?.supports_power_levels
+        ? powerLevel
+        : 'standard';
+
       const res = await sendChatMessageToAi({
         messages: [
           { role: 'system', content: systemInstruction },
@@ -209,10 +235,13 @@ Assure-toi que chaque "targetLevels" contient exactement les noms présents dans
         ],
         prompt: `${systemInstruction}\n\nDemande utilisateur : ${query}`,
         message: query,
-        appId: 'teacher-classes',
+        appId: 'moyennes',
+        delmasMode: effectivePower !== 'standard' ? 'powerful' : 'standard',
         model: activeModel?.model_id,
+        selectedModel: activeModel?.model_id,
         modelId: activeModel?.model_id,
-        powerLevel,
+        powerLevel: effectivePower,
+        directFileMode: Boolean(activeModel?.direct_file_mode),
       });
 
       const rawText = String(res?.response || res?.chat_response || '');
@@ -306,22 +335,27 @@ Assure-toi que chaque "targetLevels" contient exactement les noms présents dans
                 models={aiModels}
                 selectedModelId={selectedModelId}
                 powerLevel={powerLevel}
+                hasPurchasedCredits={hasPurchasedCredits}
                 direction="down"
                 align="right"
                 compact
                 theme={isBlack ? 'dark' : 'adaptive'}
                 onSelectModel={(model, nextLevel) => {
-                  setSelectedModelId(model.model_id);
+                  const chosenId = model.model_id || model.id;
+                  setSelectedModelId(chosenId);
                   setPowerLevel(nextLevel);
-                  const defId = aiModels.find((m) => m.is_default)?.model_id || null;
-                  saveAppAiSelection('teacher-classes', model.model_id, nextLevel, defId);
+                  const defId = getStarredDefaultModel(aiModels)?.model_id || null;
+                  saveAppAiSelection('moyennes', chosenId, nextLevel, defId);
                 }}
                 onSelectPowerLevel={(nextLevel) => {
                   setPowerLevel(nextLevel);
                   if (selectedModelId) {
-                    const defId = aiModels.find((m) => m.is_default)?.model_id || null;
-                    saveAppAiSelection('teacher-classes', selectedModelId, nextLevel, defId);
+                    const defId = getStarredDefaultModel(aiModels)?.model_id || null;
+                    saveAppAiSelection('moyennes', selectedModelId, nextLevel, defId);
                   }
+                }}
+                onRequirePaidCredits={() => {
+                  setError('Ce modèle nécessite des crédits IA achetés.');
                 }}
               />
             </div>
