@@ -1972,37 +1972,74 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       {/* 2. ZONE DE DISCUSSION PRINCIPALE — AÉRÉE, STYLE MENU CRÉATION       */}
       {/* =================================================================== */}
       <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
-        {/* Barre supérieure épurée (zéro surcharge, zéro chevauchement mobile) */}
-        <div className="shrink-0 h-13 px-2.5 sm:px-6 border-b border-slate-200/80 dark:border-[#293746] flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        {/* Barre supérieure épurée (zéro surcharge, alignée sur une seule ligne même sur téléphone) */}
+        <div className="shrink-0 h-12 sm:h-13 px-2 sm:px-6 border-b border-slate-200/80 dark:border-[#293746] flex items-center justify-between gap-1.5 sm:gap-4 flex-nowrap">
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink">
             <button
               type="button"
               onClick={() => setHistoryOpen((v) => !v)}
               title={historyOpen ? 'Masquer l’historique' : 'Afficher les discussions'}
-              className="w-8 h-8 rounded-md border border-slate-200 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#223241] flex items-center justify-center text-slate-600 dark:text-[#9AAAB6] shrink-0 cursor-pointer"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-md border border-slate-200 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#223241] flex items-center justify-center text-slate-600 dark:text-[#9AAAB6] shrink-0 cursor-pointer"
             >
-              {historyOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+              {historyOpen ? <PanelLeftClose className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <PanelLeftOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
             </button>
             <div className="shrink-0 flex items-center">
-              <DelmasRobot size={24} variant="blue" floating />
+              <DelmasRobot size={22} variant="blue" floating />
             </div>
-            <span className="hidden sm:inline text-sm font-bold tracking-tight truncate text-slate-900 dark:text-white">
+            <span className="hidden md:inline text-sm font-bold tracking-tight truncate text-slate-900 dark:text-white">
               {activeConversation ? activeConversation.title : activeModelLabel}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Sélecteur de langue (force l'assistant à répondre dans la langue choisie, comme dans le Menu Création) */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0 flex-nowrap min-w-0">
+            {/* Sélecteur unifié multi-modèles & niveaux de puissance directement dans l'en-tête */}
+            {selectorModels.length > 0 ? (
+              <AiModelPowerSelector
+                models={selectorModels}
+                selectedModelId={selectedModelId}
+                powerLevel={powerLevel}
+                hasPurchasedCredits={purchasedCredits > 0}
+                disabled={sending}
+                direction="down"
+                align="right"
+                theme="adaptive"
+                compact
+                fallbackLabel={activeModelLabel}
+                onSelectModel={(model, nextPower) => {
+                  setSelectedModelId(model.id);
+                  setPowerLevel(nextPower);
+                  saveAppAiSelection('maintpro', model.id, nextPower);
+                }}
+                onSelectPowerLevel={(level) => {
+                  setPowerLevel(level);
+                  saveAppAiSelection('maintpro', selectedModelId, level);
+                }}
+                onRequirePaidCredits={(model) => {
+                  setPaidCreditsAlert({
+                    open: true,
+                    modelName: model.name,
+                    message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
+                  });
+                }}
+              />
+            ) : (
+              <span className="inline-flex items-center gap-1 h-7 sm:h-8 px-2 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-[#E7EDF2] max-w-[115px] sm:max-w-[155px] truncate">
+                <Bot className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+                <span className="truncate">{activeModelLabel}</span>
+              </span>
+            )}
+
+            {/* Sélecteur de langue compact */}
             <div
-              className="inline-flex items-center h-8 px-1.5 sm:px-2 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] gap-1"
+              className="inline-flex items-center h-7 sm:h-8 px-1 sm:px-2 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] gap-0.5 sm:gap-1 shrink-0"
               title="Langue de réponse de l’assistant"
             >
-              <Languages className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+              <Languages className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
               <select
                 value={selectedLanguage}
                 onChange={(e) => setSelectedLanguage(e.target.value)}
                 aria-label="Choisir la langue de réponse"
-                className="bg-transparent text-xs font-semibold text-slate-700 dark:text-[#E7EDF2] outline-none cursor-pointer pr-0.5 max-w-[82px] sm:max-w-none"
+                className="bg-transparent text-[10.5px] sm:text-xs font-semibold text-slate-700 dark:text-[#E7EDF2] outline-none cursor-pointer pr-0.5 max-w-[54px] sm:max-w-none"
               >
                 {AI_LANGUAGE_OPTIONS.map((opt) => (
                   <option
@@ -2016,33 +2053,11 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
               </select>
             </div>
 
-            {models.length > 1 ? (
-              <select
-                value={selectedModelId}
-                onChange={(e) => setSelectedModelId(e.target.value)}
-                aria-label="Choisir un assistant"
-                className="h-8 px-2 sm:px-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-xs font-semibold text-slate-800 dark:text-[#E7EDF2] max-w-[125px] sm:max-w-[175px] outline-none focus:border-[#2457D6] cursor-pointer"
-              >
-                {models.map((m) => (
-                  <option
-                    key={`${m.source}:${m.model_id}`}
-                    value={m.model_id}
-                    className="bg-white dark:bg-[#1B2632] text-slate-900 dark:text-[#E7EDF2]"
-                  >
-                    {m.nickname || m.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-xs font-semibold text-slate-700 dark:text-[#E7EDF2] max-w-[140px] truncate">
-                <Bot className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
-                <span className="truncate">{activeModelLabel}</span>
-              </span>
-            )}
             <button
               type="button"
               onClick={handleNewConversation}
-              className="h-8 px-2 sm:px-3 rounded-md border border-slate-200 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#223241] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              title="Nouvelle discussion"
+              className="h-7 sm:h-8 px-1.5 sm:px-3 rounded-md border border-slate-200 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#223241] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Nouvelle</span>
@@ -2512,8 +2527,8 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                 className="sc-ai-composer-textarea w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-[#E7EDF2] placeholder:text-slate-400 dark:placeholder:text-[#7E94A6] outline-none resize-none"
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center justify-between gap-1.5 sm:gap-2 pt-0.5 flex-nowrap">
+                <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
                   {/* Importer image, PDF visuel, Office, audio ou vidéo */}
                   <input
                     ref={fileInputRef}
@@ -2528,7 +2543,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     disabled={processingFile || pendingAttachments.length >= MAX_ATTACHMENTS}
                     onClick={() => fileInputRef.current?.click()}
                     title="Importer une image, PDF (même scanné), Word, Excel, PowerPoint, audio ou vidéo"
-                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#223241] disabled:opacity-45 text-xs font-medium text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#223241] disabled:opacity-45 text-xs font-medium text-slate-700 dark:text-[#C6D4DF] shrink-0 cursor-pointer"
                   >
                     {processingFile ? (
                       <AiBreathingLoader size="sm" tone="blue" />
@@ -2543,7 +2558,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     type="button"
                     onClick={() => setWebSearchEnabled((v) => !v)}
                     title="Activer ou désactiver la recherche sur Internet"
-                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border text-xs font-medium transition-colors shrink-0 cursor-pointer ${
                       webSearchEnabled
                         ? 'bg-[#EFF4FF] dark:bg-blue-500/20 border-[#2457D6] dark:border-blue-400 text-[#2457D6] dark:text-blue-300'
                         : 'border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#223241] text-slate-600 dark:text-[#9AAAB6]'
@@ -2553,48 +2568,9 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     <span className="hidden sm:inline">Internet</span>
                   </button>
 
-                  {/* Sélecteur unifié multi-modèles & niveaux de puissance */}
-                  {selectorModels.length > 0 ? (
-                    <AiModelPowerSelector
-                      models={selectorModels}
-                      selectedModelId={selectedModelId}
-                      powerLevel={powerLevel}
-                      hasPurchasedCredits={purchasedCredits > 0}
-                      disabled={sending}
-                      direction="up"
-                      theme="adaptive"
-                      compact
-                      onSelectModel={(model) => {
-                        setSelectedModelId(model.id);
-                        const nextPower: AiPowerLevel = model.supports_power_levels ? powerLevel : 'standard';
-                        if (!model.supports_power_levels) setPowerLevel('standard');
-                        saveAppAiSelection('maintpro', model.id, nextPower);
-                      }}
-                      onSelectPowerLevel={(level) => {
-                        setPowerLevel(level);
-                        saveAppAiSelection('maintpro', selectedModelId, level);
-                      }}
-                      onRequirePaidCredits={(model) => {
-                        setPaidCreditsAlert({
-                          open: true,
-                          modelName: model.name,
-                          message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
-                        });
-                      }}
-                    />
-                  ) : (
-                    <div
-                      className="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-blue-200/80 dark:border-blue-500/35 bg-[#EFF4FF]/70 dark:bg-blue-500/15 text-xs font-semibold text-[#1D46B3] dark:text-blue-200 max-w-[165px] sm:max-w-[200px]"
-                      title={`Modèle actif : ${activeModelLabel}`}
-                    >
-                      <Bot className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
-                      <span className="truncate">{activeModelLabel}</span>
-                    </div>
-                  )}
-
                   {wordCount > 800 && (
                     <span
-                      className={`text-[11px] font-medium tabular-nums px-1.5 ${
+                      className={`text-[11px] font-medium tabular-nums px-1 shrink-0 ${
                         isOverWordLimit ? 'text-red-600 dark:text-red-400 font-bold' : 'text-slate-400'
                       }`}
                     >
@@ -2603,7 +2579,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-nowrap">
                   {/* Micro dictée vocale (comme dans le Menu Création) */}
                   <button
                     type="button"
@@ -2611,7 +2587,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     onClick={toggleDictation}
                     title={isDictating ? 'Arrêter la dictée vocale' : 'Parler au micro pour écrire'}
                     aria-label={isDictating ? 'Arrêter la dictée vocale' : 'Dictée vocale'}
-                    className={`h-8 px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors shrink-0 cursor-pointer ${
                       isDictating
                         ? 'bg-red-600 hover:bg-red-700 border-red-600 text-white animate-pulse'
                         : 'border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#223241] text-slate-700 dark:text-[#C6D4DF]'

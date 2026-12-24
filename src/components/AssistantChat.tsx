@@ -10322,14 +10322,47 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             </span>
           </button>
 
-          {/* Identité de l'agent actif (Agent Delmas uniquement) */}
+          {/* Sélecteur unifié multi-modèles & niveaux de puissance dans l'en-tête */}
           <div className="relative shrink min-w-0">
-            <div
-              className="flex items-center px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-semibold border border-zinc-700/80 bg-zinc-800/90 text-zinc-200 shrink-0 shadow-xs select-none"
-              title={currentModelDisplay}
-            >
-              <span className="max-w-[110px] sm:max-w-[160px] truncate">{currentModelDisplay}</span>
-            </div>
+            {creationAppModels.length > 0 ? (
+              <AiModelPowerSelector
+                models={creationAppModels}
+                selectedModelId={selectedModel}
+                powerLevel={powerLevel}
+                hasPurchasedCredits={livePurchasedCredits > 0}
+                disabled={isAiBusy}
+                direction="down"
+                align="left"
+                theme="dark"
+                compact
+                fallbackLabel={currentModelDisplay}
+                onSelectModel={(model, nextPower) => {
+                  setSelectedModel(model.id);
+                  setPowerLevel(nextPower);
+                  saveAppAiSelection('creation-ia', model.id, nextPower);
+                }}
+                onSelectPowerLevel={(level) => {
+                  setPowerLevel(level);
+                  saveAppAiSelection('creation-ia', selectedModel, level);
+                }}
+                onRequirePaidCredits={(model) => {
+                  setPaidCreditsModal({
+                    open: true,
+                    purchasedRemaining: livePurchasedCredits,
+                    giftRemaining: liveGiftCredits,
+                    modelName: model.name,
+                    message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
+                  });
+                }}
+              />
+            ) : (
+              <div
+                className="flex items-center px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-semibold border border-zinc-700/80 bg-zinc-800/90 text-zinc-200 shrink-0 shadow-xs select-none"
+                title={currentModelDisplay}
+              >
+                <span className="max-w-[95px] sm:max-w-[160px] truncate">{currentModelDisplay}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -11460,39 +11493,6 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                   )}
 
                   <div className="flex items-center justify-between pt-0.5 gap-2">
-                    {creationAppModels.length > 0 && (
-                      <div className="shrink-0">
-                        <AiModelPowerSelector
-                          models={creationAppModels}
-                          selectedModelId={selectedModel}
-                          powerLevel={powerLevel}
-                          hasPurchasedCredits={livePurchasedCredits > 0}
-                          disabled={isAiBusy}
-                          direction="up"
-                          theme="dark"
-                          compact
-                          onSelectModel={(model) => {
-                            setSelectedModel(model.id);
-                            const nextPower: AiPowerLevel = model.supports_power_levels ? powerLevel : 'standard';
-                            if (!model.supports_power_levels) setPowerLevel('standard');
-                            saveAppAiSelection('creation-ia', model.id, nextPower);
-                          }}
-                          onSelectPowerLevel={(level) => {
-                            setPowerLevel(level);
-                            saveAppAiSelection('creation-ia', selectedModel, level);
-                          }}
-                          onRequirePaidCredits={(model) => {
-                            setPaidCreditsModal({
-                              open: true,
-                              purchasedRemaining: livePurchasedCredits,
-                              giftRemaining: liveGiftCredits,
-                              modelName: model.name,
-                              message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
-                            });
-                          }}
-                        />
-                      </div>
-                    )}
                     <div className="flex items-center gap-2 overflow-x-auto flex-1 mr-2 custom-scrollbar pb-1">
                       {!hasAnyContextChip && (
                         <div className="flex items-center gap-1.5 px-2.5 py-1 bg-zinc-800/60 border border-zinc-700/60 rounded-lg text-zinc-400 text-[10px] sm:text-[11px] font-medium shrink-0 select-none" title="Aucun fichier d'étude n'est actuellement sélectionné">

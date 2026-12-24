@@ -382,10 +382,12 @@ export const studyHrApi = {
 
   // --- Assistant IA Axio (parité MaintPro : modèles, conversations persistées, stockage & crédits) ---
   getAiModels: (tenantId: string) =>
-    studyHrFetch<{ models: AxioAiModelOption[]; hasExplicitAssignments: boolean; creditsBalance: number }>(
-      '/api/studyhr/ai/models',
-      { tenantId }
-    ),
+    studyHrFetch<{
+      models: AxioAiModelOption[];
+      hasExplicitAssignments: boolean;
+      creditsBalance: number;
+      purchasedCredits?: number;
+    }>('/api/studyhr/ai/models', { tenantId }),
 
   listAiConversations: (tenantId: string) =>
     studyHrFetch<{ conversations: AxioAiConversation[] }>('/api/studyhr/ai/conversations', { tenantId }),
@@ -428,6 +430,7 @@ export const studyHrApi = {
       prompt: string;
       conversationId?: string | null;
       modelId?: string;
+      powerLevel?: 'standard' | 'puissant' | 'ultra';
       language?: string;
       webSearch?: boolean;
       attachments?: AxioAiAttachmentInput[];

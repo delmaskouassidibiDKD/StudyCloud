@@ -17,6 +17,7 @@ import {
   History,
   Image as ImageIcon,
   Languages,
+  Lock,
   MessageSquare,
   Mic,
   MicOff,
@@ -31,8 +32,15 @@ import {
 } from 'lucide-react';
 import { DelmasRobot } from '../DelmasRobot';
 import { AiBreathingLoader } from '../AiBreathingLoader';
+import { AiModelPowerSelector } from '../AiModelPowerSelector';
 import { MaintAiRichContent } from '../maintpro/MaintAiRichContent';
 import { isNativeSpeechRecognitionSupported, transcribeAudioBlobWithCloudflare } from '../../services/liveVoiceEngine';
+import {
+  loadSavedAppAiSelection,
+  saveAppAiSelection,
+  type AiPowerLevel,
+  type AppAiModelOption,
+} from '../../services/appAiModelsService';
 import { studyHrApi } from '../../services/studyHrApi';
 import {
   buildUserScopedAiKey,
@@ -315,7 +323,27 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   );
 
   const [creditsBalance, setCreditsBalance] = useState<number | null>(null);
+  const [purchasedCredits, setPurchasedCredits] = useState<number>(0);
+  const [powerLevel, setPowerLevel] = useState<AiPowerLevel>(() => loadSavedAppAiSelection('studyhr').powerLevel);
+  const [paidCreditsAlert, setPaidCreditsAlert] = useState<{ open: boolean; modelName: string; message?: string }>({
+    open: false,
+    modelName: '',
+  });
   const [creditAlert, setCreditAlert] = useState<{ message: string; isBillingBlocked?: boolean } | null>(null);
+
+  useEffect(() => {
+    const onCreditsUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent)?.detail;
+      if (detail && typeof detail.balance === 'number') {
+        setCreditsBalance(detail.balance);
+      }
+      if (detail && typeof detail.purchased === 'number') {
+        setPurchasedCredits(Math.max(0, Number(detail.purchased)));
+      }
+    };
+    window.addEventListener('studycloud_user_credits_updated', onCreditsUpdated);
+    return () => window.removeEventListener('studycloud_user_credits_updated', onCreditsUpdated);
+  }, []);
 
   const [language, setLanguage] = useState<string>(() => {
     try {
@@ -479,16 +507,33 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     if (!current.conversationsLoaded) setLoadingConvs(true);
     try {
       const [mRes, cRes] = await Promise.all([
-        studyHrApi.getAiModels(tenantId).catch(() => ({ models: [], hasExplicitAssignments: false, creditsBalance: 0 })),
+        studyHrApi
+          .getAiModels(tenantId)
+          .catch(() => ({ models: [], hasExplicitAssignments: false, creditsBalance: 0, purchasedCredits: 0 })),
         studyHrApi.listAiConversations(tenantId).catch(() => ({ conversations: [] })),
       ]);
-      setModels(mRes.models || []);
+      const fetchedModels = mRes.models || [];
+      const fetchedPurchased = Math.max(0, Number((mRes as any).purchasedCredits ?? 0));
+      setModels(fetchedModels);
       setCreditsBalance(typeof mRes.creditsBalance === 'number' ? mRes.creditsBalance : null);
-      if (mRes.models?.length > 0) {
-        const def = mRes.models.find((m) => m.is_default === 1) || mRes.models[0];
+      setPurchasedCredits(fetchedPurchased);
+      if (fetchedModels.length > 0) {
+        const saved = loadSavedAppAiSelection('studyhr');
+        const savedMatch = saved.modelId
+          ? fetchedModels.find((m) => m.id === saved.modelId || m.model_id === saved.modelId)
+          : null;
+        const accessibleSaved =
+          savedMatch && (!savedMatch.paid_credits_only || fetchedPurchased > 0) ? savedMatch : null;
+        const def = fetchedModels.find((m) => m.is_default === 1) || fetchedModels[0];
+        const accessibleFallback =
+          fetchedPurchased > 0 ? def : fetchedModels.find((m) => !m.paid_credits_only) || def;
         setSelectedModelId((prev) => {
-          if (prev && mRes.models.some((m) => m.id === prev || m.model_id === prev)) return prev;
-          return def.id || def.model_id;
+          const prevMatch = prev
+            ? fetchedModels.find((m) => m.id === prev || m.model_id === prev)
+            : null;
+          if (prevMatch && (!prevMatch.paid_credits_only || fetchedPurchased > 0)) return prevMatch.id || prevMatch.model_id;
+          const chosen = accessibleSaved || accessibleFallback;
+          return chosen.id || chosen.model_id;
         });
       }
       const list = cRes.conversations || [];
@@ -813,6 +858,20 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       return;
     }
 
+    const activeSelModel =
+      models.find((m) => m.id === selectedModelId || m.model_id === selectedModelId) ||
+      models.find((m) => m.is_default === 1) ||
+      models[0] ||
+      null;
+    if (activeSelModel?.paid_credits_only && purchasedCredits <= 0) {
+      setPaidCreditsAlert({
+        open: true,
+        modelName: activeSelModel.nickname || activeSelModel.name || 'Modèle IA',
+        message: 'Ce modèle est réservé aux crédits IA payants. Achetez des crédits ou sélectionnez un modèle gratuit.',
+      });
+      return;
+    }
+
     const targetConvKey = existingActiveKey || createDraftConvKey();
     const serverConvIdForApi = isDraftConvKey(targetConvKey) ? null : targetConvKey;
     const liveLabel = resolveAxioThinkingLabel(textToSend, attsToSend, webSearch);
@@ -865,6 +924,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     const runTenantId = tenantId;
     const runScopeKey = scopeKey;
     const runModelId = selectedModelId || undefined;
+    const runPowerLevel: AiPowerLevel = activeSelModel?.supports_power_levels ? powerLevel : 'standard';
     const runLanguage = language;
     const runWebSearch = webSearch;
 
@@ -880,6 +940,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
             prompt: textToSend,
             conversationId: serverConvIdForApi,
             modelId: runModelId,
+            powerLevel: runPowerLevel,
             language: runLanguage,
             webSearch: runWebSearch,
             attachments: attsToSend,
@@ -1009,8 +1070,10 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           })
           .catch(() => {});
       } catch (err: any) {
+        const isPaidOnlyErr = err?.code === 'PURCHASED_CREDITS_REQUIRED';
         const isCreditErr =
-          err?.status === 402 || err?.code === 'INSUFFICIENT_AI_CREDITS' || err?.code === 'BILLING_AI_BLOCKED';
+          !isPaidOnlyErr &&
+          (err?.status === 402 || err?.code === 'INSUFFICIENT_AI_CREDITS' || err?.code === 'BILLING_AI_BLOCKED');
         updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(runScopeKey, (prev) => {
           const nextRunning = { ...prev.runningByConv };
           delete nextRunning[targetConvKey];
@@ -1035,7 +1098,15 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
             },
           };
         });
-        if (isCreditErr) {
+        if (isPaidOnlyErr) {
+          setPaidCreditsAlert({
+            open: true,
+            modelName: selectedModelLabel,
+            message:
+              err?.message ||
+              'Ce modèle est réservé aux crédits IA payants. Achetez des crédits ou choisissez un modèle gratuit.',
+          });
+        } else if (isCreditErr) {
           window.dispatchEvent(new CustomEvent('studycloud_insufficient_credits', { detail: { message: err?.message } }));
         } else {
           onToast?.(err?.message || 'Impossible de contacter l’Assistant Axio.', 'error');
@@ -1162,6 +1233,24 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     [models, selectedModelId]
   );
   const selectedModelLabel = selectedModel?.nickname || selectedModel?.name || 'Agent Delmas';
+
+  const selectorModels = useMemo<AppAiModelOption[]>(
+    () =>
+      models.map((m) => ({
+        id: m.id || m.model_id,
+        model_id: m.model_id || m.id,
+        name: m.nickname || m.name || m.model_id,
+        source: m.source || 'cloudflare',
+        provider: m.provider || (m.source === 'openrouter' ? 'openrouter' : 'cloudflare'),
+        is_default: m.is_default === 1,
+        supports_vision: Boolean(m.detected_vision ?? m.supports_vision),
+        detected_vision: Boolean(m.detected_vision ?? m.supports_vision),
+        supports_power_levels: Boolean(m.supports_power_levels),
+        direct_file_mode: m.direct_file_mode !== false,
+        paid_credits_only: Boolean(m.paid_credits_only),
+      })),
+    [models]
+  );
 
   return (
     <div
@@ -1351,54 +1440,58 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
       {/* Colonne principale du Chat */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Barre d'en-tête IA épurée (identique à MaintPro) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-4 dark:border-white/10 dark:bg-[#090E22]">
-          <div className="flex min-w-0 items-center gap-2.5">
+        {/* Barre d'en-tête IA unifiée (une seule ligne compacte sur mobile et desktop) */}
+        <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 border-b border-slate-200 bg-white px-2.5 py-2 sm:px-4 dark:border-white/10 dark:bg-[#090E22]">
+          <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
-              className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 lg:hidden dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
+              className="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg sm:rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 lg:hidden dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
               title="Historique des conversations"
             >
-              <History className="h-4 w-4" />
+              <History className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
             <div className="shrink-0 flex items-center">
-              <DelmasRobot size={24} variant="blue" floating />
+              <DelmasRobot size={22} variant="blue" floating />
             </div>
-            <h2 className="truncate text-sm font-bold text-slate-900 dark:text-white">
+            <h2 className="hidden md:block truncate text-sm font-bold text-slate-900 dark:text-white">
               Assistant IA Axio
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* Sélecteur de modèle */}
-            {models.length > 1 ? (
-              <select
-                value={selectedModelId}
-                onChange={(e) => setSelectedModelId(e.target.value)}
-                className="h-8 max-w-[155px] rounded-xl border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700 focus:outline-none cursor-pointer dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
-                title="Modèle IA"
-              >
-                {models.map((m) => (
-                  <option
-                    key={`${m.source}:${m.id}`}
-                    value={m.id}
-                    className="bg-white dark:bg-[#0B122A] text-slate-900 dark:text-slate-100"
-                  >
-                    {m.nickname || m.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="inline-flex h-8 max-w-[150px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200">
-                <Bot className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-                <span className="truncate">{selectedModelLabel}</span>
-              </span>
-            )}
+          <div className="flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-1 sm:gap-1.5">
+            {/* Sélecteur multi-modèles + niveaux de puissance dans l'en-tête */}
+            <AiModelPowerSelector
+              models={selectorModels}
+              selectedModelId={selectedModel?.id || selectedModelId}
+              powerLevel={powerLevel}
+              purchasedCredits={purchasedCredits}
+              onSelectModel={(nextId) => {
+                setSelectedModelId(nextId);
+                saveAppAiSelection('studyhr', nextId, powerLevel);
+              }}
+              onSelectPower={(lvl) => {
+                setPowerLevel(lvl);
+                saveAppAiSelection('studyhr', selectedModel?.id || selectedModelId, lvl);
+              }}
+              onLockedPaidModelClick={(m) =>
+                setPaidCreditsAlert({
+                  open: true,
+                  modelName: m.name,
+                  message:
+                    'Ce modèle est réservé aux crédits IA payants. Achetez des crédits ou choisissez un modèle gratuit.',
+                })
+              }
+              direction="down"
+              align="right"
+              theme="adaptive"
+              compact
+              fallbackLabel={selectedModelLabel}
+            />
 
-            {/* Sélecteur de langue */}
-            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1 dark:border-white/10 dark:bg-white/[0.06]">
-              <Languages className="h-3.5 w-3.5 text-indigo-500" />
+            {/* Sélecteur de langue compact */}
+            <div className="flex h-7 sm:h-8 shrink-0 items-center gap-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 px-1.5 sm:px-2 dark:border-white/10 dark:bg-white/[0.06]">
+              <Languages className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-indigo-500 shrink-0" />
               <select
                 value={language}
                 onChange={(e) => {
@@ -1407,11 +1500,11 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     localStorage.setItem('axio_ai_lang', e.target.value);
                   } catch {}
                 }}
-                className="bg-transparent text-[11px] font-bold text-slate-700 focus:outline-none dark:text-slate-200"
+                className="bg-transparent text-[10px] sm:text-[11px] font-bold text-slate-700 focus:outline-none dark:text-slate-200 max-w-[34px] sm:max-w-none"
                 title="Langue de réponse"
               >
                 {LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>
+                  <option key={l.code} value={l.code} className="bg-white dark:bg-[#0B122A] text-slate-900 dark:text-slate-100">
                     {l.short} · {l.label}
                   </option>
                 ))}
@@ -1423,18 +1516,19 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenPricing?.('ai')}
-                className="flex h-8 items-center gap-1.5 rounded-xl border border-amber-300/60 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200"
+                className="flex h-7 sm:h-8 shrink-0 items-center gap-1 rounded-lg sm:rounded-xl border border-amber-300/60 bg-amber-50 px-1.5 sm:px-2.5 text-[10px] sm:text-[11px] font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200 whitespace-nowrap"
                 title="Solde crédits IA"
               >
-                <Coins className="h-3.5 w-3.5" />
-                <span>{creditsBalance.toFixed(1)} cr.</span>
+                <Coins className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" />
+                <span>{creditsBalance.toFixed(1)}</span>
+                <span className="hidden sm:inline">cr.</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={handleNewConversation}
-              className="flex h-8 items-center gap-1 rounded-xl bg-indigo-600 px-2.5 text-[11px] font-semibold text-white hover:bg-indigo-700"
+              className="flex h-7 sm:h-8 shrink-0 items-center gap-1 rounded-lg sm:rounded-xl bg-indigo-600 px-2 sm:px-2.5 text-[11px] font-semibold text-white hover:bg-indigo-700"
               title="Nouveau chat"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -1870,8 +1964,8 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                 className="sc-ai-composer-textarea w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-400 outline-none resize-none"
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 pt-0.5">
+                <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1885,7 +1979,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     disabled={attaching || sending || attachments.length >= MAX_ATTACHMENTS}
                     onClick={() => fileInputRef.current?.click()}
                     title="Joindre une image, PDF (même scanné), Word, Excel, PowerPoint, audio ou vidéo"
-                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-[#0D142B] hover:bg-slate-100 dark:hover:bg-[#1B274A] disabled:opacity-45 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-[#0D142B] hover:bg-slate-100 dark:hover:bg-[#1B274A] disabled:opacity-45 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                   >
                     {attaching ? (
                       <AiBreathingLoader size="sm" tone="indigo" />
@@ -1899,7 +1993,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     type="button"
                     onClick={() => setWebSearch((w) => !w)}
                     title="Activer ou désactiver la recherche sur Internet"
-                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer shrink-0 ${
                       webSearch
                         ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-500 dark:border-indigo-400 text-indigo-700 dark:text-indigo-200'
                         : 'border-slate-200 dark:border-white/15 bg-white dark:bg-[#0D142B] hover:bg-slate-100 dark:hover:bg-[#1B274A] text-slate-600 dark:text-slate-300'
@@ -1909,37 +2003,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                     <span className="hidden sm:inline">Internet</span>
                   </button>
 
-                  {/* Modèle IA actif directement dans la barre d'envoi */}
-                  <div
-                    className="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-indigo-200/80 dark:border-indigo-500/35 bg-indigo-50/75 dark:bg-indigo-500/15 text-xs font-semibold text-indigo-700 dark:text-indigo-200 max-w-[165px] sm:max-w-[200px]"
-                    title={`Modèle actif : ${selectedModelLabel}`}
-                  >
-                    <Bot className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    {models.length > 1 ? (
-                      <select
-                        value={selectedModelId}
-                        onChange={(e) => setSelectedModelId(e.target.value)}
-                        aria-label="Modèle actif dans la barre d'envoi"
-                        className="bg-transparent text-xs font-semibold text-indigo-700 dark:text-indigo-200 outline-none cursor-pointer truncate max-w-[130px] sm:max-w-[165px]"
-                      >
-                        {models.map((m) => (
-                          <option
-                            key={`bar:${m.source}:${m.id}`}
-                            value={m.id}
-                            className="bg-white dark:bg-[#0B122A] text-slate-900 dark:text-slate-100"
-                          >
-                            {m.nickname || m.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="truncate">{selectedModelLabel}</span>
-                    )}
-                  </div>
-
                   {promptWords > 800 && (
                     <span
-                      className={`text-[11px] font-medium tabular-nums px-1.5 ${
+                      className={`text-[11px] font-medium tabular-nums px-1.5 shrink-0 ${
                         promptWords > MAX_PROMPT_WORDS ? 'text-rose-500 font-bold' : 'text-slate-400'
                       }`}
                     >
@@ -1948,14 +2014,14 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={toggleVoiceRecording}
                     disabled={isTranscribing}
                     title={isRecording ? 'Arrêter la dictée vocale' : 'Parler au micro pour écrire'}
                     aria-label={isRecording ? 'Arrêter la dictée vocale' : 'Dictée vocale'}
-                    className={`h-8 px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
                       isRecording
                         ? 'bg-rose-600 hover:bg-rose-700 border-rose-600 text-white animate-pulse'
                         : 'border-slate-200 dark:border-white/15 bg-white dark:bg-[#0D142B] hover:bg-slate-100 dark:hover:bg-[#1B274A] text-slate-700 dark:text-slate-200'
@@ -1976,11 +2042,11 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                   <button
                     type="submit"
                     disabled={sending || promptWords > MAX_PROMPT_WORDS || (!prompt.trim() && attachments.length === 0)}
-                    className="h-8 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    className="h-7 sm:h-8 px-2.5 sm:px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
                     title="Envoyer"
                   >
                     {sending ? <AiBreathingLoader size="sm" tone="white" /> : <Send className="w-3.5 h-3.5" />}
-                    <span>Envoyer</span>
+                    <span className="hidden xs:inline sm:inline">Envoyer</span>
                   </button>
                 </div>
               </div>
@@ -1988,6 +2054,62 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Alerte modèle réservé aux crédits IA payants */}
+      {paidCreditsAlert.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-amber-300/60 dark:border-amber-500/30 bg-white dark:bg-[#0D142B] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-300">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Crédits IA payants requis
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  {paidCreditsAlert.message ||
+                    `Le modèle « ${paidCreditsAlert.modelName} » nécessite des crédits IA achetés. Les crédits gratuits ne peuvent pas être utilisés sur ce modèle.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
+              >
+                Fermer
+              </button>
+              {onOpenPricing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaidCreditsAlert({ open: false, modelName: '' });
+                    onOpenPricing('ai');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm"
+                >
+                  Acheter des crédits IA
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

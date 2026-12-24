@@ -869,7 +869,8 @@ async function ensureStorageTables(db) {
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('cliptok', 'ClipTok / ClipChat', 'Média & Communauté', 'Résumés intelligents, modération, légendes et discussions vidéo.', 'CLIP', 1, 1, 5)`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('seller-center', 'StudyMarket', 'Boutiques & Ventes', 'Assistance vendeurs, fiches produits et support marketplace.', 'SHOP', 1, 1, 6)`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('tableau-de-bord', 'Tableau de Bord', 'Administration', 'Console admin, diagnostics IA et vérifications en direct.', 'ADM', 1, 1, 7)`),
-        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('maintpro', 'StudyCloud Maintenance', 'Maintenance & GMAO', 'IA Maintenance en lecture seule : équipements, DI/OT, préventif, stocks, équipes, habilitations, factures et diagnostics.', 'GMAO', 1, 1, 8)`)
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('maintpro', 'StudyCloud Maintenance', 'Maintenance & GMAO', 'IA Maintenance en lecture seule : équipements, DI/OT, préventif, stocks, équipes, habilitations, factures et diagnostics.', 'GMAO', 1, 1, 8)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('studyhr', 'Axio (Entreprise & RH)', 'RH & Gestion Entreprise', 'Assistant IA Axio : employés, sections, présences, congés, paie, contrats, annonces et analyse de documents RH.', 'AXIO', 1, 1, 9)`)
       ]).catch(() => {});
     } catch (eInitApps) {}
 
@@ -31492,7 +31493,9 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
   // 6. GET /api/public/app-ai-config?app=<appId> (100 % public, ZERO secret exposé !)
   if (request.method === 'GET' && path === '/api/public/app-ai-config') {
     try {
-      const appId = String(url.searchParams.get('app') || 'dkd-studio').trim();
+      const rawAppId = String(url.searchParams.get('app') || 'dkd-studio').trim().toLowerCase();
+      const safeAppId = /^[a-z0-9_-]{1,64}$/.test(rawAppId) ? rawAppId : 'dkd-studio';
+      const appId = safeAppId === 'axio' ? 'studyhr' : safeAppId;
       const [appRow, assignRes, unified] = await Promise.all([
         safeFirst(db, "SELECT id, name, category, description, icon, is_active FROM ai_apps_registry WHERE id = ?", [appId]),
         db.prepare("SELECT * FROM ai_app_model_assignments WHERE app_id = ? ORDER BY is_default DESC, sort_order ASC").bind(appId).all().catch(() => ({ results: [] })),

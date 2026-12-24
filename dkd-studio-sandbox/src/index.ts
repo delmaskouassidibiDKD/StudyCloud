@@ -1087,6 +1087,19 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
+      const studioRate = await checkDistributedRateLimit(env.DB, `studio_agent:${auth.userId}`, 40, 60_000);
+      if (!studioRate.allowed) {
+        return json(
+          {
+            success: false,
+            code: "RATE_LIMITED",
+            error: "Trop de requêtes sur DKD Studio. Patientez quelques secondes avant de réessayer.",
+          },
+          429,
+          cors
+        );
+      }
+
       await ensureEnterpriseStudioSchema(env.DB);
       let ownership = await verifyProjectOwnership(env.DB, projectId, auth.userId);
       if (!ownership.allowed) {

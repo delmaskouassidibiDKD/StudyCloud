@@ -127,7 +127,7 @@ export const AiModelPowerSelector: React.FC<AiModelPowerSelectorProps> = ({
   };
 
   return (
-    <div ref={rootRef} className="relative inline-flex items-center shrink-0">
+    <div ref={rootRef} className="relative inline-flex items-center shrink min-w-0 max-w-full">
       <button
         type="button"
         disabled={disabled}
@@ -137,8 +137,10 @@ export const AiModelPowerSelector: React.FC<AiModelPowerSelectorProps> = ({
           if (disabled) return;
           setOpen((v) => !v);
         }}
-        className={`inline-flex items-center gap-1.5 rounded-lg font-semibold transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${
-          compact ? 'px-2 py-1 text-[11px] min-h-[30px]' : 'px-2.5 py-1.5 text-xs min-h-[34px]'
+        className={`inline-flex items-center gap-1 sm:gap-1.5 rounded-lg font-semibold transition-all duration-150 whitespace-nowrap shrink min-w-0 max-w-full cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${
+          compact
+            ? 'px-1.5 sm:px-2.5 py-1 text-[10.5px] sm:text-xs h-7 sm:h-8'
+            : 'px-2.5 py-1.5 text-xs min-h-[34px]'
         } ${triggerClasses}`}
         title={
           activeSupportsPower
@@ -157,12 +159,12 @@ export const AiModelPowerSelector: React.FC<AiModelPowerSelectorProps> = ({
             }`}
           />
         ) : null}
-        <span className="truncate max-w-[115px] sm:max-w-[155px]">{activeLabel}</span>
+        <span className="truncate max-w-[76px] xs:max-w-[96px] sm:max-w-[155px]">{activeLabel}</span>
         {activeSupportsPower && (
           <>
-            <span className="opacity-45" aria-hidden="true">·</span>
+            <span className="opacity-45 shrink-0" aria-hidden="true">·</span>
             <span
-              className={`font-bold ${
+              className={`font-bold shrink-0 text-[10px] sm:text-[11px] ${
                 powerLevel === 'ultra'
                   ? 'text-amber-400'
                   : powerLevel === 'puissant'
@@ -177,7 +179,7 @@ export const AiModelPowerSelector: React.FC<AiModelPowerSelectorProps> = ({
           </>
         )}
         <ChevronDown
-          className={`w-3.5 h-3.5 opacity-70 shrink-0 transition-transform duration-150 ${
+          className={`w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-70 shrink-0 transition-transform duration-150 ${
             open ? 'rotate-180' : ''
           }`}
         />
@@ -186,7 +188,7 @@ export const AiModelPowerSelector: React.FC<AiModelPowerSelectorProps> = ({
       {open && (
         <div
           role="listbox"
-          className={`absolute z-[1300] w-[280px] sm:w-[315px] rounded-xl p-1.5 ${popoverClasses} ${
+          className={`absolute z-[1300] w-[272px] sm:w-[315px] max-w-[calc(100vw-20px)] rounded-xl p-1.5 ${popoverClasses} ${
             direction === 'up' ? 'bottom-full mb-2' : 'top-full mt-2'
           } ${align === 'right' ? 'right-0' : 'left-0'}`}
         >
@@ -208,7 +210,7 @@ export const AiModelPowerSelector: React.FC<AiModelPowerSelectorProps> = ({
               Aucun modèle configuré pour ce menu.
             </div>
           ) : (
-            <div className="max-h-[300px] overflow-y-auto space-y-1 pr-0.5">
+            <div className="max-h-[340px] overflow-y-auto space-y-1 pr-0.5 custom-scrollbar">
               {models.map((model) => {
                 const isSelected = Boolean(
                   activeModel &&

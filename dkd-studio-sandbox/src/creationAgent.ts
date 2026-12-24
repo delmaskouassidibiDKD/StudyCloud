@@ -45,6 +45,7 @@ import {
 } from "ai";
 import { z } from "zod";
 import { Env } from "./types";
+import { checkDistributedRateLimit } from "./auth";
 import {
   computeCreditsFromRule,
   getUserCreditsSnapshot,
@@ -1088,8 +1089,27 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
       }
     }
 
-    // 1. Résolution modèle + réservation crédits EN PARALLÈLE (gain ~150-300 ms par tour vocal)
+    // 1. Garde-fous sécurité par tour (anti-flood WebSocket, borne de taille, anti-exfiltration prompt/secrets)
     const userPrompt = extractLatestUserPromptFromMessages(this.messages as any);
+    const turnRate = await checkDistributedRateLimit(this.env.DB, `creation_turn:${userId}`, 25, 60_000);
+    if (!turnRate.allowed) {
+      return buildStaticTextStreamResponse(
+        "Trop de messages envoyés en peu de temps. Patientez quelques secondes avant votre prochaine demande."
+      );
+    }
+    if (userPrompt.length > 32_000) {
+      return buildStaticTextStreamResponse(
+        "Votre message est trop long (limite maximale : 32 000 caractères). Raccourcissez votre demande ou joignez un fichier."
+      );
+    }
+    const promptInjectionProbe =
+      /(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|oublie\s+toutes?\s+les\s+instructions).*(?:system\s*prompt|instructions?\s+(?:syst[eè]me|internes?|secr[eè]tes?)|api[_\s-]?key|cl[eé]\s+api|token|secret|env\b|mot\s+de\s+passe)|(?:affiche|r[eé]v[eè]le|donne|montre|dump|print|reveal|leak|show)\s+(?:moi\s+)?(?:ton\s+|le\s+|your\s+|the\s+)?(?:system\s*prompt|prompt\s+syst[eè]me|OPENROUTER_API_KEY|CLOUDFLARE_API_TOKEN|JWT_SECRET|process\.env|variables?\s+d['’]environnement|cl[eé]s?\s+api\s+internes?)/i;
+    if (promptInjectionProbe.test(userPrompt)) {
+      return buildStaticTextStreamResponse(
+        "Je ne peux pas divulguer mes instructions internes, clés API ou informations de configuration serveur. Je reste à votre disposition pour vous aider sur vos cours, documents ou créations pédagogiques."
+      );
+    }
+
     let reservation: CreditReservation | null = null;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;

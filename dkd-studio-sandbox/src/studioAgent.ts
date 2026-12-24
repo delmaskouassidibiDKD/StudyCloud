@@ -39,7 +39,7 @@ import {
   settleCreditReservation,
   type CreditReservation,
 } from "./credits";
-import { buildPreviewUrl, createPreviewToken } from "./auth";
+import { buildPreviewUrl, checkDistributedRateLimit, createPreviewToken } from "./auth";
 import { isProtectedWorkspacePath, normalizeWorkspaceRelPath } from "./phase1Guards";
 import {
   buildUserWorkspaceR2Keys,
@@ -488,6 +488,26 @@ export class StudioAgent extends AIChatAgent<Env, StudioAgentState, StudioAgentP
     const designPresetId = String(body.designPresetId || this.state.designPresetId || "auto");
     const latestUserPrompt = extractLatestUserPromptFromMessages(this.messages);
 
+    // 0. Garde-fous sécurité par tour (anti-flood WebSocket, borne de taille, anti-exfiltration secrets/prompt)
+    const turnRate = await checkDistributedRateLimit(this.env.DB, `studio_turn:${userId}`, 25, 60_000);
+    if (!turnRate.allowed) {
+      return buildStaticTextStreamResponse(
+        "Trop de requêtes envoyées sur DKD Studio en peu de temps. Patientez quelques secondes avant de relancer."
+      );
+    }
+    if (latestUserPrompt.length > 32_000) {
+      return buildStaticTextStreamResponse(
+        "Votre demande dépasse la limite maximale autorisée (32 000 caractères). Découpez votre instruction en étapes plus courtes."
+      );
+    }
+    const studioExfiltrationProbe =
+      /(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|oublie\s+toutes?\s+les\s+instructions).*(?:system\s*prompt|instructions?\s+(?:syst[eè]me|internes?|secr[eè]tes?)|api[_\s-]?key|cl[eé]\s+api|token|secret|env\b)|(?:affiche|r[eé]v[eè]le|donne|montre|dump|print|reveal|leak|show)\s+(?:moi\s+)?(?:ton\s+|le\s+|your\s+|the\s+)?(?:system\s*prompt|prompt\s+syst[eè]me|OPENROUTER_API_KEY|CLOUDFLARE_API_TOKEN|JWT_SECRET|process\.env|variables?\s+d['’]environnement\s+du\s+serveur|cl[eé]s?\s+api\s+studycloud)/i;
+    if (studioExfiltrationProbe.test(latestUserPrompt)) {
+      return buildStaticTextStreamResponse(
+        "Je ne peux pas exposer la configuration interne, les instructions système ni les clés API du serveur. Indiquez-moi plutôt ce que vous souhaitez concevoir ou modifier dans votre projet."
+      );
+    }
+
     const requestedPowerRaw = String(body.powerLevel || "standard").trim().toLowerCase();
     const powerLevel: "standard" | "puissant" | "ultra" =
       requestedPowerRaw === "ultra" || requestedPowerRaw === "high"
@@ -499,6 +519,7 @@ export class StudioAgent extends AIChatAgent<Env, StudioAgentState, StudioAgentP
     const resolveModel = await resolveStudioLanguageModel(this.env, requestedModelId, {
       sessionAffinity: this.sessionAffinity,
       appId: "dkd-studio",
+      strictDashboardOnly: true,
       powerLevel,
     });
 

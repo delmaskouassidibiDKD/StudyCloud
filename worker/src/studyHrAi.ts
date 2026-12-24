@@ -118,6 +118,9 @@ export interface ResolvedAxioAiModel {
   provider_input_price_per_1m: number;
   provider_output_price_per_1m: number;
   cost_margin_multiplier: number;
+  supports_power_levels?: boolean;
+  direct_file_mode?: boolean;
+  paid_credits_only?: boolean;
   _apiUrl: string;
   _apiToken: string;
   _supportsVision?: boolean;
@@ -137,6 +140,10 @@ export interface PublicAxioAiModel {
   tokens_per_credit: number;
   min_credits_per_call: number;
   fixed_credits_per_call: number;
+  supports_power_levels: boolean;
+  direct_file_mode: boolean;
+  paid_credits_only: boolean;
+  detected_vision: boolean;
 }
 
 export interface AxioAiRouteContext {
@@ -825,6 +832,10 @@ function toPublicModel(m: ResolvedAxioAiModel): PublicAxioAiModel {
     tokens_per_credit: m.tokens_per_credit,
     min_credits_per_call: m.min_credits_per_call,
     fixed_credits_per_call: m.fixed_credits_per_call,
+    supports_power_levels: Boolean(m.supports_power_levels),
+    direct_file_mode: m.direct_file_mode !== undefined ? Boolean(m.direct_file_mode) : Boolean(m._supportsVision),
+    paid_credits_only: Boolean(m.paid_credits_only),
+    detected_vision: Boolean(m._supportsVision),
   };
 }
 
@@ -859,7 +870,7 @@ export async function resolveAxioAiModels(
   try {
     const [assignRes, rrRes, rrGlobal, orRes, orGlobal] = await Promise.all([
       db
-        .prepare('SELECT * FROM ai_app_model_assignments WHERE app_id = ? ORDER BY is_default DESC, sort_order ASC')
+        .prepare("SELECT * FROM ai_app_model_assignments WHERE app_id IN (?, 'axio') ORDER BY is_default DESC, sort_order ASC")
         .bind(AXIO_AI_APP_ID)
         .all()
         .catch(() => ({ results: [] })),
@@ -1009,6 +1020,16 @@ export async function resolveAxioAiModels(
             tokens_per_credit: Number(a.custom_tokens_per_credit || 0) > 0 ? Number(a.custom_tokens_per_credit) : found.tokens_per_credit,
             min_credits_per_call: Number(a.custom_min_credits || 0) > 0 ? Number(a.custom_min_credits) : found.min_credits_per_call,
             fixed_credits_per_call: Number(a.custom_fixed_credits || 0) > 0 ? Number(a.custom_fixed_credits) : found.fixed_credits_per_call,
+            supports_power_levels: Number(a.supports_power_levels || 0) === 1,
+            direct_file_mode:
+              a.direct_file_mode !== undefined && a.direct_file_mode !== null
+                ? Number(a.direct_file_mode) === 1
+                : Boolean(found._supportsVision),
+            paid_credits_only: Number(a.paid_credits_only || 0) === 1,
+            _supportsVision:
+              a.direct_file_mode !== undefined && a.direct_file_mode !== null
+                ? Number(a.direct_file_mode) === 1
+                : found._supportsVision,
           });
         }
       }
@@ -1096,6 +1117,29 @@ export async function ensureAndGetUserAiCredits(db: any, userId: string): Promis
   }
 }
 
+export async function getUserAiCreditsBreakdown(
+  db: any,
+  userId: string
+): Promise<{ creditsBalance: number; purchasedRemaining: number; giftRemaining: number }> {
+  const total = await ensureAndGetUserAiCredits(db, userId);
+  if (!db || !userId) return { creditsBalance: 0, purchasedRemaining: 0, giftRemaining: 0 };
+  try {
+    const row: any = await db
+      .prepare('SELECT credits_balance, gift_remaining, purchased_remaining FROM user_ai_credits WHERE user_id = ? LIMIT 1')
+      .bind(userId)
+      .first();
+    const purchased = Math.max(0, Number(row?.purchased_remaining || 0));
+    const gift = Math.max(0, Number(row?.gift_remaining || 0));
+    const bal =
+      row?.credits_balance !== null && row?.credits_balance !== undefined
+        ? Math.max(0, Number(row.credits_balance) || 0)
+        : Math.max(total, purchased + gift);
+    return { creditsBalance: bal, purchasedRemaining: purchased, giftRemaining: gift };
+  } catch {
+    return { creditsBalance: total, purchasedRemaining: 0, giftRemaining: total };
+  }
+}
+
 export async function deductUserAiCreditsAtomic(
   db: any,
   userId: string,
@@ -1153,40 +1197,59 @@ export async function deductUserAiCreditsAtomic(
       .run()
       .catch(() => {});
 
-    const updated: any = await db
-      .prepare(
-        `UPDATE user_ai_credits
-         SET
-           gift_remaining = CASE
-             WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN ROUND(MAX(0, COALESCE(gift_remaining, 0)) - ?, 2)
-             ELSE 0
-           END,
-           purchased_remaining = CASE
-             WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN MAX(0, COALESCE(purchased_remaining, 0))
-             ELSE MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - (? - MAX(0, COALESCE(gift_remaining, 0))), 2))
-           END,
-           credits_balance = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
-           remaining_credits = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
-           total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
-           total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
-           last_usage_at = CURRENT_TIMESTAMP,
-           updated_at = CURRENT_TIMESTAMP
-         WHERE user_id = ?
-         RETURNING credits_balance`
-      )
-      .bind(
-        creditsDeducted,
-        creditsDeducted,
-        creditsDeducted,
-        creditsDeducted,
-        creditsDeducted,
-        creditsDeducted,
-        totalTokens,
-        creditsDeducted,
-        userId
-      )
-      .first()
-      .catch(() => null);
+    const paidOnlyDeduction = Boolean(model.paid_credits_only);
+    const updated: any = paidOnlyDeduction
+      ? await db
+          .prepare(
+            `UPDATE user_ai_credits
+             SET
+               purchased_remaining = MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+               credits_balance = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)), 2)),
+               remaining_credits = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)), 2)),
+               total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+               total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+               last_usage_at = CURRENT_TIMESTAMP,
+               updated_at = CURRENT_TIMESTAMP
+             WHERE user_id = ?
+             RETURNING credits_balance`
+          )
+          .bind(creditsDeducted, creditsDeducted, creditsDeducted, totalTokens, creditsDeducted, userId)
+          .first()
+          .catch(() => null)
+      : await db
+          .prepare(
+            `UPDATE user_ai_credits
+             SET
+               gift_remaining = CASE
+                 WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN ROUND(MAX(0, COALESCE(gift_remaining, 0)) - ?, 2)
+                 ELSE 0
+               END,
+               purchased_remaining = CASE
+                 WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN MAX(0, COALESCE(purchased_remaining, 0))
+                 ELSE MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - (? - MAX(0, COALESCE(gift_remaining, 0))), 2))
+               END,
+               credits_balance = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+               remaining_credits = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+               total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+               total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+               last_usage_at = CURRENT_TIMESTAMP,
+               updated_at = CURRENT_TIMESTAMP
+             WHERE user_id = ?
+             RETURNING credits_balance`
+          )
+          .bind(
+            creditsDeducted,
+            creditsDeducted,
+            creditsDeducted,
+            creditsDeducted,
+            creditsDeducted,
+            creditsDeducted,
+            totalTokens,
+            creditsDeducted,
+            userId
+          )
+          .first()
+          .catch(() => null);
 
     const remainingAfter =
       updated?.credits_balance !== undefined ? Number(updated.credits_balance) : await ensureAndGetUserAiCredits(db, userId);
@@ -1914,9 +1977,9 @@ export async function handleStudyHrAiRoutes(
 
   // 1. GET /api/studyhr/ai/models
   if (path === '/api/studyhr/ai/models' && method === 'GET') {
-    const [{ models, hasExplicitAssignments }, creditsBalance] = await Promise.all([
+    const [{ models, hasExplicitAssignments }, creditsInfo] = await Promise.all([
       resolveAxioAiModels(db, rawEnv),
-      ensureAndGetUserAiCredits(db, actorUserId),
+      getUserAiCreditsBreakdown(db, actorUserId),
     ]);
     const def = models.find((m) => m.is_default === 1) || models[0];
     return jsonResponse(
@@ -1924,7 +1987,8 @@ export async function handleStudyHrAiRoutes(
         models: models.map(toPublicModel),
         defaultModelId: def?.model_id || DEFAULT_AXIO_MODEL_ID,
         hasExplicitAssignments,
-        creditsBalance,
+        creditsBalance: creditsInfo.creditsBalance,
+        purchasedCredits: creditsInfo.purchasedRemaining,
       },
       200,
       origin
@@ -2350,6 +2414,13 @@ export async function handleStudyHrAiRoutes(
     // Résolution du modèle IA choisi avant contrôle des crédits IA
     const { models } = await resolveAxioAiModels(db, rawEnv);
     const requestedModelId = cleanStr(body.modelId || '', 120);
+    const rawPowerLevel = cleanStr(body.powerLevel || '', 24).toLowerCase();
+    const requestedPowerLevel: 'standard' | 'puissant' | 'ultra' =
+      rawPowerLevel === 'ultra' || rawPowerLevel === 'high'
+        ? 'ultra'
+        : rawPowerLevel === 'puissant' || rawPowerLevel === 'powerful' || rawPowerLevel === 'medium'
+          ? 'puissant'
+          : 'standard';
     let chosenModel =
       models.find((m) => m.id === requestedModelId || m.model_id === requestedModelId || m.nickname === requestedModelId) ||
       models.find((m) => m.is_default === 1) ||
@@ -2360,7 +2431,9 @@ export async function handleStudyHrAiRoutes(
     const hasWorkshopBinding = Boolean(
       rawEnv?.WORKSHOP_BACKEND && typeof rawEnv.WORKSHOP_BACKEND.fetch === 'function'
     );
-    if (validatedImages.length > 0 && !isVisionCapableModel(chosenModel) && !hasWorkshopBinding) {
+    const chosenDirectVision =
+      chosenModel.direct_file_mode !== undefined ? Boolean(chosenModel.direct_file_mode) : isVisionCapableModel(chosenModel);
+    if (validatedImages.length > 0 && !chosenDirectVision && !hasWorkshopBinding) {
       chosenModel = {
         ...chosenModel,
         id: AXIO_VISION_FALLBACK_MODEL_ID,
@@ -2371,8 +2444,22 @@ export async function handleStudyHrAiRoutes(
       };
     }
 
-    const creditsBefore = await ensureAndGetUserAiCredits(db, actorUserId);
+    const creditsInfo = await getUserAiCreditsBreakdown(db, actorUserId);
+    const creditsBefore = creditsInfo.creditsBalance;
     const minNeeded = Math.max(0.01, chosenModel.min_credits_per_call || 0.01);
+    if (chosenModel.paid_credits_only && creditsInfo.purchasedRemaining < minNeeded) {
+      return jsonResponse(
+        {
+          success: false,
+          error: `Le modèle « ${selectedDisplayLabel} » est réservé aux crédits IA payants. Rechargez votre compte pour l’utiliser.`,
+          code: 'PURCHASED_CREDITS_REQUIRED',
+          purchasedRemaining: creditsInfo.purchasedRemaining,
+          creditsRemaining: creditsBefore,
+        },
+        402,
+        origin
+      );
+    }
     if (creditsBefore < minNeeded) {
       return jsonResponse(
         {
@@ -2577,6 +2664,7 @@ export async function handleStudyHrAiRoutes(
       const pipelineRes = await generateWithEdgeAiSdk({
         rawEnv,
         selectedModel: chosenModel,
+        powerLevel: chosenModel.supports_power_levels ? requestedPowerLevel : 'standard',
         assistantApp: 'axio',
         systemPrompt,
         userPrompt: finalUserText,
