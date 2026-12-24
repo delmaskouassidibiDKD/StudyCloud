@@ -44,6 +44,7 @@ import { AiModelPowerSelector } from '../AiModelPowerSelector';
 import { PowerModePaidCreditsModal } from './PowerModePaidCreditsModal';
 import {
   fetchAppAiModels,
+  getStarredDefaultModel,
   loadSavedAppAiSelection,
   resolveInitialAppAiSelection,
   saveAppAiSelection,
@@ -474,17 +475,13 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
       } catch {}
     }
 
-    fetchAppAiModels('seller-center')
+    fetchAppAiModels('seller-center', { force: true })
       .then((modelsList) => {
         if (modelsList.length > 0) {
           setSellerAppModels(modelsList);
           const initial = resolveInitialAppAiSelection('seller-center', modelsList, paidLive > 0);
           if (initial.model) {
-            setSelectedSellerModelId((prev) => {
-              const match = prev ? modelsList.find((m) => m.id === prev || m.model_id === prev) : null;
-              if (match && (!match.paid_credits_only || paidLive > 0)) return match.id;
-              return initial.model!.id;
-            });
+            setSelectedSellerModelId(initial.model.model_id || initial.model.id);
             setSellerPowerLevel(initial.powerLevel);
           }
         }
@@ -578,9 +575,10 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
   const handleSwitchToAccessibleSellerModel = useCallback(() => {
     const freeModel = sellerAppModels.find((m) => !m.paid_credits_only) || sellerAppModels[0];
     if (freeModel) {
-      setSelectedSellerModelId(freeModel.id);
+      const starredId = getStarredDefaultModel(sellerAppModels)?.model_id || null;
+      setSelectedSellerModelId(freeModel.model_id || freeModel.id);
       setSellerPowerLevel('standard');
-      saveAppAiSelection('seller-center', freeModel.id, 'standard');
+      saveAppAiSelection('seller-center', freeModel.model_id || freeModel.id, 'standard', starredId);
     }
     setPowerModeNotice(null);
   }, [sellerAppModels]);
@@ -1343,14 +1341,16 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
                 compact
                 fallbackLabel="Assistant IA"
                 onSelectModel={(model, nextPower) => {
-                  setSelectedSellerModelId(model.id);
+                  const starredId = getStarredDefaultModel(sellerAppModels)?.model_id || null;
+                  setSelectedSellerModelId(model.model_id || model.id);
                   setSellerPowerLevel(nextPower);
-                  saveAppAiSelection('seller-center', model.id, nextPower);
+                  saveAppAiSelection('seller-center', model.model_id || model.id, nextPower, starredId);
                   setPowerModeNotice(null);
                 }}
                 onSelectPowerLevel={(level) => {
+                  const starredId = getStarredDefaultModel(sellerAppModels)?.model_id || null;
                   setSellerPowerLevel(level);
-                  saveAppAiSelection('seller-center', activeSellerModel?.id || selectedSellerModelId, level);
+                  saveAppAiSelection('seller-center', activeSellerModel?.model_id || activeSellerModel?.id || selectedSellerModelId, level, starredId);
                 }}
                 onRequirePaidCredits={() => {
                   setShowPaidCreditsModal(true);

@@ -85,6 +85,7 @@ import {
 } from './StudioAgentBridge';
 import {
   loadSavedAppAiSelection,
+  resolveInitialAppAiSelection,
   saveAppAiSelection,
   type AiPowerLevel,
   type AppAiModelOption,
@@ -552,16 +553,18 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const handleSelectModel = useCallback((nextModelId: string) => {
     setSelectedModel(nextModelId);
     const chosen = models.find((m) => m.id === nextModelId);
+    const starredId = (models.find((m) => m.isDefault) || models[0])?.id || null;
     const nextPower: AiPowerLevel = chosen?.supportsPowerLevels ? powerLevel : 'standard';
     if (!chosen?.supportsPowerLevels) setPowerLevel('standard');
-    saveAppAiSelection('dkd-studio', nextModelId, nextPower);
+    saveAppAiSelection('dkd-studio', nextModelId, nextPower, starredId);
     void studioAgentCtrlRef.current?.syncConfig({ modelId: nextModelId });
   }, [models, powerLevel]);
 
   const handleSelectPowerLevel = useCallback((nextLevel: AiPowerLevel) => {
     setPowerLevel(nextLevel);
-    saveAppAiSelection('dkd-studio', selectedModel, nextLevel);
-  }, [selectedModel]);
+    const starredId = (models.find((m) => m.isDefault) || models[0])?.id || null;
+    saveAppAiSelection('dkd-studio', selectedModel, nextLevel, starredId);
+  }, [models, selectedModel]);
 
   const handleRequirePaidCredits = useCallback((model: AppAiModelOption) => {
     setPaidCreditsAlert({
@@ -1143,16 +1146,55 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       const runningJobs: ActiveSandboxJobSummary[] = [];
       if (cancelled) return;
 
+      let loadedModels: StudioModelOption[] = [];
+      let loadedCredits: StudioCreditsState | null = null;
       if (sandboxModelsRes) {
         setSandboxOnline(true);
-        if (sandboxModelsRes.models.length > 0) setModels(sandboxModelsRes.models);
-        if (sandboxModelsRes.credits) setCredits(sandboxModelsRes.credits);
+        if (sandboxModelsRes.models.length > 0) {
+          loadedModels = sandboxModelsRes.models;
+          setModels(sandboxModelsRes.models);
+        }
+        if (sandboxModelsRes.credits) {
+          loadedCredits = sandboxModelsRes.credits;
+          setCredits(sandboxModelsRes.credits);
+        }
       } else {
         setSandboxOnline(false);
         const fallback = await fetchStudioModelsAndCredits().catch(() => null);
         if (!cancelled && fallback) {
-          if (fallback.models.length > 0) setModels(fallback.models);
-          if (fallback.credits) setCredits(fallback.credits);
+          if (fallback.models.length > 0) {
+            loadedModels = fallback.models;
+            setModels(fallback.models);
+          }
+          if (fallback.credits) {
+            loadedCredits = fallback.credits;
+            setCredits(fallback.credits);
+          }
+        }
+      }
+
+      if (!cancelled && loadedModels.length > 0) {
+        const mapped: AppAiModelOption[] = loadedModels.map((m) => ({
+          id: m.id,
+          model_id: m.id,
+          source: m.provider || 'openrouter',
+          provider: m.provider || 'openrouter',
+          name: m.name,
+          nickname: m.name,
+          is_default: m.isDefault ? 1 : 0,
+          supports_power_levels: Boolean(m.supportsPowerLevels),
+          direct_file_mode: m.directFileMode !== undefined ? Boolean(m.directFileMode) : Boolean(m.supportsVision ?? true),
+          paid_credits_only: Boolean(m.paidCreditsOnly),
+          detected_vision: Boolean(m.supportsVision ?? true),
+        }));
+        const initial = resolveInitialAppAiSelection(
+          'dkd-studio',
+          mapped,
+          (loadedCredits?.purchasedRemaining ?? 0) > 0
+        );
+        if (initial.model) {
+          setSelectedModel(initial.model.model_id || initial.model.id);
+          setPowerLevel(initial.powerLevel);
         }
       }
 

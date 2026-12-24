@@ -36,7 +36,9 @@ import { AiModelPowerSelector } from '../AiModelPowerSelector';
 import { MaintAiRichContent } from '../maintpro/MaintAiRichContent';
 import { isNativeSpeechRecognitionSupported, transcribeAudioBlobWithCloudflare } from '../../services/liveVoiceEngine';
 import {
+  getStarredDefaultModel,
   loadSavedAppAiSelection,
+  resolveInitialAppAiSelection,
   saveAppAiSelection,
   type AiPowerLevel,
   type AppAiModelOption,
@@ -518,23 +520,27 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       setCreditsBalance(typeof mRes.creditsBalance === 'number' ? mRes.creditsBalance : null);
       setPurchasedCredits(fetchedPurchased);
       if (fetchedModels.length > 0) {
-        const saved = loadSavedAppAiSelection('studyhr');
-        const savedMatch = saved.modelId
-          ? fetchedModels.find((m) => m.id === saved.modelId || m.model_id === saved.modelId)
-          : null;
-        const accessibleSaved =
-          savedMatch && (!savedMatch.paid_credits_only || fetchedPurchased > 0) ? savedMatch : null;
-        const def = fetchedModels.find((m) => m.is_default === 1) || fetchedModels[0];
-        const accessibleFallback =
-          fetchedPurchased > 0 ? def : fetchedModels.find((m) => !m.paid_credits_only) || def;
-        setSelectedModelId((prev) => {
-          const prevMatch = prev
-            ? fetchedModels.find((m) => m.id === prev || m.model_id === prev)
-            : null;
-          if (prevMatch && (!prevMatch.paid_credits_only || fetchedPurchased > 0)) return prevMatch.id || prevMatch.model_id;
-          const chosen = accessibleSaved || accessibleFallback;
-          return chosen.id || chosen.model_id;
+        const mapped: AppAiModelOption[] = fetchedModels.map((m) => {
+          const label = m.nickname || m.name || m.model_id;
+          return {
+            id: m.id || m.model_id,
+            model_id: m.model_id || m.id,
+            name: label,
+            nickname: label,
+            source: m.source || 'robot_rouge',
+            provider: m.provider || (m.source === 'openrouter' ? 'openrouter' : 'cloudflare'),
+            is_default: Number(m.is_default || 0) === 1 ? 1 : 0,
+            supports_power_levels: Boolean(m.supports_power_levels),
+            direct_file_mode: m.direct_file_mode !== false,
+            paid_credits_only: Boolean(m.paid_credits_only),
+            detected_vision: Boolean(m.detected_vision ?? m.supports_vision),
+          };
         });
+        const initial = resolveInitialAppAiSelection('studyhr', mapped, fetchedPurchased > 0);
+        if (initial.model) {
+          setSelectedModelId(initial.model.model_id || initial.model.id);
+          setPowerLevel(initial.powerLevel);
+        }
       }
       const list = cRes.conversations || [];
       updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
@@ -1471,13 +1477,15 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
               hasPurchasedCredits={purchasedCredits > 0}
               disabled={sending}
               onSelectModel={(model, nextPower) => {
-                setSelectedModelId(model.id);
+                const starredId = getStarredDefaultModel(selectorModels)?.model_id || null;
+                setSelectedModelId(model.model_id || model.id);
                 setPowerLevel(nextPower);
-                saveAppAiSelection('studyhr', model.id, nextPower);
+                saveAppAiSelection('studyhr', model.model_id || model.id, nextPower, starredId);
               }}
               onSelectPowerLevel={(lvl) => {
+                const starredId = getStarredDefaultModel(selectorModels)?.model_id || null;
                 setPowerLevel(lvl);
-                saveAppAiSelection('studyhr', selectedModel?.id || selectedModelId, lvl);
+                saveAppAiSelection('studyhr', selectedModel?.model_id || selectedModel?.id || selectedModelId, lvl, starredId);
               }}
               onRequirePaidCredits={(m) =>
                 setPaidCreditsAlert({

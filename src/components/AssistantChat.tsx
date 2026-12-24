@@ -33,6 +33,7 @@ import { CreationAgentBridge, type CreationAgentController } from './CreationAge
 import { AiModelPowerSelector } from './AiModelPowerSelector';
 import {
   fetchAppAiModels,
+  getStarredDefaultModel,
   resolveInitialAppAiSelection,
   saveAppAiSelection,
   type AiPowerLevel,
@@ -5496,7 +5497,7 @@ export function AssistantChat({
     if (!creationAppModels.length) return null;
     return (
       creationAppModels.find((m) => m.id === selectedModel || m.model_id === selectedModel) ||
-      creationAppModels.find((m) => m.is_primary) ||
+      creationAppModels.find((m) => Number(m.is_default) === 1) ||
       creationAppModels[0] ||
       null
     );
@@ -5519,22 +5520,39 @@ export function AssistantChat({
     safeSetItem('studycloud_selected_ai_model', selectedModel || AGENT_DELMAS_MODEL_ID);
   }, [selectedModel]);
 
-  // Charger le catalogue dédié de l'application "creation-ia" depuis le Tableau de Bord (multi-modèles + options puissance/vision/crédits)
+  const livePurchasedCreditsRef = useRef<number>(livePurchasedCredits);
+  livePurchasedCreditsRef.current = livePurchasedCredits;
+
+  // Charger en direct le catalogue dédié de "creation-ia" depuis le Tableau de Bord (multi-modèles + étoile par défaut + puissance/vision/crédits)
   useEffect(() => {
     let cancelled = false;
-    fetchAppAiModels('creation-ia')
-      .then((res) => {
-        if (cancelled) return;
-        if (res.models && res.models.length > 0) {
-          setCreationAppModels(res.models);
-          const resolved = resolveInitialAppAiSelection('creation-ia', res.models, res.primaryModelId);
-          if (resolved.modelId) setSelectedModel(resolved.modelId);
+    const loadCreationModels = () => {
+      fetchAppAiModels('creation-ia', { force: true })
+        .then((list) => {
+          if (cancelled || !Array.isArray(list) || list.length === 0) return;
+          setCreationAppModels(list);
+          const resolved = resolveInitialAppAiSelection(
+            'creation-ia',
+            list,
+            livePurchasedCreditsRef.current > 0
+          );
+          if (resolved.model) {
+            setSelectedModel(resolved.model.model_id || resolved.model.id);
+          }
           setPowerLevel(resolved.powerLevel);
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    };
+    loadCreationModels();
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') loadCreationModels();
+    };
+    window.addEventListener('focus', loadCreationModels);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', loadCreationModels);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
   }, []);
 
@@ -10324,45 +10342,39 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
           {/* Sélecteur unifié multi-modèles & niveaux de puissance dans l'en-tête */}
           <div className="relative shrink min-w-0">
-            {creationAppModels.length > 0 ? (
-              <AiModelPowerSelector
-                models={creationAppModels}
-                selectedModelId={selectedModel}
-                powerLevel={powerLevel}
-                hasPurchasedCredits={livePurchasedCredits > 0}
-                disabled={isAiBusy}
-                direction="down"
-                align="left"
-                theme="dark"
-                compact
-                fallbackLabel={currentModelDisplay}
-                onSelectModel={(model, nextPower) => {
-                  setSelectedModel(model.id);
-                  setPowerLevel(nextPower);
-                  saveAppAiSelection('creation-ia', model.id, nextPower);
-                }}
-                onSelectPowerLevel={(level) => {
-                  setPowerLevel(level);
-                  saveAppAiSelection('creation-ia', selectedModel, level);
-                }}
-                onRequirePaidCredits={(model) => {
-                  setPaidCreditsModal({
-                    open: true,
-                    purchasedRemaining: livePurchasedCredits,
-                    giftRemaining: liveGiftCredits,
-                    modelName: model.name,
-                    message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
-                  });
-                }}
-              />
-            ) : (
-              <div
-                className="flex items-center px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-semibold border border-zinc-700/80 bg-zinc-800/90 text-zinc-200 shrink-0 shadow-xs select-none"
-                title={currentModelDisplay}
-              >
-                <span className="max-w-[95px] sm:max-w-[160px] truncate">{currentModelDisplay}</span>
-              </div>
-            )}
+            <AiModelPowerSelector
+              models={creationAppModels}
+              selectedModelId={activeCreationModelObj?.model_id || selectedModel}
+              powerLevel={powerLevel}
+              hasPurchasedCredits={livePurchasedCredits > 0}
+              disabled={isAiBusy}
+              direction="down"
+              align="left"
+              theme="dark"
+              compact
+              fallbackLabel={currentModelDisplay}
+              onSelectModel={(model, nextPower) => {
+                const chosenId = model.model_id || model.id;
+                const starredId = getStarredDefaultModel(creationAppModels)?.model_id || null;
+                setSelectedModel(chosenId);
+                setPowerLevel(nextPower);
+                saveAppAiSelection('creation-ia', chosenId, nextPower, starredId);
+              }}
+              onSelectPowerLevel={(level) => {
+                const starredId = getStarredDefaultModel(creationAppModels)?.model_id || null;
+                setPowerLevel(level);
+                saveAppAiSelection('creation-ia', activeCreationModelObj?.model_id || selectedModel, level, starredId);
+              }}
+              onRequirePaidCredits={(model) => {
+                setPaidCreditsModal({
+                  open: true,
+                  purchasedRemaining: livePurchasedCredits,
+                  giftRemaining: liveGiftCredits,
+                  modelName: model.nickname || model.name,
+                  message: `Le modèle « ${model.nickname || model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
+                });
+              }}
+            />
           </div>
         </div>
 

@@ -36,6 +36,7 @@ import { MathText } from '../MathText';
 import { AiModelPowerSelector } from '../AiModelPowerSelector';
 import {
   fetchAppAiModels,
+  getStarredDefaultModel,
   resolveInitialAppAiSelection,
   saveAppAiSelection,
   type AiPowerLevel,
@@ -676,7 +677,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
 
   const activeMoyennesModel =
     moyennesAppModels.find((m) => m.id === selectedMoyennesModelId || m.model_id === selectedMoyennesModelId) ||
-    moyennesAppModels.find((m) => m.is_primary) ||
+    moyennesAppModels.find((m) => Number(m.is_default) === 1) ||
     moyennesAppModels[0] ||
     null;
 
@@ -773,49 +774,62 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     };
   }, []);
 
-  // Contrôle en direct du solde D1 (user_ai_credits : payé vs gratuit) + statut Mode Puissant à chaque ouverture du panneau
+  // Contrôle en direct du solde D1 (user_ai_credits : payé vs gratuit) + modèles assignés dans Applications IA -> moyennes
   useEffect(() => {
     if (!isOpen) return;
-    fetchAppAiModels('moyennes')
-      .then((res) => {
-        if (res.models && res.models.length > 0) {
-          setMoyennesAppModels(res.models);
-          const resolved = resolveInitialAppAiSelection('moyennes', res.models, res.primaryModelId);
-          setSelectedMoyennesModelId(resolved.modelId);
+    let cancelled = false;
+    const syncMoyennesModelsAndCredits = async () => {
+      let paidLive = purchasedCreditsRef.current ?? 0;
+      const uid = resolveActiveUserId();
+      if (!uid) {
+        purchasedCreditsRef.current = 0;
+        setPurchasedCredits(0);
+        paidLive = 0;
+      } else {
+        try {
+          const res = await getUserAiCreditsLive(uid);
+          if (!cancelled && res && res.success && res.credits) {
+            const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
+            paidLive = Math.max(0, Number(res.credits.purchased_remaining ?? 0));
+            const gift =
+              typeof res.credits.gift_remaining === 'number'
+                ? Math.max(0, res.credits.gift_remaining)
+                : Math.max(0, +(bal - paidLive).toFixed(2));
+            purchasedCreditsRef.current = paidLive;
+            setPurchasedCredits(paidLive);
+            setGiftCredits(gift);
+            setIsCreditInsufficient(bal <= 0);
+          }
+        } catch {}
+      }
+
+      fetchAppAiModels('moyennes', { force: true })
+        .then((list) => {
+          if (cancelled || !Array.isArray(list) || list.length === 0) return;
+          setMoyennesAppModels(list);
+          const resolved = resolveInitialAppAiSelection('moyennes', list, paidLive > 0);
+          if (resolved.model) {
+            setSelectedMoyennesModelId(resolved.model.model_id || resolved.model.id);
+          }
           setMoyennesPowerLevel(resolved.powerLevel);
-        }
-      })
-      .catch(() => {});
-    getOpenRouterPublicStatus()
-      .then((st) => {
-        setPowerModeStatus(st);
-        if (!st.powerModeEnabled) {
-          setDelmasMode((prev) => (prev === 'powerful' ? 'standard' : prev));
-        }
-      })
-      .catch(() => {});
-    const uid = resolveActiveUserId();
-    if (!uid) {
-      purchasedCreditsRef.current = 0;
-      setPurchasedCredits(0);
-      return;
-    }
-    getUserAiCreditsLive(uid)
-      .then((res) => {
-        if (res && res.success && res.credits) {
-          const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
-          const paid = Math.max(0, Number(res.credits.purchased_remaining ?? 0));
-          const gift =
-            typeof res.credits.gift_remaining === 'number'
-              ? Math.max(0, res.credits.gift_remaining)
-              : Math.max(0, +(bal - paid).toFixed(2));
-          purchasedCreditsRef.current = paid;
-          setPurchasedCredits(paid);
-          setGiftCredits(gift);
-          setIsCreditInsufficient(bal <= 0);
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+
+      getOpenRouterPublicStatus()
+        .then((st) => {
+          if (cancelled) return;
+          setPowerModeStatus(st);
+          if (!st.powerModeEnabled) {
+            setDelmasMode((prev) => (prev === 'powerful' ? 'standard' : prev));
+          }
+        })
+        .catch(() => {});
+    };
+
+    void syncMoyennesModelsAndCredits();
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, resolveActiveUserId]);
 
   const handleOpenAiSubscriptions = useCallback(() => {
@@ -3119,11 +3133,11 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
               </span>
             </button>
 
-            {/* Sélecteur unifié multi-modèles & niveaux de puissance (piloté par Applications IA -> moyennes) */}
-            {moyennesAppModels.length > 0 && (
+            {/* Sélecteur unifié multi-modèles & niveaux de puissance (derrière le bouton Dossier, piloté par Applications IA -> moyennes) */}
+            <div className="relative shrink min-w-0">
               <AiModelPowerSelector
                 models={moyennesAppModels}
-                selectedModelId={activeMoyennesModel?.id || selectedMoyennesModelId}
+                selectedModelId={activeMoyennesModel?.model_id || selectedMoyennesModelId}
                 powerLevel={moyennesPowerLevel}
                 hasPurchasedCredits={(purchasedCredits ?? 0) > 0}
                 disabled={isGenerating}
@@ -3131,22 +3145,25 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                 align="left"
                 theme="dark"
                 compact
-                fallbackLabel="Assistant Delmas"
+                fallbackLabel={activeMoyennesModel?.nickname || activeMoyennesModel?.name || 'Assistant Delmas'}
                 onSelectModel={(model, nextPower) => {
-                  setSelectedMoyennesModelId(model.id);
+                  const chosenId = model.model_id || model.id;
+                  const starredId = getStarredDefaultModel(moyennesAppModels)?.model_id || null;
+                  setSelectedMoyennesModelId(chosenId);
                   setMoyennesPowerLevel(nextPower);
-                  saveAppAiSelection('moyennes', model.id, nextPower);
+                  saveAppAiSelection('moyennes', chosenId, nextPower, starredId);
                   setPowerModeNotice(null);
                 }}
                 onSelectPowerLevel={(level) => {
+                  const starredId = getStarredDefaultModel(moyennesAppModels)?.model_id || null;
                   setMoyennesPowerLevel(level);
-                  saveAppAiSelection('moyennes', activeMoyennesModel?.id || selectedMoyennesModelId, level);
+                  saveAppAiSelection('moyennes', activeMoyennesModel?.model_id || selectedMoyennesModelId, level, starredId);
                 }}
                 onRequirePaidCredits={() => {
                   setShowPaidCreditsModal(true);
                 }}
               />
-            )}
+            </div>
           </div>
 
           {/* Groupe Droite : Sélecteur Langue (🌐 FR ⌄) + Bouton [🤖 Fermer] */}

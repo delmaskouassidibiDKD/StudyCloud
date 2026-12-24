@@ -20822,8 +20822,24 @@ function formatBytes(bytes, decimals = 2) {
 
     function toggleAppModelRow(key, checked) {
       if (!appModalDraftMap[key]) return;
+      var wasDefault = !!appModalDraftMap[key].is_default;
       appModalDraftMap[key].is_enabled = !!checked;
-      if (!checked) appModalDraftMap[key].is_default = false;
+      if (checked) {
+        var hasAnyDefault = Object.keys(appModalDraftMap).some(function(k) {
+          return appModalDraftMap[k].is_enabled && appModalDraftMap[k].is_default;
+        });
+        if (!hasAnyDefault) {
+          appModalDraftMap[key].is_default = true;
+        }
+      } else {
+        appModalDraftMap[key].is_default = false;
+        if (wasDefault) {
+          var nextEnabled = Object.keys(appModalDraftMap).find(function(k) {
+            return appModalDraftMap[k].is_enabled;
+          });
+          if (nextEnabled) appModalDraftMap[nextEnabled].is_default = true;
+        }
+      }
       renderManageAiAppRows();
     }
     window.toggleAppModelRow = toggleAppModelRow;

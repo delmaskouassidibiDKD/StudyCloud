@@ -43,7 +43,7 @@ export function getPowerLevelLabel(level: AiPowerLevel): string {
   return found ? found.label : 'Standard';
 }
 
-const MEMORY_CACHE_TTL_MS = 20_000;
+const MEMORY_CACHE_TTL_MS = 2_000;
 const appModelsCache = new Map<string, { ts: number; models: AppAiModelOption[] }>();
 
 function normalizeModelRow(raw: any): AppAiModelOption | null {
@@ -105,38 +105,55 @@ export async function fetchAppAiModels(
   }
 }
 
+export function getStarredDefaultModel(models: AppAiModelOption[]): AppAiModelOption | null {
+  if (!Array.isArray(models) || models.length === 0) return null;
+  return models.find((m) => Number(m.is_default) === 1) || models[0] || null;
+}
+
 function getStorageKey(appId: string): string {
-  return `studycloud_ai_selection_v1_${String(appId || 'default').trim()}`;
+  return `studycloud_ai_selection_v2_${String(appId || 'default').trim()}`;
 }
 
 export function loadSavedAppAiSelection(appId: string): {
   modelId: string | null;
   powerLevel: AiPowerLevel;
+  defaultModelId: string | null;
 } {
   try {
     const raw = localStorage.getItem(getStorageKey(appId));
-    if (!raw) return { modelId: null, powerLevel: 'standard' };
+    if (!raw) return { modelId: null, powerLevel: 'standard', defaultModelId: null };
     const parsed = JSON.parse(raw);
     return {
       modelId: typeof parsed?.modelId === 'string' && parsed.modelId.trim() ? parsed.modelId.trim() : null,
       powerLevel: normalizePowerLevel(parsed?.powerLevel),
+      defaultModelId:
+        typeof parsed?.defaultModelId === 'string' && parsed.defaultModelId.trim()
+          ? parsed.defaultModelId.trim()
+          : null,
     };
   } catch {
-    return { modelId: null, powerLevel: 'standard' };
+    return { modelId: null, powerLevel: 'standard', defaultModelId: null };
   }
 }
 
 export function saveAppAiSelection(
   appId: string,
   modelId: string,
-  powerLevel: AiPowerLevel
+  powerLevel: AiPowerLevel,
+  defaultModelId?: string | null
 ): void {
   try {
+    const prev = loadSavedAppAiSelection(appId);
+    const resolvedDefault =
+      defaultModelId !== undefined
+        ? (String(defaultModelId || '').trim() || null)
+        : prev.defaultModelId;
     localStorage.setItem(
       getStorageKey(appId),
       JSON.stringify({
         modelId: String(modelId || '').trim(),
         powerLevel: normalizePowerLevel(powerLevel),
+        defaultModelId: resolvedDefault,
       })
     );
   } catch {
@@ -155,26 +172,37 @@ export function resolveInitialAppAiSelection(
   if (!Array.isArray(models) || models.length === 0) {
     return { model: null, powerLevel: 'standard' };
   }
+  const starred = getStarredDefaultModel(models)!;
+  const starredKey = starred.model_id || starred.id;
   const saved = loadSavedAppAiSelection(appId);
   const findById = (id: string | null) =>
     id ? models.find((m) => m.model_id === id || m.id === id) || null : null;
 
-  let chosen = findById(saved.modelId);
+  // Si l'administrateur a changé l'étoile (modèle par défaut) dans Applications IA,
+  // ou si l'utilisateur n'a encore jamais choisi manuellement, prendre le modèle étoilé par défaut !
+  const adminChangedStar = Boolean(saved.defaultModelId && saved.defaultModelId !== starredKey);
+  const savedChoice = !adminChangedStar ? findById(saved.modelId) : null;
+
+  let chosen: AppAiModelOption | null = savedChoice || starred;
+
   if (chosen && chosen.paid_credits_only && !hasPurchasedCredits) {
-    // Si l'utilisateur n'a plus de crédit acheté, préférer un modèle accessible par défaut
-    const accessibleDefault =
-      models.find((m) => m.is_default === 1 && !m.paid_credits_only) ||
+    // Si le modèle choisi/étoilé exige des crédits payants et que l'utilisateur n'en a pas,
+    // basculer vers un modèle gratuit assigné s'il y en a un
+    const accessibleFallback =
+      models.find((m) => Number(m.is_default) === 1 && !m.paid_credits_only) ||
       models.find((m) => !m.paid_credits_only);
-    if (accessibleDefault) {
-      chosen = accessibleDefault;
+    if (accessibleFallback) {
+      chosen = accessibleFallback;
     }
   }
+
   if (!chosen) {
-    chosen =
-      models.find((m) => m.is_default === 1 && (!m.paid_credits_only || hasPurchasedCredits)) ||
-      models.find((m) => m.is_default === 1) ||
-      models[0];
+    chosen = starred;
   }
-  const powerLevel: AiPowerLevel = chosen?.supports_power_levels ? saved.powerLevel : 'standard';
+
+  const powerLevel: AiPowerLevel = chosen?.supports_power_levels
+    ? (!adminChangedStar && savedChoice && savedChoice.model_id === chosen.model_id ? saved.powerLevel : 'standard')
+    : 'standard';
+
   return { model: chosen, powerLevel };
 }

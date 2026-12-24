@@ -6,6 +6,7 @@ import { AiModelPowerSelector } from './AiModelPowerSelector';
 import { sendDelmasChatMessage, getUserAiCreditsLive } from '../services/api';
 import {
   fetchAppAiModels,
+  getStarredDefaultModel,
   loadSavedAppAiSelection,
   resolveInitialAppAiSelection,
   saveAppAiSelection,
@@ -67,12 +68,12 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
       } catch {}
       if (!cancelled) setPurchasedCredits(paid);
 
-      const list = await fetchAppAiModels('assistant-delmas').catch(() => []);
+      const list = await fetchAppAiModels('assistant-delmas', { force: true }).catch(() => []);
       if (cancelled || list.length === 0) return;
       setAppModels(list);
       const initial = resolveInitialAppAiSelection('assistant-delmas', list, paid > 0);
       if (initial.model) {
-        setSelectedModelId(initial.model.id);
+        setSelectedModelId(initial.model.model_id || initial.model.id);
         setPowerLevel(initial.powerLevel);
       }
     })();
@@ -419,14 +420,16 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
             compact
             fallbackLabel="Delmas IA"
             onSelectModel={(model, nextPower) => {
-              setSelectedModelId(model.id);
+              const starredId = getStarredDefaultModel(appModels)?.model_id || null;
+              setSelectedModelId(model.model_id || model.id);
               setPowerLevel(nextPower);
-              saveAppAiSelection('assistant-delmas', model.id, nextPower);
+              saveAppAiSelection('assistant-delmas', model.model_id || model.id, nextPower, starredId);
               setPaidAlertModel(null);
             }}
             onSelectPowerLevel={(level) => {
+              const starredId = getStarredDefaultModel(appModels)?.model_id || null;
               setPowerLevel(level);
-              saveAppAiSelection('assistant-delmas', activeModel?.id || selectedModelId, level);
+              saveAppAiSelection('assistant-delmas', activeModel?.model_id || activeModel?.id || selectedModelId, level, starredId);
             }}
             onRequirePaidCredits={(model) => {
               setPaidAlertModel(model.nickname || model.name);

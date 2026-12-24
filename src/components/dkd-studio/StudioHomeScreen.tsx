@@ -518,10 +518,12 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
                       source: m.provider || 'openrouter',
                       provider: m.provider || 'openrouter',
                       name: m.name,
-                      is_primary: Boolean(m.isDefault || m.id === 'agent-delmas'),
+                      nickname: m.name,
+                      is_default: m.isDefault ? 1 : 0,
                       supports_power_levels: Boolean(m.supportsPowerLevels),
                       direct_file_mode: m.directFileMode !== undefined ? Boolean(m.directFileMode) : Boolean(m.supportsVision ?? true),
                       paid_credits_only: Boolean(m.paidCreditsOnly),
+                      detected_vision: Boolean(m.supportsVision ?? true),
                     }))}
                     selectedModelId={selectedModel}
                     powerLevel={powerLevel}

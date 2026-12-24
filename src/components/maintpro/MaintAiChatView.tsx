@@ -33,7 +33,9 @@ import { DelmasRobot } from '../DelmasRobot';
 import { AiBreathingLoader } from '../AiBreathingLoader';
 import { AiModelPowerSelector } from '../AiModelPowerSelector';
 import {
+  getStarredDefaultModel,
   loadSavedAppAiSelection,
+  resolveInitialAppAiSelection,
   saveAppAiSelection,
   type AiPowerLevel,
   type AppAiModelOption,
@@ -551,11 +553,11 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         name: m.nickname || m.name || m.model_id,
         nickname: m.nickname || m.name || '',
         technical_name: m.technical_name || m.model_id,
-        is_primary: m.is_default === 1,
-        is_default: m.is_default,
+        is_default: Number(m.is_default || 0) === 1 ? 1 : 0,
         supports_power_levels: Boolean(m.supports_power_levels),
         direct_file_mode: m.direct_file_mode !== undefined ? Boolean(m.direct_file_mode) : true,
         paid_credits_only: Boolean(m.paid_credits_only),
+        detected_vision: Boolean((m as any).detected_vision ?? true),
         billing_mode: m.billing_mode,
         tokens_per_credit: m.tokens_per_credit,
         min_credits_per_call: m.min_credits_per_call,
@@ -958,17 +960,43 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     if (!current.conversationsLoaded) setLoadingInit(true);
     setErrorMsg(null);
     try {
-      const [modelsRes, convsRes] = await Promise.all([
+      const uid =
+        (typeof window !== 'undefined' &&
+          (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id'))) ||
+        '';
+      const [modelsRes, convsRes, liveCreditsRes] = await Promise.all([
         MaintProAPI.getAiModels(),
         MaintProAPI.listAiConversations(),
+        uid && uid !== 'default-user' ? getUserAiCreditsLive(uid).catch(() => null) : Promise.resolve(null),
       ]);
+      let livePaid = 0;
+      if (liveCreditsRes?.success && liveCreditsRes.credits) {
+        livePaid = Math.max(0, Number(liveCreditsRes.credits.purchased_remaining ?? 0));
+        setPurchasedCredits(livePaid);
+      }
       const mList = modelsRes.models || [];
       setModels(mList);
-      setSelectedModelId((prev) => {
-        if (prev && mList.some((m) => m.model_id === prev || m.id === prev)) return prev;
-        const def = mList.find((m) => m.is_default === 1) || mList[0];
-        return modelsRes.defaultModelId || def?.model_id || '';
-      });
+      if (mList.length > 0) {
+        const mapped: AppAiModelOption[] = mList.map((m) => ({
+          id: m.model_id || m.id,
+          model_id: m.model_id || m.id,
+          source: m.source || 'robot_rouge',
+          provider: m.provider || 'cloudflare',
+          name: m.nickname || m.name || m.model_id,
+          nickname: m.nickname || m.name || '',
+          technical_name: m.technical_name || m.model_id,
+          is_default: Number(m.is_default || 0) === 1 ? 1 : 0,
+          supports_power_levels: Boolean(m.supports_power_levels),
+          direct_file_mode: m.direct_file_mode !== undefined ? Boolean(m.direct_file_mode) : true,
+          paid_credits_only: Boolean(m.paid_credits_only),
+          detected_vision: Boolean((m as any).detected_vision ?? true),
+        }));
+        const initial = resolveInitialAppAiSelection('maintpro', mapped, livePaid > 0);
+        if (initial.model) {
+          setSelectedModelId(initial.model.model_id || initial.model.id);
+          setPowerLevel(initial.powerLevel);
+        }
+      }
       const cList = convsRes.conversations || [];
       updateAiScopeState<MaintAiConversation, MaintAiChatMessage>(scopeKey, (prev) => ({
         ...prev,
@@ -1993,41 +2021,36 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
 
           <div className="flex items-center gap-1 sm:gap-2 shrink-0 flex-nowrap min-w-0">
             {/* Sélecteur unifié multi-modèles & niveaux de puissance directement dans l'en-tête */}
-            {selectorModels.length > 0 ? (
-              <AiModelPowerSelector
-                models={selectorModels}
-                selectedModelId={selectedModelId}
-                powerLevel={powerLevel}
-                hasPurchasedCredits={purchasedCredits > 0}
-                disabled={sending}
-                direction="down"
-                align="right"
-                theme="adaptive"
-                compact
-                fallbackLabel={activeModelLabel}
-                onSelectModel={(model, nextPower) => {
-                  setSelectedModelId(model.id);
-                  setPowerLevel(nextPower);
-                  saveAppAiSelection('maintpro', model.id, nextPower);
-                }}
-                onSelectPowerLevel={(level) => {
-                  setPowerLevel(level);
-                  saveAppAiSelection('maintpro', selectedModelId, level);
-                }}
-                onRequirePaidCredits={(model) => {
-                  setPaidCreditsAlert({
-                    open: true,
-                    modelName: model.name,
-                    message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
-                  });
-                }}
-              />
-            ) : (
-              <span className="inline-flex items-center gap-1 h-7 sm:h-8 px-2 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-[#E7EDF2] max-w-[115px] sm:max-w-[155px] truncate">
-                <Bot className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
-                <span className="truncate">{activeModelLabel}</span>
-              </span>
-            )}
+            <AiModelPowerSelector
+              models={selectorModels}
+              selectedModelId={selectedModelId}
+              powerLevel={powerLevel}
+              hasPurchasedCredits={purchasedCredits > 0}
+              disabled={sending}
+              direction="down"
+              align="right"
+              theme="adaptive"
+              compact
+              fallbackLabel={activeModelLabel}
+              onSelectModel={(model, nextPower) => {
+                const starredId = getStarredDefaultModel(selectorModels)?.model_id || null;
+                setSelectedModelId(model.model_id || model.id);
+                setPowerLevel(nextPower);
+                saveAppAiSelection('maintpro', model.model_id || model.id, nextPower, starredId);
+              }}
+              onSelectPowerLevel={(level) => {
+                const starredId = getStarredDefaultModel(selectorModels)?.model_id || null;
+                setPowerLevel(level);
+                saveAppAiSelection('maintpro', selectedModelId, level, starredId);
+              }}
+              onRequirePaidCredits={(model) => {
+                setPaidCreditsAlert({
+                  open: true,
+                  modelName: model.name,
+                  message: `Le modèle « ${model.name} » est réservé aux crédits IA payants. Rechargez votre compte pour l'utiliser.`,
+                });
+              }}
+            />
 
             {/* Sélecteur de langue compact */}
             <div
