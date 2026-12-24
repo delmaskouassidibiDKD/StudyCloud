@@ -49,6 +49,8 @@ import { SchoolDashboardOverviewView } from './schools/SchoolDashboardOverviewVi
 import { NoteFlowUnifiedSidebar, isSchoolModeTab } from './schools/NoteFlowUnifiedSidebar';
 import { useSchoolWorkspaceStore } from './schools/useSchoolWorkspaceStore';
 import { CreateSchoolModal } from './schools/CreateSchoolModal';
+import { SchoolDelmasAssistantDrawer } from './schools/SchoolDelmasAssistantDrawer';
+import { DelmasRobot } from '../DelmasRobot';
 import { ViewerSuperExpandButton } from '../ViewerSuperExpandButton';
 import { DnaLogo } from '../DnaLogo';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../../utils/viewerExpandManager';
@@ -833,6 +835,7 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
   );
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [createSchoolModalOpen, setCreateSchoolModalOpen] = useState(false);
+  const [schoolAiDrawerOpen, setSchoolAiDrawerOpen] = useState(false);
   const schoolStore = useSchoolWorkspaceStore(isSchoolModeTab(activeNavTab));
   const pendingSchoolSubmissionsCount = useMemo(
     () => (schoolStore.workspace?.submissions || []).filter((s) => s.status === 'submitted').length,
@@ -3549,6 +3552,7 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
         pendingSubmissionsCount={pendingSchoolSubmissionsCount}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
+        onOpenSchoolAi={() => setSchoolAiDrawerOpen(true)}
       />
 
       {/* ========================================================================= */}
@@ -3557,7 +3561,7 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
       <main
         ref={mainContainerRef}
         className={`relative flex-1 flex flex-col h-full min-h-0 overflow-hidden ${
-          activeNavTab === 'dashboard' ? 'bg-[#051220]' : 'bg-[#f8fafc] dark:bg-[#0b1120]'
+          activeNavTab === 'dashboard' ? 'bg-[#051220]' : 'bg-[#eef2f6] dark:bg-[#0b1120]'
         }`}
       >
         {activeNavTab !== 'dashboard' ? (
@@ -3582,6 +3586,7 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
                 onSchoolDeleted={() => schoolStore.refreshSchools()}
                 onOpenCreateSchool={() => setCreateSchoolModalOpen(true)}
                 onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+                onOpenSchoolAi={() => setSchoolAiDrawerOpen(true)}
               />
             )}
             {activeNavTab === 'teachers' && (
@@ -4630,6 +4635,27 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
           schoolStore.refreshSchools(newSchoolId);
           setActiveNavTab('school_overview');
         }}
+      />
+
+      {/* Bouton flottant mobile robot bleu Assistant Delmas en mode École */}
+      {isSchoolModeTab(activeNavTab) && !schoolAiDrawerOpen && (
+        <button
+          type="button"
+          onClick={() => setSchoolAiDrawerOpen(true)}
+          title="Ouvrir Assistant Delmas (École)"
+          className="md:hidden fixed bottom-4 left-4 z-[100020] h-11 pl-2.5 pr-3.5 rounded-full bg-[#0e1e3a] border border-blue-500/70 text-blue-100 shadow-xl flex items-center gap-2 cursor-pointer active:scale-95"
+        >
+          <DelmasRobot size={24} variant="blue" />
+          <span className="text-xs font-extrabold">Assistant Delmas</span>
+        </button>
+      )}
+
+      {/* Tiroir Assistant Delmas connecté à l'IA 'moyennes' et à la base de l'école */}
+      <SchoolDelmasAssistantDrawer
+        isOpen={schoolAiDrawerOpen}
+        onClose={() => setSchoolAiDrawerOpen(false)}
+        workspace={schoolStore.workspace}
+        onWorkspaceChanged={() => schoolStore.refreshWorkspace()}
       />
         </>
       )}

@@ -1,18 +1,13 @@
 /**
- * StudyCloud — NoteFlow École : Structure & Matières (+ IA) ET Paramètres & Équipe
- * S'intègre directement dans la barre latérale unique style MaintPro (zéro double-sidebar).
- * - viewMode = 'structure' :
- *     • Niveaux (6e..Tle, Université...) & création rapide de classes en lot (ex: 6e 1, 6e 2, 6e 3)
- *     • Matières : Catalogue Global avec affectation en masse par cases à cocher vers plusieurs niveaux/classes
- *       + création directe de matières dans le niveau sélectionné
- *     • Périodes (Trimestres / Semestres)
- *     • Bouton « Générer avec l'IA » (SchoolStructureAiDrawer)
- * - viewMode = 'settings' :
- *     • Identité complète de l'établissement (nom, code ministère, barème, année, logo)
- *     • Équipe administrative RBAC (Directeur, Censeur, Secrétaire)
+ * StudyCloud — NoteFlow École : Structure & Matières (+ Assistant Delmas) ET Paramètres & Équipe
+ * - Bouton menu 3 traits (≡) pour modifier ou supprimer chaque Niveau, Classe, Matière, Période
+ * - Confirmation « OK, supprimer » obligatoire avant toute suppression
+ * - Sélection multiple (« Tout cocher » + « Supprimer (N) ») sur Niveaux, Classes, Matières et Périodes
+ * - Lignes et bordures nettes en mode sombre (par défaut) et mode clair pur
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   BookOpen,
@@ -22,10 +17,10 @@ import {
   CheckCircle2,
   Layers,
   Loader2,
+  Pencil,
   Plus,
   Save,
   Share2,
-  Sparkles,
   Trash2,
   Upload,
   UserPlus,
@@ -35,17 +30,21 @@ import {
 import {
   addSchoolMember,
   addSchoolStructureItems,
+  bulkDeleteSchoolStructureItems,
   deleteSchoolSpace,
   deleteSchoolStructureItem,
   removeSchoolMember,
   resolveNoteFlowMediaUrl,
   updateSchoolMemberRole,
   updateSchoolSpace,
+  updateSchoolStructureItem,
   type SchoolAdminRole,
+  type SchoolStructureItem,
   type SchoolWorkspaceResponse,
 } from '../../../services/noteflowSchoolsApi';
+import { DelmasRobot } from '../../DelmasRobot';
 import { NoteFlowSectionHeader } from './NoteFlowUnifiedSidebar';
-import { SchoolStructureAiDrawer } from './SchoolStructureAiDrawer';
+import { NoteFlowConfirmModal, NoteFlowRowActionMenu } from './NoteFlowActionComponents';
 import {
   formatRoleLabelFr,
   getNfTokens,
@@ -61,7 +60,15 @@ interface SchoolProfileAndStructureViewProps {
   onSchoolDeleted?: () => void;
   onOpenCreateSchool: () => void;
   onOpenMobileMenu: () => void;
+  onOpenSchoolAi?: () => void;
 }
+
+type ConfirmActionState = {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  onConfirm: () => Promise<void>;
+} | null;
 
 export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureViewProps> = ({
   viewMode = 'structure',
@@ -71,6 +78,7 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
   onSchoolDeleted,
   onOpenCreateSchool,
   onOpenMobileMenu,
+  onOpenSchoolAi,
 }) => {
   const { isBlack } = useNoteFlowSchoolTheme();
   const tk = getNfTokens(isBlack);
@@ -81,9 +89,23 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
   const isDirector = myRole === 'director';
   const structure = workspace?.structure || [];
 
-  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // ---------- CONFIRMATION MODAL ----------
+  const [confirmState, setConfirmState] = useState<ConfirmActionState>(null);
+
+  // ---------- EDIT STRUCTURE ITEM MODAL ----------
+  const [editingItem, setEditingItem] = useState<SchoolStructureItem | null>(null);
+  const [editItemName, setEditItemName] = useState('');
+  const [editItemCoeff, setEditItemCoeff] = useState('1');
+  const [editItemParentId, setEditItemParentId] = useState('');
+
+  // ---------- MULTI-SELECT BULK DELETE ----------
+  const [selectedLevelIds, setSelectedLevelIds] = useState<string[]>([]);
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
+  const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
+  const [selectedTermIds, setSelectedTermIds] = useState<string[]>([]);
 
   // ---------- STRUCTURE STATE ----------
   const [selectedLevelId, setSelectedLevelId] = useState<string>('');
@@ -120,7 +142,6 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
 
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<SchoolAdminRole>('censor');
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   useEffect(() => {
     if (!school) return;
@@ -145,10 +166,7 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
   const terms = useMemo(() => structure.filter((i) => i.kind === 'term'), [structure]);
   const allSubjects = useMemo(() => structure.filter((i) => i.kind === 'subject'), [structure]);
 
-  const globalSubjects = useMemo(
-    () => allSubjects.filter((s) => !s.parent_id),
-    [allSubjects]
-  );
+  const globalSubjects = useMemo(() => allSubjects.filter((s) => !s.parent_id), [allSubjects]);
 
   useEffect(() => {
     if (levels.length === 0) {
@@ -159,6 +177,15 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
       setSelectedLevelId(levels[0].id);
     }
   }, [levels, selectedLevelId]);
+
+  // Nettoyer les sélections obsolètes après refresh
+  useEffect(() => {
+    const validIds = new Set(structure.map((s) => s.id));
+    setSelectedLevelIds((prev) => prev.filter((id) => validIds.has(id)));
+    setSelectedClassIds((prev) => prev.filter((id) => validIds.has(id)));
+    setSelectedSubjectIds((prev) => prev.filter((id) => validIds.has(id)));
+    setSelectedTermIds((prev) => prev.filter((id) => validIds.has(id)));
+  }, [structure]);
 
   const activeLevel = useMemo(
     () => levels.find((l) => l.id === selectedLevelId) || null,
@@ -180,6 +207,8 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
     [allSubjects, selectedLevelId]
   );
 
+  const visibleSubjects = subjectTab === 'global' ? globalSubjects : subjectsForActiveLevel;
+
   const levelAssignedCountBySubjectName = useMemo(() => {
     const map = new Map<string, string[]>();
     const levelMap = new Map(levels.map((l) => [l.id, l.name]));
@@ -200,6 +229,116 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
     if (type === 'ok') {
       setTimeout(() => setFeedback((cur) => (cur?.text === text ? null : cur)), 4000);
     }
+  };
+
+  const toggleIdInList = (
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    id: string
+  ) => {
+    setter((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = (
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    currentSelected: string[],
+    allIds: string[]
+  ) => {
+    const allChecked = allIds.length > 0 && allIds.every((id) => currentSelected.includes(id));
+    setter(allChecked ? [] : allIds);
+  };
+
+  const openEditItemModal = (item: SchoolStructureItem) => {
+    setEditingItem(item);
+    setEditItemName(item.name);
+    setEditItemCoeff(String(item.coefficient ?? 1));
+    setEditItemParentId(item.parent_id || '');
+  };
+
+  const handleSaveEditedItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!school || !editingItem || !editItemName.trim()) return;
+    setBusy(true);
+    try {
+      await updateSchoolStructureItem(school.id, editingItem.id, {
+        name: editItemName.trim(),
+        ...(editingItem.kind === 'subject'
+          ? { coefficient: Math.max(0.5, Math.min(20, Number(editItemCoeff.replace(',', '.')) || 1)) }
+          : {}),
+        ...(editingItem.kind === 'class' || editingItem.kind === 'subject'
+          ? { parentId: editItemParentId || null }
+          : {}),
+      });
+      notify('ok', `« ${editItemName.trim()} » mis à jour.`);
+      setEditingItem(null);
+      onRefresh();
+    } catch (err: any) {
+      notify('err', err?.message || 'Modification impossible.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const askDeleteSingleItem = (item: SchoolStructureItem) => {
+    if (!school) return;
+    const labelKind =
+      item.kind === 'level'
+        ? 'le niveau'
+        : item.kind === 'class'
+        ? 'la classe'
+        : item.kind === 'subject'
+        ? 'la matière'
+        : 'la période';
+    const extraWarning =
+      item.kind === 'level'
+        ? ' Les classes et matières directement rattachées à ce niveau seront également supprimées.'
+        : '';
+    setConfirmState({
+      title: `Supprimer ${labelKind} ?`,
+      message: `Voulez-vous vraiment supprimer « ${item.name} » ?${extraWarning}`,
+      confirmLabel: 'OK, supprimer',
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await deleteSchoolStructureItem(school.id, item.id);
+          setConfirmState(null);
+          notify('ok', `« ${item.name} » supprimé.`);
+          onRefresh();
+        } catch (err: any) {
+          setConfirmState(null);
+          notify('err', err?.message || 'Suppression impossible.');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const askBulkDeleteItems = (
+    ids: string[],
+    groupLabel: string,
+    clearSelection: () => void
+  ) => {
+    if (!school || ids.length === 0) return;
+    setConfirmState({
+      title: `Supprimer ${ids.length} ${groupLabel} ?`,
+      message: `Vous êtes sur le point de supprimer ${ids.length} élément(s) sélectionné(s). Confirmez avec OK pour procéder.`,
+      confirmLabel: `OK, supprimer (${ids.length})`,
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await bulkDeleteSchoolStructureItems(school.id, ids);
+          clearSelection();
+          setConfirmState(null);
+          notify('ok', `${ids.length} élément(s) supprimé(s).`);
+          onRefresh();
+        } catch (err: any) {
+          setConfirmState(null);
+          notify('err', err?.message || 'Suppression multiple impossible.');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   };
 
   if (!school) {
@@ -436,18 +575,6 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
     }
   };
 
-  const handleDeleteStructItem = async (id: string) => {
-    setBusy(true);
-    try {
-      await deleteSchoolStructureItem(school.id, id);
-      onRefresh();
-    } catch (err: any) {
-      notify('err', err?.message || 'Suppression impossible.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   // ---------- ACTIONS SETTINGS ----------
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -494,23 +621,18 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
     }
   };
 
-  const handleDeleteSchool = async () => {
-    setBusy(true);
-    try {
-      await deleteSchoolSpace(school.id);
-      setConfirmDeleteOpen(false);
-      onSchoolDeleted?.();
-    } catch (err: any) {
-      notify('err', err?.message || "Impossible de supprimer l'établissement.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   // ============================================================================
-  // RENDER MODE 1 : STRUCTURE & MATIÈRES (+ ASSISTANT IA)
+  // RENDER MODE 1 : STRUCTURE & MATIÈRES (+ ASSISTANT DELMAS)
   // ============================================================================
   if (viewMode === 'structure') {
+    const levelIdsAll = levels.map((l) => l.id);
+    const classIdsAll = classesForActiveLevel.map((c) => c.id);
+    const subjectIdsVisible = visibleSubjects.map((s) => s.id);
+    const termIdsAll = terms.map((t) => t.id);
+
+    const selectedClassIdsInLevel = selectedClassIds.filter((id) => classIdsAll.includes(id));
+    const selectedSubjectIdsInTab = selectedSubjectIds.filter((id) => subjectIdsVisible.includes(id));
+
     return (
       <div className={`flex-1 flex flex-col min-h-0 overflow-hidden ${tk.canvas}`}>
         <NoteFlowSectionHeader
@@ -519,14 +641,14 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
           academicYear={school.activeAcademicYear}
           onOpenMobileMenu={onOpenMobileMenu}
           actions={
-            canEdit ? (
+            canEdit && onOpenSchoolAi ? (
               <button
                 type="button"
-                onClick={() => setAiDrawerOpen(true)}
-                className={`h-8 px-3.5 rounded-lg text-xs flex items-center gap-1.5 ${tk.btnPrimary}`}
+                onClick={onOpenSchoolAi}
+                className={`h-8 px-3 rounded-lg text-xs flex items-center gap-1.5 ${tk.btnPrimary}`}
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Créer avec l&apos;IA</span>
+                <DelmasRobot size={18} variant="blue" />
+                <span>Assistant Delmas</span>
               </button>
             ) : undefined
           }
@@ -538,11 +660,11 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
               className={`p-3 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 ${
                 feedback.type === 'ok'
                   ? isBlack
-                    ? 'bg-emerald-950/40 border-emerald-800 text-emerald-200'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    ? 'bg-emerald-950/40 border-emerald-700 text-emerald-200'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-800'
                   : isBlack
-                  ? 'bg-rose-950/40 border-rose-800 text-rose-200'
-                  : 'bg-rose-50 border-rose-200 text-rose-700'
+                  ? 'bg-rose-950/40 border-rose-700 text-rose-200'
+                  : 'bg-rose-50 border-rose-300 text-rose-700'
               }`}
             >
               <span className="flex items-center gap-2">
@@ -553,7 +675,7 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                 )}
                 {feedback.text}
               </span>
-              <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+              <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -565,11 +687,36 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
             <div className="lg:col-span-4 space-y-5">
               {/* Carte Niveaux */}
               <div className={`rounded-xl border overflow-hidden ${tk.card}`}>
-                <div className={`px-4 py-3 border-b flex items-center justify-between ${tk.border}`}>
+                <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${tk.border}`}>
                   <div className="flex items-center gap-2">
                     <Layers className="w-4 h-4 text-[#0051c3] dark:text-blue-400" />
                     <h2 className={`text-sm font-bold ${tk.heading}`}>Niveaux ({levels.length})</h2>
                   </div>
+                  {canEdit && levels.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <label className={`inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer ${tk.muted}`}>
+                        <input
+                          type="checkbox"
+                          checked={levelIdsAll.length > 0 && levelIdsAll.every((id) => selectedLevelIds.includes(id))}
+                          onChange={() => toggleSelectAll(setSelectedLevelIds, selectedLevelIds, levelIdsAll)}
+                          className="accent-[#0051c3] w-3.5 h-3.5 cursor-pointer"
+                        />
+                        <span>Tout</span>
+                      </label>
+                      {selectedLevelIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            askBulkDeleteItems(selectedLevelIds, 'niveau(x)', () => setSelectedLevelIds([]))
+                          }
+                          className={`h-6 px-2 rounded text-[11px] inline-flex items-center gap-1 ${tk.btnDanger}`}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>({selectedLevelIds.length})</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-3.5 space-y-3">
@@ -596,25 +743,26 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                   {levels.length === 0 ? (
                     <div className={`p-4 rounded-lg border border-dashed text-center space-y-2 ${tk.border}`}>
                       <p className={`text-xs ${tk.muted}`}>
-                        Aucun niveau créé. Ajoutez vos niveaux ci-dessus ou utilisez l&apos;Assistant IA.
+                        Aucun niveau créé. Ajoutez vos niveaux ci-dessus ou utilisez l&apos;Assistant Delmas.
                       </p>
-                      {canEdit && (
+                      {canEdit && onOpenSchoolAi && (
                         <button
                           type="button"
-                          onClick={() => setAiDrawerOpen(true)}
+                          onClick={onOpenSchoolAi}
                           className={`h-8 px-3 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnSecondary}`}
                         >
-                          <Sparkles className="w-3.5 h-3.5 text-[#0051c3]" />
-                          <span>Générer mes niveaux avec l&apos;IA</span>
+                          <DelmasRobot size={16} variant="blue" />
+                          <span>Générer avec Assistant Delmas</span>
                         </button>
                       )}
                     </div>
                   ) : (
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       {levels.map((lvl) => {
                         const clsCount = classes.filter((c) => c.parent_id === lvl.id).length;
                         const subjCount = allSubjects.filter((s) => s.parent_id === lvl.id).length;
                         const active = lvl.id === selectedLevelId;
+                        const checked = selectedLevelIds.includes(lvl.id);
                         return (
                           <div
                             key={lvl.id}
@@ -622,33 +770,38 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                             className={`px-3 py-2.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer transition ${
                               active
                                 ? isBlack
-                                  ? 'bg-blue-600/20 border-blue-500/50 text-white'
-                                  : 'bg-blue-50 border-[#0051c3]/50 text-[#0051c3]'
+                                  ? 'bg-blue-600/20 border-blue-500 text-white'
+                                  : 'bg-blue-50 border-[#0051c3] text-[#0051c3]'
                                 : isBlack
-                                ? 'bg-[#0b1120] border-slate-800 hover:border-slate-700'
-                                : 'bg-white border-slate-200 hover:bg-slate-50'
+                                ? 'bg-[#0b1120] border-slate-700 hover:border-slate-500'
+                                : 'bg-white border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                             }`}
                           >
-                            <div className="min-w-0">
-                              <div className={`text-xs font-bold truncate ${active ? '' : tk.heading}`}>
-                                {lvl.name}
-                              </div>
-                              <div className={`text-[11px] tabular-nums ${tk.muted}`}>
-                                {clsCount} classe(s) · {subjCount} matière(s)
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {canEdit && (
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={() => toggleIdInList(setSelectedLevelIds, lvl.id)}
+                                  className="accent-[#0051c3] w-3.5 h-3.5 shrink-0 cursor-pointer"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <div className={`text-xs font-bold truncate ${active ? '' : tk.heading}`}>
+                                  {lvl.name}
+                                </div>
+                                <div className={`text-[11px] tabular-nums ${tk.muted}`}>
+                                  {clsCount} classe(s) · {subjCount} matière(s)
+                                </div>
                               </div>
                             </div>
                             {canEdit && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDeleteStructItem(lvl.id);
-                                }}
-                                className="p-1 rounded text-slate-400 hover:text-rose-500 transition cursor-pointer"
-                                title="Supprimer ce niveau"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <NoteFlowRowActionMenu
+                                label={`Actions pour ${lvl.name}`}
+                                onEdit={() => openEditItemModal(lvl)}
+                                onDelete={() => askDeleteSingleItem(lvl)}
+                              />
                             )}
                           </div>
                         );
@@ -660,11 +813,36 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
 
               {/* Carte Périodes */}
               <div className={`rounded-xl border overflow-hidden ${tk.card}`}>
-                <div className={`px-4 py-3 border-b flex items-center justify-between ${tk.border}`}>
+                <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${tk.border}`}>
                   <div className="flex items-center gap-2">
                     <Calendar className="w-4 h-4 text-[#0051c3] dark:text-blue-400" />
                     <h2 className={`text-sm font-bold ${tk.heading}`}>Périodes ({terms.length})</h2>
                   </div>
+                  {canEdit && terms.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <label className={`inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer ${tk.muted}`}>
+                        <input
+                          type="checkbox"
+                          checked={termIdsAll.length > 0 && termIdsAll.every((id) => selectedTermIds.includes(id))}
+                          onChange={() => toggleSelectAll(setSelectedTermIds, selectedTermIds, termIdsAll)}
+                          className="accent-[#0051c3] w-3.5 h-3.5 cursor-pointer"
+                        />
+                        <span>Tout</span>
+                      </label>
+                      {selectedTermIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            askBulkDeleteItems(selectedTermIds, 'période(s)', () => setSelectedTermIds([]))
+                          }
+                          className={`h-6 px-2 rounded text-[11px] inline-flex items-center gap-1 ${tk.btnDanger}`}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>({selectedTermIds.length})</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="p-3.5 space-y-3">
                   {canEdit && (
@@ -689,37 +867,45 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                         <button
                           type="button"
                           onClick={() => handleQuickTerms(['Trimestre 1', 'Trimestre 2', 'Trimestre 3'])}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium ${tk.btnSecondary}`}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${tk.btnSecondary}`}
                         >
                           + 3 Trimestres
                         </button>
                         <button
                           type="button"
                           onClick={() => handleQuickTerms(['Semestre 1', 'Semestre 2'])}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium ${tk.btnSecondary}`}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${tk.btnSecondary}`}
                         >
                           + 2 Semestres
                         </button>
                       </div>
                     </>
                   )}
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="space-y-1.5">
                     {terms.map((t) => (
-                      <span
+                      <div
                         key={t.id}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium ${tk.cardMuted}`}
+                        className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 ${tk.cardMuted}`}
                       >
-                        {t.name}
+                        <div className="flex items-center gap-2 min-w-0">
+                          {canEdit && (
+                            <input
+                              type="checkbox"
+                              checked={selectedTermIds.includes(t.id)}
+                              onChange={() => toggleIdInList(setSelectedTermIds, t.id)}
+                              className="accent-[#0051c3] w-3.5 h-3.5 shrink-0 cursor-pointer"
+                            />
+                          )}
+                          <span className={`text-xs font-semibold truncate ${tk.heading}`}>{t.name}</span>
+                        </div>
                         {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteStructItem(t.id)}
-                            className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
+                          <NoteFlowRowActionMenu
+                            label={`Actions pour ${t.name}`}
+                            onEdit={() => openEditItemModal(t)}
+                            onDelete={() => askDeleteSingleItem(t)}
+                          />
                         )}
-                      </span>
+                      </div>
                     ))}
                   </div>
                 </div>
@@ -733,33 +919,65 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                 <div className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${tk.border}`}>
                   <div>
                     <h2 className={`text-sm font-bold ${tk.heading}`}>
-                      Classes {activeLevel ? `— Niveau ${activeLevel.name}` : ''}
+                      Classes {activeLevel ? `— Niveau ${activeLevel.name}` : ''} ({classesForActiveLevel.length})
                     </h2>
                     <p className={`text-xs ${tk.muted}`}>
-                      Créez vos divisions (ex: 6e 1, 6e 2, 6e 3 ou 2nde A1, 2nde C1)
+                      Créez, modifiez ou cochez plusieurs divisions (ex: 6e 1, 6e 2, 2nde C1)
                     </p>
                   </div>
-                  {canEdit && activeLevel && (
-                    <div className="flex items-center gap-1.5">
-                      <span className={`text-[11px] ${tk.muted}`}>Générer :</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={15}
-                        value={batchClassCount}
-                        onChange={(e) => setBatchClassCount(e.target.value)}
-                        className={`w-14 h-8 px-2 rounded-lg text-xs text-center tabular-nums ${tk.input}`}
-                      />
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleGenerateBatchClasses}
-                        className={`h-8 px-3 rounded-lg text-xs ${tk.btnSecondary}`}
-                      >
-                        {activeLevel.name} 1..{batchClassCount}
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canEdit && classesForActiveLevel.length > 0 && (
+                      <>
+                        <label className={`inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer ${tk.muted}`}>
+                          <input
+                            type="checkbox"
+                            checked={
+                              classIdsAll.length > 0 &&
+                              classIdsAll.every((id) => selectedClassIds.includes(id))
+                            }
+                            onChange={() => toggleSelectAll(setSelectedClassIds, selectedClassIds, classIdsAll)}
+                            className="accent-[#0051c3] w-3.5 h-3.5 cursor-pointer"
+                          />
+                          <span>Tout cocher</span>
+                        </label>
+                        {selectedClassIdsInLevel.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              askBulkDeleteItems(selectedClassIdsInLevel, 'classe(s)', () =>
+                                setSelectedClassIds((prev) => prev.filter((id) => !classIdsAll.includes(id)))
+                              )
+                            }
+                            className={`h-7 px-2.5 rounded-md text-[11px] inline-flex items-center gap-1 ${tk.btnDanger}`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Supprimer ({selectedClassIdsInLevel.length})</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {canEdit && activeLevel && (
+                      <div className="flex items-center gap-1.5">
+                        <span className={`text-[11px] ${tk.muted}`}>Lot :</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={15}
+                          value={batchClassCount}
+                          onChange={(e) => setBatchClassCount(e.target.value)}
+                          className={`w-14 h-8 px-2 rounded-lg text-xs text-center tabular-nums ${tk.input}`}
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={handleGenerateBatchClasses}
+                          className={`h-8 px-3 rounded-lg text-xs ${tk.btnSecondary}`}
+                        >
+                          {activeLevel.name} 1..{batchClassCount}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="p-4 space-y-3">
@@ -794,24 +1012,31 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                           Aucune classe enregistrée pour {activeLevel.name}.
                         </p>
                       ) : (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                           {classesForActiveLevel.map((cls) => (
                             <div
                               key={cls.id}
                               className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 ${tk.cardMuted}`}
                             >
-                              <span className={`text-xs font-semibold truncate ${tk.heading}`}>
-                                {cls.name}
-                              </span>
+                              <div className="flex items-center gap-2 min-w-0">
+                                {canEdit && (
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedClassIds.includes(cls.id)}
+                                    onChange={() => toggleIdInList(setSelectedClassIds, cls.id)}
+                                    className="accent-[#0051c3] w-3.5 h-3.5 shrink-0 cursor-pointer"
+                                  />
+                                )}
+                                <span className={`text-xs font-bold truncate ${tk.heading}`}>
+                                  {cls.name}
+                                </span>
+                              </div>
                               {canEdit && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteStructItem(cls.id)}
-                                  className="text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
-                                  title="Supprimer cette classe"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                <NoteFlowRowActionMenu
+                                  label={`Actions pour ${cls.name}`}
+                                  onEdit={() => openEditItemModal(cls)}
+                                  onDelete={() => askDeleteSingleItem(cls)}
+                                />
                               )}
                             </div>
                           ))}
@@ -825,23 +1050,21 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                       <div className={`text-[11px] font-semibold mb-2 ${tk.muted}`}>
                         Autres classes (sans niveau parent)
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                         {orphanClasses.map((cls) => (
-                          <span
+                          <div
                             key={cls.id}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs ${tk.cardMuted}`}
+                            className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 ${tk.cardMuted}`}
                           >
-                            {cls.name}
+                            <span className={`text-xs font-semibold truncate ${tk.heading}`}>{cls.name}</span>
                             {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteStructItem(cls.id)}
-                                className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
+                              <NoteFlowRowActionMenu
+                                label={`Actions pour ${cls.name}`}
+                                onEdit={() => openEditItemModal(cls)}
+                                onDelete={() => askDeleteSingleItem(cls)}
+                              />
                             )}
-                          </span>
+                          </div>
                         ))}
                       </div>
                     </div>
@@ -857,37 +1080,74 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                     <h2 className={`text-sm font-bold ${tk.heading}`}>Gestion des Matières</h2>
                   </div>
 
-                  <div
-                    className={`inline-flex p-0.5 rounded-lg border text-xs ${
-                      isBlack ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-100 border-slate-200'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSubjectTab('global')}
-                      className={`px-3 py-1 rounded-md font-semibold transition cursor-pointer ${
-                        subjectTab === 'global'
-                          ? isBlack
-                            ? 'bg-slate-800 text-white'
-                            : 'bg-white text-[#0051c3] shadow-2xs'
-                          : tk.muted
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canEdit && visibleSubjects.length > 0 && (
+                      <>
+                        <label className={`inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer ${tk.muted}`}>
+                          <input
+                            type="checkbox"
+                            checked={
+                              subjectIdsVisible.length > 0 &&
+                              subjectIdsVisible.every((id) => selectedSubjectIds.includes(id))
+                            }
+                            onChange={() =>
+                              toggleSelectAll(setSelectedSubjectIds, selectedSubjectIds, subjectIdsVisible)
+                            }
+                            className="accent-[#0051c3] w-3.5 h-3.5 cursor-pointer"
+                          />
+                          <span>Tout cocher</span>
+                        </label>
+                        {selectedSubjectIdsInTab.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              askBulkDeleteItems(selectedSubjectIdsInTab, 'matière(s)', () =>
+                                setSelectedSubjectIds((prev) =>
+                                  prev.filter((id) => !subjectIdsVisible.includes(id))
+                                )
+                              )
+                            }
+                            className={`h-7 px-2.5 rounded-md text-[11px] inline-flex items-center gap-1 ${tk.btnDanger}`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Supprimer ({selectedSubjectIdsInTab.length})</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+
+                    <div
+                      className={`inline-flex p-0.5 rounded-lg border text-xs ${
+                        isBlack ? 'bg-[#0b1120] border-slate-700' : 'bg-slate-100 border-slate-300'
                       }`}
                     >
-                      Catalogue global ({globalSubjects.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSubjectTab('by_level')}
-                      className={`px-3 py-1 rounded-md font-semibold transition cursor-pointer ${
-                        subjectTab === 'by_level'
-                          ? isBlack
-                            ? 'bg-slate-800 text-white'
-                            : 'bg-white text-[#0051c3] shadow-2xs'
-                          : tk.muted
-                      }`}
-                    >
-                      {activeLevel ? `Matières ${activeLevel.name} (${subjectsForActiveLevel.length})` : 'Par niveau'}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubjectTab('global')}
+                        className={`px-3 py-1 rounded-md font-semibold transition cursor-pointer ${
+                          subjectTab === 'global'
+                            ? isBlack
+                              ? 'bg-slate-800 text-white'
+                              : 'bg-white text-[#0051c3] shadow-2xs border border-slate-300'
+                            : tk.muted
+                        }`}
+                      >
+                        Catalogue global ({globalSubjects.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubjectTab('by_level')}
+                        className={`px-3 py-1 rounded-md font-semibold transition cursor-pointer ${
+                          subjectTab === 'by_level'
+                            ? isBlack
+                              ? 'bg-slate-800 text-white'
+                              : 'bg-white text-[#0051c3] shadow-2xs border border-slate-300'
+                            : tk.muted
+                        }`}
+                      >
+                        {activeLevel ? `Matières ${activeLevel.name} (${subjectsForActiveLevel.length})` : 'Par niveau'}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -906,7 +1166,7 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                         className={`sm:col-span-7 h-9 px-3 rounded-lg text-xs ${tk.input}`}
                       />
                       <div className="sm:col-span-2 flex items-center gap-1.5">
-                        <span className={`text-[11px] shrink-0 ${tk.muted}`}>Coeff</span>
+                        <span className={`text-[11px] shrink-0 font-semibold ${tk.muted}`}>Coeff</span>
                         <input
                           type="number"
                           step="0.5"
@@ -943,17 +1203,27 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                               key={subj.id}
                               className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 ${tk.tableRowHover}`}
                             >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span className={`text-xs font-bold ${tk.heading}`}>{subj.name}</span>
-                                  <span className={`text-[11px] font-mono ${tk.muted}`}>
-                                    Coeff {subj.coefficient ?? 1}
-                                  </span>
-                                </div>
-                                <div className={`text-[11px] mt-0.5 ${tk.muted}`}>
-                                  {assignedLvls.length > 0
-                                    ? `Affectée à : ${assignedLvls.join(', ')}`
-                                    : 'Non encore affectée à un niveau'}
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {canEdit && (
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedSubjectIds.includes(subj.id)}
+                                    onChange={() => toggleIdInList(setSelectedSubjectIds, subj.id)}
+                                    className="accent-[#0051c3] w-3.5 h-3.5 shrink-0 cursor-pointer"
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className={`text-xs font-bold ${tk.heading}`}>{subj.name}</span>
+                                    <span className={`text-[11px] font-mono ${tk.muted}`}>
+                                      Coeff {subj.coefficient ?? 1}
+                                    </span>
+                                  </div>
+                                  <div className={`text-[11px] mt-0.5 ${tk.muted}`}>
+                                    {assignedLvls.length > 0
+                                      ? `Affectée à : ${assignedLvls.join(', ')}`
+                                      : 'Non encore affectée à un niveau'}
+                                  </div>
                                 </div>
                               </div>
                               {canEdit && (
@@ -967,14 +1237,11 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                                     <Share2 className="w-3 h-3" />
                                     <span>Affecter aux niveaux</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteStructItem(subj.id)}
-                                    className="p-1.5 rounded-md text-slate-400 hover:text-rose-500 cursor-pointer"
-                                    title="Supprimer du catalogue"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                                  <NoteFlowRowActionMenu
+                                    label={`Actions pour ${subj.name}`}
+                                    onEdit={() => openEditItemModal(subj)}
+                                    onDelete={() => askDeleteSingleItem(subj)}
+                                  />
                                 </div>
                               )}
                             </div>
@@ -995,22 +1262,30 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                           key={subj.id}
                           className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 ${tk.cardMuted}`}
                         >
-                          <div className="min-w-0">
-                            <span className={`text-xs font-semibold truncate block ${tk.heading}`}>
-                              {subj.name}
-                            </span>
-                            <span className={`text-[11px] font-mono ${tk.muted}`}>
-                              Coeff {subj.coefficient ?? 1}
-                            </span>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {canEdit && (
+                              <input
+                                type="checkbox"
+                                checked={selectedSubjectIds.includes(subj.id)}
+                                onChange={() => toggleIdInList(setSelectedSubjectIds, subj.id)}
+                                className="accent-[#0051c3] w-3.5 h-3.5 shrink-0 cursor-pointer"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <span className={`text-xs font-bold truncate block ${tk.heading}`}>
+                                {subj.name}
+                              </span>
+                              <span className={`text-[11px] font-mono ${tk.muted}`}>
+                                Coeff {subj.coefficient ?? 1}
+                              </span>
+                            </div>
                           </div>
                           {canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteStructItem(subj.id)}
-                              className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <NoteFlowRowActionMenu
+                              label={`Actions pour ${subj.name}`}
+                              onEdit={() => openEditItemModal(subj)}
+                              onDelete={() => askDeleteSingleItem(subj)}
+                            />
                           )}
                         </div>
                       ))}
@@ -1021,6 +1296,110 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
             </div>
           </div>
         </div>
+
+        {/* Modale Modifier un élément de structure (Niveau / Classe / Matière / Période) */}
+        {editingItem &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-[100080] bg-slate-950/65 backdrop-blur-[1px] flex items-center justify-center p-4"
+              onClick={() => !busy && setEditingItem(null)}
+            >
+              <div
+                className={`w-full max-w-md rounded-xl overflow-hidden ${tk.modalPanel}`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className={`px-4 py-3 border-b flex items-center justify-between ${tk.modalHeader}`}>
+                  <div className="flex items-center gap-2">
+                    <Pencil className="w-4 h-4 text-[#0051c3] dark:text-blue-400" />
+                    <h3 className={`text-sm font-bold ${tk.heading}`}>
+                      Modifier{' '}
+                      {editingItem.kind === 'level'
+                        ? 'le niveau'
+                        : editingItem.kind === 'class'
+                        ? 'la classe'
+                        : editingItem.kind === 'subject'
+                        ? 'la matière'
+                        : 'la période'}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => !busy && setEditingItem(null)}
+                    className={`w-7 h-7 rounded-md flex items-center justify-center ${tk.btnSecondary}`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <form onSubmit={handleSaveEditedItem} className="p-4 space-y-3.5">
+                  <div>
+                    <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>Nom</label>
+                    <input
+                      type="text"
+                      required
+                      value={editItemName}
+                      onChange={(e) => setEditItemName(e.target.value)}
+                      className={`w-full h-9 px-3 rounded-lg text-xs ${tk.input}`}
+                    />
+                  </div>
+                  {editingItem.kind === 'subject' && (
+                    <div>
+                      <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>Coefficient</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0.5"
+                        max="20"
+                        value={editItemCoeff}
+                        onChange={(e) => setEditItemCoeff(e.target.value)}
+                        className={`w-full h-9 px-3 rounded-lg text-xs tabular-nums ${tk.input}`}
+                      />
+                    </div>
+                  )}
+                  {(editingItem.kind === 'class' || editingItem.kind === 'subject') && levels.length > 0 && (
+                    <div>
+                      <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>
+                        Niveau parent {editingItem.kind === 'subject' ? '(vide = Catalogue global)' : ''}
+                      </label>
+                      <select
+                        value={editItemParentId}
+                        onChange={(e) => setEditItemParentId(e.target.value)}
+                        className={`w-full h-9 px-3 rounded-lg text-xs ${tk.input}`}
+                      >
+                        <option value="">
+                          {editingItem.kind === 'subject' ? 'Catalogue global (tous niveaux)' : 'Aucun niveau'}
+                        </option>
+                        {levels.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div className={`pt-2 border-t flex justify-end gap-2 ${tk.border}`}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setEditingItem(null)}
+                      className={`h-8 px-3.5 rounded-lg text-xs ${tk.btnSecondary}`}
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy || !editItemName.trim()}
+                      className={`h-8 px-4 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnPrimary}`}
+                    >
+                      {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      <span>Enregistrer</span>
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>,
+            document.body
+          )}
 
         {/* Modale Affectation Matière -> Niveaux */}
         {assignModalSubject && (
@@ -1085,9 +1464,7 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                           checked={checked}
                           onChange={() =>
                             setAssignTargetIds((prev) =>
-                              prev.includes(lvl.id)
-                                ? prev.filter((id) => id !== lvl.id)
-                                : [...prev, lvl.id]
+                              prev.includes(lvl.id) ? prev.filter((id) => id !== lvl.id) : [...prev, lvl.id]
                             )
                           }
                           className="accent-[#0051c3]"
@@ -1120,14 +1497,14 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
           </div>
         )}
 
-        {/* Drawer Assistant IA */}
-        <SchoolStructureAiDrawer
-          open={aiDrawerOpen}
-          onClose={() => setAiDrawerOpen(false)}
-          schoolId={school.id}
-          schoolName={school.name}
-          academicYear={school.activeAcademicYear}
-          onApplied={onRefresh}
+        <NoteFlowConfirmModal
+          open={Boolean(confirmState)}
+          title={confirmState?.title || 'Confirmer la suppression'}
+          message={confirmState?.message || ''}
+          confirmLabel={confirmState?.confirmLabel || 'OK, supprimer'}
+          busy={busy}
+          onCancel={() => setConfirmState(null)}
+          onConfirm={() => confirmState?.onConfirm()}
         />
       </div>
     );
@@ -1151,15 +1528,15 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
             className={`p-3 rounded-lg border text-xs font-medium flex items-center justify-between ${
               feedback.type === 'ok'
                 ? isBlack
-                  ? 'bg-emerald-950/40 border-emerald-800 text-emerald-200'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  ? 'bg-emerald-950/40 border-emerald-700 text-emerald-200'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-800'
                 : isBlack
-                ? 'bg-rose-950/40 border-rose-800 text-rose-200'
-                : 'bg-rose-50 border-rose-200 text-rose-700'
+                ? 'bg-rose-950/40 border-rose-700 text-rose-200'
+                : 'bg-rose-50 border-rose-300 text-rose-700'
             }`}
           >
             <span>{feedback.text}</span>
-            <button type="button" onClick={() => setFeedback(null)}>
+            <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -1307,7 +1684,7 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                 <img
                   src={editLogoBase64 || resolveNoteFlowMediaUrl(school.logoUrl)}
                   alt="Logo"
-                  className="w-11 h-11 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                  className="w-11 h-11 rounded-lg object-cover border border-slate-300 dark:border-slate-600"
                 />
               ) : (
                 <div
@@ -1428,19 +1805,29 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                             <option value="censor">Censeur</option>
                             <option value="secretary">Secrétaire</option>
                           </select>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await removeSchoolMember(school.id, m.id);
-                              onRefresh();
-                            }}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-500 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <NoteFlowRowActionMenu
+                            label={`Actions pour ${m.name}`}
+                            onDelete={() =>
+                              setConfirmState({
+                                title: 'Retirer ce collaborateur ?',
+                                message: `Voulez-vous vraiment retirer « ${m.name} » (${m.email}) de l'équipe administrative ?`,
+                                confirmLabel: 'OK, retirer',
+                                onConfirm: async () => {
+                                  setBusy(true);
+                                  try {
+                                    await removeSchoolMember(school.id, m.id);
+                                    setConfirmState(null);
+                                    onRefresh();
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                },
+                              })
+                            }
+                          />
                         </>
                       ) : (
-                        <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${tk.cardMuted}`}>
+                        <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${tk.cardMuted}`}>
                           {formatRoleLabelFr(m.role)}
                         </span>
                       )}
@@ -1463,36 +1850,46 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                 Action irréversible : supprime la structure, les professeurs et les relevés archivés de cette école.
               </p>
             </div>
-            {confirmDeleteOpen ? (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteOpen(false)}
-                  className={`h-8 px-3 rounded-lg text-xs ${tk.btnSecondary}`}
-                >
-                  Annuler
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleDeleteSchool}
-                  className={`h-8 px-3.5 rounded-lg text-xs ${tk.btnDanger}`}
-                >
-                  Confirmer la suppression
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteOpen(true)}
-                className={`h-8 px-3.5 rounded-lg text-xs ${tk.btnDanger}`}
-              >
-                Supprimer l&apos;école
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() =>
+                setConfirmState({
+                  title: `Supprimer « ${school.name} » ?`,
+                  message:
+                    "Cette action est définitive : la structure, les professeurs et tous les relevés de cet établissement seront supprimés.",
+                  confirmLabel: "OK, supprimer l'école",
+                  onConfirm: async () => {
+                    setBusy(true);
+                    try {
+                      await deleteSchoolSpace(school.id);
+                      setConfirmState(null);
+                      onSchoolDeleted?.();
+                    } catch (err: any) {
+                      setConfirmState(null);
+                      notify('err', err?.message || "Impossible de supprimer l'établissement.");
+                    } finally {
+                      setBusy(false);
+                    }
+                  },
+                })
+              }
+              className={`h-8 px-3.5 rounded-lg text-xs ${tk.btnDanger}`}
+            >
+              Supprimer l&apos;école
+            </button>
           </div>
         )}
       </div>
+
+      <NoteFlowConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || 'Confirmer'}
+        message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel || 'OK, supprimer'}
+        busy={busy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => confirmState?.onConfirm()}
+      />
     </div>
   );
 };

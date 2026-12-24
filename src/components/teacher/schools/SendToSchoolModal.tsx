@@ -14,8 +14,6 @@ import {
   Building2,
   Check,
   CheckCircle2,
-  FileSpreadsheet,
-  FileText,
   KeyRound,
   Link2,
   Loader2,
@@ -24,6 +22,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { DriveProFileIcon } from '../../drive-pro/DriveProFileIcons';
 import {
   buildGradebookSelectivePack,
   type GradebookExportDataset,
@@ -967,53 +966,47 @@ export const SendToSchoolModal: React.FC<SendToSchoolModalProps> = ({
                   {[
                     {
                       id: 'word',
-                      label: 'Word (.docx)',
+                      ext: 'docx',
+                      label: 'Word',
                       checked: sendWord,
                       toggle: () => setSendWord((v) => !v),
-                      icon: FileText,
-                      color: 'text-blue-600',
                     },
                     {
                       id: 'pdf',
+                      ext: 'pdf',
                       label: 'PDF',
                       checked: sendPdf,
                       toggle: () => setSendPdf((v) => !v),
-                      icon: FileText,
-                      color: 'text-rose-500',
                     },
                     {
                       id: 'excel',
-                      label: 'Excel (.xlsx)',
+                      ext: 'xlsx',
+                      label: 'Excel',
                       checked: sendExcel,
                       toggle: () => setSendExcel((v) => !v),
-                      icon: FileSpreadsheet,
-                      color: 'text-emerald-600',
                     },
-                  ].map((fmt) => {
-                    const Icon = fmt.icon;
-                    return (
-                      <button
-                        key={fmt.id}
-                        type="button"
-                        onClick={fmt.toggle}
-                        className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 text-xs font-semibold transition cursor-pointer ${
-                          fmt.checked
-                            ? isBlack
-                              ? 'bg-blue-600/20 border-blue-500 text-white'
-                              : 'bg-blue-50 border-[#0051c3] text-[#0051c3]'
-                            : isBlack
-                            ? 'bg-[#111827] border-slate-800 text-slate-400'
-                            : 'bg-white border-slate-200 text-slate-500'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1.5 truncate">
-                          <Icon className={`w-3.5 h-3.5 shrink-0 ${fmt.color}`} />
-                          <span className="truncate">{fmt.label}</span>
-                        </span>
-                        {fmt.checked && <Check className="w-3.5 h-3.5 shrink-0" />}
-                      </button>
-                    );
-                  })}
+                  ].map((fmt) => (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      onClick={fmt.toggle}
+                      className={`p-2 rounded-lg border flex items-center justify-between gap-2 text-xs font-bold transition cursor-pointer ${
+                        fmt.checked
+                          ? isBlack
+                            ? 'bg-blue-600/20 border-blue-500 text-white'
+                            : 'bg-blue-50 border-[#0051c3] text-[#0051c3]'
+                          : isBlack
+                          ? 'bg-[#111827] border-slate-700 text-slate-400'
+                          : 'bg-white border-slate-300 text-slate-600'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <DriveProFileIcon extension={fmt.ext} size={22} />
+                        <span className="truncate">{fmt.label}</span>
+                      </span>
+                      {fmt.checked && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  ))}
                 </div>
                 <p className={`text-[11px] ${tk.muted}`}>
                   Les moyennes structurées des élèves sont toujours incluses automatiquement pour les calculs de l&apos;école.

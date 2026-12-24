@@ -53,7 +53,9 @@ import {
   type OfficialExportPackItem,
   type SchoolWorkspaceResponse,
 } from '../../../services/noteflowSchoolsApi';
+import { DriveProFileIcon } from '../../drive-pro/DriveProFileIcons';
 import { NoteFlowSectionHeader } from './NoteFlowUnifiedSidebar';
+import { NoteFlowCompactFileCard, NoteFlowConfirmModal } from './NoteFlowActionComponents';
 import {
   formatBytesFr,
   formatDateTimeFr,
@@ -235,6 +237,7 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
   const [exportPacks, setExportPacks] = useState<OfficialExportPackItem[]>([]);
   const [loadingPacks, setLoadingPacks] = useState<boolean>(false);
   const [deletingPackId, setDeletingPackId] = useState<string | null>(null);
+  const [packPendingDelete, setPackPendingDelete] = useState<OfficialExportPackItem | null>(null);
 
   const loadExportPacks = async (schoolId: string) => {
     setLoadingPacks(true);
@@ -1103,7 +1106,7 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
                   </button>
                 </div>
 
-                {/* Cases à cocher formats */}
+                {/* Cases à cocher formats (vrais logos Espace Cloud Pro compacts) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-2">
                   {[
                     {
@@ -1112,8 +1115,6 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
                       set: setFmtExcel,
                       label: 'Excel consolidé (.xlsx)',
                       desc: '1 onglet Synthèse globale + 1 onglet par classe',
-                      icon: FileSpreadsheet,
-                      color: 'text-emerald-600',
                     },
                     {
                       id: 'pdf',
@@ -1121,8 +1122,6 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
                       set: setFmtPdf,
                       label: 'PDF officiel (.pdf)',
                       desc: 'Dossier multi-classes prêt à imprimer ou envoyer',
-                      icon: Download,
-                      color: 'text-rose-600',
                     },
                     {
                       id: 'docx',
@@ -1130,8 +1129,6 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
                       set: setFmtWord,
                       label: 'Word officiel (.docx)',
                       desc: 'Document éditable avec saut de page par classe',
-                      icon: FileText,
-                      color: 'text-blue-600',
                     },
                     {
                       id: 'csv',
@@ -1139,36 +1136,31 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
                       set: setFmtCsv,
                       label: 'CSV État (.csv)',
                       desc: 'Synthèse tabulaire locale (téléchargement direct)',
-                      icon: Table2,
-                      color: 'text-slate-600',
                     },
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <label
-                        key={item.id}
-                        className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
-                          item.checked
-                            ? isBlack
-                              ? 'bg-[#172554]/40 border-[#3b82f6]'
-                              : 'bg-[#eff6ff] border-[#0051c3]'
-                            : `${tk.cardMuted} ${tk.border}`
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={item.checked}
-                          onChange={(e) => item.set(e.target.checked)}
-                          className="w-4 h-4 mt-0.5 accent-[#0051c3] rounded shrink-0"
-                        />
-                        <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${item.color}`} />
-                        <div className="min-w-0">
-                          <div className={`text-xs font-extrabold ${tk.heading}`}>{item.label}</div>
-                          <div className={`text-[11px] ${tk.muted}`}>{item.desc}</div>
-                        </div>
-                      </label>
-                    );
-                  })}
+                  ].map((item) => (
+                    <label
+                      key={item.id}
+                      className={`flex items-center gap-3 p-2.5 rounded-xl border cursor-pointer transition ${
+                        item.checked
+                          ? isBlack
+                            ? 'bg-[#172554]/40 border-[#3b82f6]'
+                            : 'bg-[#eff6ff] border-[#0051c3]'
+                          : `${tk.cardMuted} ${tk.border}`
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={item.checked}
+                        onChange={(e) => item.set(e.target.checked)}
+                        className="w-4 h-4 accent-[#0051c3] rounded shrink-0"
+                      />
+                      <DriveProFileIcon extension={item.id} size={24} />
+                      <div className="min-w-0">
+                        <div className={`text-xs font-extrabold ${tk.heading}`}>{item.label}</div>
+                        <div className={`text-[11px] ${tk.muted}`}>{item.desc}</div>
+                      </div>
+                    </label>
+                  ))}
                 </div>
 
                 {/* Action 1 : Téléchargement local */}
@@ -1362,41 +1354,38 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
                             {pack.selectedClasses.length} classe(s) · {pack.summary.totalStudents || 0} élève(s)
                           </span>
                         </div>
-                        <div className={`text-[11px] flex items-center gap-3 flex-wrap ${tk.muted}`}>
+                        <div className={`text-[11px] flex items-center gap-2 flex-wrap ${tk.muted}`}>
                           <span>Créé le {formatDateTimeFr(pack.createdAt)}</span>
-                          {pack.expiresAt && <span>Expire le {formatDateTimeFr(pack.expiresAt)}</span>}
-                          <span className="inline-flex items-center gap-1.5">
-                            {pack.files.excelUrl && (
-                              <a
-                                href={resolveNoteFlowMediaUrl(pack.files.excelUrl)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="font-bold text-emerald-600 hover:underline"
-                              >
-                                Excel ({formatBytesFr(pack.files.excelSizeBytes)})
-                              </a>
-                            )}
-                            {pack.files.pdfUrl && (
-                              <a
-                                href={resolveNoteFlowMediaUrl(pack.files.pdfUrl)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="font-bold text-rose-600 hover:underline"
-                              >
-                                PDF ({formatBytesFr(pack.files.pdfSizeBytes)})
-                              </a>
-                            )}
-                            {pack.files.wordUrl && (
-                              <a
-                                href={resolveNoteFlowMediaUrl(pack.files.wordUrl)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="font-bold text-blue-600 hover:underline"
-                              >
-                                Word ({formatBytesFr(pack.files.wordSizeBytes)})
-                              </a>
-                            )}
-                          </span>
+                          {pack.expiresAt && <span>· Expire le {formatDateTimeFr(pack.expiresAt)}</span>}
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap pt-1">
+                          {pack.files.excelUrl && (
+                            <NoteFlowCompactFileCard
+                              extension="xlsx"
+                              title={pack.files.excelFileName || 'Dossier_Officiel.xlsx'}
+                              meta={formatBytesFr(pack.files.excelSizeBytes)}
+                              href={resolveNoteFlowMediaUrl(pack.files.excelUrl)}
+                              fileName={pack.files.excelFileName || undefined}
+                            />
+                          )}
+                          {pack.files.pdfUrl && (
+                            <NoteFlowCompactFileCard
+                              extension="pdf"
+                              title={pack.files.pdfFileName || 'Dossier_Officiel.pdf'}
+                              meta={formatBytesFr(pack.files.pdfSizeBytes)}
+                              href={resolveNoteFlowMediaUrl(pack.files.pdfUrl)}
+                              fileName={pack.files.pdfFileName || undefined}
+                            />
+                          )}
+                          {pack.files.wordUrl && (
+                            <NoteFlowCompactFileCard
+                              extension="docx"
+                              title={pack.files.wordFileName || 'Dossier_Officiel.docx'}
+                              meta={formatBytesFr(pack.files.wordSizeBytes)}
+                              href={resolveNoteFlowMediaUrl(pack.files.wordUrl)}
+                              fileName={pack.files.wordFileName || undefined}
+                            />
+                          )}
                         </div>
                       </div>
 
@@ -1430,7 +1419,7 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
                         <button
                           type="button"
                           disabled={deletingPackId === pack.id}
-                          onClick={() => handleDeletePack(pack.id)}
+                          onClick={() => setPackPendingDelete(pack)}
                           className={`h-8 px-2.5 rounded-lg text-xs inline-flex items-center gap-1 ${tk.btnDanger}`}
                           title="Révoquer et supprimer ce lien officiel"
                         >
@@ -1449,6 +1438,20 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
           </div>
         </div>
       </div>
+
+      <NoteFlowConfirmModal
+        open={Boolean(packPendingDelete)}
+        title="Révoquer et supprimer ce lien officiel ?"
+        message={`Le lien « ${packPendingDelete?.title || ''} » et ses fichiers associés ne seront plus accessibles. Confirmez avec OK.`}
+        confirmLabel="OK, supprimer"
+        busy={Boolean(deletingPackId)}
+        onCancel={() => setPackPendingDelete(null)}
+        onConfirm={async () => {
+          if (!packPendingDelete) return;
+          await handleDeletePack(packPendingDelete.id);
+          setPackPendingDelete(null);
+        }}
+      />
     </div>
   );
 };

@@ -670,14 +670,35 @@ export async function computeNoteFlowSchoolsStorageForOwner(
       .bind(ownerUserId)
       .first()
       .catch(() => null);
+    const packStats: any = await db
+      .prepare(
+        `SELECT
+           COUNT(*) AS packCnt,
+           COALESCE(SUM(excel_size_bytes + pdf_size_bytes + word_size_bytes), 0) AS r2Bytes
+         FROM nf_official_export_packs p
+         INNER JOIN nf_school_spaces sp ON sp.id = p.school_space_id
+         WHERE sp.owner_user_id = ?`
+      )
+      .bind(ownerUserId)
+      .first()
+      .catch(() => null);
     return {
-      r2Bytes: Number(logoStats?.bytes || 0) + Number(subStats?.r2Bytes || 0),
+      r2Bytes: Number(logoStats?.bytes || 0) + Number(subStats?.r2Bytes || 0) + Number(packStats?.r2Bytes || 0),
       d1Bytes: Number(subStats?.d1Bytes || 0),
-      filesCount: Number(logoStats?.cnt || 0) + Number(subStats?.subCnt || 0),
+      filesCount: Number(logoStats?.cnt || 0) + Number(subStats?.subCnt || 0) + Number(packStats?.packCnt || 0),
     };
   } catch {
     return { r2Bytes: 0, d1Bytes: 0, filesCount: 0 };
   }
+}
+
+function normalizeNameForComparison(s: string): string {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 // ============================================================================
@@ -715,23 +736,39 @@ async function processGradeSubmission(params: {
     return errorResponse('Veuillez préciser au minimum la classe et la matière pour classer le relevé.', 400, origin);
   }
 
-  // Vérifier affectations si le professeur est restreint à des classes ou matières précises
+  // Vérifier affectations exactes si le professeur est restreint à des couples Classe + Matière ou listes précises
+  const structuredAssignments = parseTeacherAssignments(teacher.assignments_json);
   const assignedClasses = parseJsonArray(teacher.assigned_classes_json);
   const assignedSubjects = parseJsonArray(teacher.assigned_subjects_json);
   const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-  if (assignedClasses.length > 0 && !assignedClasses.some((c) => norm(c) === norm(className))) {
-    return errorResponse(
-      `Votre accès professeur est autorisé uniquement pour : ${assignedClasses.join(', ')}.`,
-      403,
-      origin
+  if (structuredAssignments.length > 0 && submissionType === 'subject') {
+    const exactMatch = structuredAssignments.some(
+      (a) =>
+        (!a.className || norm(a.className) === norm(className)) &&
+        (!a.subjectName || norm(a.subjectName) === norm(subjectName))
     );
-  }
-  if (assignedSubjects.length > 0 && submissionType === 'subject' && !assignedSubjects.some((s) => norm(s) === norm(subjectName))) {
-    return errorResponse(
-      `Votre accès professeur est autorisé uniquement pour les matières : ${assignedSubjects.join(', ')}.`,
-      403,
-      origin
-    );
+    if (!exactMatch) {
+      return errorResponse(
+        `Votre affectation dans cet établissement ne couvre pas ${className} · ${subjectName}.`,
+        403,
+        origin
+      );
+    }
+  } else {
+    if (assignedClasses.length > 0 && !assignedClasses.some((c) => norm(c) === norm(className))) {
+      return errorResponse(
+        `Votre accès professeur est autorisé uniquement pour : ${assignedClasses.join(', ')}.`,
+        403,
+        origin
+      );
+    }
+    if (assignedSubjects.length > 0 && submissionType === 'subject' && !assignedSubjects.some((s) => norm(s) === norm(subjectName))) {
+      return errorResponse(
+        `Votre accès professeur est autorisé uniquement pour les matières : ${assignedSubjects.join(', ')}.`,
+        403,
+        origin
+      );
+    }
   }
 
   // Validation des données structurées
@@ -1169,6 +1206,13 @@ export async function handleNoteFlowSchoolRoutes(
       }
 
       const authUser = await getAuthUser(request).catch(() => null);
+      if (teacher.linked_user_id && authUser?.userId && String(teacher.linked_user_id) !== String(authUser.userId)) {
+        return errorResponse(
+          'Accès refusé : ce lien professeur est réservé au compte StudyCloud vérifié de ce professeur.',
+          403,
+          origin
+        );
+      }
       return await processGradeSubmission({
         deps,
         school,
@@ -1437,11 +1481,22 @@ export async function handleNoteFlowSchoolRoutes(
       return errorResponse('Établissement ou professeur introuvable.', 404, origin);
     }
 
-    // Réinitialiser les échecs et rattacher au compte StudyCloud si demandé
+    // Sécurité stricte : empêcher un autre compte StudyCloud d'usurper un professeur déjà lié
+    if (matchedTeacher.linked_user_id && String(matchedTeacher.linked_user_id) !== String(userId)) {
+      return errorResponse(
+        "Ce lien professeur appartient à un autre compte StudyCloud vérifié. Connectez-vous avec le compte StudyCloud enregistré par l'école.",
+        403,
+        origin
+      );
+    }
+
+    // Réinitialiser les échecs et rattacher au compte StudyCloud si demandé (uniquement si non lié ou même utilisateur)
     await db
       .prepare(
         `UPDATE nf_school_teachers
-         SET failed_attempts = 0, locked_until = NULL, linked_user_id = CASE WHEN ? = 1 THEN ? ELSE linked_user_id END, updated_at = ?
+         SET failed_attempts = 0, locked_until = NULL,
+             linked_user_id = CASE WHEN ? = 1 AND (linked_user_id IS NULL OR linked_user_id = '') THEN ? ELSE linked_user_id END,
+             updated_at = ?
          WHERE id = ?`
       )
       .bind(rememberLink ? 1 : 0, userId, now, matchedTeacher.id)
@@ -1534,6 +1589,13 @@ export async function handleNoteFlowSchoolRoutes(
 
     if (!teacher) {
       return errorResponse("Accès professeur non vérifié ou révoqué. Saisissez à nouveau votre code secret.", 401, origin);
+    }
+    if (teacher.linked_user_id && String(teacher.linked_user_id) !== String(userId)) {
+      return errorResponse(
+        "Accès refusé : ce profil professeur est strictement lié à un autre compte StudyCloud.",
+        403,
+        origin
+      );
     }
 
     return await processGradeSubmission({
@@ -2285,28 +2347,213 @@ export async function handleNoteFlowSchoolRoutes(
       return jsonResponse({ success: true, items: created }, 201, origin);
     }
 
+    if (subPath === 'structure/bulk-delete' && method === 'POST') {
+      if (role !== 'director' && role !== 'censor') {
+        return errorResponse('Permissions insuffisantes.', 403, origin);
+      }
+      const body: any = await request.json().catch(() => ({}));
+      const ids: string[] = Array.isArray(body.ids)
+        ? body.ids.map((v: any) => String(v || '').trim()).filter((v: string) => /^[a-zA-Z0-9_-]+$/.test(v)).slice(0, 120)
+        : [];
+      if (ids.length === 0) {
+        return errorResponse('Aucun élément sélectionné à supprimer.', 400, origin);
+      }
+      for (const itemId of ids) {
+        await db
+          .prepare(`DELETE FROM nf_school_structure WHERE (id = ? OR parent_id = ?) AND school_space_id = ?`)
+          .bind(itemId, itemId, schoolId)
+          .run();
+      }
+      await logAudit(db, schoolId, userId, actorLabel, 'structure_bulk_deleted', schoolId, { count: ids.length });
+      return jsonResponse({ success: true, deletedCount: ids.length }, 200, origin);
+    }
+
     const structIdMatch = subPath.match(/^structure\/([a-zA-Z0-9_-]+)$/);
+    if (structIdMatch && method === 'PUT') {
+      if (role !== 'director' && role !== 'censor') {
+        return errorResponse('Permissions insuffisantes pour modifier cet élément.', 403, origin);
+      }
+      const itemId = structIdMatch[1];
+      const existing: any = await db
+        .prepare(`SELECT * FROM nf_school_structure WHERE id = ? AND school_space_id = ? LIMIT 1`)
+        .bind(itemId, schoolId)
+        .first();
+      if (!existing) return errorResponse('Élément introuvable.', 404, origin);
+
+      const body: any = await request.json().catch(() => ({}));
+      const nextName =
+        body.name !== undefined ? String(body.name || '').trim().slice(0, 90) : existing.name;
+      if (!nextName) return errorResponse('Le nom ne peut pas être vide.', 400, origin);
+      const nextParentId =
+        body.parentId !== undefined
+          ? body.parentId
+            ? String(body.parentId).trim().slice(0, 80)
+            : null
+          : existing.parent_id;
+      const nextCoeff =
+        body.coefficient !== undefined
+          ? body.coefficient !== null && body.coefficient !== ''
+            ? Math.max(0.5, Math.min(20, Number(body.coefficient) || 1))
+            : null
+          : existing.coefficient;
+      const nextCode =
+        body.code !== undefined ? String(body.code || '').trim().slice(0, 24) : existing.code || '';
+
+      await db
+        .prepare(
+          `UPDATE nf_school_structure
+           SET name = ?, parent_id = ?, coefficient = ?, code = ?, updated_at = ?
+           WHERE id = ? AND school_space_id = ?`
+        )
+        .bind(nextName, nextParentId, nextCoeff, nextCode, Date.now(), itemId, schoolId)
+        .run();
+
+      await logAudit(db, schoolId, userId, actorLabel, 'structure_item_updated', itemId, {
+        kind: existing.kind,
+        oldName: existing.name,
+        nextName,
+        nextCoeff,
+      });
+
+      return jsonResponse(
+        {
+          success: true,
+          item: {
+            ...existing,
+            name: nextName,
+            parent_id: nextParentId,
+            coefficient: nextCoeff,
+            code: nextCode,
+          },
+        },
+        200,
+        origin
+      );
+    }
+
     if (structIdMatch && method === 'DELETE') {
       if (role !== 'director' && role !== 'censor') {
         return errorResponse('Permissions insuffisantes.', 403, origin);
       }
       const itemId = structIdMatch[1];
       await db.prepare(`DELETE FROM nf_school_structure WHERE (id = ? OR parent_id = ?) AND school_space_id = ?`).bind(itemId, itemId, schoolId).run();
+      await logAudit(db, schoolId, userId, actorLabel, 'structure_item_deleted', itemId, {});
       return jsonResponse({ success: true }, 200, origin);
     }
 
     // ------------------------------------------------------------------------
     // GESTION DES PROFESSEURS & CODES SECRETS / LIENS (director / censor)
     // ------------------------------------------------------------------------
+    if (subPath === 'teachers/verify-studycloud-user' && method === 'POST') {
+      if (role !== 'director' && role !== 'censor') {
+        return errorResponse('Permissions insuffisantes.', 403, origin);
+      }
+      const body: any = await request.json().catch(() => ({}));
+      const email = String(body.email || '').trim().toLowerCase();
+      const fullName = String(body.fullName || '').trim();
+      if (!email || !email.includes('@')) {
+        return errorResponse('Saisissez une adresse email StudyCloud valide.', 400, origin);
+      }
+      const foundUser: any = await db
+        .prepare(`SELECT id, name, email FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1`)
+        .bind(email)
+        .first()
+        .catch(() => null);
+      if (!foundUser?.id) {
+        return errorResponse(
+          "Aucun compte StudyCloud trouvé avec cet email. Demandez au professeur de créer son compte StudyCloud d'abord.",
+          404,
+          origin
+        );
+      }
+      const nameMatches =
+        !fullName ||
+        !foundUser.name ||
+        normalizeNameForComparison(fullName) === normalizeNameForComparison(foundUser.name);
+      return jsonResponse(
+        {
+          success: true,
+          verified: nameMatches,
+          studyCloudEmail: foundUser.email,
+          studyCloudName: foundUser.name || '',
+          nameMatches,
+          message: nameMatches
+            ? 'Compte StudyCloud vérifié : nom et email correspondent.'
+            : "Compte StudyCloud trouvé pour cet email, mais le nom ne correspond pas exactement au profil StudyCloud.",
+        },
+        200,
+        origin
+      );
+    }
+
+    if (subPath === 'teachers/bulk-delete' && method === 'POST') {
+      if (role !== 'director' && role !== 'censor') {
+        return errorResponse('Seul le Directeur ou le Censeur peut supprimer des professeurs.', 403, origin);
+      }
+      const body: any = await request.json().catch(() => ({}));
+      const ids: string[] = Array.isArray(body.ids)
+        ? body.ids.map((v: any) => String(v || '').trim()).filter((v: string) => /^[a-zA-Z0-9_-]+$/.test(v)).slice(0, 100)
+        : [];
+      if (ids.length === 0) return errorResponse('Aucun professeur sélectionné.', 400, origin);
+      for (const tid of ids) {
+        await db.prepare(`DELETE FROM nf_school_teachers WHERE id = ? AND school_space_id = ?`).bind(tid, schoolId).run();
+      }
+      await logAudit(db, schoolId, userId, actorLabel, 'teachers_bulk_deleted', schoolId, { count: ids.length });
+      return jsonResponse({ success: true, deletedCount: ids.length }, 200, origin);
+    }
+
     if (subPath === 'teachers' && method === 'POST') {
       if (role !== 'director' && role !== 'censor') {
         return errorResponse('Seul le Directeur ou le Censeur peut ajouter un professeur.', 403, origin);
       }
       const body: any = await request.json().catch(() => ({}));
       const fullName = String(body.fullName || '').trim().slice(0, 120);
+      const email = String(body.email || '').trim().toLowerCase().slice(0, 120);
       if (fullName.length < 2) {
-        return errorResponse('Le nom complet du professeur est requis.', 400, origin);
+        return errorResponse('Le nom complet StudyCloud du professeur est obligatoire.', 400, origin);
       }
+      if (!email || !email.includes('@')) {
+        return errorResponse("L'adresse email du compte StudyCloud du professeur est obligatoire.", 400, origin);
+      }
+
+      // Vérification stricte de l'existence du compte StudyCloud + correspondance du nom
+      const foundUser: any = await db
+        .prepare(`SELECT id, name, email FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1`)
+        .bind(email)
+        .first()
+        .catch(() => null);
+      if (!foundUser?.id) {
+        return errorResponse(
+          "Aucun compte StudyCloud n'existe avec cette adresse email. Le professeur doit d'abord créer son compte StudyCloud.",
+          404,
+          origin
+        );
+      }
+      if (
+        foundUser.name &&
+        normalizeNameForComparison(fullName) !== normalizeNameForComparison(foundUser.name)
+      ) {
+        return errorResponse(
+          `Le nom saisi ne correspond pas au nom du compte StudyCloud associé à cet email (vérifiez le nom exact : « ${foundUser.name} »).`,
+          400,
+          origin
+        );
+      }
+
+      // Éviter les doublons du même compte StudyCloud dans le même établissement
+      const dupTeacher: any = await db
+        .prepare(`SELECT id FROM nf_school_teachers WHERE school_space_id = ? AND (linked_user_id = ? OR LOWER(TRIM(email)) = ?) LIMIT 1`)
+        .bind(schoolId, foundUser.id, email)
+        .first()
+        .catch(() => null);
+      if (dupTeacher?.id) {
+        return errorResponse(
+          'Ce professeur est déjà enregistré dans cet établissement. Utilisez « Modifier » pour ajuster ses affectations.',
+          409,
+          origin
+        );
+      }
+
       const rawCustomCode = body.customSecretCode ? normalizeSecretCodeInput(body.customSecretCode) : '';
       if (rawCustomCode && rawCustomCode.length < 6) {
         return errorResponse("L'identifiant secret personnalisé doit comporter au moins 6 caractères.", 400, origin);
@@ -2321,22 +2568,25 @@ export async function handleNoteFlowSchoolRoutes(
         body.assignedClasses,
         body.assignedSubjects
       );
+      const verifiedName = String(foundUser.name || fullName).trim().slice(0, 120);
+      const verifiedEmail = String(foundUser.email || email).trim().toLowerCase().slice(0, 120);
       const now = Date.now();
 
       await db
         .prepare(
           `INSERT INTO nf_school_teachers (
-            id, school_space_id, full_name, email, phone, speciality,
+            id, school_space_id, linked_user_id, full_name, email, phone, speciality,
             assigned_classes_json, assigned_subjects_json, assignments_json,
             secret_code_hash, secret_code_salt, secret_code_hint,
             drop_link_token, drop_link_active, status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', ?, ?)`
         )
         .bind(
           teacherId,
           schoolId,
-          fullName,
-          String(body.email || '').trim().slice(0, 120),
+          String(foundUser.id),
+          verifiedName,
+          verifiedEmail,
           String(body.phone || '').trim().slice(0, 40),
           String(body.speciality || '').trim().slice(0, 90),
           JSON.stringify(assignedClasses),
@@ -2351,7 +2601,11 @@ export async function handleNoteFlowSchoolRoutes(
         )
         .run();
 
-      await logAudit(db, schoolId, userId, actorLabel, 'teacher_created', teacherId, { fullName });
+      await logAudit(db, schoolId, userId, actorLabel, 'teacher_created', teacherId, {
+        fullName: verifiedName,
+        email: verifiedEmail,
+        linkedUserId: foundUser.id,
+      });
 
       return jsonResponse(
         {
@@ -2359,8 +2613,8 @@ export async function handleNoteFlowSchoolRoutes(
           teacher: {
             id: teacherId,
             schoolSpaceId: schoolId,
-            fullName,
-            email: String(body.email || '').trim(),
+            fullName: verifiedName,
+            email: verifiedEmail,
             phone: String(body.phone || '').trim(),
             speciality: String(body.speciality || '').trim(),
             assignedClasses,
@@ -2370,7 +2624,7 @@ export async function handleNoteFlowSchoolRoutes(
             dropLinkToken,
             dropLinkActive: true,
             status: 'active',
-            isLinkedToAccount: false,
+            isLinkedToAccount: true,
             createdAt: now,
           },
           /** Affiché UNE SEULE FOIS à la création pour remise au professeur */
@@ -2401,6 +2655,56 @@ export async function handleNoteFlowSchoolRoutes(
         let nextHint = existing.secret_code_hint;
         let issuedSecretCode: string | null = null;
         let nextLinkedUserId = existing.linked_user_id;
+        let nextFullName = body.fullName !== undefined ? String(body.fullName).trim().slice(0, 120) : existing.full_name;
+        let nextEmail = body.email !== undefined ? String(body.email).trim().toLowerCase().slice(0, 120) : existing.email;
+
+        const identityChanged =
+          (body.email !== undefined && nextEmail !== String(existing.email || '').trim().toLowerCase()) ||
+          (body.fullName !== undefined && nextFullName !== String(existing.full_name || '').trim());
+
+        if (identityChanged) {
+          if (!nextFullName || nextFullName.length < 2) {
+            return errorResponse('Le nom complet StudyCloud du professeur est obligatoire.', 400, origin);
+          }
+          if (!nextEmail || !nextEmail.includes('@')) {
+            return errorResponse("L'adresse email du compte StudyCloud du professeur est obligatoire.", 400, origin);
+          }
+          const foundUser: any = await db
+            .prepare(`SELECT id, name, email FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1`)
+            .bind(nextEmail)
+            .first()
+            .catch(() => null);
+          if (!foundUser?.id) {
+            return errorResponse(
+              "Aucun compte StudyCloud n'existe avec cette adresse email. Le professeur doit d'abord créer son compte StudyCloud.",
+              404,
+              origin
+            );
+          }
+          if (
+            foundUser.name &&
+            normalizeNameForComparison(nextFullName) !== normalizeNameForComparison(foundUser.name)
+          ) {
+            return errorResponse(
+              `Le nom saisi ne correspond pas au nom du compte StudyCloud associé à cet email (vérifiez le nom exact : « ${foundUser.name} »).`,
+              400,
+              origin
+            );
+          }
+          const dupTeacher: any = await db
+            .prepare(
+              `SELECT id FROM nf_school_teachers WHERE school_space_id = ? AND id != ? AND (linked_user_id = ? OR LOWER(TRIM(email)) = ?) LIMIT 1`
+            )
+            .bind(schoolId, teacherId, foundUser.id, nextEmail)
+            .first()
+            .catch(() => null);
+          if (dupTeacher?.id) {
+            return errorResponse('Ce compte StudyCloud est déjà enregistré pour un autre professeur dans cette école.', 409, origin);
+          }
+          nextFullName = String(foundUser.name || nextFullName).trim().slice(0, 120);
+          nextEmail = String(foundUser.email || nextEmail).trim().toLowerCase().slice(0, 120);
+          nextLinkedUserId = String(foundUser.id);
+        }
 
         if (body.rotateSecretCode || body.customSecretCode) {
           const custom = body.customSecretCode ? normalizeSecretCodeInput(body.customSecretCode) : '';
@@ -2412,8 +2716,6 @@ export async function handleNoteFlowSchoolRoutes(
           nextHash = hashed.hash;
           nextSalt = hashed.salt;
           nextHint = hashed.hint;
-          // Déconnecter l'ancien lien mémorisé afin que l'ancien code ne puisse plus soumettre
-          nextLinkedUserId = null;
         }
 
         const nextDropToken = body.rotateDropLink ? randomHex(24) : existing.drop_link_token;
@@ -2421,7 +2723,16 @@ export async function handleNoteFlowSchoolRoutes(
           body.dropLinkActive !== undefined ? (body.dropLinkActive ? 1 : 0) : Number(existing.drop_link_active || 1);
         const nextStatus =
           body.status && ['active', 'suspended'].includes(String(body.status)) ? String(body.status) : existing.status;
-        if (nextStatus === 'suspended') nextLinkedUserId = null;
+
+        // Si réactivé sans linked_user_id, tenter de relier automatiquement via l'email StudyCloud vérifié
+        if (nextStatus === 'active' && !nextLinkedUserId && nextEmail && nextEmail.includes('@')) {
+          const matchedUser: any = await db
+            .prepare(`SELECT id FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1`)
+            .bind(nextEmail.toLowerCase())
+            .first()
+            .catch(() => null);
+          if (matchedUser?.id) nextLinkedUserId = String(matchedUser.id);
+        }
 
         const nextAssignmentsList =
           body.assignments !== undefined
@@ -2459,8 +2770,8 @@ export async function handleNoteFlowSchoolRoutes(
              WHERE id = ? AND school_space_id = ?`
           )
           .bind(
-            body.fullName !== undefined ? String(body.fullName).trim().slice(0, 120) : existing.full_name,
-            body.email !== undefined ? String(body.email).trim().slice(0, 120) : existing.email,
+            nextFullName,
+            nextEmail,
             body.phone !== undefined ? String(body.phone).trim().slice(0, 40) : existing.phone,
             body.speciality !== undefined ? String(body.speciality).trim().slice(0, 90) : existing.speciality,
             nextClasses,
@@ -2550,6 +2861,91 @@ export async function handleNoteFlowSchoolRoutes(
       return jsonResponse({ success: true, status: nextStatus, reviewComment, reviewedAt: now }, 200, origin);
     }
 
+    if (subPath === 'submissions/bulk-delete' && method === 'POST') {
+      if (role !== 'director') {
+        return errorResponse('Seul le Directeur principal peut supprimer définitivement des relevés reçus.', 403, origin);
+      }
+      const body: any = await request.json().catch(() => ({}));
+      const ids: string[] = Array.isArray(body.ids)
+        ? body.ids.map((v: any) => String(v || '').trim()).filter((v: string) => /^[a-zA-Z0-9_-]+$/.test(v)).slice(0, 100)
+        : [];
+      if (ids.length === 0) return errorResponse('Aucun relevé sélectionné.', 400, origin);
+      const bucket = getPrimaryBucket(rawEnv);
+      let deletedCount = 0;
+      for (const subId of ids) {
+        const existing: any = await db
+          .prepare(`SELECT * FROM nf_grade_submissions WHERE id = ? AND school_space_id = ? LIMIT 1`)
+          .bind(subId, schoolId)
+          .first();
+        if (!existing) continue;
+        if (bucket) {
+          for (const k of [existing.pdf_r2_key, existing.word_r2_key, existing.excel_r2_key, existing.extra_r2_key]) {
+            if (k) await bucket.delete(k).catch(() => {});
+          }
+        }
+        await db.prepare(`DELETE FROM nf_grade_submissions WHERE id = ? AND school_space_id = ?`).bind(subId, schoolId).run();
+        deletedCount++;
+      }
+      await logAudit(db, schoolId, userId, actorLabel, 'submissions_bulk_deleted', schoolId, { deletedCount });
+      if (recalculateUserStorage) recalculateUserStorage(String(school.owner_user_id)).catch(() => {});
+      return jsonResponse({ success: true, deletedCount }, 200, origin);
+    }
+
+    const editSubStudentsMatch = subPath.match(/^submissions\/([a-zA-Z0-9_-]+)\/students$/);
+    if (editSubStudentsMatch && method === 'PUT') {
+      if (role !== 'director' && role !== 'censor') {
+        return errorResponse('Seul le Directeur ou le Censeur peut corriger les élèves/notes dans un relevé.', 403, origin);
+      }
+      const subId = editSubStudentsMatch[1];
+      const existing: any = await db
+        .prepare(`SELECT * FROM nf_grade_submissions WHERE id = ? AND school_space_id = ? LIMIT 1`)
+        .bind(subId, schoolId)
+        .first();
+      if (!existing) return errorResponse('Relevé introuvable.', 404, origin);
+
+      const body: any = await request.json().catch(() => ({}));
+      if (!Array.isArray(body.students)) {
+        return errorResponse('Liste des élèves invalide.', 400, origin);
+      }
+      let prevStructured: any = {};
+      try {
+        prevStructured = JSON.parse(existing.structured_data_json || '{}');
+      } catch {}
+
+      const cleanStudents = body.students.slice(0, 300).map((st: any) => ({
+        name: String(st?.name || '').trim().slice(0, 120),
+        matricule: st?.matricule ? String(st.matricule).trim().slice(0, 40) : '',
+        average:
+          st?.average !== null && st?.average !== undefined && st?.average !== '' && Number.isFinite(Number(st.average))
+            ? Number(st.average)
+            : null,
+        rank: st?.rank ? String(st.rank).trim().slice(0, 20) : undefined,
+        mention: st?.mention ? String(st.mention).trim().slice(0, 40) : undefined,
+      })).filter((s: any) => s.name.length > 0);
+
+      const nextStructured = {
+        ...prevStructured,
+        students: cleanStudents,
+      };
+      const nextJson = JSON.stringify(nextStructured);
+      if (nextJson.length > 450_000) {
+        return errorResponse('Données structurées trop volumineuses.', 413, origin);
+      }
+
+      await db
+        .prepare(`UPDATE nf_grade_submissions SET structured_data_json = ?, updated_at = ? WHERE id = ? AND school_space_id = ?`)
+        .bind(nextJson, Date.now(), subId, schoolId)
+        .run();
+
+      await logAudit(db, schoolId, userId, actorLabel, 'submission_students_updated', subId, {
+        className: existing.class_name,
+        subjectName: existing.subject_name,
+        studentsCount: cleanStudents.length,
+      });
+
+      return jsonResponse({ success: true, students: cleanStudents }, 200, origin);
+    }
+
     const delSubMatch = subPath.match(/^submissions\/([a-zA-Z0-9_-]+)$/);
     if (delSubMatch && method === 'DELETE') {
       if (role !== 'director') {
@@ -2590,6 +2986,9 @@ export async function handleNoteFlowSchoolRoutes(
     }
 
     if (subPath === 'export-packs' && method === 'POST') {
+      if (role !== 'director' && role !== 'censor') {
+        return errorResponse("Seul le Directeur ou le Censeur peut publier un lien officiel d'envoi à l'État.", 403, origin);
+      }
       const body: any = await request.json().catch(() => ({}));
       const title = String(body.title || `Export officiel — ${school.name}`).trim().slice(0, 160);
       const academicYear = String(body.academicYear || school.active_academic_year || '2026 - 2027').trim().slice(0, 40);

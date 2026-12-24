@@ -579,6 +579,29 @@ export async function applySchoolStructurePlan(
   };
 }
 
+export async function updateSchoolStructureItem(
+  schoolId: string,
+  itemId: string,
+  payload: { name?: string; parentId?: string | null; coefficient?: number | null; code?: string }
+): Promise<SchoolStructureItem> {
+  const res = await nfFetch<{ success: boolean; item: SchoolStructureItem }>(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/structure/${encodeURIComponent(itemId)}`,
+    { method: 'PUT', body: payload }
+  );
+  return res.item;
+}
+
+export async function bulkDeleteSchoolStructureItems(
+  schoolId: string,
+  ids: string[]
+): Promise<{ deletedCount: number }> {
+  const res = await nfFetch<{ success: boolean; deletedCount: number }>(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/structure/bulk-delete`,
+    { method: 'POST', body: { ids } }
+  );
+  return { deletedCount: Number(res.deletedCount || 0) };
+}
+
 export async function deleteSchoolStructureItem(schoolId: string, itemId: string): Promise<void> {
   await nfFetch(`/api/noteflow/schools/${encodeURIComponent(schoolId)}/structure/${encodeURIComponent(itemId)}`, {
     method: 'DELETE',
@@ -588,6 +611,33 @@ export async function deleteSchoolStructureItem(schoolId: string, itemId: string
 // ============================================================================
 // D. PROFESSEURS, CODES SECRETS & LIENS DE DÉPÔT
 // ============================================================================
+
+export async function verifyStudyCloudTeacherAccount(
+  schoolId: string,
+  payload: { email: string; fullName?: string }
+): Promise<{
+  verified: boolean;
+  studyCloudEmail: string;
+  studyCloudName: string;
+  nameMatches: boolean;
+  message: string;
+}> {
+  return nfFetch(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/teachers/verify-studycloud-user`,
+    { method: 'POST', body: payload }
+  );
+}
+
+export async function bulkDeleteSchoolTeachers(
+  schoolId: string,
+  ids: string[]
+): Promise<{ deletedCount: number }> {
+  const res = await nfFetch<{ success: boolean; deletedCount: number }>(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/teachers/bulk-delete`,
+    { method: 'POST', body: { ids } }
+  );
+  return { deletedCount: Number(res.deletedCount || 0) };
+}
 
 export async function createSchoolTeacher(
   schoolId: string,
@@ -838,6 +888,35 @@ export async function deleteOfficialExportPack(schoolId: string, packId: string)
     { method: 'DELETE' }
   );
   notifyStorageRefresh();
+}
+
+export async function bulkDeleteGradeSubmissions(
+  schoolId: string,
+  ids: string[]
+): Promise<{ deletedCount: number }> {
+  const res = await nfFetch<{ success: boolean; deletedCount: number }>(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/submissions/bulk-delete`,
+    { method: 'POST', body: { ids } }
+  );
+  notifyStorageRefresh();
+  return { deletedCount: Number(res.deletedCount || 0) };
+}
+
+export async function updateSubmissionStudents(
+  schoolId: string,
+  submissionId: string,
+  students: Array<{
+    name: string;
+    matricule?: string;
+    average?: number | null;
+    rank?: string;
+    mention?: string;
+  }>
+): Promise<void> {
+  await nfFetch(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/submissions/${encodeURIComponent(submissionId)}/students`,
+    { method: 'PUT', body: { students } }
+  );
 }
 
 export async function fetchPublicOfficialExportPack(

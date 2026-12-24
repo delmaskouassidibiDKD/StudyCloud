@@ -14,8 +14,6 @@ import {
   Building2,
   CheckCircle2,
   Clock,
-  FileSpreadsheet,
-  FileText,
   KeyRound,
   Link2,
   Loader2,
@@ -25,6 +23,7 @@ import {
   Send,
   XCircle,
 } from 'lucide-react';
+import { DriveProFileIcon } from '../../drive-pro/DriveProFileIcons';
 import {
   extractDropTokenFromInput,
   fetchTeacherLinkedSchools,
@@ -479,15 +478,16 @@ export const TeacherMySubmissionsView: React.FC<TeacherMySubmissionsViewProps> =
                         )}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                           {sub.files.pdfUrl && (
                             <a
                               href={resolveNoteFlowMediaUrl(sub.files.pdfUrl)}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className={`h-7 px-2 rounded text-[11px] inline-flex items-center gap-1 ${tk.btnSecondary}`}
+                              className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1.5 ${tk.btnSecondary}`}
                             >
-                              <FileText className="w-3 h-3 text-rose-500" /> PDF
+                              <DriveProFileIcon extension="pdf" size={16} />
+                              <span>PDF</span>
                             </a>
                           )}
                           {sub.files.wordUrl && (
@@ -495,9 +495,10 @@ export const TeacherMySubmissionsView: React.FC<TeacherMySubmissionsViewProps> =
                               href={resolveNoteFlowMediaUrl(sub.files.wordUrl)}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className={`h-7 px-2 rounded text-[11px] inline-flex items-center gap-1 ${tk.btnSecondary}`}
+                              className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1.5 ${tk.btnSecondary}`}
                             >
-                              <FileText className="w-3 h-3 text-blue-600" /> Word
+                              <DriveProFileIcon extension="docx" size={16} />
+                              <span>Word</span>
                             </a>
                           )}
                           {sub.files.excelUrl && (
@@ -505,9 +506,10 @@ export const TeacherMySubmissionsView: React.FC<TeacherMySubmissionsViewProps> =
                               href={resolveNoteFlowMediaUrl(sub.files.excelUrl)}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className={`h-7 px-2 rounded text-[11px] inline-flex items-center gap-1 ${tk.btnSecondary}`}
+                              className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1.5 ${tk.btnSecondary}`}
                             >
-                              <FileSpreadsheet className="w-3 h-3 text-emerald-600" /> Excel
+                              <DriveProFileIcon extension="xlsx" size={16} />
+                              <span>Excel</span>
                             </a>
                           )}
                         </div>

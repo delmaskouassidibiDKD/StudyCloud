@@ -12,13 +12,12 @@ import {
   Building2,
   CheckCircle2,
   Download,
-  FileSpreadsheet,
-  FileText,
   Landmark,
   Loader2,
   ShieldCheck,
 } from 'lucide-react';
-import { DnaLogo } from '../../DnaLogo';
+import { NoteFlow3DIcon } from '../../HomeApp3DIcons';
+import { DriveProFileIcon } from '../../drive-pro/DriveProFileIcons';
 import {
   fetchPublicOfficialExportPack,
   resolveNoteFlowMediaUrl,
@@ -101,58 +100,56 @@ export const SchoolOfficialExportPublicView: React.FC<SchoolOfficialExportPublic
     pack.files.excelUrl
       ? {
           key: 'excel',
+          ext: 'xlsx',
           label: 'Classeur Excel consolidé',
           sub: 'Synthèse globale + 1 onglet par classe',
           fileName: pack.files.excelFileName || 'Dossier_Officiel.xlsx',
           url: resolveNoteFlowMediaUrl(pack.files.excelUrl),
           size: pack.files.excelSizeBytes,
-          icon: FileSpreadsheet,
-          accent: 'bg-emerald-50 text-emerald-700 border-emerald-200',
           btn: 'bg-emerald-600 hover:bg-emerald-700 text-white',
         }
       : null,
     pack.files.pdfUrl
       ? {
           key: 'pdf',
+          ext: 'pdf',
           label: 'Dossier PDF officiel',
           sub: 'Document mis en page prêt à imprimer',
           fileName: pack.files.pdfFileName || 'Dossier_Officiel.pdf',
           url: resolveNoteFlowMediaUrl(pack.files.pdfUrl),
           size: pack.files.pdfSizeBytes,
-          icon: Download,
-          accent: 'bg-rose-50 text-rose-700 border-rose-200',
           btn: 'bg-[#0051c3] hover:bg-[#0044a6] text-white',
         }
       : null,
     pack.files.wordUrl
       ? {
           key: 'word',
+          ext: 'docx',
           label: 'Rapport Word (.docx)',
           sub: 'Document éditable multi-classes',
           fileName: pack.files.wordFileName || 'Dossier_Officiel.docx',
           url: resolveNoteFlowMediaUrl(pack.files.wordUrl),
           size: pack.files.wordSizeBytes,
-          icon: FileText,
-          accent: 'bg-blue-50 text-blue-700 border-blue-200',
           btn: 'bg-slate-900 hover:bg-slate-800 text-white',
         }
       : null,
   ].filter((x): x is NonNullable<typeof x> => Boolean(x));
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] text-slate-900 flex flex-col">
+    <div className="min-h-screen bg-[#eef2f6] text-slate-900 flex flex-col">
       {/* Barre supérieure institutionnelle */}
-      <header className="bg-white border-b border-slate-200 px-4 sm:px-8 py-3.5 sticky top-0 z-20">
+      <header className="bg-white border-b border-slate-300 px-4 sm:px-8 py-3.5 sticky top-0 z-20">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <DnaLogo className="w-6 h-6 shrink-0" glow={false} />
+            <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-300 flex items-center justify-center shrink-0">
+              <NoteFlow3DIcon className="w-6 h-6" />
+            </div>
             <div className="leading-tight">
               <div className="text-xs font-black tracking-tight">
-                <span className="text-orange-500">Study</span>
-                <span className="text-[#0051c3]">Cloud</span>
-                <span className="text-slate-400 font-semibold"> · NoteFlow Officiel</span>
+                <span className="text-slate-900">NoteFlow</span>
+                <span className="text-[#0051c3]"> · Officiel</span>
               </div>
-              <div className="text-[10px] font-bold text-slate-500">
+              <div className="text-[10px] font-bold text-slate-600">
                 Portail de transmission sécurisée des moyennes
               </div>
             </div>
@@ -264,39 +261,36 @@ export const SchoolOfficialExportPublicView: React.FC<SchoolOfficialExportPublic
             </h2>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {downloadItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <div
-                    key={item.key}
-                    className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-xs"
-                  >
-                    <div className="space-y-2.5">
-                      <div className={`w-10 h-10 rounded-xl border flex items-center justify-center ${item.accent}`}>
-                        <Icon className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <div className="text-sm font-extrabold text-slate-900">{item.label}</div>
-                        <div className="text-[11.5px] text-slate-500 mt-0.5">{item.sub}</div>
-                        <div className="text-[11px] font-mono text-slate-400 mt-1 truncate">
-                          {item.fileName} · {formatBytesFr(item.size)}
-                        </div>
+              {downloadItems.map((item) => (
+                <div
+                  key={item.key}
+                  className="bg-white border border-slate-300 rounded-2xl p-4 flex flex-col justify-between gap-3.5 shadow-xs"
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="shrink-0 mt-0.5">
+                      <DriveProFileIcon extension={item.ext} size={30} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-extrabold text-slate-900">{item.label}</div>
+                      <div className="text-[11.5px] text-slate-600 mt-0.5">{item.sub}</div>
+                      <div className="text-[11px] font-mono text-slate-500 mt-1 truncate">
+                        {item.fileName} · {formatBytesFr(item.size)}
                       </div>
                     </div>
-
-                    <a
-                      href={item.url}
-                      download={item.fileName}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`h-9 px-4 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-2 transition ${item.btn}`}
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>Télécharger</span>
-                    </a>
                   </div>
-                );
-              })}
+
+                  <a
+                    href={item.url}
+                    download={item.fileName}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`h-9 px-4 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-2 transition ${item.btn}`}
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Télécharger</span>
+                  </a>
+                </div>
+              ))}
             </div>
           </section>
 

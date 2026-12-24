@@ -27,7 +27,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { DnaLogo } from '../../DnaLogo';
+import { NoteFlow3DIcon } from '../../HomeApp3DIcons';
+import { DelmasRobot } from '../../DelmasRobot';
 import type { TeacherDashboardTab } from '../../../utils/teacherNavPersistence';
 import { resolveNoteFlowMediaUrl, type SchoolSpaceSummary } from '../../../services/noteflowSchoolsApi';
 import { formatRoleLabelFr, getNfTokens, useNoteFlowSchoolTheme } from './noteflowSchoolTheme';
@@ -56,6 +57,7 @@ interface NoteFlowUnifiedSidebarProps {
   pendingSubmissionsCount?: number;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  onOpenSchoolAi?: () => void;
 }
 
 export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
@@ -69,6 +71,7 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
   pendingSubmissionsCount = 0,
   mobileOpen,
   onCloseMobile,
+  onOpenSchoolAi,
 }) => {
   const { isBlack, toggleBlack } = useNoteFlowSchoolTheme();
   const tk = getNfTokens(isBlack);
@@ -131,17 +134,27 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
           <button
             type="button"
             onClick={onBackToStudyCloud}
-            className="flex items-center gap-2 min-w-0 cursor-pointer group text-left"
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer group text-left"
             title="Retour à StudyCloud"
           >
-            <DnaLogo className="w-6 h-6 shrink-0" glow={false} />
+            <div
+              className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 shadow-xs transition group-hover:scale-105 ${
+                isBlack
+                  ? 'bg-[#0f172a] border-slate-600/90'
+                  : 'bg-slate-100 border-slate-300'
+              }`}
+            >
+              <NoteFlow3DIcon className="w-6 h-6" />
+            </div>
             {!isCompact && (
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 leading-none">
                   <span className={`font-extrabold text-sm tracking-tight ${tk.heading}`}>NoteFlow</span>
                   <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                      isBlack ? 'bg-blue-500/20 text-blue-300' : 'bg-blue-50 text-[#0051c3]'
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                      isBlack
+                        ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
+                        : 'bg-blue-50 text-[#0051c3] border-blue-300'
                     }`}
                   >
                     PRO
@@ -169,8 +182,8 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
               onClick={() => setCollapsed((c) => !c)}
               className={`w-7 h-7 rounded-md border flex items-center justify-center transition cursor-pointer ${
                 isBlack
-                  ? 'border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800'
-                  : 'border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                  ? 'border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800'
+                  : 'border-slate-300 text-slate-600 hover:text-slate-900 hover:bg-slate-100'
               }`}
               title={isCompact ? 'Déplier la barre latérale' : 'Réduire la barre latérale'}
             >
@@ -215,7 +228,7 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
           ) : (
             <div
               className={`grid grid-cols-2 p-1 rounded-lg border ${
-                isBlack ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-100 border-slate-200/80'
+                isBlack ? 'bg-[#0b1120] border-slate-700' : 'bg-slate-100 border-slate-300'
               }`}
             >
               <button
@@ -224,11 +237,11 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
                 className={`h-8 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                   mode === 'teacher'
                     ? isBlack
-                      ? 'bg-[#1e293b] text-white shadow-xs'
-                      : 'bg-white text-[#0051c3] shadow-xs'
+                      ? 'bg-[#1e293b] text-white shadow-xs border border-slate-600'
+                      : 'bg-white text-[#0051c3] shadow-xs border border-slate-300'
                     : isBlack
                     ? 'text-slate-400 hover:text-slate-200'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-700 hover:text-slate-950'
                 }`}
               >
                 <GraduationCap className="w-3.5 h-3.5 shrink-0" />
@@ -240,11 +253,11 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
                 className={`h-8 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                   mode === 'school'
                     ? isBlack
-                      ? 'bg-[#1e293b] text-white shadow-xs'
-                      : 'bg-white text-[#0051c3] shadow-xs'
+                      ? 'bg-[#1e293b] text-white shadow-xs border border-slate-600'
+                      : 'bg-white text-[#0051c3] shadow-xs border border-slate-300'
                     : isBlack
                     ? 'text-slate-400 hover:text-slate-200'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-700 hover:text-slate-950'
                 }`}
               >
                 <Building2 className="w-3.5 h-3.5 shrink-0" />
@@ -263,8 +276,8 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
                     onClick={() => setSchoolDropdownOpen((o) => !o)}
                     className={`w-full px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 text-left transition cursor-pointer ${
                       isBlack
-                        ? 'bg-[#0b1120] border-slate-800 hover:border-slate-700'
-                        : 'bg-slate-50 border-slate-200 hover:border-slate-300'
+                        ? 'bg-[#0b1120] border-slate-700 hover:border-slate-500'
+                        : 'bg-slate-50 border-slate-300 hover:border-slate-400'
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -411,22 +424,60 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
           })}
         </nav>
 
-        {/* 4. Pied de barre latérale : Mode clair/sombre + Retour StudyCloud */}
+        {/* 4. Pied de barre latérale : Assistant Delmas (robot bleu en mode École) + Mode clair/sombre + Retour StudyCloud */}
         <div className={`p-2.5 border-t space-y-1.5 shrink-0 ${tk.border}`}>
+          {mode === 'school' && onOpenSchoolAi && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenSchoolAi();
+                onCloseMobile();
+              }}
+              title="Assistant Delmas (IA connectée à votre école)"
+              className={`w-full h-10 rounded-xl border flex items-center ${
+                isCompact ? 'justify-center px-0' : 'justify-between px-2.5'
+              } text-xs font-bold transition cursor-pointer shadow-xs ${
+                isBlack
+                  ? 'bg-gradient-to-r from-[#0e1e3a] via-[#12264a] to-[#0e1c36] border-blue-500/50 text-blue-200 hover:border-blue-400 hover:text-white'
+                  : 'bg-gradient-to-r from-blue-50 via-sky-50 to-indigo-50 border-blue-300 text-[#0044a8] hover:border-blue-500'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span className="shrink-0 flex items-center justify-center">
+                  <DelmasRobot size={24} variant="blue" />
+                </span>
+                {!isCompact && (
+                  <span className="truncate">Assistant Delmas</span>
+                )}
+              </span>
+              {!isCompact && (
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                    isBlack
+                      ? 'bg-blue-500/25 text-blue-200'
+                      : 'bg-blue-600 text-white'
+                  }`}
+                >
+                  IA
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={toggleBlack}
             title={isBlack ? 'Passer en mode clair' : 'Passer en mode sombre'}
             className={`w-full h-9 rounded-lg border flex items-center ${
               isCompact ? 'justify-center px-0' : 'justify-between px-3'
-            } text-xs font-medium transition cursor-pointer ${
+            } text-xs font-semibold transition cursor-pointer ${
               isBlack
-                ? 'bg-[#0b1120] border-slate-800 text-slate-300 hover:bg-slate-800'
-                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                ? 'bg-[#0b1120] border-slate-700 text-slate-200 hover:bg-slate-800'
+                : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
             }`}
           >
             <span className="flex items-center gap-2">
-              {isBlack ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-500" />}
+              {isBlack ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />}
               {!isCompact && <span>{isBlack ? 'Mode clair' : 'Mode sombre'}</span>}
             </span>
             {!isCompact && (
@@ -442,10 +493,10 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
             title="Retour à StudyCloud"
             className={`w-full h-9 rounded-lg flex items-center ${
               isCompact ? 'justify-center px-0' : 'gap-2 px-3'
-            } text-xs font-medium transition cursor-pointer ${
+            } text-xs font-semibold transition cursor-pointer ${
               isBlack
-                ? 'text-slate-400 hover:text-white hover:bg-slate-800'
-                : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                ? 'text-slate-300 hover:text-white hover:bg-slate-800'
+                : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
             }`}
           >
             <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
