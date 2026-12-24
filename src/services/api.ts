@@ -1369,6 +1369,9 @@ export async function sendDelmasChatMessage(params: {
   message: string;
   history?: Array<{ role: string; content: string }>;
   geminiApiKey?: string;
+  selectedModel?: string;
+  powerLevel?: 'standard' | 'puissant' | 'ultra';
+  delmasMode?: 'standard' | 'powerful';
   signal?: AbortSignal;
 }): Promise<{
   response: string;
@@ -1382,6 +1385,48 @@ export async function sendDelmasChatMessage(params: {
 }> {
   const dedicatedAiUrl = getAiWorkerUrl().replace(/\/+$/, '');
   const userGeminiApiKey = (params.geminiApiKey || getGeminiApiKey()).trim();
+
+  // Si un modèle spécifique ou un niveau de puissance est choisi dans l'en-tête d'Assistant Delmas,
+  // passer directement par le routeur IA StudyCloud unifié (respecte crédits payants & niveaux de puissance)
+  if (params.selectedModel && params.selectedModel.trim()) {
+    try {
+      const uid =
+        (typeof window !== 'undefined' &&
+          (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id'))) ||
+        undefined;
+      const unified = await sendChatMessageToAi({
+        prompt: params.message,
+        message: params.message,
+        history: params.history || [],
+        userId: uid && uid !== 'default-user' ? uid : undefined,
+        selectedModel: params.selectedModel.trim(),
+        model: params.selectedModel.trim(),
+        delmasMode: params.delmasMode || (params.selectedModel.startsWith('@cf/') ? 'standard' : 'powerful'),
+        powerLevel: params.powerLevel || 'standard',
+        skipChatHistory: true,
+        apiKey: userGeminiApiKey || undefined,
+        signal: params.signal,
+        abortSignal: params.signal,
+      });
+      if (unified && (unified.response || (unified as any).chat_response)) {
+        return {
+          success: true,
+          response: String(unified.response || (unified as any).chat_response || ''),
+          model: unified.model || params.selectedModel,
+        };
+      }
+    } catch (unifiedErr: any) {
+      if (
+        params.signal?.aborted ||
+        unifiedErr?.name === 'AbortError' ||
+        unifiedErr?.code === 'PURCHASED_CREDITS_REQUIRED' ||
+        unifiedErr?.isPurchasedCreditsRequired ||
+        unifiedErr?.status === 402
+      ) {
+        throw unifiedErr;
+      }
+    }
+  }
 
   // 0. Tente en priorité le cerveau neuronal Cloudflare Agent
   try {
@@ -1403,6 +1448,8 @@ export async function sendDelmasChatMessage(params: {
     history: params.history || [],
     delmasChat: true,
     mode: 'delmas',
+    selectedModel: params.selectedModel || undefined,
+    powerLevel: params.powerLevel || undefined,
     skipChatHistory: true, // Empêche explicitement tout enregistrement D1
     isDirectCreation: false,
     geminiApiKey: userGeminiApiKey,

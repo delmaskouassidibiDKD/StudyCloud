@@ -1,8 +1,17 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Send, Copy, Check, X, ThumbsUp, ThumbsDown, Trash2, Square } from 'lucide-react';
+import { Send, Copy, Check, X, ThumbsUp, ThumbsDown, Trash2, Square, Lock } from 'lucide-react';
 import { DelmasRobot } from './DelmasRobot';
 import { MathText } from './MathText';
-import { sendDelmasChatMessage } from '../services/api';
+import { AiModelPowerSelector } from './AiModelPowerSelector';
+import { sendDelmasChatMessage, getUserAiCreditsLive } from '../services/api';
+import {
+  fetchAppAiModels,
+  loadSavedAppAiSelection,
+  resolveInitialAppAiSelection,
+  saveAppAiSelection,
+  type AiPowerLevel,
+  type AppAiModelOption,
+} from '../services/appAiModelsService';
 
 interface Message {
   id: string;
@@ -24,6 +33,53 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [appModels, setAppModels] = useState<AppAiModelOption[]>([]);
+  const [selectedModelId, setSelectedModelId] = useState<string>(
+    () => loadSavedAppAiSelection('assistant-delmas').modelId || ''
+  );
+  const [powerLevel, setPowerLevel] = useState<AiPowerLevel>(
+    () => loadSavedAppAiSelection('assistant-delmas').powerLevel
+  );
+  const [purchasedCredits, setPurchasedCredits] = useState<number>(0);
+  const [paidAlertModel, setPaidAlertModel] = useState<string | null>(null);
+
+  const activeModel = useMemo(
+    () =>
+      appModels.find((m) => m.id === selectedModelId || m.model_id === selectedModelId) ||
+      appModels.find((m) => m.is_default === 1) ||
+      appModels[0] ||
+      null,
+    [appModels, selectedModelId]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let paid = 0;
+      try {
+        const uid = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || '';
+        if (uid && uid !== 'default-user') {
+          const live = await getUserAiCreditsLive(uid);
+          if (live?.success && live.credits) {
+            paid = Math.max(0, Number(live.credits.purchased_remaining ?? 0));
+          }
+        }
+      } catch {}
+      if (!cancelled) setPurchasedCredits(paid);
+
+      const list = await fetchAppAiModels('assistant-delmas').catch(() => []);
+      if (cancelled || list.length === 0) return;
+      setAppModels(list);
+      const initial = resolveInitialAppAiSelection('assistant-delmas', list, paid > 0);
+      if (initial.model) {
+        setSelectedModelId(initial.model.id);
+        setPowerLevel(initial.powerLevel);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Message d'accueil tapé en direct devant l'utilisateur (effet machine à écrire / streaming)
   const [displayedWelcomeTitle, setDisplayedWelcomeTitle] = useState('');
@@ -175,6 +231,11 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
     const text = (textToSend || inputValue).trim();
     if (!text || isLoading) return;
 
+    if (activeModel?.paid_credits_only && purchasedCredits <= 0) {
+      setPaidAlertModel(activeModel.nickname || activeModel.name);
+      return;
+    }
+
     // Arrêter toute animation précédente
     if (typingTimerRef.current) {
       clearInterval(typingTimerRef.current);
@@ -219,6 +280,12 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
       const res = await sendDelmasChatMessage({
         message: text,
         history: historyPayload,
+        selectedModel: activeModel?.model_id,
+        powerLevel: activeModel?.supports_power_levels ? powerLevel : 'standard',
+        delmasMode:
+          activeModel?.source === 'openrouter' || (activeModel?.model_id && !activeModel.model_id.startsWith('@cf/'))
+            ? 'powerful'
+            : 'standard',
         signal: controller.signal,
       });
 
@@ -264,6 +331,9 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
               : m
           )
         );
+      } else if (err?.code === 'PURCHASED_CREDITS_REQUIRED' || err?.isPurchasedCreditsRequired) {
+        setMessages((prev) => prev.filter((m) => m.id !== delmasMsgId));
+        setPaidAlertModel(activeModel?.nickname || activeModel?.name || 'Modèle IA');
       } else {
         const cleanErrMsg = (err?.message || 'Connexion impossible').trim();
         const errorPrompt = cleanErrMsg.toLowerCase().includes('réessayer')
@@ -319,30 +389,54 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
       <div className="absolute top-0 left-1/4 w-96 h-48 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute top-0 right-1/4 w-96 h-48 bg-indigo-600/10 rounded-full blur-3xl pointer-events-none" />
 
-      {/* EN-TÊTE : Robot Bleu, Titre, Bouton Fermer */}
-      <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-zinc-800/80 bg-[#1a1d24]/90 backdrop-blur-md shrink-0 z-20">
-        <div className="flex items-center gap-3">
-          <div className="relative">
+      {/* EN-TÊTE : Robot Bleu, Titre, Sélecteur IA & Puissance, Bouton Fermer */}
+      <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-5 py-2.5 sm:py-3 border-b border-zinc-800/80 bg-[#1a1d24]/90 backdrop-blur-md shrink-0 z-20">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
+          <div className="relative shrink-0">
             <div className="absolute -inset-1 rounded-full bg-blue-500/30 opacity-60 blur-xs" />
-            <DelmasRobot size={36} variant="blue" className="relative" />
+            <DelmasRobot size={30} variant="blue" className="relative" />
           </div>
-          <div className="flex flex-col">
-            <div className="flex items-center gap-2">
-              <span className="font-black text-sm sm:text-base tracking-wide bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-300 bg-clip-text text-transparent">
-                DELMAS IA
-              </span>
-            </div>
-            <span className="text-[11px] text-zinc-400 font-medium">
+          <div className="flex flex-col min-w-0">
+            <span className="font-black text-xs sm:text-base tracking-wide bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-300 bg-clip-text text-transparent truncate">
+              DELMAS IA
+            </span>
+            <span className="hidden sm:block text-[11px] text-zinc-400 font-medium truncate">
               Assistant StudyCloud
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-nowrap items-center justify-end gap-1.5 sm:gap-2 min-w-0 flex-1">
+          <AiModelPowerSelector
+            models={appModels}
+            selectedModelId={activeModel?.id || selectedModelId}
+            powerLevel={powerLevel}
+            hasPurchasedCredits={purchasedCredits > 0}
+            disabled={isLoading}
+            direction="down"
+            align="right"
+            theme="dark"
+            compact
+            fallbackLabel="Delmas IA"
+            onSelectModel={(model, nextPower) => {
+              setSelectedModelId(model.id);
+              setPowerLevel(nextPower);
+              saveAppAiSelection('assistant-delmas', model.id, nextPower);
+              setPaidAlertModel(null);
+            }}
+            onSelectPowerLevel={(level) => {
+              setPowerLevel(level);
+              saveAppAiSelection('assistant-delmas', activeModel?.id || selectedModelId, level);
+            }}
+            onRequirePaidCredits={(model) => {
+              setPaidAlertModel(model.nickname || model.name);
+            }}
+          />
+
           {messages.length > 0 && (
             <button
               onClick={handleClearChat}
-              className="p-1.5 sm:px-2.5 sm:py-1 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-zinc-800/80 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-zinc-800/80 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer shrink-0"
               title="Effacer la discussion actuelle"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -352,14 +446,45 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
 
           <button
             onClick={onClose}
-            className="px-3 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-zinc-700/60 text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-sm"
+            className="h-7 sm:h-8 px-2 sm:px-3 rounded-lg sm:rounded-xl bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-zinc-700/60 text-xs font-bold flex items-center gap-1 transition-all active:scale-95 cursor-pointer shadow-sm shrink-0"
             title="Fermer la fenêtre (tout s'efface)"
           >
-            <X className="w-4 h-4" />
-            <span>Fermer</span>
+            <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <span className="hidden sm:inline">Fermer</span>
           </button>
         </div>
       </div>
+
+      {paidAlertModel && (
+        <div className="mx-3 mt-2 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs flex items-center justify-between gap-2 z-20 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="truncate">
+              « {paidAlertModel} » nécessite des crédits IA payants.
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setPaidAlertModel(null);
+                onClose();
+                window.dispatchEvent(new CustomEvent('studycloud_open_authentic_pricing', { detail: { tab: 'ai' } }));
+              }}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] cursor-pointer"
+            >
+              Acheter
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaidAlertModel(null)}
+              className="p-1 text-amber-300 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ZONE CENTRALE : Messages ou Écran d'Accueil Bleu */}
       <div

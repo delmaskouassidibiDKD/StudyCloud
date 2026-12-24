@@ -1236,19 +1236,22 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
   const selectorModels = useMemo<AppAiModelOption[]>(
     () =>
-      models.map((m) => ({
-        id: m.id || m.model_id,
-        model_id: m.model_id || m.id,
-        name: m.nickname || m.name || m.model_id,
-        source: m.source || 'cloudflare',
-        provider: m.provider || (m.source === 'openrouter' ? 'openrouter' : 'cloudflare'),
-        is_default: m.is_default === 1,
-        supports_vision: Boolean(m.detected_vision ?? m.supports_vision),
-        detected_vision: Boolean(m.detected_vision ?? m.supports_vision),
-        supports_power_levels: Boolean(m.supports_power_levels),
-        direct_file_mode: m.direct_file_mode !== false,
-        paid_credits_only: Boolean(m.paid_credits_only),
-      })),
+      models.map((m) => {
+        const label = m.nickname || m.name || m.model_id;
+        return {
+          id: m.id || m.model_id,
+          model_id: m.model_id || m.id,
+          name: label,
+          nickname: label,
+          source: m.source || 'robot_rouge',
+          provider: m.provider || (m.source === 'openrouter' ? 'openrouter' : 'cloudflare'),
+          is_default: m.is_default === 1 ? 1 : 0,
+          supports_power_levels: Boolean(m.supports_power_levels),
+          direct_file_mode: m.direct_file_mode !== false,
+          paid_credits_only: Boolean(m.paid_credits_only),
+          detected_vision: Boolean(m.detected_vision ?? m.supports_vision),
+        };
+      }),
     [models]
   );
 
@@ -1465,19 +1468,21 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
               models={selectorModels}
               selectedModelId={selectedModel?.id || selectedModelId}
               powerLevel={powerLevel}
-              purchasedCredits={purchasedCredits}
-              onSelectModel={(nextId) => {
-                setSelectedModelId(nextId);
-                saveAppAiSelection('studyhr', nextId, powerLevel);
+              hasPurchasedCredits={purchasedCredits > 0}
+              disabled={sending}
+              onSelectModel={(model, nextPower) => {
+                setSelectedModelId(model.id);
+                setPowerLevel(nextPower);
+                saveAppAiSelection('studyhr', model.id, nextPower);
               }}
-              onSelectPower={(lvl) => {
+              onSelectPowerLevel={(lvl) => {
                 setPowerLevel(lvl);
                 saveAppAiSelection('studyhr', selectedModel?.id || selectedModelId, lvl);
               }}
-              onLockedPaidModelClick={(m) =>
+              onRequirePaidCredits={(m) =>
                 setPaidCreditsAlert({
                   open: true,
-                  modelName: m.name,
+                  modelName: m.nickname || m.name,
                   message:
                     'Ce modèle est réservé aux crédits IA payants. Achetez des crédits ou choisissez un modèle gratuit.',
                 })

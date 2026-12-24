@@ -40,7 +40,16 @@ import {
 } from 'lucide-react';
 import { DelmasRobot } from '../DelmasRobot';
 import { MathText } from '../MathText';
+import { AiModelPowerSelector } from '../AiModelPowerSelector';
 import { PowerModePaidCreditsModal } from './PowerModePaidCreditsModal';
+import {
+  fetchAppAiModels,
+  loadSavedAppAiSelection,
+  resolveInitialAppAiSelection,
+  saveAppAiSelection,
+  type AiPowerLevel,
+  type AppAiModelOption,
+} from '../../services/appAiModelsService';
 import {
   sendChatMessageToAi,
   getActiveTokensPerCredit,
@@ -263,13 +272,13 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
     }
   });
   const [isMainLangMenuOpen, setIsMainLangMenuOpen] = useState(false);
-  const [delmasMode, setDelmasMode] = useState<'standard' | 'powerful'>(() => {
-    try {
-      return localStorage.getItem('studycloud_seller_ai_mode') === 'powerful' ? 'powerful' : 'standard';
-    } catch {
-      return 'standard';
-    }
-  });
+  const [sellerAppModels, setSellerAppModels] = useState<AppAiModelOption[]>([]);
+  const [selectedSellerModelId, setSelectedSellerModelId] = useState<string>(
+    () => loadSavedAppAiSelection('seller-center').modelId || ''
+  );
+  const [sellerPowerLevel, setSellerPowerLevel] = useState<AiPowerLevel>(
+    () => loadSavedAppAiSelection('seller-center').powerLevel
+  );
   const [powerModeStatus, setPowerModeStatus] = useState<OpenRouterPublicStatus>({
     powerModeEnabled: true,
     isBudgetAvailable: true,
@@ -288,6 +297,15 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
   const purchasedCreditsRef = useRef<number | null>(null);
   const [isCreditInsufficient, setIsCreditInsufficient] = useState(false);
   const [showPaidCreditsModal, setShowPaidCreditsModal] = useState(false);
+
+  const activeSellerModel = useMemo(
+    () =>
+      sellerAppModels.find((m) => m.id === selectedSellerModelId || m.model_id === selectedSellerModelId) ||
+      sellerAppModels.find((m) => m.is_default === 1) ||
+      sellerAppModels[0] ||
+      null,
+    [sellerAppModels, selectedSellerModelId]
+  );
 
   // Saisie & état d'envoi
   const [inputValue, setInputValue] = useState('');
@@ -428,38 +446,50 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
     getOpenRouterPublicStatus()
       .then((st) => {
         setPowerModeStatus(st);
-        if (!st.powerModeEnabled) {
-          setDelmasMode((prev) => (prev === 'powerful' ? 'standard' : prev));
-        }
       })
       .catch(() => {});
 
     const uid = resolveActiveUserId();
+    let paidLive = 0;
     if (!uid) {
       setTotalCredits(0);
       setPurchasedCredits(0);
       purchasedCreditsRef.current = 0;
-      return;
-    }
-    try {
-      const res = await getUserAiCreditsLive(uid);
-      if (res?.success && res.credits) {
-        const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
-        const paid = Math.max(0, Number(res.credits.purchased_remaining ?? 0));
-        const gift =
-          typeof res.credits.gift_remaining === 'number'
-            ? Math.max(0, res.credits.gift_remaining)
-            : Math.max(0, +(bal - paid).toFixed(2));
-        setTotalCredits(bal);
-        setPurchasedCredits(paid);
-        purchasedCreditsRef.current = paid;
-        setGiftCredits(gift);
-        setIsCreditInsufficient(bal <= 0);
-        if (paid <= 0) {
-          setDelmasMode((prev) => (prev === 'powerful' ? 'standard' : prev));
+    } else {
+      try {
+        const res = await getUserAiCreditsLive(uid);
+        if (res?.success && res.credits) {
+          const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
+          paidLive = Math.max(0, Number(res.credits.purchased_remaining ?? 0));
+          const gift =
+            typeof res.credits.gift_remaining === 'number'
+              ? Math.max(0, res.credits.gift_remaining)
+              : Math.max(0, +(bal - paidLive).toFixed(2));
+          setTotalCredits(bal);
+          setPurchasedCredits(paidLive);
+          purchasedCreditsRef.current = paidLive;
+          setGiftCredits(gift);
+          setIsCreditInsufficient(bal <= 0);
         }
-      }
-    } catch {}
+      } catch {}
+    }
+
+    fetchAppAiModels('seller-center')
+      .then((modelsList) => {
+        if (modelsList.length > 0) {
+          setSellerAppModels(modelsList);
+          const initial = resolveInitialAppAiSelection('seller-center', modelsList, paidLive > 0);
+          if (initial.model) {
+            setSelectedSellerModelId((prev) => {
+              const match = prev ? modelsList.find((m) => m.id === prev || m.model_id === prev) : null;
+              if (match && (!match.paid_credits_only || paidLive > 0)) return match.id;
+              return initial.model!.id;
+            });
+            setSellerPowerLevel(initial.powerLevel);
+          }
+        }
+      })
+      .catch(() => {});
   }, [resolveActiveUserId]);
 
   const refreshConversations = useCallback(async () => {
@@ -545,48 +575,15 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
     }
   }, [onClose]);
 
-  const handleSelectMode = async (mode: 'standard' | 'powerful') => {
-    if (mode === 'powerful') {
-      if (!powerModeStatus.powerModeEnabled) {
-        setPowerModeNotice("Le Mode Puissant est temporairement désactivé par l'administrateur.");
-        return;
-      }
-      const uid = resolveActiveUserId();
-      let paidBal = purchasedCreditsRef.current;
-      if (uid) {
-        try {
-          const live = await getUserAiCreditsLive(uid);
-          if (live?.success && live.credits) {
-            const bal = Number(live.credits.balance ?? (live.credits as any).credits_balance ?? 0);
-            paidBal = Math.max(0, Number(live.credits.purchased_remaining ?? 0));
-            const gift =
-              typeof live.credits.gift_remaining === 'number'
-                ? Math.max(0, live.credits.gift_remaining)
-                : Math.max(0, +(bal - paidBal).toFixed(2));
-            setTotalCredits(bal);
-            setPurchasedCredits(paidBal);
-            purchasedCreditsRef.current = paidBal;
-            setGiftCredits(gift);
-            setIsCreditInsufficient(bal <= 0);
-          }
-        } catch {}
-      } else {
-        paidBal = 0;
-        setPurchasedCredits(0);
-        purchasedCreditsRef.current = 0;
-      }
-      const minRequired = Math.max(0.01, Number(powerModeStatus.minUserCreditsRequired || 0.01));
-      if (paidBal === null || paidBal <= 0 || paidBal < minRequired) {
-        setShowPaidCreditsModal(true);
-        return;
-      }
+  const handleSwitchToAccessibleSellerModel = useCallback(() => {
+    const freeModel = sellerAppModels.find((m) => !m.paid_credits_only) || sellerAppModels[0];
+    if (freeModel) {
+      setSelectedSellerModelId(freeModel.id);
+      setSellerPowerLevel('standard');
+      saveAppAiSelection('seller-center', freeModel.id, 'standard');
     }
-    setDelmasMode(mode);
     setPowerModeNotice(null);
-    try {
-      localStorage.setItem('studycloud_seller_ai_mode', mode);
-    } catch {}
-  };
+  }, [sellerAppModels]);
 
   const handleSelectLanguage = (code: string) => {
     setChatLanguage(code);
@@ -894,11 +891,21 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
       return;
     }
 
-    const activeSendMode: 'standard' | 'powerful' =
-      delmasMode === 'powerful' && powerModeStatus.powerModeEnabled ? 'powerful' : 'standard';
+    const chosenSellerModel = activeSellerModel;
+    const isChosenOpenRouter =
+      chosenSellerModel?.source === 'openrouter' ||
+      (chosenSellerModel?.model_id && !chosenSellerModel.model_id.startsWith('@cf/'));
+    const activeSendMode: 'standard' | 'powerful' = isChosenOpenRouter ? 'powerful' : 'standard';
+    const activeModelIdToSend =
+      chosenSellerModel?.model_id || '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+    const activePowerToSend: AiPowerLevel = chosenSellerModel?.supports_power_levels
+      ? sellerPowerLevel
+      : 'standard';
+    const activeModelDisplayName =
+      chosenSellerModel?.nickname || chosenSellerModel?.name || 'Assistant IA';
 
-    // Garde stricte Mode Puissant : exige du crédit IA ACHETÉ (jamais de crédit gratuit)
-    if (activeSendMode === 'powerful') {
+    // Garde stricte : modèle réservé aux crédits IA achetés
+    if (chosenSellerModel?.paid_credits_only) {
       let paidBal = purchasedCreditsRef.current;
       try {
         const live = await getUserAiCreditsLive(uid);
@@ -960,13 +967,9 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
     setMessages((prev) => [...prev, userMsg]);
     setIsThinking(true);
     setThinkingLabel(
-      activeSendMode === 'powerful'
-        ? currentAttachments.length > 0
-          ? 'Mode Puissant lit vos fichiers...'
-          : 'Mode Puissant analyse votre boutique...'
-        : currentAttachments.length > 0
-        ? 'Mode Moyen lit vos fichiers...'
-        : 'Analyse de votre boutique...'
+      currentAttachments.length > 0
+        ? `${activeModelDisplayName} lit vos fichiers...`
+        : `${activeModelDisplayName} analyse votre boutique...`
     );
 
     const controller = new AbortController();
@@ -1070,14 +1073,9 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         userId: uid,
         conversationId: targetConvId,
         delmasMode: activeSendMode,
-        model:
-          activeSendMode === 'powerful'
-            ? powerModeStatus.activeModelId || 'google/gemini-4-neon'
-            : '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-        selectedModel:
-          activeSendMode === 'powerful'
-            ? powerModeStatus.activeModelId || 'google/gemini-4-neon'
-            : '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+        powerLevel: activePowerToSend,
+        model: activeModelIdToSend,
+        selectedModel: activeModelIdToSend,
         apiKey: getGeminiApiKey() || undefined,
         assistantContext: 'seller_center',
         skipChatHistory: true,
@@ -1145,7 +1143,7 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         tokens: aiRes.tokens,
         credits: aiRes.credits,
         credits_deducted: aiRes.credits_deducted,
-        modelUsed: aiRes.model || (activeSendMode === 'powerful' ? powerModeStatus.activeModelName : 'Mode Moyen'),
+        modelUsed: aiRes.model || activeModelDisplayName,
         createdAt: Date.now(),
       };
 
@@ -1293,32 +1291,32 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
           title="Glisser pour ajuster la largeur du panneau Assistant IA"
         />
 
-        {/* 1. EN-TÊTE SUPÉRIEUR (Historique | + | Dossier | Langue | Fermer) + safe-area mobile */}
-        <div className="flex items-center justify-between px-2 sm:px-3.5 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] bg-[#23252a] border-b border-zinc-700/60 shrink-0 relative z-30 shadow-sm w-full flex-nowrap gap-1 sm:gap-1.5">
+        {/* 1. EN-TÊTE SUPÉRIEUR UNIFIÉ (Historique | + | Dossier | Modèle & Puissance | Langue | Fermer) */}
+        <div className="flex items-center justify-between px-2 sm:px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] bg-[#23252a] border-b border-zinc-700/60 shrink-0 relative z-30 shadow-sm w-full flex-nowrap gap-1 sm:gap-1.5">
           <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-nowrap shrink">
             <button
               type="button"
               onClick={() => setIsHistoryDrawerOpen(true)}
-              className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white text-[11px] sm:text-xs font-bold transition-all cursor-pointer border border-zinc-700 active:scale-95 shrink-0"
+              className="flex items-center justify-center gap-1 h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-lg sm:rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white text-[11px] font-bold transition-all cursor-pointer border border-zinc-700 active:scale-95 shrink-0"
               title="Historique des discussions"
             >
               <Clock className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-              <span className="hidden sm:inline">Historique</span>
+              <span className="hidden md:inline">Historique</span>
             </button>
 
             <button
               type="button"
               onClick={handleStartNewConversation}
-              className="p-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white transition-all cursor-pointer border border-zinc-700 active:scale-95 shrink-0 flex items-center justify-center"
+              className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg sm:rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white transition-all cursor-pointer border border-zinc-700 active:scale-95 shrink-0 flex items-center justify-center"
               title="Nouvelle discussion"
             >
-              <Plus className="w-4 h-4 text-orange-400" />
+              <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-orange-400" />
             </button>
 
             <button
               type="button"
               onClick={() => setIsFilesFolderOpen((prev) => !prev)}
-              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer border active:scale-95 shrink-0 ${
+              className={`flex items-center gap-1 h-7 sm:h-8 px-1.5 sm:px-2 rounded-lg sm:rounded-xl text-[10.5px] sm:text-xs font-bold transition-all cursor-pointer border active:scale-95 shrink-0 ${
                 isFilesFolderOpen || conversationFiles.length > 0
                   ? 'bg-orange-500/15 border-orange-500/40 text-orange-300 hover:bg-orange-500/25'
                   : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-300 hover:text-white'
@@ -1326,26 +1324,54 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
               title="Dossier des fichiers liés à cette discussion"
             >
               <FolderOpen className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-              <span className="hidden xs:inline">Dossier</span>
-              <span className="px-1.5 py-0.2 rounded-full bg-zinc-900/80 text-[10px] font-extrabold text-orange-400">
+              <span className="px-1 rounded-full bg-zinc-900/80 text-[10px] font-extrabold text-orange-400">
                 {conversationFiles.length}
               </span>
             </button>
+
+            {/* Sélecteur multi-modèles + niveaux de puissance StudyMarket */}
+            <div className="min-w-0 shrink">
+              <AiModelPowerSelector
+                models={sellerAppModels}
+                selectedModelId={activeSellerModel?.id || selectedSellerModelId}
+                powerLevel={sellerPowerLevel}
+                hasPurchasedCredits={(purchasedCredits ?? 0) > 0}
+                disabled={isThinking}
+                direction="down"
+                align="left"
+                theme="dark"
+                compact
+                fallbackLabel="Assistant IA"
+                onSelectModel={(model, nextPower) => {
+                  setSelectedSellerModelId(model.id);
+                  setSellerPowerLevel(nextPower);
+                  saveAppAiSelection('seller-center', model.id, nextPower);
+                  setPowerModeNotice(null);
+                }}
+                onSelectPowerLevel={(level) => {
+                  setSellerPowerLevel(level);
+                  saveAppAiSelection('seller-center', activeSellerModel?.id || selectedSellerModelId, level);
+                }}
+                onRequirePaidCredits={() => {
+                  setShowPaidCreditsModal(true);
+                }}
+              />
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-nowrap">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 flex-nowrap">
             {/* Sélecteur de langue */}
             <div className="relative" ref={mainLangMenuRef}>
               <button
                 type="button"
                 onClick={() => setIsMainLangMenuOpen((prev) => !prev)}
-                className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-[#282a2f] hover:bg-[#32353b] border border-zinc-700/80 text-zinc-200 text-[11px] sm:text-xs font-bold transition-all cursor-pointer active:scale-95"
+                className="flex items-center gap-1 h-7 sm:h-8 px-1.5 sm:px-2 rounded-lg bg-[#282a2f] hover:bg-[#32353b] border border-zinc-700/80 text-zinc-200 text-[10.5px] sm:text-xs font-bold transition-all cursor-pointer active:scale-95"
                 title={`Langue imposée à l'IA : ${currentChatLangObj.name}`}
               >
-                <Globe className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                <span className="text-xs">{currentChatLangObj.flag}</span>
-                <span className="text-[11px] font-semibold">{currentChatLangObj.code.toUpperCase()}</span>
-                <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+                <Globe className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-orange-400 shrink-0 hidden sm:inline" />
+                <span className="text-[11px]">{currentChatLangObj.flag}</span>
+                <span className="text-[10px] sm:text-[11px] font-semibold">{currentChatLangObj.code.toUpperCase()}</span>
+                <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0 hidden sm:inline" />
               </button>
 
               {isMainLangMenuOpen && (
@@ -1388,11 +1414,11 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
             <button
               type="button"
               onClick={onClose}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-500/20 border border-orange-500/50 text-orange-400 text-[11px] font-extrabold cursor-pointer hover:bg-orange-500/30 transition-colors shrink-0 active:scale-95"
+              className="flex items-center gap-1 h-7 sm:h-8 px-2 sm:px-2.5 rounded-full bg-orange-500/20 border border-orange-500/50 text-orange-400 text-[10.5px] sm:text-[11px] font-extrabold cursor-pointer hover:bg-orange-500/30 transition-colors shrink-0 active:scale-95"
               title="Fermer l'Assistant IA"
             >
-              <DelmasRobot size={15} variant="blue" />
-              <span className="inline text-[11px] font-extrabold text-orange-400 leading-none">Fermer</span>
+              <DelmasRobot size={14} variant="blue" />
+              <span className="hidden xs:inline sm:inline text-[10.5px] sm:text-[11px] font-extrabold text-orange-400 leading-none">Fermer</span>
             </button>
           </div>
         </div>
@@ -1610,9 +1636,7 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
               <div className="space-y-1 max-w-sm">
                 <h3 className="text-base font-black text-white">Assistant IA — {shopName}</h3>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Connecté en temps réel à vos produits ({data.products.length}), commandes ({data.orders.length}) et documents PDF / images / Excel. Choisissez le{' '}
-                  <strong className="text-zinc-200">Mode Moyen</strong> ou le{' '}
-                  <strong className="text-amber-300">Mode Puissant ⚡</strong> ci-dessous.
+                  Connecté en temps réel à vos produits ({data.products.length}), commandes ({data.orders.length}) et documents PDF / images / Excel. Choisissez le modèle IA et sa puissance directement dans l&apos;en-tête ci-dessus.
                 </p>
               </div>
               <div className="w-full max-w-sm space-y-1.5 pt-1">
@@ -1916,49 +1940,8 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
                 )}
               </div>
 
-              {/* Droite : Sélecteur Moyen (Workers AI) vs Puissant ⚡ (OpenRouter) + Envoyer / Arrêter */}
+              {/* Droite : Bouton Envoyer / Arrêter */}
               <div className="flex items-center gap-1.5 shrink-0 self-end">
-                <div
-                  className="inline-flex items-center p-0.5 rounded-xl bg-zinc-900/95 border border-zinc-700/80 shrink-0"
-                  role="group"
-                  aria-label="Choix du modèle IA"
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleSelectMode('standard')}
-                    className={`px-2 py-1 rounded-[9px] text-[10px] sm:text-[10.5px] font-extrabold transition-all cursor-pointer active:scale-95 ${
-                      delmasMode === 'standard' ? 'bg-zinc-700 text-white shadow-xs' : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                    title="Mode Moyen (Workers AI) — Rapide & économique"
-                  >
-                    Moyen
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectMode('powerful')}
-                    disabled={!powerModeStatus.powerModeEnabled}
-                    className={`px-2 py-1 rounded-[9px] text-[10px] sm:text-[10.5px] font-extrabold flex items-center gap-1 transition-all cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
-                      delmasMode === 'powerful' && powerModeStatus.powerModeEnabled
-                        ? 'bg-gradient-to-r from-violet-600 via-fuchsia-600 to-orange-500 text-white shadow-[0_2px_10px_-2px_rgba(168,85,247,0.75)]'
-                        : 'text-zinc-400 hover:text-amber-300'
-                    }`}
-                    title={
-                      !powerModeStatus.powerModeEnabled
-                        ? "Mode Puissant temporairement désactivé par l'administrateur"
-                        : 'Mode Puissant (OpenRouter) — Analyse avancée haute précision images/PDF/audio'
-                    }
-                  >
-                    <Zap
-                      className={`w-3 h-3 shrink-0 ${
-                        delmasMode === 'powerful' && powerModeStatus.powerModeEnabled
-                          ? 'fill-amber-300 text-amber-300'
-                          : 'text-amber-400'
-                      }`}
-                    />
-                    <span>Puissant</span>
-                  </button>
-                </div>
-
                 {isThinking ? (
                   <button
                     type="button"
@@ -1987,7 +1970,7 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         </>
       )}
 
-      {/* MODALE CARRÉE CENTRÉE : CRÉDIT ACHETÉ REQUIS POUR LE MODE PUISSANT (IDENTIQUE AU MENU MOYENNE) */}
+      {/* MODALE CARRÉE CENTRÉE : CRÉDIT ACHETÉ REQUIS POUR UN MODÈLE PAYANT */}
       <PowerModePaidCreditsModal
         open={showPaidCreditsModal}
         purchasedRemaining={purchasedCredits}
@@ -1996,7 +1979,7 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         onBuyCredits={handleOpenAiCreditsPurchase}
         onSwitchToStandard={() => {
           setShowPaidCreditsModal(false);
-          handleSelectMode('standard');
+          handleSwitchToAccessibleSellerModel();
         }}
       />
     </>
