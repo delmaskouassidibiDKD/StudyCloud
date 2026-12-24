@@ -831,8 +831,16 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
     };
 
     void sync();
+    const handleFocusRefresh = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      void sync();
+    };
+    window.addEventListener('focus', handleFocusRefresh);
+    document.addEventListener('visibilitychange', handleFocusRefresh);
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleFocusRefresh);
     };
   }, [isOpen, resolveActiveUserId]);
 
@@ -1322,9 +1330,37 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
     const currentAttachments = [...pendingAttachments];
     if ((!rawText && currentAttachments.length === 0) || isThinking || isImportingFiles) return;
 
-    if (activeMoyennesModel?.paid_credits_only && (purchasedCreditsRef.current ?? purchasedCredits ?? 0) <= 0) {
-      setShowPaidCreditsModal(true);
-      return;
+    if (activeMoyennesModel?.paid_credits_only) {
+      let livePaid = purchasedCreditsRef.current;
+      if (livePaid === null) {
+        const uid = resolveActiveUserId();
+        if (!uid) {
+          livePaid = 0;
+          purchasedCreditsRef.current = 0;
+          setPurchasedCredits(0);
+        } else {
+          try {
+            const creditsRes = await getUserAiCreditsLive(uid);
+            if (creditsRes?.credits) {
+              const bal = Number(creditsRes.credits.balance ?? (creditsRes.credits as any).credits_balance ?? 0);
+              const paid = Math.max(0, Number(creditsRes.credits.purchased_remaining ?? 0));
+              const gift =
+                typeof creditsRes.credits.gift_remaining === 'number'
+                  ? Math.max(0, creditsRes.credits.gift_remaining)
+                  : Math.max(0, +(bal - paid).toFixed(2));
+              purchasedCreditsRef.current = paid;
+              setPurchasedCredits(paid);
+              setGiftCredits(gift);
+              setIsCreditInsufficient(bal <= 0);
+              livePaid = paid;
+            }
+          } catch {}
+        }
+      }
+      if ((livePaid ?? 0) <= 0) {
+        setShowPaidCreditsModal(true);
+        return;
+      }
     }
 
     const promptText =
@@ -1478,6 +1514,14 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
       persistConversation(currentConversationId, finalMessages, conversationFiles.length);
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
+      if (err?.isPurchasedCreditsRequired || err?.code === 'PURCHASED_CREDITS_REQUIRED') {
+        setMessages(messages);
+        persistConversation(currentConversationId, messages, conversationFiles.length);
+        if (overrideText === undefined) setInputValue(rawText);
+        if (currentAttachments.length > 0) setPendingAttachments(currentAttachments);
+        setShowPaidCreditsModal(true);
+        return;
+      }
       const errMsg: SchoolChatMessage = {
         id: makeId('sdmsg'),
         sender: 'ai',
@@ -2578,12 +2622,22 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
                 <button
                   type="button"
                   onClick={() => {
-                    setMoyennesPowerLevel('standard');
+                    const freeModel =
+                      moyennesAppModels.find((m) => !m.paid_credits_only) || moyennesAppModels[0] || null;
+                    if (freeModel) {
+                      const freeId = freeModel.model_id || freeModel.id;
+                      const starredId = getStarredDefaultModel(moyennesAppModels)?.model_id || null;
+                      setSelectedMoyennesModelId(freeId);
+                      setMoyennesPowerLevel('standard');
+                      saveAppAiSelection('moyennes', freeId, 'standard', starredId);
+                    } else {
+                      setMoyennesPowerLevel('standard');
+                    }
                     setShowPaidCreditsModal(false);
                   }}
                   className="w-full py-1.5 text-[11px] font-semibold text-zinc-400 hover:text-zinc-200 cursor-pointer"
                 >
-                  Rester en Mode Standard (crédit gratuit)
+                  Utiliser un modèle compatible crédit gratuit
                 </button>
               </div>
             </div>

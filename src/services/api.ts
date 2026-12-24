@@ -1410,6 +1410,7 @@ export async function sendDelmasChatMessage(params: {
         messages: params.history || [],
         history: params.history || [],
         userId: uid && uid !== 'default-user' ? uid : undefined,
+        appId: 'assistant-delmas',
         selectedModel: params.selectedModel.trim(),
         model: params.selectedModel.trim(),
         delmasMode: params.delmasMode || (params.selectedModel.startsWith('@cf/') ? 'standard' : 'powerful'),

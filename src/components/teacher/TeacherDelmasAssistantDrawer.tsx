@@ -828,8 +828,16 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     };
 
     void syncMoyennesModelsAndCredits();
+    const handleFocusRefresh = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      void syncMoyennesModelsAndCredits();
+    };
+    window.addEventListener('focus', handleFocusRefresh);
+    document.addEventListener('visibilitychange', handleFocusRefresh);
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleFocusRefresh);
     };
   }, [isOpen, resolveActiveUserId]);
 
@@ -2344,6 +2352,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         message: promptText,
         userId: activeUserId,
         conversationId: targetConversationId,
+        appId: 'moyennes',
         delmasMode: activeSendMode,
         powerLevel: effectiveMoyennesPowerLevel,
         model: activeMoyennesModel ? effectiveMoyennesModelId : (activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId),
@@ -2529,6 +2538,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
               messages: recoveryHistory,
               message: recoveryPrompt,
               history: recoveryHistory,
+              appId: 'moyennes',
               delmasMode: activeSendMode,
               powerLevel: effectiveMoyennesPowerLevel,
               model: effectiveMoyennesModelId,

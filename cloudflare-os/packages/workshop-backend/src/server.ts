@@ -2338,7 +2338,19 @@ export default {
             : rawPowerLevel === "standard"
             ? "standard"
             : null;
-        const resolvedAppIdForFlags = isTeacherGradebookTop
+        const ALLOWED_FLAG_APP_IDS = new Set([
+          "moyennes",
+          "creation-ia",
+          "assistant-delmas",
+          "seller-center",
+          "maintpro",
+          "axio-hr",
+          "studio",
+        ]);
+        const requestedAppIdClean = String(body.appId || body.app_id || "").trim().toLowerCase();
+        const resolvedAppIdForFlags = ALLOWED_FLAG_APP_IDS.has(requestedAppIdClean)
+          ? requestedAppIdClean
+          : isTeacherGradebookTop
           ? "moyennes"
           : isSellerCenterTop
           ? "seller-center"
@@ -2383,7 +2395,31 @@ export default {
           return { userPaidCredits: paid, userGiftCredits: gift };
         };
 
-        if (!isOpenRouterRequested && !isTeacherGradebookTop && !isSellerCenterTop && db) {
+        if (!isOpenRouterRequested && db && targetModel) {
+          await readAppAssignmentFlags(resolvedAppIdForFlags, targetModel);
+          if (appModelPaidCreditsOnly === true) {
+            const { userPaidCredits, userGiftCredits } = computeUserCreditsBreakdown();
+            if (!userId || userId === "default-user" || userPaidCredits <= 0) {
+              return new Response(
+                JSON.stringify({
+                  success: false,
+                  code: "PURCHASED_CREDITS_REQUIRED",
+                  error: "Ce modèle IA est réservé aux crédits achetés. Achetez des crédits ou sélectionnez un autre modèle.",
+                  purchased_remaining: userPaidCredits,
+                  gift_remaining: userGiftCredits,
+                  credits_balance: userBilling.credits_balance,
+                  min_credits_required: 0.01,
+                }),
+                {
+                  status: 402,
+                  headers: { "Content-Type": "application/json", ...corsHeaders },
+                }
+              );
+            }
+          }
+        }
+
+        if (!isOpenRouterRequested && resolvedAppIdForFlags === "creation-ia" && db) {
           try {
             const assignedCreationRow: any = await db
               .prepare(
@@ -4576,7 +4612,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               paidRem = settled.purchasedRemaining;
             }
           } else {
-            if (usedOpenRouterPower) {
+            const enforcePaidOnlyFinal =
+              appModelPaidCreditsOnly !== undefined ? appModelPaidCreditsOnly : usedOpenRouterPower;
+            if (enforcePaidOnlyFinal) {
               paidRem = Math.max(0, +(paidRem - creditsDeducted).toFixed(2));
             } else if (giftRem > 0) {
               if (giftRem >= creditsDeducted) {
