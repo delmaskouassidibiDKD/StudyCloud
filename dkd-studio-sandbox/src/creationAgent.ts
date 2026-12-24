@@ -2179,18 +2179,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
         );
       };
 
-      const preferInstantVoiceModel =
-        isVoiceMode && !wantsCreation && turnVisualDataUrls.length === 0 && Boolean(cfFastFallbackModel);
       const attemptChain: Array<{ label: string; model: any; tools?: ToolSet; supportsVision: boolean }> = [];
-
-      if (preferInstantVoiceModel && cfFastFallbackModel) {
-        attemptChain.push({
-          label: resolvedModel.displayName,
-          model: cfFastFallbackModel,
-          tools: undefined,
-          supportsVision: false,
-        });
-      }
 
       attemptChain.push({
         label: resolvedModel.displayName,
@@ -2216,7 +2205,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
           supportsVision: true,
         });
       }
-      if (cfFastFallbackModel && !preferInstantVoiceModel) {
+      if (cfFastFallbackModel) {
         attemptChain.push({
           label: "Agent Delmas",
           model: cfFastFallbackModel,

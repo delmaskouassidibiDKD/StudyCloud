@@ -55,7 +55,9 @@ import {
   synthesizeGroundedImagePrompt,
 } from "./imageGen";
 import { generateEducationalInfographicPosterPng } from "./infographicPoster";
+import { streamText } from "ai";
 import { formatLiveDateTimeContext, performLiveWebSearch, promptNeedsWebSearch } from "./webSearch";
+import { normalizeStudioPowerLevel, resolveStudioLanguageModel } from "./studioModelFactory";
 
 export { ProjectSandbox } from "./sandboxDo";
 export { DirectoryBackupGateway };
@@ -1801,14 +1803,46 @@ export default {
         { role: "user", content: message },
       ];
 
-      if (!env.AI) {
-        return json({ success: false, error: "Workers AI indisponible." }, 503, cors);
-      }
       if (!env.DB) {
         return json({ success: false, error: "Service de facturation crédits IA indisponible." }, 503, cors);
       }
 
-      let voiceChatModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+      const requestedVoiceModelId = String(body?.modelId || "").trim().slice(0, 180);
+      const requestedPowerLevel = normalizeStudioPowerLevel(body?.powerLevel);
+
+      let resolvedVoiceModel: Awaited<ReturnType<typeof resolveStudioLanguageModel>>;
+      try {
+        resolvedVoiceModel = await resolveStudioLanguageModel(env, requestedVoiceModelId || undefined, {
+          appId: "creation-ia",
+          fallbackAppIds: ["assistant-delmas"],
+          strictDashboardOnly: true,
+          powerLevel: requestedPowerLevel,
+          sessionAffinity: safeConvId || undefined,
+        });
+      } catch (resolveErr: any) {
+        return json(
+          { success: false, error: resolveErr?.message || "Modèle IA indisponible pour la discussion vocale." },
+          503,
+          cors
+        );
+      }
+
+      if (resolvedVoiceModel.config.paidCreditsOnly) {
+        const snap = await getUserCreditsSnapshot(env.DB, auth.userId);
+        if (!snap || Number(snap.purchasedRemaining || 0) <= 0) {
+          return json(
+            {
+              success: false,
+              code: "PAID_CREDITS_REQUIRED",
+              error: `Le modèle « ${resolvedVoiceModel.displayName} » est réservé aux crédits payants.`,
+            },
+            402,
+            cors
+          );
+        }
+      }
+
+      let voiceChatModel = resolvedVoiceModel.config.modelId || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
       const voiceChatRule = await resolveModelBillingRule(env.DB, {
         appId: "creation-ia",
         fallbackAppId: "assistant-delmas",
@@ -1846,104 +1880,139 @@ export default {
       }
 
       try {
-        const fallbackVoiceModels = Array.from(
-          new Set([
-            voiceChatModel,
-            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-            "@cf/meta/llama-3.1-8b-instruct-fast",
-          ])
-        );
-        const { result: aiStream, usedLabel: actualVoiceModel } = await runAiWithConcurrencyBackoff<any>(
-          fallbackVoiceModels.map((modelId) => ({
-            label: modelId,
-            run: () =>
-              env.AI.run(modelId as any, {
-                messages: aiMessages,
-                max_tokens: maxOutTokens,
-                temperature: 0.42,
-                stream: true,
-              }),
-          })),
-          1
-        );
-        voiceChatModel = actualVoiceModel;
+        const voiceSystemPrompt = systemParts.join("\n");
+        const voiceConversationMsgs = [
+          ...historyMsgs,
+          { role: "user" as const, content: message },
+        ];
 
-        if (aiStream instanceof ReadableStream) {
-          let emittedBytes = 0;
-          const decoder = new TextDecoder();
-          let emittedTextChars = 0;
-          const meteredStream = aiStream.pipeThrough(
-            new TransformStream<Uint8Array, Uint8Array>({
-              transform(chunk, controller) {
-                if (chunk) {
-                  emittedBytes += chunk.byteLength;
-                  const txt = decoder.decode(chunk, { stream: true });
-                  // Compter uniquement les caractères utiles du texte SSE
-                  emittedTextChars += Math.max(0, Math.floor(txt.length * 0.45));
-                }
-                controller.enqueue(chunk);
-              },
-              flush() {
-                if (emittedBytes <= 8) {
-                  ctx.waitUntil(
-                    refundCreditReservation({
-                      db: env.DB,
-                      reservation: reserve.reservation!,
-                      reason: "voice_chat_empty_stream",
-                    })
-                  );
-                } else {
-                  const compTok = Math.max(12, Math.ceil(emittedTextChars / 4));
-                  const actualCost = computeCreditsFromRule(voiceChatRule, {
-                    promptTokens: estPromptTokens,
-                    completionTokens: compTok,
-                  });
-                  ctx.waitUntil(
-                    settleCreditReservation({
-                      db: env.DB,
-                      reservation: reserve.reservation!,
-                      actualCredits: actualCost,
-                      promptTokens: estPromptTokens,
-                      completionTokens: compTok,
-                      totalTokens: estPromptTokens + compTok,
-                      modelLabel: voiceChatModel,
-                    })
-                  );
-                }
-              },
-            })
-          );
-
-          return new Response(meteredStream, {
-            status: 200,
-            headers: {
-              "Content-Type": "text/event-stream; charset=utf-8",
-              "Cache-Control": "no-cache, no-transform",
-              ...cors,
-            },
+        const voiceCandidates: Array<{ model: any; modelId: string }> = [
+          { model: resolvedVoiceModel.model, modelId: resolvedVoiceModel.config.modelId },
+        ];
+        if (resolvedVoiceModel.fallbackModel) {
+          voiceCandidates.push({
+            model: resolvedVoiceModel.fallbackModel,
+            modelId: resolvedVoiceModel.fallbackConfig?.modelId || voiceChatModel,
           });
         }
 
-        const directText = String(aiStream?.response || aiStream?.choices?.[0]?.message?.content || "").trim();
-        if (!directText) {
-          await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "voice_chat_empty_response" });
-        } else {
-          const compTok = Math.max(12, Math.ceil(directText.length / 4));
-          const actualCost = computeCreditsFromRule(voiceChatRule, {
-            promptTokens: estPromptTokens,
-            completionTokens: compTok,
-          });
-          await settleCreditReservation({
-            db: env.DB,
-            reservation: reserve.reservation,
-            actualCredits: actualCost,
-            promptTokens: estPromptTokens,
-            completionTokens: compTok,
-            totalTokens: estPromptTokens + compTok,
-            modelLabel: voiceChatModel,
-          });
-        }
-        return new Response(`data: ${JSON.stringify({ response: directText })}\n\ndata: [DONE]\n\n`, {
+        const encoder = new TextEncoder();
+        const sseStream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            let emittedChars = 0;
+            let actualInputTokens = 0;
+            let actualOutputTokens = 0;
+            let usedModelLabel = voiceChatModel;
+            let succeeded = false;
+            let lastStreamErr: any = null;
+
+            for (const candidate of voiceCandidates) {
+              let candidateEmitted = 0;
+              let candidateErr: any = null;
+              try {
+                const res = streamText({
+                  model: candidate.model,
+                  system: voiceSystemPrompt,
+                  messages: voiceConversationMsgs,
+                  maxOutputTokens: maxOutTokens,
+                  temperature: 0.42,
+                  onStepFinish: ({ usage }) => {
+                    actualInputTokens += Number(usage?.inputTokens || 0);
+                    actualOutputTokens += Number(usage?.outputTokens || 0);
+                  },
+                  onError: ({ error }) => {
+                    candidateErr = error;
+                  },
+                });
+
+                for await (const part of res.fullStream) {
+                  if (part.type === "text-delta" && typeof part.text === "string" && part.text.length > 0) {
+                    candidateEmitted += part.text.length;
+                    emittedChars += part.text.length;
+                    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ response: part.text })}\n\n`));
+                  } else if (part.type === "error") {
+                    candidateErr = (part as any).error || new Error("Erreur flux vocal");
+                    break;
+                  }
+                }
+
+                if (candidateEmitted > 0) {
+                  usedModelLabel = candidate.modelId;
+                  succeeded = true;
+                  break;
+                }
+                if (candidateErr) {
+                  lastStreamErr = candidateErr;
+                }
+              } catch (candErr: any) {
+                lastStreamErr = candErr;
+                if (candidateEmitted > 0) {
+                  usedModelLabel = candidate.modelId;
+                  succeeded = true;
+                  break;
+                }
+              }
+            }
+
+            // Ultime filet de sécurité Workers AI uniquement si aucun modèle configuré n'a émis de texte
+            if (!succeeded && env.AI) {
+              try {
+                const cfFallbackId = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+                const rawFallback: any = await env.AI.run(cfFallbackId as any, {
+                  messages: aiMessages,
+                  max_tokens: maxOutTokens,
+                  temperature: 0.42,
+                  stream: false,
+                });
+                const fallbackTxt = String(rawFallback?.response || rawFallback?.choices?.[0]?.message?.content || "").trim();
+                if (fallbackTxt) {
+                  emittedChars += fallbackTxt.length;
+                  usedModelLabel = cfFallbackId;
+                  succeeded = true;
+                  controller.enqueue(encoder.encode(`data: ${JSON.stringify({ response: fallbackTxt })}\n\n`));
+                }
+              } catch (fbErr) {
+                lastStreamErr = lastStreamErr || fbErr;
+              }
+            }
+
+            if (emittedChars > 0) {
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              const finalInTok = actualInputTokens > 0 ? actualInputTokens : estPromptTokens;
+              const finalOutTok = actualOutputTokens > 0 ? actualOutputTokens : Math.max(12, Math.ceil(emittedChars / 4));
+              const actualCost = computeCreditsFromRule(voiceChatRule, {
+                promptTokens: finalInTok,
+                completionTokens: finalOutTok,
+              });
+              ctx.waitUntil(
+                settleCreditReservation({
+                  db: env.DB,
+                  reservation: reserve.reservation!,
+                  actualCredits: actualCost,
+                  promptTokens: finalInTok,
+                  completionTokens: finalOutTok,
+                  totalTokens: finalInTok + finalOutTok,
+                  modelLabel: usedModelLabel,
+                })
+              );
+            } else {
+              if (lastStreamErr) {
+                console.error("[voice/chat] Aucun flux vocal émis:", lastStreamErr);
+              }
+              ctx.waitUntil(
+                refundCreditReservation({
+                  db: env.DB,
+                  reservation: reserve.reservation!,
+                  reason: "voice_chat_empty_stream",
+                })
+              );
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            }
+            controller.close();
+          },
+        });
+
+        return new Response(sseStream, {
           status: 200,
           headers: {
             "Content-Type": "text/event-stream; charset=utf-8",

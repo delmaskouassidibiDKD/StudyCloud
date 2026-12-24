@@ -70,6 +70,8 @@ interface LiveVoiceOverlayProps {
   isOpen: boolean;
   onClose: () => void;
   assistantName: string;
+  selectedModel?: string;
+  powerLevel?: string;
   activeDocumentName?: string | null;
   activeDocumentSummary?: string | null;
   conversationId?: string | null;
@@ -117,6 +119,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   isOpen,
   onClose,
   assistantName,
+  selectedModel,
+  powerLevel,
   activeDocumentName,
   activeDocumentSummary,
   conversationId,
@@ -169,6 +173,19 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     return getDefaultPiperVoiceId(activeLang, isMobileDevice);
   }, [prefs.usePiperNeural, prefs.piperVoiceId, piperVoicesForLang, activeLang, isMobileDevice]);
 
+  const piperIsReady = Boolean(activePiperVoiceId && piperNeuralTts.isReadyForVoice(activePiperVoiceId));
+  const piperIsDownloading =
+    Boolean(prefs.usePiperNeural && activePiperVoiceId) &&
+    piperStatus.state === 'downloading' &&
+    piperStatus.voiceId === activePiperVoiceId;
+  const isVoicePreparing = Boolean(
+    isOpen &&
+      prefs.usePiperNeural &&
+      activePiperVoiceId &&
+      !piperIsReady &&
+      !(piperStatus.state === 'error' && piperStatus.voiceId === activePiperVoiceId)
+  );
+
   const [phase, setPhase] = useState<VoicePhase>('idle');
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [interimTranscript, setInterimTranscript] = useState('');
@@ -215,6 +232,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   onPrepareVoiceFilesRef.current = onPrepareVoiceFiles;
   const assistantNameRef = useRef(assistantName);
   assistantNameRef.current = assistantName;
+  const selectedModelRef = useRef(selectedModel || '');
+  selectedModelRef.current = selectedModel || '';
+  const powerLevelRef = useRef(powerLevel || 'standard');
+  powerLevelRef.current = powerLevel || 'standard';
+  const isVoiceDownloadingRef = useRef(isVoicePreparing);
+  isVoiceDownloadingRef.current = isVoicePreparing;
   const onSendVoiceMessageRef = useRef(onSendVoiceMessage);
   onSendVoiceMessageRef.current = onSendVoiceMessage;
   const onSyncVoiceTurnRef = useRef(onSyncVoiceTurn);
@@ -604,6 +627,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   // Envoyer une phrase parlée directement vers `/api/voice/chat` (réponse streaming immédiate, zéro spinner agent)
   const submitSpokenPrompt = useCallback(
     async (rawTranscript: string, whisperDetectedLang?: string) => {
+      if (isVoiceDownloadingRef.current) return;
       const cleaned = String(rawTranscript || '').trim();
       if (cleaned.length < 2) return;
       if (isWhisperHallucinationOrNoise(cleaned)) {
@@ -833,6 +857,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           message: cleaned,
           language: langCode,
           assistantName: assistantNameRef.current || 'Agent Delmas',
+          modelId: selectedModelRef.current || '',
+          powerLevel: powerLevelRef.current || 'standard',
           conversationId: conversationIdRef.current || '',
           priorityFileId: priorityFileIdRef.current || '',
           fallbackFiles,
@@ -910,6 +936,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
   // Flux micro unique (echoCancellation + Silero VAD v5 + Whisper en secours ou barge-in AEC bureau)
   const startAudioPipeline = useCallback(async () => {
+    if (isVoiceDownloadingRef.current) return;
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
     // Sur mobile avec SpeechRecognition natif actif, ne pas ouvrir un second flux getUserMedia :
     // Android/iOS coupent ou affaiblissent la capture à distance quand deux flux micro se concurrencent.
@@ -942,7 +969,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           // L'interruption vocale est validée sur le texte transcrit (isGenuineHumanBargeIn).
         },
         onSpeechEnd: async (wavBlob, durationMs) => {
-          if (!isOpenRef.current || userMicMutedRef.current) return;
+          if (!isOpenRef.current || userMicMutedRef.current || isVoiceDownloadingRef.current) return;
           if (!useWhisperVadRef.current && !sttFallbackToWhisperRef.current) return;
           const overlappedSpeaking = vadSegmentStartedDuringSpeechRef.current;
           vadSegmentStartedDuringSpeechRef.current = false;
@@ -1124,6 +1151,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           !sileroReadyRef.current &&
           !sileroLoadingRef.current &&
           !userMicMutedRef.current &&
+          !isVoiceDownloadingRef.current &&
           (useWhisperVadRef.current || sttFallbackToWhisperRef.current) &&
           phaseRef.current === 'listening' &&
           !isTranscribingRef.current &&
@@ -1237,7 +1265,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   // Démarrer / maintenir l'écoute verrouillée sur la langue choisie (même moteur natif fiable que le micro du chat)
   const ensureListeningActive = useCallback(
     (forceSwitchPhase = true) => {
-      if (!isOpenRef.current || userMicMutedRef.current) return;
+      if (!isOpenRef.current || userMicMutedRef.current || isVoiceDownloadingRef.current) return;
       setVoiceError(null);
 
       // Si la protection anti-écho maximale est active OU sur mobile sans AEC pendant que l'IA parle,
@@ -1323,7 +1351,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         };
 
         rec.onresult = (event: any) => {
-          if (!isOpenRef.current || userMicMutedRef.current || useWhisperVadRef.current) return;
+          if (!isOpenRef.current || userMicMutedRef.current || useWhisperVadRef.current || isVoiceDownloadingRef.current) return;
 
           // Pendant la réflexion du serveur : vider tout résidu pour éviter qu'un bruit ne parte après coup
           if (phaseRef.current === 'thinking') {
@@ -1620,8 +1648,18 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     });
     speakerRef.current = speaker;
 
-    // Démarrer immédiatement l'écoute sans attendre
-    ensureListeningActive(true);
+    // Démarrer l'écoute immédiatement uniquement si la voix est déjà prête (sinon attente fin de téléchargement)
+    if (!isVoiceDownloadingRef.current) {
+      ensureListeningActive(true);
+    } else {
+      stopSpeechRecognitionOnly(true);
+      stopAudioPipeline();
+      bufferedTranscriptRef.current = '';
+      latestInterimRef.current = '';
+      setInterimTranscript('');
+      setPhase('idle');
+      phaseRef.current = 'idle';
+    }
 
     return () => {
       abortActiveChat();
@@ -1633,11 +1671,29 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
+  // Bloquer totalement l'enregistrement pendant le téléchargement de la voix et lancer le micro automatiquement dès que c'est prêt
+  useEffect(() => {
+    if (!isOpen) return;
+    if (isVoicePreparing) {
+      stopSpeechRecognitionOnly(true);
+      stopAudioPipeline();
+      bufferedTranscriptRef.current = '';
+      latestInterimRef.current = '';
+      setInterimTranscript('');
+      setPhase('idle');
+      phaseRef.current = 'idle';
+      return;
+    }
+    if (!userMicMutedRef.current && phaseRef.current === 'idle') {
+      ensureListeningActive(true);
+    }
+  }, [isOpen, isVoicePreparing, ensureListeningActive, stopSpeechRecognitionOnly, stopAudioPipeline]);
+
   // Mettre à jour le speaker et le micro si l'utilisateur change de langue ou bascule en mode Auto
   useEffect(() => {
     if (!isOpen) return;
     speakerRef.current?.setActiveLanguage(activeLang);
-    if (phaseRef.current === 'listening' && !userMicMutedRef.current) {
+    if (!isVoiceDownloadingRef.current && phaseRef.current === 'listening' && !userMicMutedRef.current) {
       ensureListeningActive(false);
     }
   }, [isOpen, activeLang, useWhisperVadMode, ensureListeningActive]);
@@ -1684,11 +1740,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   if (!isOpen) return null;
 
   const activeLangMeta = getVoiceLanguageMeta(activeLang);
-  const piperIsReady = Boolean(activePiperVoiceId && piperNeuralTts.isReadyForVoice(activePiperVoiceId));
-  const piperIsDownloading =
-    Boolean(prefs.usePiperNeural && activePiperVoiceId) &&
-    piperStatus.state === 'downloading' &&
-    piperStatus.voiceId === activePiperVoiceId;
 
   // Visuel volontairement stable : aucun changement de taille/couleur/icône
   // selon les tours de parole (évite l'effet « à vous / à moi » clignotant,
@@ -1720,7 +1771,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       />
 
       {/* En-tête épuré */}
-      <header className="relative z-10 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-slate-950/50 backdrop-blur-md">
+      <header className="relative z-50 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-slate-950/50 backdrop-blur-md">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -1787,18 +1838,41 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         </div>
       </header>
 
-      {/* Barre discrète pendant le téléchargement initial de la voix */}
-      {piperIsDownloading && (
-        <div className="relative z-10 px-4 py-2 bg-indigo-950/60 border-b border-indigo-400/20 flex items-center justify-center gap-3 text-[11px] text-indigo-200">
-          <Download className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
-          <span>
-            Attendez quelques secondes, le téléchargement est en cours ({piperStatus.progress} %)
-          </span>
-          <div className="w-24 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0">
-            <div
-              className="h-full bg-indigo-400 transition-all duration-200"
-              style={{ width: `${piperStatus.progress}%` }}
-            />
+      {/* Écran centré de téléchargement de la voix : bloque toute capture vocale jusqu'à 100 % */}
+      {isVoicePreparing && (
+        <div
+          className="absolute inset-0 z-40 flex items-center justify-center p-6 bg-[#0B1120]/92 backdrop-blur-md"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-indigo-400/25 bg-slate-900/95 shadow-2xl px-6 py-7 flex flex-col items-center text-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center text-indigo-300">
+              {piperIsDownloading ? (
+                <Download className="w-6 h-6 animate-pulse" />
+              ) : (
+                <Loader2 className="w-6 h-6 animate-spin" />
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-white">
+                Téléchargement de la voix en cours…
+              </h3>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Veuillez patienter quelques secondes avant de parler. Le micro s&apos;activera automatiquement dès que la voix sera prête.
+              </p>
+            </div>
+            <div className="w-full space-y-1.5">
+              <div className="w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-indigo-400 via-cyan-400 to-sky-400 transition-all duration-200"
+                  style={{ width: `${Math.max(5, Math.min(100, piperStatus.progress || 5))}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] font-medium text-indigo-200">
+                <span>Chargement vocal</span>
+                <span>{Math.max(0, Math.min(100, piperStatus.progress || 0))} %</span>
+              </div>
+            </div>
           </div>
         </div>
       )}

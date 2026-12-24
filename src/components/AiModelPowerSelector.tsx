@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Lock, Star, Zap } from 'lucide-react';
+import { Check, ChevronDown, Lock, Zap } from 'lucide-react';
 import {
   POWER_LEVEL_OPTIONS,
   getPowerLevelLabel,
@@ -214,11 +214,6 @@ export const AiModelPowerSelector: React.FC<AiModelPowerSelectorProps> = ({
                   (activeModel.model_id === model.model_id || activeModel.id === model.id)
               );
               const isLocked = Boolean(model.paid_credits_only && !hasPurchasedCredits);
-              const isDefaultStarred = Number(model.is_default) === 1;
-              const metaParts: string[] = [];
-              if (isDefaultStarred) metaParts.push('Par défaut');
-              metaParts.push(model.direct_file_mode ? 'Fichiers directs' : 'OCR auto');
-              metaParts.push(model.paid_credits_only ? 'Crédits payants' : 'Gratuit & payant');
 
               return (
                 <div
@@ -236,32 +231,18 @@ export const AiModelPowerSelector: React.FC<AiModelPowerSelectorProps> = ({
                   <button
                     type="button"
                     onClick={() => handleModelRowClick(model)}
-                    className="w-full text-left px-2.5 py-2 flex items-start justify-between gap-2 cursor-pointer"
+                    className="w-full text-left px-2.5 py-2 flex items-center justify-between gap-2 cursor-pointer"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        {isDefaultStarred && (
-                          <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
-                        )}
-                        <span
-                          className={`text-xs font-bold truncate ${
-                            isLocked ? 'opacity-65' : ''
-                          }`}
-                        >
-                          {model.nickname || model.name}
-                        </span>
-                      </div>
-                      <div
-                        className={`text-[10.5px] mt-0.5 truncate ${
-                          isAdaptive
-                            ? 'text-slate-500 dark:text-zinc-400'
-                            : 'text-zinc-400'
+                    <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                      <span
+                        className={`text-xs font-bold truncate ${
+                          isLocked ? 'opacity-65' : ''
                         }`}
                       >
-                        {metaParts.join(' · ')}
-                      </div>
+                        {model.nickname || model.name}
+                      </span>
                     </div>
-                    <div className="shrink-0 pt-0.5 flex items-center gap-1">
+                    <div className="shrink-0 flex items-center gap-1">
                       {isLocked ? (
                         <Lock className="w-3.5 h-3.5 text-amber-400" />
                       ) : isSelected ? (

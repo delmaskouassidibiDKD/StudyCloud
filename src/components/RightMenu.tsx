@@ -765,6 +765,24 @@ export function RightMenu({
     (!activePreviewItem && sessionDocSnap.isAnyProcessing)
   );
 
+  // Bloquer et rendre transparentes les cartes du Studio de Créations UNIQUEMENT pendant que l'IA répond en direct dans le chat
+  // (rester 100% cliquable si seuls des agents de création travaillent en arrière-plan).
+  const [isChatAiBusy, setIsChatAiBusy] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? Boolean((window as any).__studycloudChatBusy) : false
+  );
+
+  useEffect(() => {
+    const onChatBusyChanged = (ev: any) => {
+      setIsChatAiBusy(Boolean(ev?.detail?.isChatBusy));
+    };
+    window.addEventListener('studycloud-chat-busy-changed', onChatBusyChanged as any);
+    return () => {
+      window.removeEventListener('studycloud-chat-busy-changed', onChatBusyChanged as any);
+    };
+  }, []);
+
+  const isStudioCardsBlocked = isActiveDocIndexing || isChatAiBusy;
+
   const effectiveDocName = useMemo(() => {
     return resolvedDocName || sessionDocSnap.readyDocuments[0]?.fileName || '';
   }, [resolvedDocName, sessionDocSnap.readyDocuments]);
@@ -1032,8 +1050,8 @@ export function RightMenu({
       return;
     }
 
-    // 0b. Empêcher le lancement prématuré tant que l'analyse / indexation du fichier sélectionné est en cours
-    if (isActiveDocIndexing) {
+    // 0b. Empêcher le lancement pendant l'indexation d'un document ou tant que l'IA répond en direct dans le chat
+    if (isStudioCardsBlocked) {
       return;
     }
 
@@ -2113,14 +2131,19 @@ export function RightMenu({
             </div>
 
             {/* Cartes : 2 par ligne, compactes, simples et élégantes */}
-            <div className={`grid grid-cols-2 gap-2.5 w-full max-w-[420px] transition-opacity ${isActiveDocIndexing ? 'opacity-55 pointer-events-none' : ''}`}>
+            <div
+              className={`grid grid-cols-2 gap-2.5 w-full max-w-[420px] transition-opacity duration-200 ${
+                isStudioCardsBlocked ? 'opacity-35 pointer-events-none select-none' : ''
+              }`}
+              aria-disabled={isStudioCardsBlocked}
+            >
               {proposalCards.map((card) => (
                 <button
                   key={card.id}
                   type="button"
-                  disabled={isActiveDocIndexing}
+                  disabled={isStudioCardsBlocked}
                   onClick={() => handleSelectCard(card)}
-                  className="group relative flex items-center gap-2.5 px-3.5 py-3 rounded-[20px] bg-[#18181b]/90 hover:bg-[#232328] border border-zinc-800/80 hover:border-zinc-700/90 shadow-sm transition-all duration-200 cursor-pointer disabled:cursor-wait active:scale-[0.98] text-left"
+                  className="group relative flex items-center gap-2.5 px-3.5 py-3 rounded-[20px] bg-[#18181b]/90 hover:bg-[#232328] border border-zinc-800/80 hover:border-zinc-700/90 shadow-sm transition-all duration-200 cursor-pointer disabled:cursor-not-allowed active:scale-[0.98] text-left"
                 >
                   <div className="shrink-0 transition-transform duration-200 group-hover:scale-110">
                     {card.icon}

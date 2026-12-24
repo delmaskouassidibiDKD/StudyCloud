@@ -4310,6 +4310,22 @@ export function AssistantChat({
   const isTyping = Boolean(typingConvIds[currentConversationId]);
   const isAiBusy = Boolean(isWaitingServer || isTyping);
   const aiActivityText = aiActivityByConv[currentConversationId] || 'Je réfléchis à votre question...';
+  // Suivi entreprise des fichiers dont le média brut (image/PDF/audio/vidéo) a DÉJÀ été transmis une fois dans la conversation
+  const sentRawMediaKeysRef = useRef<Set<string>>(new Set());
+
+  // Synchroniser l'état "IA répond en direct dans le chat" vers le Studio de Créations (RightMenu)
+  useEffect(() => {
+    try {
+      (window as any).__studycloudChatBusy = isAiBusy;
+      window.dispatchEvent(new CustomEvent('studycloud-chat-busy-changed', { detail: { isChatBusy: isAiBusy } }));
+    } catch {}
+    return () => {
+      try {
+        (window as any).__studycloudChatBusy = false;
+        window.dispatchEvent(new CustomEvent('studycloud-chat-busy-changed', { detail: { isChatBusy: false } }));
+      } catch {}
+    };
+  }, [isAiBusy]);
 
   const [importFeedback, setImportFeedback] = useState<{
     type: 'success' | 'error' | 'info';
@@ -4831,6 +4847,13 @@ export function AssistantChat({
     const isHead = Boolean(options?.isHead);
     const force = Boolean(options?.force);
     const itemIsImage = isImgItem(it);
+    const preSyncKey = `${convId}::${stableId}`;
+
+    // Architecture entreprise : si le fichier est DÉJÀ importé et prêt dans cette conversation, ne jamais le réimporter/réenvoyer !
+    if (!force && isDocumentReadyInSession(convId, it) && syncedAgentFilesRef.current.has(preSyncKey)) {
+      sentRawMediaKeysRef.current.add(preSyncKey);
+      return true;
+    }
 
     setImportingFileIds((prev) => ({ ...prev, [stableId]: true }));
     setIsPreparingAttachment(true);
@@ -4926,6 +4949,7 @@ export function AssistantChat({
 
         if (agentVisionSucceeded) {
           syncedAgentFilesRef.current.add(syncKey);
+          sentRawMediaKeysRef.current.add(syncKey);
           if (extractedText) {
             setCachedSessionExtractedText(convId, stableId, extractedText);
             try {
@@ -5101,6 +5125,7 @@ export function AssistantChat({
       }
 
       const lowerSentName = fileName.toLowerCase();
+      sentRawMediaKeysRef.current.add(syncKey);
       setRecentlySentFileIds((prev) => ({
         ...prev,
         [stableId]: true,
@@ -8989,11 +9014,26 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
       const detectedMediaType = activeVideoInfo ? 'video' : (activeAudioInfo ? 'audio' : (activeImageInfo ? 'image' : 'document'));
 
       const primaryDocStableId = primaryDoc ? resolveItemStableFileId(primaryDoc) : '';
+      const primarySyncKey = primaryDocStableId ? `${targetConvId}::${primaryDocStableId}` : '';
       const primaryAlreadyIndexed = Boolean(
         primaryDoc && isDocumentReadyInSession(targetConvId, primaryDoc)
       );
-      const shouldSendRawDocBase64 = Boolean(
+      const primaryAlreadySyncedOrSent = Boolean(
+        primarySyncKey &&
+          (sentRawMediaKeysRef.current.has(primarySyncKey) ||
+            (primaryAlreadyIndexed && syncedAgentFilesRef.current.has(primarySyncKey)))
+      );
+      // Envoyer le binaire/base64 du fichier UNE SEULE FOIS lors de la 1re ingestion ou sur demande explicite de réanalyse.
+      // Ensuite le fichier reste en mémoire de conversation (SQLite CreationAgent + D1) sans jamais être ré-uploadé à chaque message !
+      const hasUsableIndexedText = Boolean(
+        resolvedAttachedText && resolvedAttachedText.trim().length >= 40 && !isPlaceholderExtractedText(resolvedAttachedText)
+      );
+      const shouldSendRawMediaThisTurn = Boolean(
         hasAttachedDoc &&
+          (requiresFreshAnalysis || !primaryAlreadySyncedOrSent || (!primaryAlreadyIndexed && !hasUsableIndexedText))
+      );
+      const shouldSendRawDocBase64 = Boolean(
+        shouldSendRawMediaThisTurn &&
         activeDocumentInfo?.documentBase64 &&
         (!primaryAlreadyIndexed || requiresFreshAnalysis)
       );
@@ -9115,7 +9155,17 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             aiMsgId,
             userText,
           };
-          setAiActivityText(activeImageInfo?.base64 ? "Analyse de l'image en cours…" : 'Réflexion en cours…');
+          const attachDirectVisionThisTurn = Boolean(
+            activeModelDirectFileModeRef.current && shouldSendRawMediaThisTurn
+          );
+          if (primarySyncKey && (attachDirectVisionThisTurn || syncedAgentFilesRef.current.has(primarySyncKey))) {
+            sentRawMediaKeysRef.current.add(primarySyncKey);
+          }
+          setAiActivityText(
+            attachDirectVisionThisTurn && activeImageInfo?.base64
+              ? "Analyse de l'image en cours…"
+              : 'Réflexion en cours…'
+          );
           const explicitChatTargetId = docChoice?.targetedDoc ? resolveItemStableFileId(docChoice.targetedDoc) : '';
           await agentCtrl.sendPrompt({
             prompt: userText,
@@ -9124,9 +9174,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             language: options?.voiceLanguage || chatLanguage || 'fr',
             priorityFileId: explicitChatTargetId || effectivePriorityId || undefined,
             voiceMode: options?.source === 'live-voice',
-            imageBase64: activeModelDirectFileModeRef.current ? activeImageInfo?.base64 : undefined,
-            mimeType: activeModelDirectFileModeRef.current ? activeImageInfo?.mimeType : undefined,
-            documentImages: activeModelDirectFileModeRef.current ? normalizedDocImages : undefined,
+            imageBase64: attachDirectVisionThisTurn ? activeImageInfo?.base64 : undefined,
+            mimeType: attachDirectVisionThisTurn ? activeImageInfo?.mimeType : undefined,
+            documentImages: attachDirectVisionThisTurn ? normalizedDocImages : undefined,
           });
           return;
         } catch (agentErr) {
@@ -9207,20 +9257,23 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         preferPrimaryOnly: fallbackPreferPrimaryOnly,
         sessionDocumentIds: linkedConversationFiles.map((d) => d.fileId),
         perceptionReport: (hasAttachedDoc && !isImageFile && !docChoice?.targetedDoc) ? (existingPerception || undefined) : undefined,
-        imageBase64: hasAttachedDoc ? activeImageInfo?.base64 : undefined,
-        mimeType: hasAttachedDoc ? activeImageInfo?.mimeType : undefined,
-        videoBase64: hasAttachedDoc ? activeVideoInfo?.videoBase64 : undefined,
-        videoFrames: hasAttachedDoc ? activeVideoInfo?.videoFrames : undefined,
-        videoMimeType: hasAttachedDoc ? activeVideoInfo?.mimeType : undefined,
-        audioBase64: hasAttachedDoc ? activeAudioInfo?.audioBase64 : undefined,
-        audioMimeType: hasAttachedDoc ? activeAudioInfo?.mimeType : undefined,
+        imageBase64: shouldSendRawMediaThisTurn ? activeImageInfo?.base64 : undefined,
+        mimeType: shouldSendRawMediaThisTurn ? activeImageInfo?.mimeType : undefined,
+        videoBase64: shouldSendRawMediaThisTurn ? activeVideoInfo?.videoBase64 : undefined,
+        videoFrames: shouldSendRawMediaThisTurn ? activeVideoInfo?.videoFrames : undefined,
+        videoMimeType: shouldSendRawMediaThisTurn ? activeVideoInfo?.mimeType : undefined,
+        audioBase64: shouldSendRawMediaThisTurn ? activeAudioInfo?.audioBase64 : undefined,
+        audioMimeType: shouldSendRawMediaThisTurn ? activeAudioInfo?.mimeType : undefined,
         documentBase64: shouldSendRawDocBase64 ? activeDocumentInfo?.documentBase64 : undefined,
         documentMimeType: shouldSendRawDocBase64 ? activeDocumentInfo?.documentMimeType : undefined,
-        documentImages: hasAttachedDoc ? activeDocumentInfo?.documentImages : undefined,
-        mediaType: hasAttachedDoc ? detectedMediaType : undefined,
+        documentImages: shouldSendRawMediaThisTurn ? activeDocumentInfo?.documentImages : undefined,
+        mediaType: shouldSendRawMediaThisTurn ? detectedMediaType : undefined,
         signal: abortSignal,
         abortSignal,
       });
+      if (primarySyncKey && hasAttachedDoc) {
+        sentRawMediaKeysRef.current.add(primarySyncKey);
+      }
 
       // Si cette requête a été annulée
       if (abortSignal.aborted) {
@@ -11167,9 +11220,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               e.preventDefault();
               handleSend();
             }}
-            className={`relative flex flex-col gap-2 rounded-[20px] sm:rounded-[22.5px] p-2.5 sm:p-3.5 transition-all w-full h-full max-w-full box-border ${
-              isAiBusy ? 'bg-[#282a2f]/80' : 'bg-[#282a2f]'
-            }`}
+            className="relative flex flex-col gap-2 rounded-[20px] sm:rounded-[22.5px] p-2.5 sm:p-3.5 transition-all w-full h-full max-w-full box-border bg-[#282a2f]"
           >
             {importFeedback && (
               <div
@@ -11341,9 +11392,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                 );
               };
 
-              // Détecter les fichiers sélectionnés non encore envoyés OU déjà présents dans la conversation (doublon)
+              // Détecter UNIQUEMENT les fichiers sélectionnés qui ne sont PAS encore importés dans la conversation
+              // (Une fois importé, le fichier est connu de toutes les IA connectées : bouton coché vert, aucun renvoi inutile !)
               const unsentSelectedTargets: Array<{ item: any; id: string; isPrimary: boolean; isError: boolean; isDuplicate: boolean }> = [];
-              const duplicateSelectedTargets: Array<{ item: any; id: string; isPrimary: boolean; isError: boolean; isDuplicate: boolean }> = [];
               if (resolvedActiveName && resolvedActiveItem) {
                 const isImportingThis = Boolean(activeStableId && importingFileIds[activeStableId]);
                 const isDocProcessing =
@@ -11351,26 +11402,16 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                   activeDocState?.status === 'extracting' ||
                   activeDocState?.status === 'indexing';
                 const alreadyInConv = isAlreadyLinkedInConversation(resolvedActiveItem, activeStableId);
-                const freshlySent = isFreshlySentThisSelection(resolvedActiveItem, activeStableId);
-                const isDocReady = activeDocState?.status === 'ready' && !isImportingThis;
-                if (!isDocProcessing) {
-                  if (alreadyInConv && !freshlySent) {
-                    duplicateSelectedTargets.push({
-                      item: resolvedActiveItem,
-                      id: activeStableId || resolvedActiveName,
-                      isPrimary: true,
-                      isError: activeDocState?.status === 'error',
-                      isDuplicate: true,
-                    });
-                  } else if (!isDocReady && !alreadyInConv) {
-                    unsentSelectedTargets.push({
-                      item: resolvedActiveItem,
-                      id: activeStableId || resolvedActiveName,
-                      isPrimary: true,
-                      isError: activeDocState?.status === 'error',
-                      isDuplicate: false,
-                    });
-                  }
+                const isDocError = activeDocState?.status === 'error';
+                const isDocImported = !isDocProcessing && !isDocError && (activeDocState?.status === 'ready' || alreadyInConv);
+                if (!isDocProcessing && !isDocImported) {
+                  unsentSelectedTargets.push({
+                    item: resolvedActiveItem,
+                    id: activeStableId || resolvedActiveName,
+                    isPrimary: true,
+                    isError: isDocError,
+                    isDuplicate: false,
+                  });
                 }
               }
               visibleAttachedResources.forEach((res: any) => {
@@ -11386,51 +11427,35 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                   resState?.status === 'extracting' ||
                   resState?.status === 'indexing';
                 const alreadyInConv = isAlreadyLinkedInConversation(res, resId);
-                const freshlySent = isFreshlySentThisSelection(res, resId);
-                const isResReady = resState?.status === 'ready' && !isImportingThis;
-                if (!isResProcessing) {
-                  if (alreadyInConv && !freshlySent) {
-                    duplicateSelectedTargets.push({
-                      item: res,
-                      id: resId || String(res.name || ''),
-                      isPrimary: false,
-                      isError: resState?.status === 'error',
-                      isDuplicate: true,
-                    });
-                  } else if (!isResReady && !alreadyInConv) {
-                    unsentSelectedTargets.push({
-                      item: res,
-                      id: resId || String(res.name || ''),
-                      isPrimary: false,
-                      isError: resState?.status === 'error',
-                      isDuplicate: false,
-                    });
-                  }
+                const isResError = resState?.status === 'error';
+                const isResImported = !isResProcessing && !isResError && (resState?.status === 'ready' || alreadyInConv);
+                if (!isResProcessing && !isResImported) {
+                  unsentSelectedTargets.push({
+                    item: res,
+                    id: resId || String(res.name || ''),
+                    isPrimary: false,
+                    isError: isResError,
+                    isDuplicate: false,
+                  });
                 }
               });
 
-              const isDuplicateWarningMode = duplicateSelectedTargets.length > 0;
-              const activeBubbleTargets = isDuplicateWarningMode ? duplicateSelectedTargets : unsentSelectedTargets;
+              const activeBubbleTargets = unsentSelectedTargets;
               const unsentHintKey =
-                (isDuplicateWarningMode ? 'dup:' : 'new:') +
+                'new:' +
                 activeBubbleTargets.map((u) => u.id).sort().join('|');
               const showUnsentComicBubble =
                 activeBubbleTargets.length > 0 && dismissedUnsentFileHintKey !== unsentHintKey;
 
               return (
                 <>
-                  {/* Bulle de dialogue BD au-dessus du fichier sélectionné : ROUGE si doublon déjà dans la conversation, AMBRE si non encore envoyé */}
+                  {/* Bulle d'indication ambre uniquement pour les fichiers pas encore importés dans la conversation */}
                   {showUnsentComicBubble && (
                     <div className="relative flex items-start justify-start pt-0.5 pb-1 animate-fadeIn">
                       <div
                         role="status"
                         data-testid="unsent-file-comic-bubble"
-                        data-duplicate-warning={isDuplicateWarningMode ? 'true' : 'false'}
-                        className={`relative inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-2xl border-2 ${
-                          isDuplicateWarningMode
-                            ? 'bg-red-600 text-white border-red-300 shadow-[0_6px_18px_rgba(220,38,38,0.45)]'
-                            : 'bg-amber-400 text-stone-950 border-amber-200 shadow-[0_6px_18px_rgba(245,158,11,0.38)]'
-                        }`}
+                        className="relative inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-2xl border-2 bg-amber-400 text-stone-950 border-amber-200 shadow-[0_6px_18px_rgba(245,158,11,0.38)]"
                       >
                         <button
                           type="button"
@@ -11444,34 +11469,20 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                                 target.item,
                                 undefined,
                                 target.isPrimary,
-                                target.isError || target.isDuplicate
+                                target.isError
                               );
                             });
                           }}
                           className="flex items-center gap-1.5 text-left text-[11px] sm:text-xs font-extrabold leading-tight cursor-pointer hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
-                          title={
-                            isDuplicateWarningMode
-                              ? "Ce fichier existe déjà dans la conversation — cliquez pour l'importer quand même"
-                              : "Cliquer pour envoyer maintenant le fichier à l'IA"
-                          }
+                          title="Cliquer pour importer maintenant le fichier dans la conversation"
                         >
-                          <span
-                            className={`inline-flex items-center justify-center w-5 h-5 rounded-full shrink-0 ${
-                              isDuplicateWarningMode
-                                ? 'bg-white text-red-600'
-                                : 'bg-stone-950 text-amber-300'
-                            }`}
-                          >
+                          <span className="inline-flex items-center justify-center w-5 h-5 rounded-full shrink-0 bg-stone-950 text-amber-300">
                             <Upload className="w-3 h-3 stroke-[2.75]" />
                           </span>
                           <span>
-                            {isDuplicateWarningMode
-                              ? activeBubbleTargets.length > 1
-                                ? "Ces fichiers existent déjà dans la conversation — appuyez sur ↑ pour les importer quand même"
-                                : "Ce fichier existe déjà dans la conversation — appuyez sur ↑ pour l'importer quand même"
-                              : activeBubbleTargets.length > 1
-                                ? "Fichiers non envoyés — appuyez sur la flèche ↑ pour les envoyer à l'IA"
-                                : "Fichier non envoyé — appuyez sur la flèche ↑ pour l'envoyer à l'IA"}
+                            {activeBubbleTargets.length > 1
+                              ? "Fichiers non importés — appuyez sur la flèche ↑ pour les envoyer à l'IA"
+                              : "Fichier non importé — appuyez sur la flèche ↑ pour l'envoyer à l'IA"}
                           </span>
                         </button>
                         <button
@@ -11481,24 +11492,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             e.stopPropagation();
                             setDismissedUnsentFileHintKey(unsentHintKey);
                           }}
-                          className={`p-0.5 rounded-full shrink-0 cursor-pointer ${
-                            isDuplicateWarningMode
-                              ? 'hover:bg-white/20 text-white'
-                              : 'hover:bg-stone-950/15 text-stone-900'
-                          }`}
+                          className="p-0.5 rounded-full shrink-0 cursor-pointer hover:bg-stone-950/15 text-stone-900"
                           title="Fermer l'indication"
                           aria-label="Fermer l'indication"
                         >
                           <X className="w-3 h-3" />
                         </button>
-                        {/* Pointe triangulaire de bulle de bande dessinée pointant vers la flèche d'envoi */}
                         <span
                           aria-hidden="true"
-                          className={`absolute -bottom-[7px] left-10 w-3 h-3 border-r-2 border-b-2 rotate-45 pointer-events-none ${
-                            isDuplicateWarningMode
-                              ? 'bg-red-600 border-red-300'
-                              : 'bg-amber-400 border-amber-200'
-                          }`}
+                          className="absolute -bottom-[7px] left-10 w-3 h-3 border-r-2 border-b-2 rotate-45 pointer-events-none bg-amber-400 border-amber-200"
                         />
                       </div>
                     </div>
@@ -11520,33 +11522,28 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           activeDocState?.status === 'extracting' ||
                           activeDocState?.status === 'indexing';
                         const isDocAlreadyLinked = isAlreadyLinkedInConversation(resolvedActiveItem, activeStableId);
-                        const isDocDuplicateWarn = isDocAlreadyLinked && !isFreshlySentThisSelection(resolvedActiveItem, activeStableId) && !isDocProcessing;
-                        const isDocReady = activeDocState?.status === 'ready' && !isImportingThis && !isDocDuplicateWarn;
                         const isDocError = activeDocState?.status === 'error';
+                        const isDocReady = !isDocProcessing && !isDocError && (activeDocState?.status === 'ready' || isDocAlreadyLinked);
                         return (
                           <div
                             onClick={() => handleInspectIndividualFile(resolvedActiveItem)}
                             className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[245px] sm:max-w-[310px] shrink-0 border cursor-pointer transition-colors ${
                               isDocError
                                 ? 'bg-rose-500/10 border-rose-500/40 hover:bg-rose-500/20'
-                                : isDocDuplicateWarn
-                                  ? 'bg-red-500/15 border-red-500/60 hover:bg-red-500/25'
-                                  : 'bg-orange-500/10 border-orange-500/40 hover:bg-orange-500/20'
+                                : 'bg-orange-500/10 border-orange-500/40 hover:bg-orange-500/20'
                             }`}
                             title={
                               isDocError
                                 ? (activeDocState?.errorMessage || "Erreur d'analyse du document")
-                                : isDocDuplicateWarn
-                                  ? "Ce fichier existe déjà dans la conversation — cliquez sur ↑ pour l'importer quand même"
-                                  : isDocReady
-                                    ? "Fichier envoyé et prêt pour l'IA"
-                                    : "Fichier sélectionné — cliquez sur la flèche pour l'envoyer à l'IA"
+                                : isDocReady
+                                  ? "Fichier déjà importé et connu de l'IA"
+                                  : "Fichier sélectionné — cliquez sur la flèche pour l'importer vers l'IA"
                             }
                           >
                             <div className="shrink-0 flex items-center justify-center">
                               <FileIconBadge fileName={resolvedActiveName} size={16} />
                             </div>
-                            <span className={`text-[10px] sm:text-[11px] font-bold truncate ${isDocDuplicateWarn ? 'text-red-200' : 'text-orange-300'}`}>
+                            <span className="text-[10px] sm:text-[11px] font-bold truncate text-orange-300">
                               {resolvedActiveName}
                             </span>
                             {isDocError && (
@@ -11556,33 +11553,36 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             )}
                             <button
                               type="button"
-                              disabled={isDocProcessing || isAiBusy}
-                              onClick={(e) => handleImportSingleFileToAi(resolvedActiveItem, e, true, isDocError || isDocDuplicateWarn)}
-                              className={`p-1 rounded transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0 ${
+                              disabled={isDocProcessing || isAiBusy || isDocReady}
+                              onClick={(e) => {
+                                if (isDocReady) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  return;
+                                }
+                                handleImportSingleFileToAi(resolvedActiveItem, e, true, isDocError);
+                              }}
+                              className={`p-1 rounded transition-colors shrink-0 ${
                                 isDocReady
-                                  ? 'text-emerald-400 hover:bg-emerald-600/25'
-                                  : isDocDuplicateWarn
-                                    ? 'bg-red-600/80 text-white hover:bg-red-500 ring-1 ring-red-300/70'
-                                    : isDocError
-                                      ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
-                                      : 'bg-orange-500/30 text-orange-100 hover:bg-orange-500 hover:text-white ring-1 ring-amber-300/60'
+                                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/45 cursor-default'
+                                  : isDocError
+                                    ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed'
+                                    : 'bg-orange-500/30 text-orange-100 hover:bg-orange-500 hover:text-white ring-1 ring-amber-300/60 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed'
                               }`}
                               title={
                                 isDocProcessing
-                                  ? "Envoi et traitement en cours..."
-                                  : isDocDuplicateWarn
-                                    ? "Ce fichier existe déjà — cliquer pour l'importer quand même"
-                                    : isDocReady
-                                      ? "Fichier envoyé et prêt pour l'IA"
-                                      : isDocError
-                                        ? "Réessayer l'envoi à l'IA"
-                                        : "Importer et envoyer ce fichier à l'IA"
+                                  ? "Importation en cours..."
+                                  : isDocReady
+                                    ? "Fichier importé — déjà connu par l'IA"
+                                    : isDocError
+                                      ? "Réessayer l'importation"
+                                      : "Importer ce fichier vers l'IA"
                               }
                             >
                               {isDocProcessing ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
                               ) : isDocReady ? (
-                                <Check className="w-3 h-3" />
+                                <Check className="w-3 h-3 stroke-[2.75]" />
                               ) : (
                                 <Upload className="w-3 h-3" />
                               )}
@@ -11629,9 +11629,8 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           resState?.status === 'extracting' ||
                           resState?.status === 'indexing';
                         const isResAlreadyLinked = isAlreadyLinkedInConversation(res, resId);
-                        const isResDuplicateWarn = isResAlreadyLinked && !isFreshlySentThisSelection(res, resId) && !isResProcessing;
-                        const isResReady = resState?.status === 'ready' && !isImportingThis && !isResDuplicateWarn;
                         const isResError = resState?.status === 'error';
+                        const isResReady = !isResProcessing && !isResError && (resState?.status === 'ready' || isResAlreadyLinked);
                         return (
                           <div
                             key={res.id || res.name}
@@ -11639,53 +11638,52 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[230px] sm:max-w-[280px] shrink-0 border cursor-pointer transition-colors ${
                               isResError
                                 ? 'bg-rose-500/10 border-rose-500/40 hover:bg-rose-500/20'
-                                : isResDuplicateWarn
-                                  ? 'bg-red-500/15 border-red-500/60 hover:bg-red-500/25'
-                                  : 'bg-blue-500/10 border-blue-500/40 hover:bg-blue-500/20'
+                                : 'bg-blue-500/10 border-blue-500/40 hover:bg-blue-500/20'
                             }`}
                             title={
-                              isResDuplicateWarn
-                                ? "Ce fichier existe déjà dans la conversation — cliquez sur ↑ pour l'importer quand même"
-                                : isResReady
-                                  ? "Fichier envoyé et prêt pour l'IA"
-                                  : "Fichier ajouté au contexte — cliquez sur la flèche pour l'envoyer à l'IA"
+                              isResReady
+                                ? "Fichier déjà importé et connu de l'IA"
+                                : "Fichier ajouté au contexte — cliquez sur la flèche pour l'importer vers l'IA"
                             }
                           >
                             <div className="shrink-0 flex items-center justify-center">
                               <FileIconBadge fileName={res.name} size={16} />
                             </div>
-                            <span className={`text-[10px] sm:text-[11px] font-bold truncate ${isResDuplicateWarn ? 'text-red-200' : 'text-blue-300'}`}>
+                            <span className="text-[10px] sm:text-[11px] font-bold truncate text-blue-300">
                               {res.name}
                             </span>
                             <button
                               type="button"
-                              disabled={isResProcessing || isAiBusy}
-                              onClick={(e) => handleImportSingleFileToAi(res, e, false, isResError || isResDuplicateWarn)}
-                              className={`p-1 rounded transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0 ${
+                              disabled={isResProcessing || isAiBusy || isResReady}
+                              onClick={(e) => {
+                                if (isResReady) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  return;
+                                }
+                                handleImportSingleFileToAi(res, e, false, isResError);
+                              }}
+                              className={`p-1 rounded transition-colors shrink-0 ${
                                 isResReady
-                                  ? 'text-emerald-400 hover:bg-emerald-600/25'
-                                  : isResDuplicateWarn
-                                    ? 'bg-red-600/80 text-white hover:bg-red-500 ring-1 ring-red-300/70'
-                                    : isResError
-                                      ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
-                                      : 'bg-blue-500/30 text-blue-100 hover:bg-blue-500 hover:text-white ring-1 ring-amber-300/60'
+                                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/45 cursor-default'
+                                  : isResError
+                                    ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed'
+                                    : 'bg-blue-500/30 text-blue-100 hover:bg-blue-500 hover:text-white ring-1 ring-amber-300/60 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed'
                               }`}
                               title={
                                 isResProcessing
-                                  ? "Envoi et traitement en cours..."
-                                  : isResDuplicateWarn
-                                    ? "Ce fichier existe déjà — cliquer pour l'importer quand même"
-                                    : isResReady
-                                      ? "Fichier envoyé et prêt pour l'IA"
-                                      : isResError
-                                        ? "Réessayer l'envoi à l'IA"
-                                        : "Importer et envoyer ce fichier à l'IA"
+                                  ? "Importation en cours..."
+                                  : isResReady
+                                    ? "Fichier importé — déjà connu par l'IA"
+                                    : isResError
+                                      ? "Réessayer l'importation"
+                                      : "Importer ce fichier vers l'IA"
                               }
                             >
                               {isResProcessing ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
                               ) : isResReady ? (
-                                <Check className="w-3 h-3" />
+                                <Check className="w-3 h-3 stroke-[2.75]" />
                               ) : (
                                 <Upload className="w-3 h-3" />
                               )}
@@ -12050,6 +12048,8 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           null
         }
         assistantName={currentModelDisplay || 'Agent Delmas'}
+        selectedModel={selectedModel}
+        powerLevel={activeCreationModelObj?.supports_power_levels ? powerLevel : 'standard'}
         activeDocumentName={resolvedActiveName || sessionDocs[0]?.fileName || null}
         activeDocumentSummary={(() => {
           const primaryId =

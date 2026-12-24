@@ -2348,6 +2348,8 @@ export async function streamDirectVoiceChat(options: {
   message: string;
   language: string;
   assistantName: string;
+  modelId?: string | null;
+  powerLevel?: string | null;
   conversationId?: string | null;
   priorityFileId?: string | null;
   fallbackFiles?: VoiceFallbackFilePayload[];
@@ -2378,6 +2380,8 @@ export async function streamDirectVoiceChat(options: {
       language: normalizeVoiceLanguageCode(options.language || 'fr'),
       timeZone: clientTimeZone,
       assistantName: options.assistantName || 'Agent Delmas',
+      modelId: options.modelId || '',
+      powerLevel: options.powerLevel || 'standard',
       conversationId: options.conversationId || '',
       priorityFileId: options.priorityFileId || '',
       fallbackFiles: Array.isArray(options.fallbackFiles) ? options.fallbackFiles.slice(0, 4) : [],

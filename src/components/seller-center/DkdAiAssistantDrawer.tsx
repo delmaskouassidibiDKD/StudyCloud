@@ -981,17 +981,23 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
 
       const maxImagesAllowed = activeSendMode === 'powerful' ? Math.max(8, powerModeStatus.maxImagesPerCall || 8) : 6;
 
-      // Résoudre image principale + images supplémentaires + pages visuelles PDF (y compris rechargement depuis R2)
+      // Résoudre image principale + images supplémentaires + pages visuelles PDF UNIQUEMENT pour les pièces jointes
+      // nouvellement envoyées (évite de renvoyer un fichier déjà importé/analysé à chaque nouveau message)
+      const isExplicitReanalysis =
+        /(?:r[ée]-?analyse|r[ée]examine|re-?regarde|regarde\s+[àa]\s*nouveau|revois|refais\s+(?:l'|une\s+)?analyse|nouvelle\s+analyse|relis)/i.test(
+          promptRaw
+        );
       const imageCandidates = [
         ...currentAttachments.filter((f) => f.fileType === 'image' || Boolean(f.imageBase64)),
-        ...[...allConvFiles]
-          .reverse()
-          .filter(
-            (f) =>
-              (f.fileType === 'image' || Boolean(f.imageBase64)) &&
-              !currentAttachments.some((c) => c.id === f.id) &&
-              isPlaceholderExtractedText(f.extractedText)
-          ),
+        ...(isExplicitReanalysis
+          ? [...allConvFiles]
+              .reverse()
+              .filter(
+                (f) =>
+                  (f.fileType === 'image' || Boolean(f.imageBase64)) &&
+                  !currentAttachments.some((c) => c.id === f.id)
+              )
+          : []),
       ];
       const primaryImg = imageCandidates[0];
       let resolvedImageBase64 = primaryImg?.imageBase64;
@@ -1017,9 +1023,9 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
 
       const docTarget =
         currentAttachments.find((f) => f.documentBase64 || (f.documentImages && f.documentImages.length > 0) || isPdfRec(f)) ||
-        [...allConvFiles]
-          .reverse()
-          .find((f) => isPdfRec(f) && isPlaceholderExtractedText(f.extractedText));
+        (isExplicitReanalysis
+          ? [...allConvFiles].reverse().find((f) => isPdfRec(f))
+          : undefined);
 
       let resolvedDocBase64 = docTarget?.documentBase64;
       let resolvedDocImages = docTarget?.documentImages || [];
