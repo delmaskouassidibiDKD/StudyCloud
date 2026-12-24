@@ -37,13 +37,18 @@ import {
   CheckCircle2,
   Inbox,
   Send,
-  Landmark
+  Landmark,
+  Menu
 } from 'lucide-react';
 import { SchoolProfileAndStructureView } from './schools/SchoolProfileAndStructureView';
 import { SchoolTeachersView } from './schools/SchoolTeachersView';
 import { SchoolSubmissionsInboxView } from './schools/SchoolSubmissionsInboxView';
 import { TeacherMySubmissionsView } from './schools/TeacherMySubmissionsView';
 import { SchoolOfficialExportsView } from './schools/SchoolOfficialExportsView';
+import { SchoolDashboardOverviewView } from './schools/SchoolDashboardOverviewView';
+import { NoteFlowUnifiedSidebar, isSchoolModeTab } from './schools/NoteFlowUnifiedSidebar';
+import { useSchoolWorkspaceStore } from './schools/useSchoolWorkspaceStore';
+import { CreateSchoolModal } from './schools/CreateSchoolModal';
 import { ViewerSuperExpandButton } from '../ViewerSuperExpandButton';
 import { DnaLogo } from '../DnaLogo';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../../utils/viewerExpandManager';
@@ -825,6 +830,13 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
   });
   const [activeNavTab, setActiveNavTab] = useState<TeacherDashboardTab>(
     () => (pendingDropToken ? 'teacher_dispatch' : initialResolvedNav.activeNavTab)
+  );
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [createSchoolModalOpen, setCreateSchoolModalOpen] = useState(false);
+  const schoolStore = useSchoolWorkspaceStore(isSchoolModeTab(activeNavTab));
+  const pendingSchoolSubmissionsCount = useMemo(
+    () => (schoolStore.workspace?.submissions || []).filter((s) => s.status === 'submitted').length,
+    [schoolStore.workspace]
   );
 
   // Pagination horizontale des établissements scolaires (3 lignes x 4 colonnes = 12 cases : 1 bouton "+" + 11 écoles / page)
@@ -2804,14 +2816,6 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
     );
   };
 
-  const navItems: ReadonlyArray<{ id: TeacherDashboardTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'dashboard', label: 'Mon Espace', icon: LayoutDashboard },
-    { id: 'schools', label: 'École', icon: Building2 },
-    { id: 'teachers', label: 'Professeurs', icon: Users },
-    { id: 'submissions', label: 'Réceptions', icon: Inbox },
-    { id: 'teacher_dispatch', label: 'Mes Envois', icon: Send },
-    { id: 'official_exports', label: 'Exports État', icon: Landmark },
-  ];
 
   const currentSelectedYear = schoolYears.find(y => y.id === selectedYearId) || schoolYears[0];
   const currentYearSchools = schools.filter(s => s.yearId === currentSelectedYear?.id);
@@ -3527,93 +3531,104 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
       ) : (
         <>
       {/* ========================================================================= */}
-      {/* 1. BARRE LATÉRALE BUREAU (Desktop >= md : Deep Teal / Pétrole Foncé) */}
+      {/* 1. BARRE LATÉRALE UNIQUE STYLE MAINTPRO (PROFESSEUR / ÉCOLE)              */}
       {/* ========================================================================= */}
-      <aside 
-        className="hidden md:flex w-24 lg:w-28 shrink-0 flex-col items-center py-4 justify-between z-30 transition-all border-r border-[#002830]/30 shadow-2xl h-full"
-        style={{ backgroundColor: '#002f3a' }}
+      <NoteFlowUnifiedSidebar
+        activeTab={activeNavTab}
+        onSelectTab={(tab) => setActiveNavTab(tab)}
+        onBackToStudyCloud={() => {
+          flushNavSnapshotNow();
+          setIsViewerMaximized(false);
+          resetViewerExpand();
+          onBack();
+        }}
+        schools={schoolStore.schools}
+        selectedSchoolId={schoolStore.selectedSchoolId}
+        onSelectSchool={(id) => schoolStore.selectSchool(id)}
+        onOpenCreateSchool={() => setCreateSchoolModalOpen(true)}
+        pendingSubmissionsCount={pendingSchoolSubmissionsCount}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+      />
+
+      {/* ========================================================================= */}
+      {/* 2. ESPACE PRINCIPAL DE TRAVAIL                                            */}
+      {/* ========================================================================= */}
+      <main
+        ref={mainContainerRef}
+        className={`relative flex-1 flex flex-col h-full min-h-0 overflow-hidden ${
+          activeNavTab === 'dashboard' ? 'bg-[#051220]' : 'bg-[#f8fafc] dark:bg-[#0b1120]'
+        }`}
       >
-        {/* Logo supérieur identique à StudyCloud (Logo ADN devant StudyCloud) */}
-        <div
-          className="notranslate flex items-center justify-center gap-1 px-1.5 cursor-pointer group hover:scale-105 transition-transform"
-          translate="no"
-          onClick={() => { setIsViewerMaximized(false); resetViewerExpand(); onBack(); }}
-          title="Retour à l'accueil StudyCloud"
-        >
-          <DnaLogo
-            className="w-5 h-5 lg:w-6 lg:h-6 shrink-0 drop-shadow-[0_0_2px_rgba(0,0,0,0.9)]"
-            glow={true}
-          />
-          <div className="flex flex-col justify-center min-w-0">
-            <span className="font-black tracking-tight text-[10.5px] lg:text-[12px] leading-none flex items-center select-none">
-              <span className="font-black text-orange-500">Study</span>
-              <span className="font-black text-sky-400">Cloud</span>
-            </span>
-            <span
-              className="text-[5.5px] lg:text-[6.2px] font-black uppercase mt-0.5 leading-none truncate"
-              style={{ letterSpacing: '0.09em', color: '#f59e0b' }}
-            >
-              DKD TECHNOLOGIES
-            </span>
-          </div>
-        </div>
-
-        {/* Éléments de navigation verticaux Desktop (Accueil actif sur Dashboard - Image 1) */}
-        <nav className="flex flex-col items-center gap-4 my-auto w-full px-2">
-          {navItems.map((item) => {
-            const isActive = activeNavTab === item.id;
-            const IconComponent = item.icon;
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveNavTab(item.id)}
-                className={`group flex flex-col items-center justify-center w-full py-1.5 transition-all relative ${
-                  isActive ? 'opacity-100' : 'opacity-65 hover:opacity-100'
-                }`}
-                title={item.label}
-              >
-                {isActive ? (
-                  // Onglet Actif : Icône dans un conteneur blanc doux arrondi
-                  <div className="w-10 h-10 rounded-2xl bg-white text-[#002f3a] shadow-lg shadow-black/20 flex items-center justify-center transition-transform scale-105">
-                    <IconComponent className="w-5 h-5 stroke-[2.4]" />
-                  </div>
-                ) : (
-                  // Onglet Inactif : Icône épurée
-                  <div className="w-10 h-10 rounded-2xl flex items-center justify-center text-cyan-100/80 group-hover:bg-white/10 group-hover:text-white transition">
-                    <IconComponent className="w-5 h-5 stroke-[1.8]" />
-                  </div>
-                )}
-                
-                {/* Libellé sous l'icône */}
-                <span className={`text-[10px] mt-1 font-semibold tracking-wide transition-colors ${
-                  isActive ? 'text-white font-bold' : 'text-cyan-100/70 group-hover:text-white'
-                }`}>
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </nav>
-      </aside>
-
-      {/* ========================================================================= */}
-      {/* 2. ESPACE PRINCIPAL DE TRAVAIL AVEC FOND ANIMÉ DOUX ET CONTINU            */}
-      {/* ========================================================================= */}
-      <main ref={mainContainerRef} className="relative flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-[#051220]">
         {activeNavTab !== 'dashboard' ? (
-          <div className="relative z-10 flex-1 flex flex-col h-full min-h-0 overflow-hidden pb-16 md:pb-0">
-            {activeNavTab === 'schools' && <SchoolProfileAndStructureView />}
-            {activeNavTab === 'teachers' && <SchoolTeachersView />}
-            {activeNavTab === 'submissions' && <SchoolSubmissionsInboxView />}
+          <div className="relative z-10 flex-1 flex flex-col h-full min-h-0 overflow-hidden">
+            {activeNavTab === 'school_overview' && (
+              <SchoolDashboardOverviewView
+                workspace={schoolStore.workspace}
+                loading={schoolStore.loadingSchools || schoolStore.loadingWorkspace}
+                error={schoolStore.error}
+                onRefresh={() => schoolStore.refreshWorkspace()}
+                onOpenCreateSchool={() => setCreateSchoolModalOpen(true)}
+                onNavigateTab={(tab) => setActiveNavTab(tab)}
+                onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+              />
+            )}
+            {activeNavTab === 'schools' && (
+              <SchoolProfileAndStructureView
+                viewMode="structure"
+                workspace={schoolStore.workspace}
+                loading={schoolStore.loadingSchools || schoolStore.loadingWorkspace}
+                onRefresh={() => schoolStore.refreshWorkspace()}
+                onSchoolDeleted={() => schoolStore.refreshSchools()}
+                onOpenCreateSchool={() => setCreateSchoolModalOpen(true)}
+                onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+              />
+            )}
+            {activeNavTab === 'teachers' && (
+              <SchoolTeachersView
+                workspace={schoolStore.workspace}
+                loading={schoolStore.loadingSchools || schoolStore.loadingWorkspace}
+                onRefresh={() => schoolStore.refreshWorkspace()}
+                onOpenCreateSchool={() => setCreateSchoolModalOpen(true)}
+                onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+              />
+            )}
+            {activeNavTab === 'submissions' && (
+              <SchoolSubmissionsInboxView
+                workspace={schoolStore.workspace}
+                loading={schoolStore.loadingSchools || schoolStore.loadingWorkspace}
+                onRefresh={() => schoolStore.refreshWorkspace()}
+                onOpenCreateSchool={() => setCreateSchoolModalOpen(true)}
+                onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+              />
+            )}
             {activeNavTab === 'teacher_dispatch' && (
               <TeacherMySubmissionsView
                 initialDropToken={pendingDropToken}
                 onGoToDashboard={() => setActiveNavTab('dashboard')}
+                onOpenMobileMenu={() => setMobileSidebarOpen(true)}
               />
             )}
-            {activeNavTab === 'official_exports' && <SchoolOfficialExportsView />}
+            {activeNavTab === 'official_exports' && (
+              <SchoolOfficialExportsView
+                workspace={schoolStore.workspace}
+                loading={schoolStore.loadingSchools || schoolStore.loadingWorkspace}
+                onRefresh={() => schoolStore.refreshWorkspace()}
+                onOpenCreateSchool={() => setCreateSchoolModalOpen(true)}
+                onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+              />
+            )}
+            {activeNavTab === 'school_settings' && (
+              <SchoolProfileAndStructureView
+                viewMode="settings"
+                workspace={schoolStore.workspace}
+                loading={schoolStore.loadingSchools || schoolStore.loadingWorkspace}
+                onRefresh={() => schoolStore.refreshWorkspace()}
+                onSchoolDeleted={() => schoolStore.refreshSchools()}
+                onOpenCreateSchool={() => setCreateSchoolModalOpen(true)}
+                onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+              />
+            )}
           </div>
         ) : (
         <>
@@ -3621,15 +3636,24 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
         <TeacherAnimatedBackground />
 
         {/* Contenu au-dessus de l'animation continue : les éléments du haut restent fixes sur bureau, seules les écoles défilent horizontalement */}
-        <div className="relative z-10 flex-1 flex flex-col h-full min-h-0 overflow-y-auto md:overflow-hidden overflow-x-hidden px-2.5 sm:px-6 lg:px-8 pt-1.5 sm:pt-2 pb-24 md:pb-4 space-y-1.5">
+        <div className="relative z-10 flex-1 flex flex-col h-full min-h-0 overflow-y-auto md:overflow-hidden overflow-x-hidden px-2.5 sm:px-6 lg:px-8 pt-1.5 sm:pt-2 pb-8 md:pb-4 space-y-1.5">
         
         {/* ----------------------------------------------------------------------- */}
         {/* EN-TÊTE COMPACT EN HAUT :                                               */}
         {/* Retour (gauche) | Titre bien centré (milieu) | Utilitaires & Agrandissement (droite) */}
         {/* ----------------------------------------------------------------------- */}
         <header className="relative shrink-0 flex items-center justify-between gap-1.5 sm:gap-2 flex-nowrap sm:flex-wrap">
-          {/* Groupe haut gauche : Bouton Retour + Statut de synchronisation cloud (le bouton manuel Enregistrer est réservé au tableur de notes) */}
+          {/* Groupe haut gauche : Menu Mobile + Bouton Retour + Statut de synchronisation cloud */}
           <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap sm:flex-wrap z-10 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="md:hidden flex items-center justify-center w-8 h-8 rounded-lg bg-white/90 hover:bg-white dark:bg-slate-800/90 text-slate-800 dark:text-slate-100 border border-white/95 dark:border-slate-600/80 shadow-xs transition active:scale-95 cursor-pointer shrink-0"
+              title="Ouvrir le menu NoteFlow (Professeur / École)"
+              aria-label="Ouvrir le menu NoteFlow"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -4597,44 +4621,16 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
         )}
       </main>
 
-      {/* ========================================================================= */}
-      {/* 3. BARRE DE NAVIGATION INFÉRIEURE MOBILE (< md : Reste responsive)       */}
-      {/* ========================================================================= */}
-      <nav 
-        className="md:hidden fixed bottom-0 inset-x-0 h-16 z-50 flex items-center justify-around px-2 border-t border-cyan-900/40 shadow-2xl backdrop-blur-md"
-        style={{ backgroundColor: '#002f3a' }}
-      >
-        {navItems.map((item) => {
-          const isActive = activeNavTab === item.id;
-          const IconComponent = item.icon;
-
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveNavTab(item.id)}
-              className={`flex flex-col items-center justify-center py-1 transition-all flex-1 ${
-                isActive ? 'opacity-100 scale-105' : 'opacity-65'
-              }`}
-            >
-              {isActive ? (
-                <div className="w-8 h-8 rounded-xl bg-white text-[#002f3a] shadow-md flex items-center justify-center">
-                  <IconComponent className="w-4 h-4 stroke-[2.4]" />
-                </div>
-              ) : (
-                <div className="w-8 h-8 flex items-center justify-center text-cyan-100/80">
-                  <IconComponent className="w-4 h-4 stroke-[1.8]" />
-                </div>
-              )}
-              <span className={`text-[8.5px] mt-0.5 font-semibold tracking-tight ${
-                isActive ? 'text-white font-bold' : 'text-cyan-100/70'
-              }`}>
-                {item.label}
-              </span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Modale guidée de création d'établissement NoteFlow École */}
+      <CreateSchoolModal
+        open={createSchoolModalOpen}
+        onClose={() => setCreateSchoolModalOpen(false)}
+        onCreated={(newSchoolId) => {
+          setCreateSchoolModalOpen(false);
+          schoolStore.refreshSchools(newSchoolId);
+          setActiveNavTab('school_overview');
+        }}
+      />
         </>
       )}
 

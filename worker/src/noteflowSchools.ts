@@ -195,11 +195,47 @@ export async function ensureNoteFlowSchoolTables(db: any): Promise<void> {
       created_at INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_nf_audit_school ON nf_submission_audit_logs(school_space_id, created_at)`,
+
+    `CREATE TABLE IF NOT EXISTS nf_official_export_packs (
+      id TEXT PRIMARY KEY,
+      school_space_id TEXT NOT NULL,
+      created_by_user_id TEXT NOT NULL,
+      created_by_name TEXT NOT NULL DEFAULT '',
+      academic_year TEXT NOT NULL,
+      term_label TEXT NOT NULL,
+      title TEXT NOT NULL,
+      validated_only INTEGER NOT NULL DEFAULT 1,
+      selected_classes_json TEXT NOT NULL DEFAULT '[]',
+      summary_json TEXT NOT NULL DEFAULT '{}',
+      share_token TEXT NOT NULL UNIQUE,
+      excel_r2_key TEXT DEFAULT NULL,
+      excel_size_bytes INTEGER NOT NULL DEFAULT 0,
+      excel_file_name TEXT DEFAULT NULL,
+      pdf_r2_key TEXT DEFAULT NULL,
+      pdf_size_bytes INTEGER NOT NULL DEFAULT 0,
+      pdf_file_name TEXT DEFAULT NULL,
+      word_r2_key TEXT DEFAULT NULL,
+      word_size_bytes INTEGER NOT NULL DEFAULT 0,
+      word_file_name TEXT DEFAULT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      expires_at INTEGER DEFAULT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (school_space_id) REFERENCES nf_school_spaces(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_export_packs_school ON nf_official_export_packs(school_space_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_export_packs_token ON nf_official_export_packs(share_token)`,
   ];
 
   for (const sql of statements) {
     await db.prepare(sql).run();
   }
+
+  // Migration idempotente : affectations précises { levelName, classId?, className, subjectName }
+  await db
+    .prepare(`ALTER TABLE nf_school_teachers ADD COLUMN assignments_json TEXT NOT NULL DEFAULT '[]'`)
+    .run()
+    .catch(() => {});
+
   initializedNoteFlowDbs.add(db);
 }
 
@@ -377,14 +413,122 @@ function sanitizeSafeFileName(raw: string, fallback: string): string {
 }
 
 function parseJsonArray(raw: unknown): string[] {
-  if (Array.isArray(raw)) return raw.map((v) => String(v || '').trim()).filter(Boolean).slice(0, 60);
+  if (Array.isArray(raw)) return raw.map((v) => String(v || '').trim()).filter(Boolean).slice(0, 80);
   if (typeof raw === 'string') {
     try {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed.map((v) => String(v || '').trim()).filter(Boolean).slice(0, 60);
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v || '').trim()).filter(Boolean).slice(0, 80);
     } catch {}
   }
   return [];
+}
+
+interface TeacherAssignmentRow {
+  levelName: string;
+  classId?: string;
+  className: string;
+  subjectName: string;
+}
+
+function parseTeacherAssignments(raw: unknown): TeacherAssignmentRow[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {}
+  }
+  const seen = new Set<string>();
+  const out: TeacherAssignmentRow[] = [];
+  for (const item of list.slice(0, 180)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const levelName = String(obj.levelName || obj.level || '').trim().slice(0, 90);
+    const className = String(obj.className || obj.class || '').trim().slice(0, 90);
+    const subjectName = String(obj.subjectName || obj.subject || '').trim().slice(0, 90);
+    const classId = obj.classId ? String(obj.classId).trim().slice(0, 80) : undefined;
+    if (!className && !subjectName) continue;
+    const key = `${levelName.toLowerCase()}|${className.toLowerCase()}|${subjectName.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      levelName,
+      ...(classId ? { classId } : {}),
+      className,
+      subjectName,
+    });
+  }
+  return out;
+}
+
+function deriveTeacherAssignedArrays(
+  assignments: TeacherAssignmentRow[],
+  fallbackClasses: unknown,
+  fallbackSubjects: unknown
+): { assignedClasses: string[]; assignedSubjects: string[] } {
+  const fromClasses = parseJsonArray(fallbackClasses);
+  const fromSubjects = parseJsonArray(fallbackSubjects);
+  if (assignments.length === 0) {
+    return { assignedClasses: fromClasses, assignedSubjects: fromSubjects };
+  }
+  const classesSet = new Set<string>(fromClasses);
+  const subjectsSet = new Set<string>(fromSubjects);
+  for (const a of assignments) {
+    if (a.className) classesSet.add(a.className);
+    if (a.subjectName) subjectsSet.add(a.subjectName);
+  }
+  return {
+    assignedClasses: Array.from(classesSet).slice(0, 80),
+    assignedSubjects: Array.from(subjectsSet).slice(0, 80),
+  };
+}
+
+async function formatExportPackRow(row: any, jwtSecret: string) {
+  let selectedClasses: Array<{ levelName: string; className: string; studentCount?: number; average?: number | null; passRate?: number | null }> = [];
+  let summary: Record<string, any> = {};
+  try {
+    const parsed = JSON.parse(row.selected_classes_json || '[]');
+    if (Array.isArray(parsed)) selectedClasses = parsed;
+  } catch {}
+  try {
+    const parsed = JSON.parse(row.summary_json || '{}');
+    if (parsed && typeof parsed === 'object') summary = parsed;
+  } catch {}
+
+  const [excelUrl, pdfUrl, wordUrl] = await Promise.all([
+    createSignedMediaPath(row.excel_r2_key, jwtSecret, row.excel_file_name || 'Export_Officiel.xlsx'),
+    createSignedMediaPath(row.pdf_r2_key, jwtSecret, row.pdf_file_name || 'Export_Officiel.pdf'),
+    createSignedMediaPath(row.word_r2_key, jwtSecret, row.word_file_name || 'Export_Officiel.docx'),
+  ]);
+
+  return {
+    id: row.id,
+    schoolSpaceId: row.school_space_id,
+    createdByName: row.created_by_name || '',
+    academicYear: row.academic_year,
+    termLabel: row.term_label,
+    title: row.title,
+    validatedOnly: Number(row.validated_only || 0) === 1,
+    selectedClasses,
+    summary,
+    shareToken: row.share_token,
+    files: {
+      excelUrl,
+      excelSizeBytes: Number(row.excel_size_bytes || 0),
+      excelFileName: row.excel_file_name || null,
+      pdfUrl,
+      pdfSizeBytes: Number(row.pdf_size_bytes || 0),
+      pdfFileName: row.pdf_file_name || null,
+      wordUrl,
+      wordSizeBytes: Number(row.word_size_bytes || 0),
+      wordFileName: row.word_file_name || null,
+    },
+    status: row.status || 'active',
+    expiresAt: row.expires_at ? Number(row.expires_at) : null,
+    createdAt: Number(row.created_at || 0),
+  };
 }
 
 async function logAudit(
@@ -992,6 +1136,7 @@ export async function handleNoteFlowSchoolRoutes(
             speciality: teacher.speciality || '',
             assignedClasses: parseJsonArray(teacher.assigned_classes_json),
             assignedSubjects: parseJsonArray(teacher.assigned_subjects_json),
+            assignments: parseTeacherAssignments(teacher.assignments_json),
           },
           structure: structureRes?.results || [],
           submissions,
@@ -1035,6 +1180,58 @@ export async function handleNoteFlowSchoolRoutes(
     }
 
     return errorResponse('Méthode non autorisée.', 405, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // B2. PORTAIL PUBLIC DE TÉLÉCHARGEMENT D'UN PACK OFFICIEL ÉTAT
+  //     (GET /api/noteflow/public/export-pack/:token)
+  // --------------------------------------------------------------------------
+  const publicPackMatch = path.match(/^\/api\/noteflow\/public\/export-pack\/([a-f0-9]{16,80})$/i);
+  if (publicPackMatch && method === 'GET') {
+    const shareToken = publicPackMatch[1];
+    const packRow: any = await db
+      .prepare(`SELECT * FROM nf_official_export_packs WHERE share_token = ? AND status = 'active' LIMIT 1`)
+      .bind(shareToken)
+      .first();
+    if (!packRow) {
+      return errorResponse("Ce lien officiel d'export est introuvable ou a été révoqué par l'établissement.", 404, origin);
+    }
+    if (packRow.expires_at && Number(packRow.expires_at) < Date.now()) {
+      return errorResponse("Ce lien officiel d'export a expiré. Demandez un nouveau lien à l'établissement.", 410, origin);
+    }
+    const schoolRow: any = await db
+      .prepare(`SELECT * FROM nf_school_spaces WHERE id = ? LIMIT 1`)
+      .bind(packRow.school_space_id)
+      .first();
+    if (!schoolRow) {
+      return errorResponse("L'établissement associé est introuvable.", 404, origin);
+    }
+    const [formattedPack, logoUrl] = await Promise.all([
+      formatExportPackRow(packRow, jwtSecret),
+      createSignedMediaPath(schoolRow.logo_r2_key, jwtSecret),
+    ]);
+    return jsonResponse(
+      {
+        success: true,
+        school: {
+          id: schoolRow.id,
+          name: schoolRow.name,
+          shortName: schoolRow.short_name || '',
+          schoolCode: schoolRow.school_code,
+          ministryCode: schoolRow.ministry_code || '',
+          motto: schoolRow.motto || '',
+          city: schoolRow.city || '',
+          country: schoolRow.country || '',
+          district: schoolRow.district || '',
+          activeAcademicYear: schoolRow.active_academic_year,
+          gradingScale: Number(schoolRow.grading_scale || 20),
+          logoUrl,
+        },
+        pack: formattedPack,
+      },
+      200,
+      origin
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -1100,7 +1297,7 @@ export async function handleNoteFlowSchoolRoutes(
   if (path === '/api/noteflow/teacher/my-links' && method === 'GET') {
     const res: any = await db
       .prepare(
-        `SELECT t.id AS teacher_id, t.full_name, t.speciality, t.assigned_classes_json, t.assigned_subjects_json, t.status AS teacher_status,
+        `SELECT t.id AS teacher_id, t.full_name, t.speciality, t.assigned_classes_json, t.assigned_subjects_json, t.assignments_json, t.status AS teacher_status,
                 sp.id AS school_id, sp.school_code, sp.name AS school_name, sp.short_name, sp.city, sp.country,
                 sp.active_academic_year, sp.grading_scale, sp.logo_r2_key, sp.brand_color
          FROM nf_school_teachers t
@@ -1125,6 +1322,7 @@ export async function handleNoteFlowSchoolRoutes(
           speciality: r.speciality || '',
           assignedClasses: parseJsonArray(r.assigned_classes_json),
           assignedSubjects: parseJsonArray(r.assigned_subjects_json),
+          assignments: parseTeacherAssignments(r.assignments_json),
           school: {
             id: r.school_id,
             schoolCode: r.school_code,
@@ -1280,6 +1478,7 @@ export async function handleNoteFlowSchoolRoutes(
           speciality: matchedTeacher.speciality || '',
           assignedClasses: parseJsonArray(matchedTeacher.assigned_classes_json),
           assignedSubjects: parseJsonArray(matchedTeacher.assigned_subjects_json),
+          assignments: parseTeacherAssignments(matchedTeacher.assignments_json),
         },
         structure: structureRes?.results || [],
       },
@@ -1682,7 +1881,18 @@ export async function handleNoteFlowSchoolRoutes(
             if (k) await bucket.delete(k).catch(() => {});
           }
         }
+        const packFiles: any = await db
+          .prepare(`SELECT excel_r2_key, pdf_r2_key, word_r2_key FROM nf_official_export_packs WHERE school_space_id = ?`)
+          .bind(schoolId)
+          .all()
+          .catch(() => ({ results: [] }));
+        for (const pf of packFiles?.results || []) {
+          for (const k of [pf.excel_r2_key, pf.pdf_r2_key, pf.word_r2_key]) {
+            if (k) await bucket.delete(k).catch(() => {});
+          }
+        }
       }
+      await db.prepare(`DELETE FROM nf_official_export_packs WHERE school_space_id = ?`).bind(schoolId).run().catch(() => {});
       await db.prepare(`DELETE FROM nf_grade_submissions WHERE school_space_id = ?`).bind(schoolId).run();
       await db.prepare(`DELETE FROM nf_school_teachers WHERE school_space_id = ?`).bind(schoolId).run();
       await db.prepare(`DELETE FROM nf_school_structure WHERE school_space_id = ?`).bind(schoolId).run();
@@ -1741,6 +1951,7 @@ export async function handleNoteFlowSchoolRoutes(
         speciality: t.speciality || '',
         assignedClasses: parseJsonArray(t.assigned_classes_json),
         assignedSubjects: parseJsonArray(t.assigned_subjects_json),
+        assignments: parseTeacherAssignments(t.assignments_json),
         secretCodeHint: t.secret_code_hint || '•••',
         dropLinkToken: role === 'secretary' ? null : t.drop_link_token,
         dropLinkActive: Number(t.drop_link_active || 0) === 1,
@@ -1892,6 +2103,142 @@ export async function handleNoteFlowSchoolRoutes(
     // ------------------------------------------------------------------------
     // STRUCTURE SCOLAIRE (Niveaux, Classes, Périodes, Matières — director/censor)
     // ------------------------------------------------------------------------
+    if (subPath === 'structure/apply-plan' && method === 'POST') {
+      if (role !== 'director' && role !== 'censor') {
+        return errorResponse('Permissions insuffisantes pour appliquer une structure scolaire.', 403, origin);
+      }
+      const body: any = await request.json().catch(() => ({}));
+      const academicYear = String(body.academicYear || school.active_academic_year || '2026 - 2027').trim().slice(0, 40);
+      const existingRes: any = await db
+        .prepare(`SELECT * FROM nf_school_structure WHERE school_space_id = ? AND academic_year = ?`)
+        .bind(schoolId, academicYear)
+        .all();
+      const existingRows: any[] = existingRes?.results || [];
+
+      const existingKeySet = new Set<string>();
+      const levelNameToId = new Map<string, string>();
+      const classNameToId = new Map<string, string>();
+      for (const r of existingRows) {
+        const k = `${r.kind}|${r.parent_id || ''}|${String(r.name || '').trim().toLowerCase()}`;
+        existingKeySet.add(k);
+        if (r.kind === 'level') levelNameToId.set(String(r.name || '').trim().toLowerCase(), r.id);
+        if (r.kind === 'class') classNameToId.set(String(r.name || '').trim().toLowerCase(), r.id);
+      }
+
+      let createdCount = 0;
+      let skippedCount = 0;
+      const now = Date.now();
+
+      const insertIfMissing = async (
+        kind: 'level' | 'class' | 'term' | 'subject',
+        nameRaw: string,
+        parentId: string | null,
+        coefficient: number | null,
+        sortOrder: number
+      ): Promise<string | null> => {
+        const name = String(nameRaw || '').trim().slice(0, 90);
+        if (!name) return null;
+        const k = `${kind}|${parentId || ''}|${name.toLowerCase()}`;
+        if (existingKeySet.has(k)) {
+          skippedCount++;
+          if (kind === 'level') return levelNameToId.get(name.toLowerCase()) || null;
+          if (kind === 'class') return classNameToId.get(name.toLowerCase()) || null;
+          return null;
+        }
+        const id = `nfst_${crypto.randomUUID()}`;
+        await db
+          .prepare(
+            `INSERT INTO nf_school_structure (id, school_space_id, academic_year, kind, parent_id, name, code, coefficient, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`
+          )
+          .bind(id, schoolId, academicYear, kind, parentId, name, coefficient, sortOrder, now, now)
+          .run();
+        existingKeySet.add(k);
+        if (kind === 'level') levelNameToId.set(name.toLowerCase(), id);
+        if (kind === 'class') classNameToId.set(name.toLowerCase(), id);
+        createdCount++;
+        return id;
+      };
+
+      const levelsInput: any[] = Array.isArray(body.levels) ? body.levels.slice(0, 40) : [];
+      for (let li = 0; li < levelsInput.length; li++) {
+        const lvl = levelsInput[li];
+        const lvlName = typeof lvl === 'string' ? lvl : String(lvl?.name || '').trim();
+        if (!lvlName) continue;
+        const levelId = await insertIfMissing('level', lvlName, null, null, li + 1);
+
+        const clsList: any[] = Array.isArray(lvl?.classes) ? lvl.classes.slice(0, 30) : [];
+        for (let ci = 0; ci < clsList.length; ci++) {
+          const clsName = typeof clsList[ci] === 'string' ? clsList[ci] : String(clsList[ci]?.name || '').trim();
+          if (!clsName) continue;
+          await insertIfMissing('class', clsName, levelId, null, ci + 1);
+        }
+
+        const lvlSubjects: any[] = Array.isArray(lvl?.subjects) ? lvl.subjects.slice(0, 40) : [];
+        for (let si = 0; si < lvlSubjects.length; si++) {
+          const s = lvlSubjects[si];
+          const sName = typeof s === 'string' ? s : String(s?.name || '').trim();
+          if (!sName) continue;
+          const coeff = s?.coefficient !== undefined && s?.coefficient !== null && s?.coefficient !== ''
+            ? Math.max(0.5, Math.min(20, Number(s.coefficient) || 1))
+            : 1;
+          await insertIfMissing('subject', sName, levelId, coeff, si + 1);
+        }
+      }
+
+      const termsInput: any[] = Array.isArray(body.terms) ? body.terms.slice(0, 12) : [];
+      for (let ti = 0; ti < termsInput.length; ti++) {
+        const tName = typeof termsInput[ti] === 'string' ? termsInput[ti] : String(termsInput[ti]?.name || '').trim();
+        if (!tName) continue;
+        await insertIfMissing('term', tName, null, null, ti + 1);
+      }
+
+      const globalSubjectsInput: any[] = Array.isArray(body.globalSubjects) ? body.globalSubjects.slice(0, 60) : [];
+      for (let gi = 0; gi < globalSubjectsInput.length; gi++) {
+        const gs = globalSubjectsInput[gi];
+        const sName = typeof gs === 'string' ? gs : String(gs?.name || '').trim();
+        if (!sName) continue;
+        const coeff = gs?.coefficient !== undefined && gs?.coefficient !== null && gs?.coefficient !== ''
+          ? Math.max(0.5, Math.min(20, Number(gs.coefficient) || 1))
+          : 1;
+        // Enregistrer dans le catalogue global (parent_id = null)
+        await insertIfMissing('subject', sName, null, coeff, gi + 1);
+        // Et affecter aux niveaux cibles éventuels
+        const targetLevels: string[] = Array.isArray(gs?.targetLevels) ? gs.targetLevels : [];
+        for (const tl of targetLevels) {
+          const tid = levelNameToId.get(String(tl || '').trim().toLowerCase());
+          if (tid) await insertIfMissing('subject', sName, tid, coeff, gi + 1);
+        }
+        const targetClasses: string[] = Array.isArray(gs?.targetClasses) ? gs.targetClasses : [];
+        for (const tc of targetClasses) {
+          const cid = classNameToId.get(String(tc || '').trim().toLowerCase());
+          if (cid) await insertIfMissing('subject', sName, cid, coeff, gi + 1);
+        }
+      }
+
+      const refreshedRes: any = await db
+        .prepare(`SELECT * FROM nf_school_structure WHERE school_space_id = ? ORDER BY academic_year DESC, kind ASC, sort_order ASC, name ASC`)
+        .bind(schoolId)
+        .all();
+
+      await logAudit(db, schoolId, userId, actorLabel, 'structure_plan_applied', schoolId, {
+        academicYear,
+        createdCount,
+        skippedCount,
+      });
+
+      return jsonResponse(
+        {
+          success: true,
+          createdCount,
+          skippedCount,
+          structure: refreshedRes?.results || [],
+        },
+        201,
+        origin
+      );
+    }
+
     if (subPath === 'structure' && method === 'POST') {
       if (role !== 'director' && role !== 'censor') {
         return errorResponse('Permissions insuffisantes pour modifier la structure scolaire.', 403, origin);
@@ -1901,12 +2248,25 @@ export async function handleNoteFlowSchoolRoutes(
       const created: any[] = [];
       const now = Date.now();
 
-      for (const item of items.slice(0, 40)) {
+      const existingRes: any = await db
+        .prepare(`SELECT academic_year, kind, parent_id, name FROM nf_school_structure WHERE school_space_id = ?`)
+        .bind(schoolId)
+        .all();
+      const existingKeys = new Set<string>(
+        (existingRes?.results || []).map(
+          (r: any) => `${r.academic_year}|${r.kind}|${r.parent_id || ''}|${String(r.name || '').trim().toLowerCase()}`
+        )
+      );
+
+      for (const item of items.slice(0, 200)) {
         const kind = String(item.kind || '').trim();
         const name = String(item.name || '').trim().slice(0, 90);
         if (!['level', 'class', 'term', 'subject'].includes(kind) || !name) continue;
         const academicYear = String(item.academicYear || school.active_academic_year || '2026 - 2027').trim().slice(0, 40);
         const parentId = item.parentId ? String(item.parentId).trim().slice(0, 80) : null;
+        const dedupKey = `${academicYear}|${kind}|${parentId || ''}|${name.toLowerCase()}`;
+        if (existingKeys.has(dedupKey)) continue;
+        existingKeys.add(dedupKey);
         const coeff =
           item.coefficient !== undefined && item.coefficient !== null && item.coefficient !== ''
             ? Math.max(0.5, Math.min(20, Number(item.coefficient) || 1))
@@ -1921,7 +2281,7 @@ export async function handleNoteFlowSchoolRoutes(
           .run();
         created.push({ id, school_space_id: schoolId, academic_year: academicYear, kind, parent_id: parentId, name, coefficient: coeff });
       }
-      if (created.length === 0) return errorResponse('Aucun élément valide à enregistrer.', 400, origin);
+      if (created.length === 0) return errorResponse('Aucun nouvel élément valide à enregistrer (ou déjà présents).', 400, origin);
       return jsonResponse({ success: true, items: created }, 201, origin);
     }
 
@@ -1955,18 +2315,22 @@ export async function handleNoteFlowSchoolRoutes(
       const { hash, salt, hint } = await hashSecretCode(plainSecretCode);
       const dropLinkToken = randomHex(24);
       const teacherId = `nftch_${crypto.randomUUID()}`;
-      const assignedClasses = parseJsonArray(body.assignedClasses);
-      const assignedSubjects = parseJsonArray(body.assignedSubjects);
+      const assignments = parseTeacherAssignments(body.assignments);
+      const { assignedClasses, assignedSubjects } = deriveTeacherAssignedArrays(
+        assignments,
+        body.assignedClasses,
+        body.assignedSubjects
+      );
       const now = Date.now();
 
       await db
         .prepare(
           `INSERT INTO nf_school_teachers (
             id, school_space_id, full_name, email, phone, speciality,
-            assigned_classes_json, assigned_subjects_json,
+            assigned_classes_json, assigned_subjects_json, assignments_json,
             secret_code_hash, secret_code_salt, secret_code_hint,
             drop_link_token, drop_link_active, status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', ?, ?)`
         )
         .bind(
           teacherId,
@@ -1977,6 +2341,7 @@ export async function handleNoteFlowSchoolRoutes(
           String(body.speciality || '').trim().slice(0, 90),
           JSON.stringify(assignedClasses),
           JSON.stringify(assignedSubjects),
+          JSON.stringify(assignments),
           hash,
           salt,
           hint,
@@ -2000,6 +2365,7 @@ export async function handleNoteFlowSchoolRoutes(
             speciality: String(body.speciality || '').trim(),
             assignedClasses,
             assignedSubjects,
+            assignments,
             secretCodeHint: hint,
             dropLinkToken,
             dropLinkActive: true,
@@ -2057,16 +2423,36 @@ export async function handleNoteFlowSchoolRoutes(
           body.status && ['active', 'suspended'].includes(String(body.status)) ? String(body.status) : existing.status;
         if (nextStatus === 'suspended') nextLinkedUserId = null;
 
-        const nextClasses =
-          body.assignedClasses !== undefined ? JSON.stringify(parseJsonArray(body.assignedClasses)) : existing.assigned_classes_json;
-        const nextSubjects =
-          body.assignedSubjects !== undefined ? JSON.stringify(parseJsonArray(body.assignedSubjects)) : existing.assigned_subjects_json;
+        const nextAssignmentsList =
+          body.assignments !== undefined
+            ? parseTeacherAssignments(body.assignments)
+            : parseTeacherAssignments(existing.assignments_json);
+        const derived =
+          body.assignments !== undefined
+            ? deriveTeacherAssignedArrays(
+                nextAssignmentsList,
+                body.assignedClasses !== undefined ? body.assignedClasses : [],
+                body.assignedSubjects !== undefined ? body.assignedSubjects : []
+              )
+            : {
+                assignedClasses:
+                  body.assignedClasses !== undefined
+                    ? parseJsonArray(body.assignedClasses)
+                    : parseJsonArray(existing.assigned_classes_json),
+                assignedSubjects:
+                  body.assignedSubjects !== undefined
+                    ? parseJsonArray(body.assignedSubjects)
+                    : parseJsonArray(existing.assigned_subjects_json),
+              };
+        const nextClasses = JSON.stringify(derived.assignedClasses);
+        const nextSubjects = JSON.stringify(derived.assignedSubjects);
+        const nextAssignmentsJson = JSON.stringify(nextAssignmentsList);
 
         await db
           .prepare(
             `UPDATE nf_school_teachers
              SET full_name = ?, email = ?, phone = ?, speciality = ?,
-                 assigned_classes_json = ?, assigned_subjects_json = ?,
+                 assigned_classes_json = ?, assigned_subjects_json = ?, assignments_json = ?,
                  secret_code_hash = ?, secret_code_salt = ?, secret_code_hint = ?,
                  drop_link_token = ?, drop_link_active = ?, status = ?,
                  failed_attempts = 0, locked_until = NULL, linked_user_id = ?, updated_at = ?
@@ -2079,6 +2465,7 @@ export async function handleNoteFlowSchoolRoutes(
             body.speciality !== undefined ? String(body.speciality).trim().slice(0, 90) : existing.speciality,
             nextClasses,
             nextSubjects,
+            nextAssignmentsJson,
             nextHash,
             nextSalt,
             nextHint,
@@ -2104,6 +2491,7 @@ export async function handleNoteFlowSchoolRoutes(
             issuedSecretCode,
             dropLinkToken: nextDropToken,
             secretCodeHint: nextHint,
+            assignments: nextAssignmentsList,
           },
           200,
           origin
@@ -2185,6 +2573,173 @@ export async function handleNoteFlowSchoolRoutes(
         className: existing.class_name,
         subjectName: existing.subject_name,
       });
+      if (recalculateUserStorage) recalculateUserStorage(String(school.owner_user_id)).catch(() => {});
+      return jsonResponse({ success: true }, 200, origin);
+    }
+
+    // ------------------------------------------------------------------------
+    // PACKS OFFICIELS D'ENVOI À L'ÉTAT + LIENS DE PARTAGE R2
+    // ------------------------------------------------------------------------
+    if (subPath === 'export-packs' && method === 'GET') {
+      const res: any = await db
+        .prepare(`SELECT * FROM nf_official_export_packs WHERE school_space_id = ? ORDER BY created_at DESC LIMIT 40`)
+        .bind(schoolId)
+        .all();
+      const packs = await Promise.all((res?.results || []).map((r: any) => formatExportPackRow(r, jwtSecret)));
+      return jsonResponse({ success: true, packs }, 200, origin);
+    }
+
+    if (subPath === 'export-packs' && method === 'POST') {
+      const body: any = await request.json().catch(() => ({}));
+      const title = String(body.title || `Export officiel — ${school.name}`).trim().slice(0, 160);
+      const academicYear = String(body.academicYear || school.active_academic_year || '2026 - 2027').trim().slice(0, 40);
+      const termLabel = String(body.termLabel || 'Trimestre 1').trim().slice(0, 60);
+      const validatedOnly = body.validatedOnly !== false ? 1 : 0;
+      const selectedClasses = Array.isArray(body.selectedClasses) ? body.selectedClasses.slice(0, 120) : [];
+      const summary = body.summary && typeof body.summary === 'object' ? body.summary : {};
+
+      const excelBytes = body.excelBase64 ? decodeBase64ToBytes(body.excelBase64) : null;
+      const pdfBytes = body.pdfBase64 ? decodeBase64ToBytes(body.pdfBase64) : null;
+      const wordBytes = body.wordBase64 ? decodeBase64ToBytes(body.wordBase64) : null;
+
+      if (!excelBytes && !pdfBytes && !wordBytes) {
+        return errorResponse('Sélectionnez au moins un format (Excel, PDF ou Word) pour publier un pack officiel.', 400, origin);
+      }
+      if (excelBytes && (!isValidOfficeZipBytes(excelBytes) || excelBytes.byteLength > MAX_DOC_BYTES * 2)) {
+        return errorResponse('Fichier Excel invalide ou trop volumineux (16 Mo max).', 400, origin);
+      }
+      if (pdfBytes && (!isValidPdfBytes(pdfBytes) || pdfBytes.byteLength > MAX_DOC_BYTES * 2)) {
+        return errorResponse('Fichier PDF invalide ou trop volumineux (16 Mo max).', 400, origin);
+      }
+      if (wordBytes && (!isValidOfficeZipBytes(wordBytes) || wordBytes.byteLength > MAX_DOC_BYTES * 2)) {
+        return errorResponse('Fichier Word invalide ou trop volumineux (16 Mo max).', 400, origin);
+      }
+
+      const incomingBytes =
+        (excelBytes?.byteLength || 0) + (pdfBytes?.byteLength || 0) + (wordBytes?.byteLength || 0);
+      if (checkStorageQuota && incomingBytes > 0) {
+        const quota = await checkStorageQuota(String(school.owner_user_id), incomingBytes);
+        if (!quota.allowed) {
+          return errorResponse(quota.error || 'Espace de stockage StudyCloud insuffisant.', 413, origin, {
+            code: 'STORAGE_QUOTA_EXCEEDED',
+          });
+        }
+      }
+
+      const bucket = getPrimaryBucket(rawEnv);
+      if (!bucket) {
+        return errorResponse('Stockage cloud indisponible pour héberger le lien de partage.', 503, origin);
+      }
+
+      const packId = `nfexp_${crypto.randomUUID()}`;
+      const shareToken = randomHex(24);
+      const now = Date.now();
+      const expiresInDays = Number(body.expiresInDays || 30);
+      const expiresAt =
+        Number.isFinite(expiresInDays) && expiresInDays > 0
+          ? now + Math.min(365, expiresInDays) * 24 * 3600 * 1000
+          : null;
+
+      let excelKey: string | null = null;
+      let pdfKey: string | null = null;
+      let wordKey: string | null = null;
+      const excelName = sanitizeSafeFileName(body.excelFileName || `Export_Etat_${termLabel}.xlsx`, 'Export_Etat.xlsx');
+      const pdfName = sanitizeSafeFileName(body.pdfFileName || `Export_Etat_${termLabel}.pdf`, 'Export_Etat.pdf');
+      const wordName = sanitizeSafeFileName(body.wordFileName || `Export_Etat_${termLabel}.docx`, 'Export_Etat.docx');
+
+      if (excelBytes) {
+        excelKey = `noteflow-schools/${schoolId}/export-packs/${packId}/${excelName}`;
+        await bucket.put(excelKey, excelBytes, {
+          httpMetadata: { contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+        });
+      }
+      if (pdfBytes) {
+        pdfKey = `noteflow-schools/${schoolId}/export-packs/${packId}/${pdfName}`;
+        await bucket.put(pdfKey, pdfBytes, {
+          httpMetadata: { contentType: 'application/pdf' },
+        });
+      }
+      if (wordBytes) {
+        wordKey = `noteflow-schools/${schoolId}/export-packs/${packId}/${wordName}`;
+        await bucket.put(wordKey, wordBytes, {
+          httpMetadata: { contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+        });
+      }
+
+      await db
+        .prepare(
+          `INSERT INTO nf_official_export_packs (
+            id, school_space_id, created_by_user_id, created_by_name,
+            academic_year, term_label, title, validated_only,
+            selected_classes_json, summary_json, share_token,
+            excel_r2_key, excel_size_bytes, excel_file_name,
+            pdf_r2_key, pdf_size_bytes, pdf_file_name,
+            word_r2_key, word_size_bytes, word_file_name,
+            status, expires_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+        )
+        .bind(
+          packId,
+          schoolId,
+          userId,
+          actorLabel,
+          academicYear,
+          termLabel,
+          title,
+          validatedOnly,
+          JSON.stringify(selectedClasses).slice(0, 16000),
+          JSON.stringify(summary).slice(0, 8000),
+          shareToken,
+          excelKey,
+          excelBytes?.byteLength || 0,
+          excelKey ? excelName : null,
+          pdfKey,
+          pdfBytes?.byteLength || 0,
+          pdfKey ? pdfName : null,
+          wordKey,
+          wordBytes?.byteLength || 0,
+          wordKey ? wordName : null,
+          expiresAt,
+          now
+        )
+        .run();
+
+      const inserted: any = await db
+        .prepare(`SELECT * FROM nf_official_export_packs WHERE id = ? LIMIT 1`)
+        .bind(packId)
+        .first();
+      const formatted = await formatExportPackRow(inserted, jwtSecret);
+
+      await logAudit(db, schoolId, userId, actorLabel, 'export_pack_published', packId, {
+        title,
+        termLabel,
+        classesCount: selectedClasses.length,
+      });
+      if (recalculateUserStorage) recalculateUserStorage(String(school.owner_user_id)).catch(() => {});
+
+      return jsonResponse({ success: true, pack: formatted }, 201, origin);
+    }
+
+    const delPackMatch = subPath.match(/^export-packs\/([a-zA-Z0-9_-]+)$/);
+    if (delPackMatch && method === 'DELETE') {
+      if (role !== 'director' && role !== 'censor') {
+        return errorResponse('Seul le Directeur ou le Censeur peut révoquer un lien officiel.', 403, origin);
+      }
+      const packId = delPackMatch[1];
+      const existing: any = await db
+        .prepare(`SELECT * FROM nf_official_export_packs WHERE id = ? AND school_space_id = ? LIMIT 1`)
+        .bind(packId, schoolId)
+        .first();
+      if (!existing) return errorResponse('Pack officiel introuvable.', 404, origin);
+
+      const bucket = getPrimaryBucket(rawEnv);
+      if (bucket) {
+        for (const k of [existing.excel_r2_key, existing.pdf_r2_key, existing.word_r2_key]) {
+          if (k) await bucket.delete(k).catch(() => {});
+        }
+      }
+      await db.prepare(`DELETE FROM nf_official_export_packs WHERE id = ? AND school_space_id = ?`).bind(packId, schoolId).run();
+      await logAudit(db, schoolId, userId, actorLabel, 'export_pack_revoked', packId, { title: existing.title });
       if (recalculateUserStorage) recalculateUserStorage(String(school.owner_user_id)).catch(() => {});
       return jsonResponse({ success: true }, 200, origin);
     }

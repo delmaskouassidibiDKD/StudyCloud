@@ -63,6 +63,13 @@ export interface SchoolStructureItem {
   sort_order: number;
 }
 
+export interface TeacherAssignmentItem {
+  levelName: string;
+  classId?: string;
+  className: string;
+  subjectName: string;
+}
+
 export interface SchoolTeacherItem {
   id: string;
   schoolSpaceId: string;
@@ -72,6 +79,7 @@ export interface SchoolTeacherItem {
   speciality: string;
   assignedClasses: string[];
   assignedSubjects: string[];
+  assignments?: TeacherAssignmentItem[];
   secretCodeHint: string;
   dropLinkToken: string | null;
   dropLinkActive: boolean;
@@ -168,6 +176,7 @@ export interface TeacherLinkedSchool {
   speciality: string;
   assignedClasses: string[];
   assignedSubjects: string[];
+  assignments?: TeacherAssignmentItem[];
   school: {
     id: string;
     schoolCode: string;
@@ -215,9 +224,84 @@ export interface PublicDropVerifiedResponse {
     speciality: string;
     assignedClasses: string[];
     assignedSubjects: string[];
+    assignments?: TeacherAssignmentItem[];
   };
   structure: SchoolStructureItem[];
   submissions: GradeSubmissionItem[];
+}
+
+export interface OfficialExportPackItem {
+  id: string;
+  schoolSpaceId: string;
+  createdByName: string;
+  academicYear: string;
+  termLabel: string;
+  title: string;
+  validatedOnly: boolean;
+  selectedClasses: Array<{
+    levelName: string;
+    className: string;
+    studentCount?: number;
+    average?: number | null;
+    passRate?: number | null;
+  }>;
+  summary: {
+    totalClasses?: number;
+    totalStudents?: number;
+    globalAverage?: number | null;
+    globalPassRate?: number | null;
+    gradingScale?: number;
+  };
+  shareToken: string;
+  files: {
+    excelUrl: string | null;
+    excelSizeBytes: number;
+    excelFileName: string | null;
+    pdfUrl: string | null;
+    pdfSizeBytes: number;
+    pdfFileName: string | null;
+    wordUrl: string | null;
+    wordSizeBytes: number;
+    wordFileName: string | null;
+  };
+  status: string;
+  expiresAt: number | null;
+  createdAt: number;
+}
+
+export interface PublicOfficialExportPackResponse {
+  success: boolean;
+  school: {
+    id: string;
+    name: string;
+    shortName: string;
+    schoolCode: string;
+    ministryCode: string;
+    motto: string;
+    city: string;
+    country: string;
+    district: string;
+    activeAcademicYear: string;
+    gradingScale: number;
+    logoUrl: string | null;
+  };
+  pack: OfficialExportPackItem;
+}
+
+export interface SchoolStructurePlanInput {
+  academicYear?: string;
+  levels?: Array<{
+    name: string;
+    classes?: string[];
+    subjects?: Array<{ name: string; coefficient?: number }>;
+  }>;
+  terms?: string[];
+  globalSubjects?: Array<{
+    name: string;
+    coefficient?: number;
+    targetLevels?: string[];
+    targetClasses?: string[];
+  }>;
 }
 
 export interface SubmitGradesPayload {
@@ -475,6 +559,26 @@ export async function addSchoolStructureItems(
   return res.items || [];
 }
 
+export async function applySchoolStructurePlan(
+  schoolId: string,
+  plan: SchoolStructurePlanInput
+): Promise<{ createdCount: number; skippedCount: number; structure: SchoolStructureItem[] }> {
+  const res = await nfFetch<{
+    success: boolean;
+    createdCount: number;
+    skippedCount: number;
+    structure: SchoolStructureItem[];
+  }>(`/api/noteflow/schools/${encodeURIComponent(schoolId)}/structure/apply-plan`, {
+    method: 'POST',
+    body: plan,
+  });
+  return {
+    createdCount: Number(res.createdCount || 0),
+    skippedCount: Number(res.skippedCount || 0),
+    structure: res.structure || [],
+  };
+}
+
 export async function deleteSchoolStructureItem(schoolId: string, itemId: string): Promise<void> {
   await nfFetch(`/api/noteflow/schools/${encodeURIComponent(schoolId)}/structure/${encodeURIComponent(itemId)}`, {
     method: 'DELETE',
@@ -494,6 +598,7 @@ export async function createSchoolTeacher(
     speciality?: string;
     assignedClasses?: string[];
     assignedSubjects?: string[];
+    assignments?: TeacherAssignmentItem[];
     customSecretCode?: string;
   }
 ): Promise<{ teacher: SchoolTeacherItem; issuedSecretCode: string }> {
@@ -514,18 +619,25 @@ export async function updateSchoolTeacher(
     speciality?: string;
     assignedClasses?: string[];
     assignedSubjects?: string[];
+    assignments?: TeacherAssignmentItem[];
     rotateSecretCode?: boolean;
     customSecretCode?: string;
     rotateDropLink?: boolean;
     dropLinkActive?: boolean;
     status?: 'active' | 'suspended';
   }
-): Promise<{ issuedSecretCode: string | null; dropLinkToken: string; secretCodeHint: string }> {
+): Promise<{
+  issuedSecretCode: string | null;
+  dropLinkToken: string;
+  secretCodeHint: string;
+  assignments?: TeacherAssignmentItem[];
+}> {
   const res = await nfFetch<{
     success: boolean;
     issuedSecretCode: string | null;
     dropLinkToken: string;
     secretCodeHint: string;
+    assignments?: TeacherAssignmentItem[];
   }>(`/api/noteflow/schools/${encodeURIComponent(schoolId)}/teachers/${encodeURIComponent(teacherId)}`, {
     method: 'PUT',
     body: payload,
@@ -534,6 +646,7 @@ export async function updateSchoolTeacher(
     issuedSecretCode: res.issuedSecretCode,
     dropLinkToken: res.dropLinkToken,
     secretCodeHint: res.secretCodeHint,
+    assignments: res.assignments,
   };
 }
 
@@ -609,6 +722,7 @@ export async function verifyTeacherSchoolAccess(payload: {
     speciality: string;
     assignedClasses: string[];
     assignedSubjects: string[];
+    assignments?: TeacherAssignmentItem[];
   };
   structure: SchoolStructureItem[];
 }> {
@@ -660,3 +774,78 @@ export async function submitGradesViaPublicDrop(
     { method: 'POST', body: payload, authenticated: false }
   );
 }
+
+// ============================================================================
+// H. PACKS OFFICIELS D'ENVOI À L'ÉTAT & LIENS DE PARTAGE PUBLICS
+// ============================================================================
+
+export function buildOfficialExportShareUrl(shareToken: string): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://studycloud.dkd-technologies.com';
+  return `${origin}/?noteflow_export=${encodeURIComponent(shareToken)}`;
+}
+
+export async function listOfficialExportPacks(schoolId: string): Promise<OfficialExportPackItem[]> {
+  const res = await nfFetch<{ success: boolean; packs: OfficialExportPackItem[] }>(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/export-packs`
+  );
+  return res.packs || [];
+}
+
+export async function createOfficialExportPack(
+  schoolId: string,
+  payload: {
+    title: string;
+    academicYear: string;
+    termLabel: string;
+    validatedOnly: boolean;
+    selectedClasses: Array<{
+      levelName: string;
+      className: string;
+      studentCount?: number;
+      average?: number | null;
+      passRate?: number | null;
+    }>;
+    summary: {
+      totalClasses?: number;
+      totalStudents?: number;
+      globalAverage?: number | null;
+      globalPassRate?: number | null;
+      gradingScale?: number;
+    };
+    excelBase64?: string;
+    excelFileName?: string;
+    pdfBase64?: string;
+    pdfFileName?: string;
+    wordBase64?: string;
+    wordFileName?: string;
+    expiresInDays?: number;
+  }
+): Promise<OfficialExportPackItem> {
+  const res = await nfFetch<{ success: boolean; pack: OfficialExportPackItem }>(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/export-packs`,
+    { method: 'POST', body: payload }
+  );
+  notifyStorageRefresh();
+  return res.pack;
+}
+
+export async function deleteOfficialExportPack(schoolId: string, packId: string): Promise<void> {
+  await nfFetch(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/export-packs/${encodeURIComponent(packId)}`,
+    { method: 'DELETE' }
+  );
+  notifyStorageRefresh();
+}
+
+export async function fetchPublicOfficialExportPack(
+  shareToken: string
+): Promise<PublicOfficialExportPackResponse> {
+  return nfFetch<PublicOfficialExportPackResponse>(
+    `/api/noteflow/public/export-pack/${encodeURIComponent(shareToken)}`,
+    { authenticated: false }
+  );
+}
+

@@ -1,33 +1,29 @@
 /**
- * StudyCloud — NoteFlow Établissements : Onglet « Professeurs »
- * - Barre latérale gauche : filtres par statut, classe et matière + bouton d'ajout
- * - Tableau haute précision à lignes/colonnes bien visibles (Clair & Mode Sombre Noir)
- * - Carte d'accès sécurisée (Code secret affiché 1 fois, lien de dépôt rapide, copie WhatsApp/SMS)
- * - Modale soignée de création/édition avec sélecteur multi-classes & multi-matières
+ * StudyCloud — NoteFlow École : Professeurs & Affectations précises (Style MaintPro)
+ * - Zéro double barre latérale
+ * - Constructeur d'affectations Niveau -> Classe(s) -> Matière(s) par professeur
+ *   (ex: M. Koné -> 5e 1 · Mathématiques, 5e 2 · Mathématiques, 6e 1 · Physique)
+ * - Génération & partage du lien de dépôt personnel + code secret (copie / WhatsApp / renouvellement)
  */
 
 import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
-  Ban,
-  BookOpen,
   Check,
   CheckCircle2,
   Copy,
-  Edit3,
-  GraduationCap,
   KeyRound,
   Link2,
   Loader2,
-  MessageSquare,
+  MessageCircle,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
+  ShieldAlert,
   Trash2,
   UserCheck,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -37,1117 +33,829 @@ import {
   deleteSchoolTeacher,
   updateSchoolTeacher,
   type SchoolTeacherItem,
+  type SchoolWorkspaceResponse,
+  type TeacherAssignmentItem,
 } from '../../../services/noteflowSchoolsApi';
-import { SchoolWorkspaceShell, type SchoolShellRenderProps } from './SchoolWorkspaceShell';
-import { getNfTokens } from './noteflowSchoolTheme';
+import { NoteFlowSectionHeader } from './NoteFlowUnifiedSidebar';
+import { getNfTokens, useNoteFlowSchoolTheme } from './noteflowSchoolTheme';
 
-interface IssuedCredentialCard {
-  teacherName: string;
-  schoolName: string;
-  schoolCode: string;
-  secretCode: string;
-  dropLinkUrl: string;
+interface SchoolTeachersViewProps {
+  workspace: SchoolWorkspaceResponse | null;
+  loading: boolean;
+  onRefresh: () => void;
+  onOpenCreateSchool: () => void;
+  onOpenMobileMenu: () => void;
 }
 
-export const SchoolTeachersView: React.FC = () => {
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended' | 'linked'>('all');
-  const [classFilter, setClassFilter] = useState<string>('all');
-  const [search, setSearch] = useState('');
-  const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+export const SchoolTeachersView: React.FC<SchoolTeachersViewProps> = ({
+  workspace,
+  loading,
+  onRefresh,
+  onOpenCreateSchool,
+  onOpenMobileMenu,
+}) => {
+  const { isBlack } = useNoteFlowSchoolTheme();
+  const tk = getNfTokens(isBlack);
 
-  // Carte de remise unique d'identifiants
-  const [issuedCard, setIssuedCard] = useState<IssuedCredentialCard | null>(null);
+  const school = workspace?.school || null;
+  const myRole = workspace?.myRole || 'secretary';
+  const canEdit = myRole === 'director' || myRole === 'censor';
+  const structure = workspace?.structure || [];
+  const teachers = workspace?.teachers || [];
+
+  const [search, setSearch] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   // Modale ajout / édition professeur
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTeacher, setEditingTeacher] = useState<SchoolTeacherItem | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [form, setForm] = useState({
-    fullName: '',
-    email: '',
-    phone: '',
-    speciality: '',
-    assignedClasses: [] as string[],
-    assignedSubjects: [] as string[],
-    customSecretCode: '',
-    rotateSecretCode: false,
-    rotateDropLink: false,
-  });
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [speciality, setSpeciality] = useState('');
+  const [customSecretCode, setCustomSecretCode] = useState('');
+  const [assignments, setAssignments] = useState<TeacherAssignmentItem[]>([]);
 
-  // Modale de rotation rapide de code secret
-  const [codeModalTeacher, setCodeModalTeacher] = useState<SchoolTeacherItem | null>(null);
-  const [customRotateCode, setCustomRotateCode] = useState('');
-  const [rotatingCode, setRotatingCode] = useState(false);
+  // Sélecteur en cascade pour ajouter une affectation dans la modale
+  const [pickLevelId, setPickLevelId] = useState<string>('');
+  const [pickClassIds, setPickClassIds] = useState<string[]>([]);
+  const [pickSubjectName, setPickSubjectName] = useState<string>('');
 
-  const showToast = (kind: 'success' | 'error', text: string) => {
-    setToast({ kind, text });
-    window.setTimeout(() => setToast((p) => (p?.text === text ? null : p)), 3800);
-  };
+  // Fenêtre d'affichage unique du code secret fraîchement généré
+  const [issuedCredentials, setIssuedCredentials] = useState<{
+    teacherName: string;
+    secretCode: string;
+    dropUrl: string;
+  } | null>(null);
 
-  const copyText = async (key: string, value: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedKey(key);
-      showToast('success', `${label} copié dans le presse-papiers.`);
-      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
-    } catch {
-      showToast('error', 'Copie automatique refusée par le navigateur.');
-    }
-  };
+  const levels = useMemo(() => structure.filter((i) => i.kind === 'level'), [structure]);
+  const allClasses = useMemo(() => structure.filter((i) => i.kind === 'class'), [structure]);
+  const allSubjects = useMemo(() => structure.filter((i) => i.kind === 'subject'), [structure]);
+
+  const classesForPickedLevel = useMemo(() => {
+    if (!pickLevelId) return allClasses;
+    return allClasses.filter((c) => c.parent_id === pickLevelId);
+  }, [allClasses, pickLevelId]);
+
+  const subjectsForPickedLevel = useMemo(() => {
+    const specific = pickLevelId ? allSubjects.filter((s) => s.parent_id === pickLevelId) : [];
+    const global = allSubjects.filter((s) => !s.parent_id);
+    const merged = [...specific, ...global];
+    const seen = new Set<string>();
+    return merged.filter((s) => {
+      const k = s.name.trim().toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }, [allSubjects, pickLevelId]);
+
+  const filteredTeachers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return teachers;
+    return teachers.filter((t) => {
+      const inBasic =
+        t.fullName.toLowerCase().includes(q) ||
+        t.speciality.toLowerCase().includes(q) ||
+        t.email.toLowerCase().includes(q) ||
+        t.phone.toLowerCase().includes(q);
+      const inAssign = (t.assignments || []).some(
+        (a) =>
+          a.className.toLowerCase().includes(q) ||
+          a.subjectName.toLowerCase().includes(q) ||
+          a.levelName.toLowerCase().includes(q)
+      );
+      const inLegacy =
+        t.assignedClasses.some((c) => c.toLowerCase().includes(q)) ||
+        t.assignedSubjects.some((s) => s.toLowerCase().includes(q));
+      return inBasic || inAssign || inLegacy;
+    });
+  }, [teachers, search]);
 
   const openCreateModal = () => {
     setEditingTeacher(null);
-    setFormError(null);
-    setForm({
-      fullName: '',
-      email: '',
-      phone: '',
-      speciality: '',
-      assignedClasses: [],
-      assignedSubjects: [],
-      customSecretCode: '',
-      rotateSecretCode: false,
-      rotateDropLink: false,
-    });
+    setFullName('');
+    setEmail('');
+    setPhone('');
+    setSpeciality('');
+    setCustomSecretCode('');
+    setAssignments([]);
+    setPickLevelId(levels[0]?.id || '');
+    setPickClassIds([]);
+    setPickSubjectName('');
+    setError(null);
     setModalOpen(true);
   };
 
   const openEditModal = (t: SchoolTeacherItem) => {
     setEditingTeacher(t);
-    setFormError(null);
-    setForm({
-      fullName: t.fullName,
-      email: t.email || '',
-      phone: t.phone || '',
-      speciality: t.speciality || '',
-      assignedClasses: [...(t.assignedClasses || [])],
-      assignedSubjects: [...(t.assignedSubjects || [])],
-      customSecretCode: '',
-      rotateSecretCode: false,
-      rotateDropLink: false,
-    });
+    setFullName(t.fullName);
+    setEmail(t.email || '');
+    setPhone(t.phone || '');
+    setSpeciality(t.speciality || '');
+    setCustomSecretCode('');
+    // Si le prof a des affectations structurées on les charge, sinon on convertit les anciens tableaux
+    if (t.assignments && t.assignments.length > 0) {
+      setAssignments(t.assignments);
+    } else if (t.assignedClasses.length > 0 && t.assignedSubjects.length > 0) {
+      const converted: TeacherAssignmentItem[] = [];
+      for (const cName of t.assignedClasses) {
+        const clsObj = allClasses.find((c) => c.name.toLowerCase() === cName.toLowerCase());
+        const lvlObj = clsObj?.parent_id ? levels.find((l) => l.id === clsObj.parent_id) : null;
+        for (const sName of t.assignedSubjects) {
+          converted.push({
+            levelName: lvlObj?.name || '',
+            classId: clsObj?.id,
+            className: cName,
+            subjectName: sName,
+          });
+        }
+      }
+      setAssignments(converted);
+    } else {
+      setAssignments([]);
+    }
+    setPickLevelId(levels[0]?.id || '');
+    setPickClassIds([]);
+    setPickSubjectName('');
+    setError(null);
     setModalOpen(true);
   };
 
-  return (
-    <SchoolWorkspaceShell
-      sectionTitle="Professeurs & Accès"
-      sectionSubtitle="Enregistrez vos professeurs, générez leurs codes secrets individuels et partagez leurs liens directs de dépôt de notes."
-      allowDirectoryView={false}
-      renderTopRightAction={({ workspace, isBlack }) => {
-        const tk = getNfTokens(isBlack);
-        const canManage = workspace.myRole === 'director' || workspace.myRole === 'censor';
-        if (!canManage) return null;
-        return (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className={`h-8 px-3 rounded-lg text-xs inline-flex items-center gap-1.5 whitespace-nowrap ${tk.btnPrimary}`}
-          >
-            <UserPlus className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span className="hidden sm:inline">Nouveau professeur</span>
-            <span className="sm:hidden">Ajouter</span>
-          </button>
+  const handleAddPickedAssignments = () => {
+    const subj = pickSubjectName.trim();
+    if (!subj || pickClassIds.length === 0) return;
+    const lvl = levels.find((l) => l.id === pickLevelId);
+
+    setAssignments((prev) => {
+      const next = [...prev];
+      for (const cid of pickClassIds) {
+        const cls = allClasses.find((c) => c.id === cid);
+        if (!cls) continue;
+        const levelName =
+          lvl?.name ||
+          (cls.parent_id ? levels.find((l) => l.id === cls.parent_id)?.name || '' : '');
+        const exists = next.some(
+          (a) =>
+            a.className.toLowerCase() === cls.name.toLowerCase() &&
+            a.subjectName.toLowerCase() === subj.toLowerCase()
         );
-      }}
-      renderSidebar={({ workspace, isBlack, closeMobileSidebar }) => {
-        const tk = getNfTokens(isBlack);
-        const teachers = workspace.teachers;
-        const classes = workspace.structure.filter((i) => i.kind === 'class');
-        const canManage = workspace.myRole === 'director' || workspace.myRole === 'censor';
-
-        const counts = {
-          all: teachers.length,
-          active: teachers.filter((t) => t.status === 'active').length,
-          suspended: teachers.filter((t) => t.status === 'suspended').length,
-          linked: teachers.filter((t) => t.isLinkedToAccount).length,
-        };
-
-        const filterRows: Array<{ id: 'all' | 'active' | 'suspended' | 'linked'; label: string; count: number }> = [
-          { id: 'all', label: 'Tous les professeurs', count: counts.all },
-          { id: 'active', label: 'Actifs', count: counts.active },
-          { id: 'linked', label: 'Liés à NoteFlow', count: counts.linked },
-          { id: 'suspended', label: 'Suspendus', count: counts.suspended },
-        ];
-
-        return (
-          <div className="flex flex-col h-full min-h-0">
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
-              {/* Filtres de statut */}
-              <div className="space-y-1">
-                <div className={`px-1.5 pb-1 text-[10px] font-extrabold uppercase tracking-wider ${tk.muted}`}>
-                  Statut d’accès
-                </div>
-                {filterRows.map((row) => {
-                  const active = statusFilter === row.id;
-                  return (
-                    <button
-                      key={row.id}
-                      type="button"
-                      onClick={() => {
-                        setStatusFilter(row.id);
-                        closeMobileSidebar();
-                      }}
-                      className={`w-full h-8 px-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 cursor-pointer transition ${
-                        active
-                          ? isBlack
-                            ? 'bg-[#172554]/55 border-[#3b82f6] text-white font-bold'
-                            : 'bg-[#eff6ff] border-[#0051c3] text-[#0051c3] font-bold'
-                          : isBlack
-                          ? 'bg-[#0e1118] border-[#262d3b] hover:border-[#475569] text-slate-200 font-medium'
-                          : 'bg-white border-slate-300 hover:border-slate-500 text-slate-800 font-medium'
-                      }`}
-                    >
-                      <span className="truncate">{row.label}</span>
-                      <span
-                        className={`text-[10.5px] font-bold px-1.5 py-0.2 rounded border tabular-nums ${
-                          active
-                            ? isBlack
-                              ? 'bg-blue-950 border-blue-500/60 text-blue-200'
-                              : 'bg-white border-blue-300 text-[#0051c3]'
-                            : isBlack
-                            ? 'bg-[#080a0f] border-[#2c3342] text-slate-300'
-                            : 'bg-slate-100 border-slate-300 text-slate-700'
-                        }`}
-                      >
-                        {row.count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Filtre par classe */}
-              <div className={`pt-3 border-t space-y-1 ${tk.border}`}>
-                <div className={`px-1.5 pb-1 text-[10px] font-extrabold uppercase tracking-wider ${tk.muted}`}>
-                  Filtrer par classe
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClassFilter('all');
-                    closeMobileSidebar();
-                  }}
-                  className={`w-full h-8 px-2.5 rounded-lg border text-xs flex items-center justify-between cursor-pointer ${
-                    classFilter === 'all'
-                      ? isBlack
-                        ? 'bg-white text-black border-white font-bold'
-                        : 'bg-[#0a0c10] text-white border-black font-bold'
-                      : tk.btnSecondary
-                  }`}
-                >
-                  <span>Toutes les classes</span>
-                </button>
-                {classes.map((cls) => {
-                  const active = classFilter === cls.name;
-                  const count = teachers.filter((t) => t.assignedClasses.includes(cls.name)).length;
-                  return (
-                    <button
-                      key={cls.id}
-                      type="button"
-                      onClick={() => {
-                        setClassFilter(cls.name);
-                        closeMobileSidebar();
-                      }}
-                      className={`w-full h-8 px-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 cursor-pointer transition ${
-                        active
-                          ? isBlack
-                            ? 'bg-[#172554]/55 border-[#3b82f6] text-white font-bold'
-                            : 'bg-[#eff6ff] border-[#0051c3] text-[#0051c3] font-bold'
-                          : isBlack
-                          ? 'bg-[#0e1118] border-[#262d3b] hover:border-[#475569] text-slate-200 font-medium'
-                          : 'bg-white border-slate-300 hover:border-slate-500 text-slate-800 font-medium'
-                      }`}
-                    >
-                      <span className="truncate">{cls.name}</span>
-                      <span className="text-[10.5px] font-bold tabular-nums opacity-80">{count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {canManage && (
-              <div className={`p-2.5 border-t shrink-0 ${tk.border} ${isBlack ? 'bg-[#06070a]' : 'bg-slate-50'}`}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    openCreateModal();
-                    closeMobileSidebar();
-                  }}
-                  className={`w-full h-9 rounded-lg text-xs inline-flex items-center justify-center gap-1.5 ${tk.btnPrimary}`}
-                >
-                  <Plus className="w-4 h-4 stroke-[2.5]" />
-                  <span>Ajouter un professeur</span>
-                </button>
-              </div>
-            )}
-          </div>
-        );
-      }}
-    >
-      {(shell) => (
-        <SchoolTeachersBody
-          shell={shell}
-          statusFilter={statusFilter}
-          classFilter={classFilter}
-          search={search}
-          setSearch={setSearch}
-          toast={toast}
-          showToast={showToast}
-          copiedKey={copiedKey}
-          copyText={copyText}
-          issuedCard={issuedCard}
-          setIssuedCard={setIssuedCard}
-          modalOpen={modalOpen}
-          setModalOpen={setModalOpen}
-          editingTeacher={editingTeacher}
-          saving={saving}
-          setSaving={setSaving}
-          formError={formError}
-          setFormError={setFormError}
-          form={form}
-          setForm={setForm}
-          openCreateModal={openCreateModal}
-          openEditModal={openEditModal}
-          codeModalTeacher={codeModalTeacher}
-          setCodeModalTeacher={setCodeModalTeacher}
-          customRotateCode={customRotateCode}
-          setCustomRotateCode={setCustomRotateCode}
-          rotatingCode={rotatingCode}
-          setRotatingCode={setRotatingCode}
-        />
-      )}
-    </SchoolWorkspaceShell>
-  );
-};
-
-interface TeachersBodyProps {
-  shell: SchoolShellRenderProps;
-  statusFilter: 'all' | 'active' | 'suspended' | 'linked';
-  classFilter: string;
-  search: string;
-  setSearch: (v: string) => void;
-  toast: { kind: 'success' | 'error'; text: string } | null;
-  showToast: (k: 'success' | 'error', t: string) => void;
-  copiedKey: string | null;
-  copyText: (k: string, val: string, label: string) => Promise<void>;
-  issuedCard: IssuedCredentialCard | null;
-  setIssuedCard: React.Dispatch<React.SetStateAction<IssuedCredentialCard | null>>;
-  modalOpen: boolean;
-  setModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  editingTeacher: SchoolTeacherItem | null;
-  saving: boolean;
-  setSaving: React.Dispatch<React.SetStateAction<boolean>>;
-  formError: string | null;
-  setFormError: React.Dispatch<React.SetStateAction<string | null>>;
-  form: {
-    fullName: string;
-    email: string;
-    phone: string;
-    speciality: string;
-    assignedClasses: string[];
-    assignedSubjects: string[];
-    customSecretCode: string;
-    rotateSecretCode: boolean;
-    rotateDropLink: boolean;
-  };
-  setForm: React.Dispatch<React.SetStateAction<TeachersBodyProps['form']>>;
-  openCreateModal: () => void;
-  openEditModal: (t: SchoolTeacherItem) => void;
-  codeModalTeacher: SchoolTeacherItem | null;
-  setCodeModalTeacher: React.Dispatch<React.SetStateAction<SchoolTeacherItem | null>>;
-  customRotateCode: string;
-  setCustomRotateCode: React.Dispatch<React.SetStateAction<string>>;
-  rotatingCode: boolean;
-  setRotatingCode: React.Dispatch<React.SetStateAction<boolean>>;
-}
-
-const SchoolTeachersBody: React.FC<TeachersBodyProps> = ({
-  shell,
-  statusFilter,
-  classFilter,
-  search,
-  setSearch,
-  toast,
-  showToast,
-  copiedKey,
-  copyText,
-  issuedCard,
-  setIssuedCard,
-  modalOpen,
-  setModalOpen,
-  editingTeacher,
-  saving,
-  setSaving,
-  formError,
-  setFormError,
-  form,
-  setForm,
-  openCreateModal,
-  openEditModal,
-  codeModalTeacher,
-  setCodeModalTeacher,
-  customRotateCode,
-  setCustomRotateCode,
-  rotatingCode,
-  setRotatingCode,
-}) => {
-  const { workspace, isBlack, refreshWorkspace } = shell;
-  const tk = getNfTokens(isBlack);
-  const school = workspace.school;
-  const canManage = workspace.myRole === 'director' || workspace.myRole === 'censor';
-
-  const schoolClasses = useMemo(
-    () => Array.from(new Set(workspace.structure.filter((i) => i.kind === 'class').map((i) => i.name))),
-    [workspace.structure]
-  );
-  const schoolSubjects = useMemo(
-    () => Array.from(new Set(workspace.structure.filter((i) => i.kind === 'subject').map((i) => i.name))),
-    [workspace.structure]
-  );
-
-  const filteredTeachers = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return workspace.teachers.filter((t) => {
-      if (statusFilter === 'active' && t.status !== 'active') return false;
-      if (statusFilter === 'suspended' && t.status !== 'suspended') return false;
-      if (statusFilter === 'linked' && !t.isLinkedToAccount) return false;
-      if (classFilter !== 'all' && !t.assignedClasses.includes(classFilter)) return false;
-      if (!q) return true;
-      return (
-        t.fullName.toLowerCase().includes(q) ||
-        (t.email || '').toLowerCase().includes(q) ||
-        (t.speciality || '').toLowerCase().includes(q) ||
-        t.assignedClasses.some((c) => c.toLowerCase().includes(q)) ||
-        t.assignedSubjects.some((s) => s.toLowerCase().includes(q))
-      );
+        if (!exists) {
+          next.push({
+            levelName,
+            classId: cls.id,
+            className: cls.name,
+            subjectName: subj,
+          });
+        }
+      }
+      return next;
     });
-  }, [workspace.teachers, statusFilter, classFilter, search]);
+    setPickClassIds([]);
+  };
 
   const handleSaveTeacher = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.fullName.trim()) {
-      setFormError('Veuillez saisir le nom complet du professeur.');
+    if (!school || fullName.trim().length < 2) {
+      setError('Saisissez le nom complet du professeur.');
       return;
     }
-    setSaving(true);
-    setFormError(null);
+    setBusy(true);
+    setError(null);
     try {
-      if (!editingTeacher) {
-        const res = await createSchoolTeacher(school.id, {
-          fullName: form.fullName.trim(),
-          email: form.email.trim() || undefined,
-          phone: form.phone.trim() || undefined,
-          speciality: form.speciality.trim() || undefined,
-          assignedClasses: form.assignedClasses,
-          assignedSubjects: form.assignedSubjects,
-          customSecretCode: form.customSecretCode.trim() || undefined,
-        });
-        setModalOpen(false);
-        await refreshWorkspace();
-        setIssuedCard({
-          teacherName: res.teacher.fullName,
-          schoolName: school.name,
-          schoolCode: school.schoolCode,
-          secretCode: res.issuedSecretCode,
-          dropLinkUrl: res.teacher.dropLinkToken ? buildTeacherDropLinkUrl(res.teacher.dropLinkToken) : '',
-        });
-        showToast('success', `Professeur « ${res.teacher.fullName} » créé avec son code secret.`);
-      } else {
+      const assignedClasses = Array.from(new Set(assignments.map((a) => a.className).filter(Boolean)));
+      const assignedSubjects = Array.from(new Set(assignments.map((a) => a.subjectName).filter(Boolean)));
+
+      if (editingTeacher) {
         const res = await updateSchoolTeacher(school.id, editingTeacher.id, {
-          fullName: form.fullName.trim(),
-          email: form.email.trim(),
-          phone: form.phone.trim(),
-          speciality: form.speciality.trim(),
-          assignedClasses: form.assignedClasses,
-          assignedSubjects: form.assignedSubjects,
-          customSecretCode: form.customSecretCode.trim() || undefined,
-          rotateSecretCode: form.rotateSecretCode || undefined,
-          rotateDropLink: form.rotateDropLink || undefined,
+          fullName: fullName.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          speciality: speciality.trim(),
+          assignments,
+          assignedClasses,
+          assignedSubjects,
+          ...(customSecretCode.trim() ? { customSecretCode: customSecretCode.trim() } : {}),
         });
         setModalOpen(false);
-        await refreshWorkspace();
         if (res.issuedSecretCode) {
-          setIssuedCard({
-            teacherName: form.fullName.trim(),
-            schoolName: school.name,
-            schoolCode: school.schoolCode,
+          setIssuedCredentials({
+            teacherName: fullName.trim(),
             secretCode: res.issuedSecretCode,
-            dropLinkUrl: res.dropLinkToken ? buildTeacherDropLinkUrl(res.dropLinkToken) : '',
+            dropUrl: buildTeacherDropLinkUrl(res.dropLinkToken),
           });
         }
-        showToast('success', `Fiche de ${form.fullName.trim()} mise à jour.`);
-      }
-    } catch (err: any) {
-      setFormError(err?.message || "Erreur lors de l'enregistrement.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleToggleSuspend = async (t: SchoolTeacherItem) => {
-    if (!canManage) return;
-    try {
-      const nextStatus = t.status === 'active' ? 'suspended' : 'active';
-      await updateSchoolTeacher(school.id, t.id, { status: nextStatus });
-      await refreshWorkspace();
-      showToast(
-        'success',
-        nextStatus === 'suspended' ? `Accès suspendu pour ${t.fullName}.` : `Accès réactivé pour ${t.fullName}.`
-      );
-    } catch (err: any) {
-      showToast('error', err?.message || 'Action impossible.');
-    }
-  };
-
-  const handleDeleteTeacher = async (t: SchoolTeacherItem) => {
-    if (!canManage) return;
-    try {
-      await deleteSchoolTeacher(school.id, t.id);
-      await refreshWorkspace();
-      showToast('success', `Professeur ${t.fullName} supprimé.`);
-    } catch (err: any) {
-      showToast('error', err?.message || 'Suppression impossible.');
-    }
-  };
-
-  const handleRotateCodeSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!codeModalTeacher) return;
-    setRotatingCode(true);
-    try {
-      const res = await updateSchoolTeacher(school.id, codeModalTeacher.id, {
-        rotateSecretCode: !customRotateCode.trim(),
-        customSecretCode: customRotateCode.trim() || undefined,
-      });
-      const tName = codeModalTeacher.fullName;
-      setCodeModalTeacher(null);
-      setCustomRotateCode('');
-      await refreshWorkspace();
-      if (res.issuedSecretCode) {
-        setIssuedCard({
-          teacherName: tName,
-          schoolName: school.name,
-          schoolCode: school.schoolCode,
+      } else {
+        const res = await createSchoolTeacher(school.id, {
+          fullName: fullName.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          speciality: speciality.trim(),
+          assignments,
+          assignedClasses,
+          assignedSubjects,
+          ...(customSecretCode.trim() ? { customSecretCode: customSecretCode.trim() } : {}),
+        });
+        setModalOpen(false);
+        setIssuedCredentials({
+          teacherName: res.teacher.fullName,
           secretCode: res.issuedSecretCode,
-          dropLinkUrl: res.dropLinkToken ? buildTeacherDropLinkUrl(res.dropLinkToken) : '',
+          dropUrl: res.teacher.dropLinkToken ? buildTeacherDropLinkUrl(res.teacher.dropLinkToken) : '',
         });
       }
-      showToast('success', `Nouveau code secret généré pour ${tName}.`);
+      onRefresh();
     } catch (err: any) {
-      showToast('error', err?.message || 'Impossible de renouveler le code.');
+      setError(err?.message || "Impossible d'enregistrer le professeur.");
     } finally {
-      setRotatingCode(false);
+      setBusy(false);
     }
   };
 
-  const toggleSelection = (list: string[], item: string): string[] =>
-    list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
+  const handleRotateCode = async (t: SchoolTeacherItem) => {
+    if (!school) return;
+    setBusy(true);
+    try {
+      const res = await updateSchoolTeacher(school.id, t.id, { rotateSecretCode: true });
+      if (res.issuedSecretCode) {
+        setIssuedCredentials({
+          teacherName: t.fullName,
+          secretCode: res.issuedSecretCode,
+          dropUrl: buildTeacherDropLinkUrl(res.dropLinkToken),
+        });
+      }
+      onRefresh();
+    } catch (err: any) {
+      setError(err?.message || 'Erreur lors du renouvellement du code.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-      {toast && (
-        <div
-          className={`shrink-0 px-4 sm:px-6 py-2 border-b text-xs font-bold flex items-center gap-2 ${
-            toast.kind === 'success'
-              ? isBlack
-                ? 'bg-emerald-950/70 border-emerald-700 text-emerald-300'
-                : 'bg-emerald-50 border-emerald-300 text-emerald-800'
-              : isBlack
-              ? 'bg-red-950/70 border-red-800 text-red-300'
-              : 'bg-red-50 border-red-300 text-red-800'
-          }`}
-        >
-          {toast.kind === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
+  const handleToggleStatus = async (t: SchoolTeacherItem) => {
+    if (!school) return;
+    setBusy(true);
+    try {
+      await updateSchoolTeacher(school.id, t.id, {
+        status: t.status === 'active' ? 'suspended' : 'active',
+      });
+      onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (t: SchoolTeacherItem) => {
+    if (!school) return;
+    setBusy(true);
+    try {
+      await deleteSchoolTeacher(school.id, t.id);
+      onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyText = async (text: string, id: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 2000);
+    } catch {}
+  };
+
+  const buildShareText = (teacherName: string, dropUrl: string, secretCode?: string) => {
+    const lines = [
+      `Bonjour ${teacherName},`,
+      `Voici votre lien personnel pour envoyer vos moyennes à ${school?.name || 'notre établissement'} sur StudyCloud NoteFlow :`,
+      dropUrl,
+    ];
+    if (secretCode) lines.push(`Votre identifiant secret personnel : ${secretCode}`);
+    return lines.join('\n');
+  };
+
+  if (!school) {
+    return (
+      <div className={`flex-1 flex flex-col min-h-0 overflow-hidden ${tk.canvas}`}>
+        <NoteFlowSectionHeader title="Professeurs & Accès" onOpenMobileMenu={onOpenMobileMenu} />
+        <div className="flex-1 flex items-center justify-center p-6">
+          {loading ? (
+            <Loader2 className="w-6 h-6 animate-spin text-[#0051c3]" />
           ) : (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{toast.text}</span>
-        </div>
-      )}
-
-      {/* Sous-en-tête recherche + stats */}
-      <div className={`shrink-0 border-b px-3 sm:px-7 py-3 ${tk.subheader}`}>
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div>
-            <h2 className={`text-base sm:text-lg font-extrabold tracking-tight ${tk.heading}`}>
-              Corps professoral & Liens de dépôt
-            </h2>
-            <p className={`text-xs mt-0.5 ${tk.muted}`}>
-              Chaque professeur reçoit son code secret individuel et son lien de dépôt sécurisé vers {school.name}.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="relative flex-1 sm:w-64">
-              <Search className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${tk.muted}`} />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Nom, matière, classe, email..."
-                className={`w-full h-8 pl-8 pr-7 rounded-lg text-xs font-medium ${tk.input}`}
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch('')}
-                  className={`absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer ${tk.muted}`}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+            <div className={`max-w-md w-full rounded-xl border p-6 text-center space-y-3 ${tk.card}`}>
+              <Users className="w-8 h-8 mx-auto text-[#0051c3]" />
+              <h2 className={`text-sm font-bold ${tk.heading}`}>Aucun établissement sélectionné</h2>
+              <button
+                type="button"
+                onClick={onOpenCreateSchool}
+                className={`h-9 px-4 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnPrimary}`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Créer mon école</span>
+              </button>
             </div>
-          </div>
+          )}
         </div>
       </div>
+    );
+  }
 
-      {/* Corps principal */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-7 py-5 pb-20 md:pb-8">
-        <div className="max-w-6xl mx-auto space-y-5">
-          {/* Carte de remise unique d'identifiants (Code secret + Lien de dépôt) */}
-          {issuedCard && (
-            <div
-              className={`rounded-2xl border-2 p-5 space-y-4 ${
-                isBlack
-                  ? 'bg-[#0a1628] border-[#3b82f6] text-white'
-                  : 'bg-[#eff6ff] border-[#0051c3] text-slate-950 shadow-sm'
-              }`}
+  return (
+    <div className={`flex-1 flex flex-col min-h-0 overflow-hidden ${tk.canvas}`}>
+      <NoteFlowSectionHeader
+        title="Professeurs & Affectations"
+        schoolName={school.name}
+        academicYear={school.activeAcademicYear}
+        onOpenMobileMenu={onOpenMobileMenu}
+        actions={
+          canEdit ? (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className={`h-8 px-3.5 rounded-lg text-xs flex items-center gap-1.5 ${tk.btnPrimary}`}
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-[#0051c3] text-white flex items-center justify-center shrink-0">
-                    <KeyRound className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-extrabold">
-                      Identifiants de dépôt générés pour {issuedCard.teacherName}
-                    </div>
-                    <p className={`text-xs mt-0.5 ${isBlack ? 'text-blue-200' : 'text-blue-900'}`}>
-                      Pour la sécurité de l’établissement, ce code secret en clair n’est affiché qu’une seule fois. Copiez-le et transmettez-le au professeur.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIssuedCard(null)}
-                  className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${tk.btnSecondary}`}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Ajouter un professeur</span>
+            </button>
+          ) : undefined
+        }
+      />
 
-              <div className="grid grid-cols-1 md:grid-cols-[260px_1fr] gap-3">
-                <div className={`p-3.5 rounded-xl border ${tk.card}`}>
-                  <div className={`text-[10.5px] font-extrabold uppercase tracking-wider ${tk.muted}`}>
-                    Code secret individuel
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-between gap-2">
-                    <span className="font-mono text-base font-black tracking-widest select-text">
-                      {issuedCard.secretCode}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => copyText('issued_code', issuedCard.secretCode, 'Code secret')}
-                      className={`h-7 px-2.5 rounded-md text-xs inline-flex items-center gap-1 ${tk.btnPrimary}`}
-                    >
-                      {copiedKey === 'issued_code' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>Copier</span>
-                    </button>
-                  </div>
-                </div>
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        {/* Barre de recherche & stats rapides */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative w-full sm:max-w-md">
+            <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${tk.subtle}`} />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Rechercher un professeur, une classe (ex: 5e 1) ou une matière..."
+              className={`w-full h-9 pl-9 pr-3 rounded-lg text-xs ${tk.input}`}
+            />
+          </div>
+          <div className={`text-xs font-medium tabular-nums ${tk.muted}`}>
+            {teachers.filter((t) => t.status === 'active').length} actif(s) ·{' '}
+            {teachers.filter((t) => t.isLinkedToAccount).length} connecté(s) sur StudyCloud
+          </div>
+        </div>
 
-                <div className={`p-3.5 rounded-xl border ${tk.card}`}>
-                  <div className={`text-[10.5px] font-extrabold uppercase tracking-wider ${tk.muted}`}>
-                    Lien sécurisé de dépôt (NoteFlow & Portail web rapide)
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs truncate select-text">{issuedCard.dropLinkUrl}</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText('issued_link', issuedCard.dropLinkUrl, 'Lien de dépôt')}
-                      className={`h-7 px-2.5 rounded-md text-xs inline-flex items-center gap-1 shrink-0 ${tk.btnSecondary}`}
-                    >
-                      {copiedKey === 'issued_link' ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
-                      <span>Copier le lien</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const msg = [
-                      `Bonjour ${issuedCard.teacherName},`,
-                      `Voici votre accès sécurisé pour transmettre vos notes et moyennes à ${issuedCard.schoolName} (${issuedCard.schoolCode}) sur NoteFlow :`,
-                      `• Lien de dépôt : ${issuedCard.dropLinkUrl}`,
-                      `• Votre code secret personnel : ${issuedCard.secretCode}`,
-                      `Vous pouvez l'ouvrir directement dans votre navigateur ou le coller dans NoteFlow > Mes Envois.`,
-                    ].join('\n');
-                    copyText('issued_full', msg, 'Message complet (WhatsApp/SMS)');
-                  }}
-                  className={`h-8 px-3.5 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnPrimary}`}
-                >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  <span>Copier le message prêt à envoyer (WhatsApp / SMS)</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Tableau borduré haute lisibilité des professeurs */}
-          {filteredTeachers.length === 0 ? (
-            <div className={`rounded-2xl border-2 border-dashed p-10 text-center space-y-3 ${tk.card}`}>
-              <div
-                className={`w-12 h-12 mx-auto rounded-xl border flex items-center justify-center ${
-                  isBlack ? 'bg-[#161b26] border-[#3a4458] text-blue-400' : 'bg-slate-100 border-slate-300 text-slate-800'
-                }`}
+        {/* Liste des professeurs */}
+        {filteredTeachers.length === 0 ? (
+          <div className={`rounded-xl border p-10 text-center space-y-3 ${tk.card}`}>
+            <Users className={`w-8 h-8 mx-auto ${tk.subtle}`} />
+            <h3 className={`text-sm font-bold ${tk.heading}`}>
+              {teachers.length === 0 ? 'Aucun professeur enregistré' : 'Aucun résultat pour cette recherche'}
+            </h3>
+            <p className={`text-xs max-w-md mx-auto ${tk.muted}`}>
+              Ajoutez vos enseignants, affectez-leur précisément leurs classes et matières (ex: 5e 1 · Maths), puis partagez leur lien de dépôt personnel.
+            </p>
+            {canEdit && teachers.length === 0 && (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className={`h-9 px-4 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnPrimary}`}
               >
-                <Users className="w-6 h-6" />
-              </div>
-              <h3 className={`text-sm font-extrabold ${tk.heading}`}>
-                {workspace.teachers.length === 0
-                  ? 'Aucun professeur enregistré dans cet établissement'
-                  : 'Aucun professeur ne correspond à vos filtres'}
-              </h3>
-              <p className={`text-xs max-w-md mx-auto ${tk.muted}`}>
-                Ajoutez vos enseignants afin que chacun dispose d’un lien personnel et d’un code secret pour transmettre ses notes en PDF, Word et Excel.
-              </p>
-              {canManage && workspace.teachers.length === 0 && (
-                <button
-                  type="button"
-                  onClick={openCreateModal}
-                  className={`h-9 px-4 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnPrimary}`}
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>Ajouter mon premier professeur</span>
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className={`rounded-2xl border overflow-hidden shadow-xs ${tk.card}`}>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[780px]">
-                  <thead>
-                    <tr className={`text-[11px] font-extrabold uppercase tracking-wider ${tk.tableHead}`}>
-                      <th className={`px-4 py-3 border-r ${tk.border}`}>Professeur</th>
-                      <th className={`px-4 py-3 border-r ${tk.border}`}>Classes & Matières</th>
-                      <th className={`px-4 py-3 border-r ${tk.border}`}>Accès & Statut</th>
-                      <th className="px-4 py-3 text-right">Actions & Lien</th>
-                    </tr>
-                  </thead>
-                  <tbody className={`divide-y text-xs ${tk.divide}`}>
-                    {filteredTeachers.map((t) => {
-                      const dropUrl = t.dropLinkToken ? buildTeacherDropLinkUrl(t.dropLinkToken) : '';
-                      const isSuspended = t.status === 'suspended';
-
-                      return (
-                        <tr key={t.id} className={tk.tableRowHover}>
-                          <td className={`px-4 py-3.5 border-r align-top ${tk.border}`}>
-                            <div className="flex items-start gap-2.5">
-                              <div
-                                className={`w-8 h-8 rounded-lg border flex items-center justify-center font-black text-xs shrink-0 ${
-                                  isSuspended
-                                    ? isBlack
-                                      ? 'bg-red-950/60 border-red-800 text-red-300'
-                                      : 'bg-red-50 border-red-300 text-red-700'
-                                    : isBlack
-                                    ? 'bg-[#171c26] border-[#3a4458] text-white'
-                                    : 'bg-[#0a0c10] border-black text-white'
-                                }`}
-                              >
-                                {t.fullName.slice(0, 2).toUpperCase()}
-                              </div>
-                              <div className="min-w-0">
-                                <div className={`font-extrabold truncate ${tk.heading}`}>{t.fullName}</div>
-                                {t.speciality && <div className={`text-[11px] font-semibold ${tk.muted}`}>{t.speciality}</div>}
-                                {(t.email || t.phone) && (
-                                  <div className={`text-[11px] mt-0.5 ${tk.subtle} truncate`}>
-                                    {[t.email, t.phone].filter(Boolean).join(' · ')}
-                                  </div>
-                                )}
-                              </div>
+                <Plus className="w-3.5 h-3.5" />
+                <span>Ajouter mon premier professeur</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className={`rounded-xl border overflow-hidden ${tk.card}`}>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className={`text-[11px] font-semibold uppercase tracking-wide ${tk.tableHead}`}>
+                    <th className="py-3 px-4">Professeur</th>
+                    <th className="py-3 px-4">Affectations (Classe · Matière)</th>
+                    <th className="py-3 px-4">Accès & Lien</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className={`divide-y text-xs ${tk.divide}`}>
+                  {filteredTeachers.map((t) => {
+                    const dropUrl = t.dropLinkToken ? buildTeacherDropLinkUrl(t.dropLinkToken) : '';
+                    const structuredAssigns = t.assignments || [];
+                    return (
+                      <tr key={t.id} className={tk.tableRowHover}>
+                        <td className="py-3 px-4 align-top">
+                          <div className="flex items-start gap-2.5">
+                            <div
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
+                                t.status === 'active'
+                                  ? isBlack
+                                    ? 'bg-blue-600/20 text-blue-300'
+                                    : 'bg-blue-50 text-[#0051c3]'
+                                  : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
+                              }`}
+                            >
+                              {t.fullName.slice(0, 2).toUpperCase()}
                             </div>
-                          </td>
-
-                          <td className={`px-4 py-3.5 border-r align-top ${tk.border}`}>
-                            <div className="space-y-1.5">
-                              <div className="flex items-center flex-wrap gap-1">
-                                {t.assignedClasses.length > 0 ? (
-                                  t.assignedClasses.map((cls) => (
-                                    <span
-                                      key={cls}
-                                      className={`px-2 py-0.5 rounded border text-[10.5px] font-bold ${
-                                        isBlack
-                                          ? 'bg-[#0a0c11] border-[#343e52] text-slate-200'
-                                          : 'bg-slate-100 border-slate-300 text-slate-800'
-                                      }`}
-                                    >
-                                      {cls}
-                                    </span>
-                                  ))
-                                ) : (
-                                  <span className={`text-[11px] ${tk.subtle}`}>Toutes classes</span>
-                                )}
-                              </div>
-                              {t.assignedSubjects.length > 0 && (
-                                <div className={`text-[11px] font-medium ${tk.muted}`}>
-                                  Matières : {t.assignedSubjects.join(', ')}
-                                </div>
-                              )}
-                            </div>
-                          </td>
-
-                          <td className={`px-4 py-3.5 border-r align-top ${tk.border}`}>
-                            <div className="space-y-1.5">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-bold ${
-                                    isSuspended
-                                      ? isBlack
-                                        ? 'bg-red-950/60 border-red-700 text-red-300'
-                                        : 'bg-red-50 border-red-300 text-red-700'
-                                      : isBlack
-                                      ? 'bg-emerald-950/60 border-emerald-700 text-emerald-300'
-                                      : 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                                  }`}
-                                >
-                                  {isSuspended ? 'Suspendu' : 'Actif'}
-                                </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className={`font-bold ${tk.heading}`}>{t.fullName}</span>
                                 {t.isLinkedToAccount && (
                                   <span
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-bold ${
-                                      isBlack
-                                        ? 'bg-blue-950/60 border-blue-600/60 text-blue-300'
-                                        : 'bg-blue-50 border-blue-300 text-blue-800'
-                                    }`}
+                                    title="Relié à son compte StudyCloud"
+                                    className="text-emerald-600 dark:text-emerald-400"
                                   >
-                                    <UserCheck className="w-3 h-3" />
-                                    NoteFlow lié
+                                    <UserCheck className="w-3.5 h-3.5" />
                                   </span>
                                 )}
                               </div>
-                              <div className={`text-[11px] font-mono ${tk.muted}`}>
-                                Code : <strong>{t.secretCodeHint || '••••'}</strong>
+                              <div className={`text-[11px] ${tk.muted}`}>
+                                {[t.speciality, t.phone, t.email].filter(Boolean).join(' · ') || 'Aucune coordonnée'}
                               </div>
+                              {t.status !== 'active' && (
+                                <span className="inline-block mt-1 text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                                  Accès suspendu
+                                </span>
+                              )}
                             </div>
-                          </td>
+                          </div>
+                        </td>
 
-                          <td className="px-4 py-3.5 align-top">
-                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                              {dropUrl && (
+                        <td className="py-3 px-4 align-top">
+                          {structuredAssigns.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5 max-w-md">
+                              {structuredAssigns.map((a, i) => (
+                                <span
+                                  key={`${a.className}-${a.subjectName}-${i}`}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-medium ${tk.cardMuted}`}
+                                >
+                                  <strong className={tk.heading}>{a.className}</strong>
+                                  <span className={tk.subtle}>·</span>
+                                  <span>{a.subjectName}</span>
+                                </span>
+                              ))}
+                            </div>
+                          ) : t.assignedClasses.length > 0 || t.assignedSubjects.length > 0 ? (
+                            <div className={`text-[11px] space-y-0.5 ${tk.muted}`}>
+                              {t.assignedClasses.length > 0 && (
+                                <div>Classes : {t.assignedClasses.join(', ')}</div>
+                              )}
+                              {t.assignedSubjects.length > 0 && (
+                                <div>Matières : {t.assignedSubjects.join(', ')}</div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className={`text-[11px] italic ${tk.subtle}`}>
+                              Libre (toutes classes de l&apos;école)
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 align-top">
+                          <div className="space-y-1.5">
+                            <div className={`text-[11px] font-mono ${tk.muted}`}>
+                              Code : <strong className={tk.heading}>{t.secretCodeHint}</strong>
+                            </div>
+                            {dropUrl && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 <button
                                   type="button"
-                                  onClick={() => copyText(`link_${t.id}`, dropUrl, `Lien de ${t.fullName}`)}
-                                  className={`h-7 px-2.5 rounded-lg text-[11px] inline-flex items-center gap-1 whitespace-nowrap ${tk.btnPrimary}`}
-                                  title="Copier le lien de dépôt"
+                                  onClick={() => copyText(dropUrl, `link-${t.id}`)}
+                                  className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1 ${tk.btnSecondary}`}
                                 >
-                                  {copiedKey === `link_${t.id}` ? (
-                                    <Check className="w-3.5 h-3.5" />
+                                  {copiedId === `link-${t.id}` ? (
+                                    <Check className="w-3 h-3 text-emerald-500" />
                                   ) : (
-                                    <Link2 className="w-3.5 h-3.5" />
+                                    <Link2 className="w-3 h-3" />
                                   )}
-                                  <span>Lien</span>
+                                  <span>{copiedId === `link-${t.id}` ? 'Copié' : 'Copier lien'}</span>
                                 </button>
-                              )}
+                                <a
+                                  href={`https://wa.me/?text=${encodeURIComponent(
+                                    buildShareText(t.fullName, dropUrl)
+                                  )}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1 ${tk.btnSecondary}`}
+                                  title="Partager sur WhatsApp"
+                                >
+                                  <MessageCircle className="w-3 h-3 text-emerald-600" />
+                                  <span>WhatsApp</span>
+                                </a>
+                              </div>
+                            )}
+                          </div>
+                        </td>
 
-                              {canManage && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setCodeModalTeacher(t);
-                                      setCustomRotateCode('');
-                                    }}
-                                    className={`h-7 px-2.5 rounded-lg text-[11px] inline-flex items-center gap-1 whitespace-nowrap ${tk.btnSecondary}`}
-                                    title="Renouveler ou personnaliser le code secret"
-                                  >
-                                    <KeyRound className="w-3.5 h-3.5" />
-                                    <span>Code</span>
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditModal(t)}
-                                    className={`h-7 w-7 rounded-lg flex items-center justify-center ${tk.btnSecondary}`}
-                                    title="Modifier"
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5" />
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleToggleSuspend(t)}
-                                    className={`h-7 w-7 rounded-lg flex items-center justify-center ${tk.btnSecondary}`}
-                                    title={isSuspended ? 'Réactiver' : 'Suspendre'}
-                                  >
-                                    <Ban className="w-3.5 h-3.5" />
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteTeacher(t)}
-                                    className={`h-7 w-7 rounded-lg flex items-center justify-center ${tk.btnDanger}`}
-                                    title="Supprimer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </>
-                              )}
+                        <td className="py-3 px-4 align-top text-right">
+                          {canEdit && (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(t)}
+                                className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1 ${tk.btnSecondary}`}
+                                title="Modifier & gérer les affectations"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Modifier</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleRotateCode(t)}
+                                className={`h-7 w-7 rounded-md inline-flex items-center justify-center ${tk.btnSecondary}`}
+                                title="Générer un nouveau code secret"
+                              >
+                                <KeyRound className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleToggleStatus(t)}
+                                className={`h-7 w-7 rounded-md inline-flex items-center justify-center ${tk.btnSecondary}`}
+                                title={t.status === 'active' ? 'Suspendre' : 'Réactiver'}
+                              >
+                                <ShieldAlert className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleDelete(t)}
+                                className="h-7 w-7 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-rose-500 cursor-pointer"
+                                title="Supprimer ce professeur"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
-      {/* MODALE CRÉATION / ÉDITION PROFESSEUR */}
+      {/* MODALE AJOUT / MODIFICATION PROFESSEUR + AFFECTATIONS PRÉCISES */}
       {modalOpen &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[100045] bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5"
-            onClick={() => !saving && setModalOpen(false)}
+            className="fixed inset-0 z-[100060] bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5"
+            onClick={() => !busy && setModalOpen(false)}
           >
             <div
-              className={`nf-school-shell ${isBlack ? 'nf-dark' : ''} w-full max-w-2xl max-h-[92vh] rounded-2xl overflow-hidden flex flex-col ${tk.modalPanel}`}
+              className={`w-full max-w-2xl max-h-[92vh] rounded-xl overflow-hidden flex flex-col ${tk.modalPanel}`}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className={`px-5 py-4 flex items-center justify-between gap-3 shrink-0 ${tk.modalHeader}`}>
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
-                      isBlack ? 'bg-[#171c26] border-[#3a4458] text-blue-400' : 'bg-[#0a0c10] border-black text-white'
-                    }`}
-                  >
-                    <UserPlus className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className={`text-sm font-extrabold truncate ${tk.heading}`}>
-                      {editingTeacher ? `Modifier — ${editingTeacher.fullName}` : 'Nouveau professeur'}
-                    </h3>
-                    <p className={`text-[11px] truncate ${tk.muted}`}>
-                      Attribuez ses classes, matières et son code secret individuel.
-                    </p>
-                  </div>
+              <div className={`px-5 py-3.5 border-b flex items-center justify-between ${tk.modalHeader}`}>
+                <div>
+                  <h2 className={`text-sm font-bold ${tk.heading}`}>
+                    {editingTeacher ? `Modifier ${editingTeacher.fullName}` : 'Nouveau professeur'}
+                  </h2>
+                  <p className={`text-[11px] ${tk.muted}`}>
+                    Renseignez l&apos;identité et affectez-le à ses niveaux, classes et matières exactes.
+                  </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => !saving && setModalOpen(false)}
-                  className={`w-8 h-8 rounded-lg border flex items-center justify-center ${tk.btnSecondary}`}
+                  onClick={() => !busy && setModalOpen(false)}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center ${tk.btnSecondary}`}
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <form onSubmit={handleSaveTeacher} className="flex-1 overflow-y-auto p-5 space-y-4">
-                {formError && (
+              <form onSubmit={handleSaveTeacher} className="flex-1 overflow-y-auto p-5 space-y-5">
+                {error && (
                   <div
-                    className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
-                      isBlack ? 'bg-[#2a1215] border-[#7f1d1d] text-[#fda4af]' : 'bg-red-50 border-red-300 text-red-800'
+                    className={`p-3 rounded-lg border text-xs flex items-center gap-2 ${
+                      isBlack
+                        ? 'bg-rose-950/40 border-rose-800 text-rose-200'
+                        : 'bg-rose-50 border-rose-200 text-rose-700'
                     }`}
                   >
                     <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{formError}</span>
+                    <span>{error}</span>
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className={`block text-xs font-bold mb-1 ${tk.text}`}>
-                      Nom complet <span className="text-red-500">*</span>
-                    </label>
+                    <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>Nom complet *</label>
                     <input
                       type="text"
                       required
-                      value={form.fullName}
-                      onChange={(e) => setForm((p) => ({ ...p, fullName: e.target.value }))}
-                      placeholder="Ex : M. Konan Yves"
-                      className={`w-full h-9 px-3 rounded-lg text-xs font-semibold ${tk.input}`}
-                    />
-                  </div>
-                  <div>
-                    <label className={`block text-xs font-bold mb-1 ${tk.text}`}>Spécialité / Discipline</label>
-                    <input
-                      type="text"
-                      value={form.speciality}
-                      onChange={(e) => setForm((p) => ({ ...p, speciality: e.target.value }))}
-                      placeholder="Ex : Mathématiques"
-                      className={`w-full h-9 px-3 rounded-lg text-xs ${tk.input}`}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className={`block text-xs font-bold mb-1 ${tk.text}`}>Email</label>
-                    <input
-                      type="email"
-                      value={form.email}
-                      onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
-                      placeholder="professeur@ecole.edu"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Ex: M. Kouassi Jean-Marc"
                       className={`w-full h-9 px-3 rounded-lg text-xs ${tk.input}`}
                     />
                   </div>
                   <div>
-                    <label className={`block text-xs font-bold mb-1 ${tk.text}`}>Téléphone / WhatsApp</label>
+                    <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>Spécialité principale</label>
                     <input
                       type="text"
-                      value={form.phone}
-                      onChange={(e) => setForm((p) => ({ ...p, phone: e.target.value }))}
+                      value={speciality}
+                      onChange={(e) => setSpeciality(e.target.value)}
+                      placeholder="Ex: Professeur de Mathématiques"
+                      className={`w-full h-9 px-3 rounded-lg text-xs ${tk.input}`}
+                    />
+                  </div>
+                  <div>
+                    <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>Téléphone / WhatsApp</label>
+                    <input
+                      type="text"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
                       placeholder="+225 07..."
                       className={`w-full h-9 px-3 rounded-lg text-xs ${tk.input}`}
                     />
                   </div>
+                  <div>
+                    <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>Email (facultatif)</label>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="professeur@ecole.ci"
+                      className={`w-full h-9 px-3 rounded-lg text-xs ${tk.input}`}
+                    />
+                  </div>
                 </div>
 
-                {/* Classes assignées */}
-                <div className={`p-3.5 rounded-xl border space-y-2 ${tk.cardMuted}`}>
-                  <div className="flex items-center justify-between">
-                    <span className={`text-[11px] font-extrabold uppercase tracking-wider ${tk.muted}`}>
-                      Classes assignées ({form.assignedClasses.length})
-                    </span>
-                    {form.assignedClasses.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setForm((p) => ({ ...p, assignedClasses: [] }))}
-                        className="text-[11px] font-bold text-[#0051c3] cursor-pointer hover:underline"
-                      >
-                        Tout décocher
-                      </button>
-                    )}
+                {/* Constructeur d'affectations Niveau -> Classe(s) -> Matière */}
+                <div className={`p-4 rounded-xl border space-y-3.5 ${tk.cardMuted}`}>
+                  <div>
+                    <h3 className={`text-xs font-bold ${tk.heading}`}>
+                      Affectations exactes (Niveau → Classe(s) → Matière)
+                    </h3>
+                    <p className={`text-[11px] ${tk.muted}`}>
+                      Lors de l&apos;envoi de ses moyennes, ce professeur verra uniquement ses classes et matières attribuées.
+                    </p>
                   </div>
-                  {schoolClasses.length === 0 ? (
-                    <p className={`text-xs ${tk.subtle}`}>
-                      Créez d’abord vos classes dans l’onglet École (sinon le professeur pourra choisir librement).
+
+                  {allClasses.length === 0 ? (
+                    <p className={`text-xs ${tk.muted}`}>
+                      Créez d&apos;abord vos niveaux, classes et matières dans « Structure & Matières » pour activer l&apos;affectation guidée.
                     </p>
                   ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {schoolClasses.map((cls) => {
-                        const selected = form.assignedClasses.includes(cls);
-                        return (
-                          <button
-                            key={cls}
-                            type="button"
-                            onClick={() =>
-                              setForm((p) => ({ ...p, assignedClasses: toggleSelection(p.assignedClasses, cls) }))
-                            }
-                            className={`h-7 px-2.5 rounded-lg border text-xs font-bold cursor-pointer transition ${
-                              selected
-                                ? isBlack
-                                  ? 'bg-white text-black border-white'
-                                  : 'bg-[#0a0c10] text-white border-black'
-                                : tk.btnSecondary
-                            }`}
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className={`block text-[11px] font-semibold mb-1 ${tk.muted}`}>
+                            1. Choisir un niveau
+                          </label>
+                          <select
+                            value={pickLevelId}
+                            onChange={(e) => {
+                              setPickLevelId(e.target.value);
+                              setPickClassIds([]);
+                            }}
+                            className={`w-full h-9 px-2.5 rounded-lg text-xs ${tk.input}`}
                           >
-                            {cls}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                            <option value="">Tous les niveaux</option>
+                            {levels.map((l) => (
+                              <option key={l.id} value={l.id}>
+                                {l.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
 
-                {/* Matières assignées */}
-                <div className={`p-3.5 rounded-xl border space-y-2 ${tk.cardMuted}`}>
-                  <div className="flex items-center justify-between">
-                    <span className={`text-[11px] font-extrabold uppercase tracking-wider ${tk.muted}`}>
-                      Matières enseignées ({form.assignedSubjects.length})
-                    </span>
-                    {form.assignedSubjects.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setForm((p) => ({ ...p, assignedSubjects: [] }))}
-                        className="text-[11px] font-bold text-[#0051c3] cursor-pointer hover:underline"
-                      >
-                        Tout décocher
-                      </button>
-                    )}
-                  </div>
-                  {schoolSubjects.length === 0 ? (
-                    <p className={`text-xs ${tk.subtle}`}>Aucune matière configurée pour le moment.</p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {schoolSubjects.map((subj) => {
-                        const selected = form.assignedSubjects.includes(subj);
-                        return (
-                          <button
-                            key={subj}
-                            type="button"
-                            onClick={() =>
-                              setForm((p) => ({ ...p, assignedSubjects: toggleSelection(p.assignedSubjects, subj) }))
-                            }
-                            className={`h-7 px-2.5 rounded-lg border text-xs font-bold cursor-pointer transition ${
-                              selected
-                                ? isBlack
-                                  ? 'bg-white text-black border-white'
-                                  : 'bg-[#0a0c10] text-white border-black'
-                                : tk.btnSecondary
+                        <div>
+                          <label className={`block text-[11px] font-semibold mb-1 ${tk.muted}`}>
+                            2. Choisir la matière enseignée
+                          </label>
+                          <select
+                            value={pickSubjectName}
+                            onChange={(e) => setPickSubjectName(e.target.value)}
+                            className={`w-full h-9 px-2.5 rounded-lg text-xs ${tk.input}`}
+                          >
+                            <option value="">— Sélectionner une matière —</option>
+                            {subjectsForPickedLevel.map((s) => (
+                              <option key={s.id} value={s.name}>
+                                {s.name} (Coeff {s.coefficient ?? 1})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className={`text-[11px] font-semibold ${tk.muted}`}>
+                            3. Cocher la ou les classe(s) concernée(s)
+                          </span>
+                          {classesForPickedLevel.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPickClassIds(
+                                  pickClassIds.length === classesForPickedLevel.length
+                                    ? []
+                                    : classesForPickedLevel.map((c) => c.id)
+                                )
+                              }
+                              className="text-[11px] font-semibold text-[#0051c3] dark:text-blue-400 cursor-pointer"
+                            >
+                              {pickClassIds.length === classesForPickedLevel.length
+                                ? 'Tout décocher'
+                                : 'Toutes les classes du niveau'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {classesForPickedLevel.map((cls) => {
+                            const checked = pickClassIds.includes(cls.id);
+                            return (
+                              <button
+                                key={cls.id}
+                                type="button"
+                                onClick={() =>
+                                  setPickClassIds((prev) =>
+                                    prev.includes(cls.id)
+                                      ? prev.filter((id) => id !== cls.id)
+                                      : [...prev, cls.id]
+                                  )
+                                }
+                                className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                                  checked
+                                    ? 'bg-[#0051c3] text-white border-[#0051c3]'
+                                    : isBlack
+                                    ? 'bg-[#111827] border-slate-700 text-slate-200 hover:border-slate-500'
+                                    : 'bg-white border-slate-300 text-slate-700 hover:border-slate-400'
+                                }`}
+                              >
+                                {cls.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={!pickSubjectName.trim() || pickClassIds.length === 0}
+                          onClick={handleAddPickedAssignments}
+                          className={`h-8 px-3.5 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnSecondary}`}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Ajouter ces affectations ({pickClassIds.length})</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {/* Liste des affectations enregistrées */}
+                  {assignments.length > 0 && (
+                    <div className={`pt-3 border-t space-y-1.5 ${tk.border}`}>
+                      <div className={`text-[11px] font-bold ${tk.heading}`}>
+                        Affectations attribuées ({assignments.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {assignments.map((a, idx) => (
+                          <span
+                            key={`${a.className}-${a.subjectName}-${idx}`}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium ${
+                              isBlack ? 'bg-[#111827] border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-800'
                             }`}
                           >
-                            {subj}
-                          </button>
-                        );
-                      })}
+                            {a.levelName && <span className={`text-[10px] ${tk.muted}`}>{a.levelName} /</span>}
+                            <strong>{a.className}</strong>
+                            <span>· {a.subjectName}</span>
+                            <button
+                              type="button"
+                              onClick={() => setAssignments((prev) => prev.filter((_, i) => i !== idx))}
+                              className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
 
                 {/* Code secret personnalisé optionnel */}
-                <div className={`p-3.5 rounded-xl border space-y-2 ${tk.cardMuted}`}>
-                  <label className={`block text-xs font-bold ${tk.text}`}>
-                    Code secret personnalisé (optionnel)
+                <div>
+                  <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>
+                    Code secret personnalisé (facultatif — laissé vide = généré automatiquement)
                   </label>
                   <input
                     type="text"
-                    value={form.customSecretCode}
-                    onChange={(e) => setForm((p) => ({ ...p, customSecretCode: e.target.value.toUpperCase() }))}
-                    placeholder={
-                      editingTeacher
-                        ? 'Laisser vide pour conserver le code actuel'
-                        : 'Laisser vide pour génération automatique sécurisée (ex : PROF-7K4M)'
-                    }
-                    className={`w-full h-9 px-3 rounded-lg text-xs font-mono font-bold tracking-wider ${tk.input}`}
+                    value={customSecretCode}
+                    onChange={(e) => setCustomSecretCode(e.target.value)}
+                    placeholder="Ex: PROF-MATHS-2026 (min 6 caractères)"
+                    className={`w-full h-9 px-3 rounded-lg text-xs font-mono ${tk.input}`}
                   />
-                  {editingTeacher && (
-                    <div className="flex flex-wrap gap-4 pt-1">
-                      <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={form.rotateSecretCode}
-                          onChange={(e) => setForm((p) => ({ ...p, rotateSecretCode: e.target.checked }))}
-                          className="accent-[#0051c3]"
-                        />
-                        <span>Générer un nouveau code secret</span>
-                      </label>
-                      <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={form.rotateDropLink}
-                          onChange={(e) => setForm((p) => ({ ...p, rotateDropLink: e.target.checked }))}
-                          className="accent-[#0051c3]"
-                        />
-                        <span>Révoquer et régénérer le lien de dépôt</span>
-                      </label>
-                    </div>
-                  )}
                 </div>
 
-                <div className={`pt-4 border-t ${tk.border} flex items-center justify-end gap-2`}>
+                <div className={`pt-3 border-t flex justify-end gap-2 ${tk.border}`}>
                   <button
                     type="button"
-                    disabled={saving}
+                    disabled={busy}
                     onClick={() => setModalOpen(false)}
                     className={`h-9 px-4 rounded-lg text-xs ${tk.btnSecondary}`}
                   >
@@ -1155,11 +863,11 @@ const SchoolTeachersBody: React.FC<TeachersBodyProps> = ({
                   </button>
                   <button
                     type="submit"
-                    disabled={saving || !form.fullName.trim()}
+                    disabled={busy || fullName.trim().length < 2}
                     className={`h-9 px-5 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnPrimary}`}
                   >
-                    {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                    <span>{editingTeacher ? 'Enregistrer' : 'Créer & générer le code'}</span>
+                    {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    <span>{editingTeacher ? 'Enregistrer les modifications' : 'Créer & Générer le lien'}</span>
                   </button>
                 </div>
               </form>
@@ -1168,65 +876,96 @@ const SchoolTeachersBody: React.FC<TeachersBodyProps> = ({
           document.body
         )}
 
-      {/* MODALE ROTATION RAPIDE DU CODE SECRET */}
-      {codeModalTeacher &&
+      {/* MODALE AFFICHAGE UNIQUE DES IDENTIFIANTS GÉNÉRÉS */}
+      {issuedCredentials &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[100045] bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5"
-            onClick={() => !rotatingCode && setCodeModalTeacher(null)}
+            className="fixed inset-0 z-[100070] bg-slate-950/65 flex items-center justify-center p-4"
+            onClick={() => setIssuedCredentials(null)}
           >
             <div
-              className={`nf-school-shell ${isBlack ? 'nf-dark' : ''} w-full max-w-md rounded-2xl overflow-hidden ${tk.modalPanel}`}
+              className={`w-full max-w-md rounded-xl overflow-hidden ${tk.modalPanel}`}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className={`px-5 py-3.5 flex items-center justify-between ${tk.modalHeader}`}>
-                <div className="flex items-center gap-2 font-extrabold text-sm">
-                  <KeyRound className="w-4 h-4 text-[#0051c3]" />
-                  <span>Renouveler le code secret</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCodeModalTeacher(null)}
-                  className={`w-7 h-7 rounded-lg border flex items-center justify-center ${tk.btnSecondary}`}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <form onSubmit={handleRotateCodeSubmit} className="p-5 space-y-4">
-                <p className={`text-xs leading-relaxed ${tk.muted}`}>
-                  L’ancien code de <strong className={tk.heading}>{codeModalTeacher.fullName}</strong> sera immédiatement révoqué. Laissez le champ vide pour générer un code aléatoire sécurisé.
-                </p>
+              <div className={`px-5 py-4 border-b flex items-center gap-2.5 ${tk.modalHeader}`}>
+                <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
                 <div>
-                  <label className={`block text-xs font-bold mb-1 ${tk.text}`}>
-                    Nouveau code personnalisé (optionnel)
-                  </label>
-                  <input
-                    type="text"
-                    value={customRotateCode}
-                    onChange={(e) => setCustomRotateCode(e.target.value.toUpperCase())}
-                    placeholder="Ex : MATH-2026 (ou vide = auto)"
-                    className={`w-full h-9 px-3 rounded-lg text-xs font-mono font-bold tracking-wider ${tk.input}`}
-                  />
+                  <h3 className={`text-sm font-bold ${tk.heading}`}>
+                    Accès prêt pour {issuedCredentials.teacherName}
+                  </h3>
+                  <p className={`text-[11px] ${tk.muted}`}>
+                    Transmettez ce lien et ce code secret au professeur (affiché une seule fois).
+                  </p>
                 </div>
-                <div className={`pt-3 border-t ${tk.border} flex items-center justify-end gap-2`}>
+              </div>
+              <div className="p-5 space-y-4">
+                <div className={`p-3 rounded-lg border space-y-1 ${tk.cardMuted}`}>
+                  <div className={`text-[11px] font-semibold ${tk.muted}`}>Code secret personnel</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-base font-mono font-bold tracking-wider ${tk.heading}`}>
+                      {issuedCredentials.secretCode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyText(issuedCredentials.secretCode, 'issued-code')}
+                      className={`h-7 px-2.5 rounded-md text-xs inline-flex items-center gap-1 ${tk.btnSecondary}`}
+                    >
+                      {copiedId === 'issued-code' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedId === 'issued-code' ? 'Copié' : 'Copier'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {issuedCredentials.dropUrl && (
+                  <div className={`p-3 rounded-lg border space-y-1.5 ${tk.cardMuted}`}>
+                    <div className={`text-[11px] font-semibold ${tk.muted}`}>Lien de dépôt personnel</div>
+                    <div className={`text-xs font-mono break-all ${tk.text}`}>{issuedCredentials.dropUrl}</div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setCodeModalTeacher(null)}
-                    className={`h-8 px-3.5 rounded-lg text-xs ${tk.btnSecondary}`}
+                    onClick={() =>
+                      copyText(
+                        buildShareText(
+                          issuedCredentials.teacherName,
+                          issuedCredentials.dropUrl,
+                          issuedCredentials.secretCode
+                        ),
+                        'issued-all'
+                      )
+                    }
+                    className={`h-9 px-3.5 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnSecondary}`}
                   >
-                    Annuler
+                    {copiedId === 'issued-all' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>Copier le message complet</span>
                   </button>
-                  <button
-                    type="submit"
-                    disabled={rotatingCode}
-                    className={`h-8 px-4 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnPrimary}`}
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(
+                      buildShareText(
+                        issuedCredentials.teacherName,
+                        issuedCredentials.dropUrl,
+                        issuedCredentials.secretCode
+                      )
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`h-9 px-3.5 rounded-lg text-xs inline-flex items-center gap-1.5 ${tk.btnPrimary}`}
                   >
-                    {rotatingCode ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                    <span>Générer le nouveau code</span>
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Envoyer sur WhatsApp</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setIssuedCredentials(null)}
+                    className={`h-9 px-3.5 rounded-lg text-xs ${tk.btnSecondary}`}
+                  >
+                    Fermer
                   </button>
                 </div>
-              </form>
+              </div>
             </div>
           </div>,
           document.body

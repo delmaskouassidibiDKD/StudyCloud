@@ -1,8 +1,8 @@
 /**
- * StudyCloud — Système de thème & utilitaires visuels NoteFlow Établissements
- * Fournit un mode Clair haute lisibilité (bordures nettes, boutons sombres) et
- * un mode Sombre Noir pur (style Espace Cloud Pro / Obsidian) synchronisé entre
- * tous les onglets, modales et le portail de dépôt rapide.
+ * StudyCloud — Système de thème & utilitaires visuels NoteFlow (Style MaintPro)
+ * Mode Clair épuré (#F8FAFC / #FFFFFF / bordures 1px #E2E8F0 / accent cobalt #0051C3)
+ * et Mode Sombre soigné (#0B1120 / #111827 / bordures #1E293B), synchronisé entre tous
+ * les écrans, modales et portails NoteFlow.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -15,8 +15,7 @@ export function readStoredBlackMode(): boolean {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (saved === '1' || saved === 'true') return true;
     if (saved === '0' || saved === 'false') return false;
-    // Par défaut, suit le thème sombre global si activé, sinon clair haute précision
-    return document.documentElement.classList.contains('dark');
+    return false; // Clair épuré style MaintPro par défaut
   } catch {
     return false;
   }
@@ -74,16 +73,13 @@ export function useNoteFlowSchoolTheme(): {
   return { isBlack, setBlack, toggleBlack };
 }
 
-/**
- * Palette de couleurs de marque raffinées pour les établissements & cartes 3D
- */
 export const SCHOOL_BRAND_COLORS: Array<{
   hex: string;
   darkHex: string;
   label: string;
 }> = [
-  { hex: '#0f172a', darkHex: '#020617', label: 'Obsidienne' },
   { hex: '#0051c3', darkHex: '#003685', label: 'Bleu Académique' },
+  { hex: '#0f172a', darkHex: '#020617', label: 'Obsidienne' },
   { hex: '#0f766e', darkHex: '#0b4f4a', label: 'Émeraude' },
   { hex: '#1d4ed8', darkHex: '#1e3a8a', label: 'Cobalt' },
   { hex: '#b45309', darkHex: '#78350f', label: 'Ambre' },
@@ -92,9 +88,6 @@ export const SCHOOL_BRAND_COLORS: Array<{
   { hex: '#334155', darkHex: '#1e293b', label: 'Ardoise' },
 ];
 
-/**
- * Couleurs d'accent déterministes pour les cartes 3D de classes et matières
- */
 const ACCENT_RING = [
   '#0051c3',
   '#0f766e',
@@ -162,77 +155,93 @@ export function formatBytesCompact(bytes?: number | null): string {
   return `${(b / (1024 * 1024)).toFixed(2)} Mo`;
 }
 
+export const formatBytesFr = formatBytesCompact;
+
 /**
- * Jetons de classes utilitaires unifiés pour garantir des lignes ultra-visibles
- * et des boutons parfaitement contrastés en mode Clair ET mode Sombre Noir pur.
+ * Jetons de classes utilitaires unifiés (Design System MaintPro Clair + Sombre)
  */
 export function getNfTokens(isBlack: boolean) {
   return {
     // Conteneurs principaux
-    canvas: isBlack ? 'bg-[#000000] text-[#f5f7fa]' : 'bg-[#eef2f6] text-slate-900',
+    canvas: isBlack ? 'bg-[#0b1120] text-slate-100' : 'bg-[#f8fafc] text-slate-900',
+    page: isBlack ? 'bg-[#0b1120] text-slate-100' : 'bg-[#f8fafc] text-slate-900',
     sidebar: isBlack
-      ? 'bg-[#090b0f] border-[#2c3342] text-[#f5f7fa]'
-      : 'bg-white border-slate-300 text-slate-900',
+      ? 'bg-[#0f172a] border-slate-800 text-slate-100'
+      : 'bg-white border-slate-200 text-slate-900',
     topbar: isBlack
-      ? 'bg-[#090b0f] border-[#2c3342] text-white'
-      : 'bg-white border-slate-300 text-slate-900',
+      ? 'bg-[#0f172a]/95 border-slate-800 text-white'
+      : 'bg-white/95 border-slate-200 text-slate-900',
     subheader: isBlack
-      ? 'bg-[#0d1016] border-[#2c3342] text-white'
-      : 'bg-white border-slate-300 text-slate-900',
+      ? 'bg-[#111827] border-slate-800 text-white'
+      : 'bg-white border-slate-200 text-slate-900',
 
-    // Cartes & panneaux (lignes bien nettes)
+    // Cartes & panneaux (1px nets, élévation unique sobre)
     card: isBlack
-      ? 'bg-[#10131a] border-[#2f3747] text-[#f5f7fa]'
-      : 'bg-white border-slate-300 text-slate-900',
+      ? 'bg-[#111827] border-slate-800 text-slate-100'
+      : 'bg-white border-slate-200 text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
     cardMuted: isBlack
-      ? 'bg-[#0a0c11] border-[#283040] text-[#e2e8f0]'
-      : 'bg-slate-50 border-slate-300 text-slate-800',
+      ? 'bg-[#0b1120] border-slate-800 text-slate-200'
+      : 'bg-slate-50 border-slate-200 text-slate-800',
     card3d: isBlack
-      ? 'bg-[#11151d] border-2 border-[#343e52] border-b-[4px] border-b-[#4b5873] hover:border-[#60a5fa] hover:border-b-[#3b82f6] shadow-[0_8px_20px_-6px_rgba(0,0,0,0.85)]'
-      : 'bg-white border-2 border-slate-300 border-b-[4px] border-b-slate-400 hover:border-slate-500 hover:border-b-[#0f172a] shadow-[0_6px_16px_-4px_rgba(15,23,42,0.12)]',
+      ? 'bg-[#111827] border border-slate-800 hover:border-blue-500/60 shadow-sm transition-colors'
+      : 'bg-white border border-slate-200 hover:border-blue-400 shadow-[0_1px_3px_rgba(15,23,42,0.05)] transition-colors',
 
     // Séparateurs & lignes de tableaux
-    border: isBlack ? 'border-[#2c3342]' : 'border-slate-300',
-    borderStrong: isBlack ? 'border-[#3f4a5e]' : 'border-slate-400',
-    divide: isBlack ? 'divide-[#262d3b]' : 'divide-slate-300',
+    border: isBlack ? 'border-slate-800' : 'border-slate-200',
+    borderStrong: isBlack ? 'border-slate-700' : 'border-slate-300',
+    divide: isBlack ? 'divide-slate-800' : 'divide-slate-200',
 
     // Typographie
-    heading: isBlack ? 'text-white' : 'text-slate-950',
-    text: isBlack ? 'text-[#e2e8f0]' : 'text-slate-800',
-    muted: isBlack ? 'text-[#94a3b8]' : 'text-slate-600',
-    subtle: isBlack ? 'text-[#64748b]' : 'text-slate-500',
+    heading: isBlack ? 'text-white' : 'text-slate-900',
+    text: isBlack ? 'text-slate-200' : 'text-slate-700',
+    muted: isBlack ? 'text-slate-400' : 'text-slate-500',
+    subtle: isBlack ? 'text-slate-500' : 'text-slate-400',
 
-    // Champs de formulaire (bordures nettement dessinées)
+    // Champs de formulaire
     input: isBlack
-      ? 'bg-[#06070a] border border-[#3a4458] focus:border-[#3b82f6] text-white placeholder:text-[#64748b] outline-none transition'
-      : 'bg-white border border-slate-400 focus:border-[#0f172a] text-slate-900 placeholder:text-slate-400 outline-none transition',
+      ? 'bg-[#0b1120] border border-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 text-white placeholder:text-slate-500 outline-none transition'
+      : 'bg-white border border-slate-300 focus:border-[#0051c3] focus:ring-2 focus:ring-[#0051c3]/15 text-slate-900 placeholder:text-slate-400 outline-none transition',
 
-    // Boutons (autoritaire, sombre/noir en clair, haute netteté en mode noir)
+    // Boutons
     btnPrimary: isBlack
-      ? 'bg-white hover:bg-neutral-200 text-black border border-white font-bold shadow-xs transition cursor-pointer active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed'
-      : 'bg-[#0a0c10] hover:bg-black text-white border border-black font-bold shadow-xs transition cursor-pointer active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed',
+      ? 'bg-blue-600 hover:bg-blue-500 text-white border border-blue-500/60 font-semibold shadow-xs transition cursor-pointer active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed'
+      : 'bg-[#0051c3] hover:bg-[#003f99] text-white border border-[#0051c3] font-semibold shadow-xs transition cursor-pointer active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed',
     btnAccent: isBlack
-      ? 'bg-[#2563eb] hover:bg-[#3b82f6] text-white border border-[#60a5fa]/60 font-bold shadow-xs transition cursor-pointer active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed'
-      : 'bg-[#0051c3] hover:bg-[#003f99] text-white border border-[#003f99] font-bold shadow-xs transition cursor-pointer active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed',
+      ? 'bg-blue-600 hover:bg-blue-500 text-white border border-blue-500/60 font-semibold shadow-xs transition cursor-pointer active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed'
+      : 'bg-[#0051c3] hover:bg-[#003f99] text-white border border-[#0051c3] font-semibold shadow-xs transition cursor-pointer active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed',
     btnSecondary: isBlack
-      ? 'bg-[#141821] hover:bg-[#1e2432] text-[#f1f5f9] border border-[#3a4458] hover:border-[#64748b] font-semibold transition cursor-pointer active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed'
-      : 'bg-white hover:bg-slate-100 text-slate-800 border border-slate-400 hover:border-slate-600 font-semibold transition cursor-pointer active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed',
+      ? 'bg-[#1e293b] hover:bg-slate-700 text-slate-100 border border-slate-700 font-medium transition cursor-pointer active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed'
+      : 'bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 hover:border-slate-400 font-medium transition cursor-pointer active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed',
     btnDanger: isBlack
-      ? 'bg-[#2a1215] hover:bg-[#3f171c] text-[#fda4af] border border-[#7f1d1d] font-semibold transition cursor-pointer active:scale-[0.98] disabled:opacity-45'
-      : 'bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 font-semibold transition cursor-pointer active:scale-[0.98] disabled:opacity-45',
+      ? 'bg-rose-950/60 hover:bg-rose-900/70 text-rose-300 border border-rose-800/70 font-medium transition cursor-pointer active:scale-[0.99] disabled:opacity-45'
+      : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-medium transition cursor-pointer active:scale-[0.99] disabled:opacity-45',
 
     // En-tête de tableau & lignes
     tableHead: isBlack
-      ? 'bg-[#0a0c11] text-[#cbd5e1] border-b-2 border-[#343e52]'
-      : 'bg-slate-100 text-slate-800 border-b-2 border-slate-300',
-    tableRowHover: isBlack ? 'hover:bg-[#161b26]' : 'hover:bg-slate-50',
+      ? 'bg-[#0f172a] text-slate-300 border-b border-slate-800'
+      : 'bg-slate-50 text-slate-600 border-b border-slate-200',
+    tableRowHover: isBlack ? 'hover:bg-slate-800/60' : 'hover:bg-slate-50/90',
 
     // Modale
     modalPanel: isBlack
-      ? 'bg-[#0d1017] border-2 border-[#3a4458] text-white shadow-[0_24px_64px_rgba(0,0,0,0.95)]'
-      : 'bg-white border-2 border-slate-400 text-slate-900 shadow-2xl',
+      ? 'bg-[#111827] border border-slate-700 text-white shadow-2xl'
+      : 'bg-white border border-slate-200 text-slate-900 shadow-2xl',
     modalHeader: isBlack
-      ? 'bg-[#080a0f] border-b border-[#2c3342]'
-      : 'bg-slate-50 border-b border-slate-300',
+      ? 'bg-[#0f172a] border-b border-slate-800'
+      : 'bg-slate-50/80 border-b border-slate-200',
+
+    // Badges statut
+    badgeBlue: isBlack
+      ? 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
+      : 'bg-blue-50 text-[#0051c3] border border-blue-200',
+    badgeNeutral: isBlack
+      ? 'bg-slate-800 text-slate-300 border border-slate-700'
+      : 'bg-slate-100 text-slate-700 border border-slate-200',
+    badgeGreen: isBlack
+      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+      : 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+    badgeAmber: isBlack
+      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+      : 'bg-amber-50 text-amber-800 border border-amber-200',
   };
 }

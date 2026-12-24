@@ -1011,3 +1011,265 @@ export function exportOfficialConsolidatedWorkbook(input: OfficialConsolidatedEx
   triggerBlobDownload(blob, `${sanitizeExportFileName(input.fileBaseName)}.xlsx`);
 }
 
+/**
+ * Construit uniquement les formats choisis par le professeur (PDF / Word / Excel).
+ */
+export async function buildGradebookSelectivePack(
+  dataset: GradebookExportDataset,
+  formats: { pdf?: boolean; word?: boolean; excel?: boolean }
+): Promise<{
+  pdfBase64?: string;
+  wordBase64?: string;
+  excelBase64?: string;
+  totalBytes: number;
+}> {
+  let pdfBase64: string | undefined;
+  let wordBase64: string | undefined;
+  let excelBase64: string | undefined;
+  let totalBytes = 0;
+
+  const tasks: Promise<void>[] = [];
+  if (formats.pdf) {
+    tasks.push(
+      buildGradebookPdfBytes(dataset).then((b) => {
+        pdfBase64 = uint8ArrayToBase64(b);
+        totalBytes += b.byteLength;
+      })
+    );
+  }
+  if (formats.word) {
+    tasks.push(
+      buildGradebookDocxBytes(dataset).then((b) => {
+        wordBase64 = uint8ArrayToBase64(b);
+        totalBytes += b.byteLength;
+      })
+    );
+  }
+  if (formats.excel) {
+    const b = buildGradebookXlsxBytes(dataset);
+    excelBase64 = uint8ArrayToBase64(b);
+    totalBytes += b.byteLength;
+  }
+  await Promise.all(tasks);
+  return { pdfBase64, wordBase64, excelBase64, totalBytes };
+}
+
+/**
+ * Fusionne plusieurs datasets (ex: Synthèse Établissement + 1 section par classe sélectionnée)
+ * en un seul document PDF officiel prêt pour transmission au Ministère / État.
+ */
+export async function buildMultiDatasetPdfBytes(datasets: GradebookExportDataset[]): Promise<Uint8Array> {
+  const valid = datasets.filter((d) => d && d.headers && d.headers.length > 0);
+  if (valid.length === 0) {
+    throw new Error('Aucune donnée à exporter en PDF.');
+  }
+  if (valid.length === 1) {
+    return buildGradebookPdfBytes(valid[0]);
+  }
+  const merged = await PDFDocument.create();
+  for (const ds of valid) {
+    const singleBytes = await buildGradebookPdfBytes(ds);
+    const srcDoc = await PDFDocument.load(singleBytes);
+    const copiedPages = await merged.copyPages(srcDoc, srcDoc.getPageIndices());
+    for (const page of copiedPages) {
+      merged.addPage(page);
+    }
+  }
+  return merged.save();
+}
+
+export async function exportMultiDatasetToPdf(
+  datasets: GradebookExportDataset[],
+  fileBaseName: string
+): Promise<void> {
+  const bytes = await buildMultiDatasetPdfBytes(datasets);
+  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+    type: 'application/pdf',
+  });
+  triggerBlobDownload(blob, `${sanitizeExportFileName(fileBaseName)}.pdf`);
+}
+
+/**
+ * Génère un document Word (.docx) officiel multi-sections avec saut de page entre chaque classe.
+ */
+export async function buildMultiDatasetDocxBytes(datasets: GradebookExportDataset[]): Promise<Uint8Array> {
+  const valid = datasets.filter((d) => d && d.headers && d.headers.length > 0);
+  if (valid.length === 0) {
+    throw new Error('Aucune donnée à exporter en Word.');
+  }
+  if (valid.length === 1) {
+    return buildGradebookDocxBytes(valid[0]);
+  }
+
+  const maxCols = Math.max(...valid.map((d) => d.headers.length));
+  const isLandscape = maxCols >= 6;
+  const pgW = isLandscape ? 16838 : 11906;
+  const pgH = isLandscape ? 11906 : 16838;
+  const marginTwips = 720;
+  const usableTwips = pgW - marginTwips * 2;
+  const dateLabel = new Date().toLocaleDateString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+
+  const buildCellXml = (
+    text: string,
+    widthTwips: number,
+    opts: { bold?: boolean; fill?: string; color?: string; align?: 'left' | 'center'; fontHalfPt: number }
+  ): string => {
+    const jc = opts.align === 'left' ? 'left' : 'center';
+    const shd = opts.fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${opts.fill}"/>` : '';
+    const colorXml = opts.color ? `<w:color w:val="${opts.color}"/>` : '';
+    const boldXml = opts.bold ? '<w:b/>' : '';
+    return `<w:tc>
+      <w:tcPr>
+        <w:tcW w:w="${widthTwips}" w:type="dxa"/>
+        ${shd}
+        <w:vAlign w:val="center"/>
+        <w:tcMar><w:top w:w="65" w:type="dxa"/><w:bottom w:w="65" w:type="dxa"/><w:left w:w="75" w:type="dxa"/><w:right w:w="75" w:type="dxa"/></w:tcMar>
+      </w:tcPr>
+      <w:p>
+        <w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="${jc}"/></w:pPr>
+        <w:r>
+          <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>${boldXml}${colorXml}<w:sz w:val="${opts.fontHalfPt}"/><w:szCs w:val="${opts.fontHalfPt}"/></w:rPr>
+          <w:t xml:space="preserve">${escapeXml(text)}</w:t>
+        </w:r>
+      </w:p>
+    </w:tc>`;
+  };
+
+  const sectionBlocks = valid.map((ds, dsIdx) => {
+    const colCount = Math.max(1, ds.headers.length);
+    const weights = computeColumnWeights(ds.headers, ds.nameColumnIndex);
+    const totalW = weights.reduce((a, b) => a + b, 0) || colCount;
+    const colWidthsTwips = weights.map((w) => Math.max(460, Math.round((w / totalW) * usableTwips)));
+    const cellFontHalfPt = colCount > 12 ? 14 : colCount > 9 ? 16 : 18;
+    const headerFontHalfPt = colCount > 12 ? 14 : 16;
+
+    const gridColsXml = colWidthsTwips.map((w) => `<w:gridCol w:w="${w}"/>`).join('');
+    const headerRowXml = `<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>${ds.headers
+      .map((h, idx) =>
+        buildCellXml(h, colWidthsTwips[idx], {
+          bold: true,
+          fill: '1E3A5F',
+          color: 'FFFFFF',
+          align: idx === ds.nameColumnIndex ? 'left' : 'center',
+          fontHalfPt: headerFontHalfPt,
+        })
+      )
+      .join('')}</w:tr>`;
+    const bodyRowsXml = ds.rows
+      .map((r, rIdx) => {
+        const fill = rIdx % 2 === 1 ? 'F8FAFC' : 'FFFFFF';
+        return `<w:tr><w:trPr><w:cantSplit/></w:trPr>${ds.headers
+          .map((_, idx) =>
+            buildCellXml(String(r[idx] ?? ''), colWidthsTwips[idx], {
+              bold: idx === 0 || idx >= colCount - 2,
+              fill,
+              color: '1E293B',
+              align: idx === ds.nameColumnIndex ? 'left' : 'center',
+              fontHalfPt: cellFontHalfPt,
+            })
+          )
+          .join('')}</w:tr>`;
+      })
+      .join('');
+    const footerRowXml =
+      ds.footerRow && ds.footerRow.length > 0
+        ? `<w:tr><w:trPr><w:cantSplit/></w:trPr>${ds.headers
+            .map((_, idx) =>
+              buildCellXml(String(ds.footerRow?.[idx] ?? ''), colWidthsTwips[idx], {
+                bold: true,
+                fill: 'DBEAFE',
+                color: '1E3A8A',
+                align: idx === ds.nameColumnIndex ? 'left' : 'center',
+                fontHalfPt: cellFontHalfPt,
+              })
+            )
+            .join('')}</w:tr>`
+        : '';
+
+    const subtitleParts = [ds.schoolName, ds.subtitle].filter(Boolean).join(' • ');
+    const badgesLine =
+      ds.metaBadges && ds.metaBadges.length > 0
+        ? `${ds.metaBadges.join('  •  ')}  •  Édité le ${dateLabel}`
+        : `Édité le ${dateLabel}`;
+
+    const pageBreakXml = dsIdx > 0 ? `<w:p><w:r><w:br w:type="page"/></w:r></w:p>` : '';
+
+    return `${pageBreakXml}
+    <w:p><w:pPr><w:spacing w:before="0" w:after="60"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:b/><w:color w:val="1E3A5F"/><w:sz w:val="26"/></w:rPr><w:t>${escapeXml(ds.title)}</w:t></w:r></w:p>
+    ${subtitleParts ? `<w:p><w:pPr><w:spacing w:before="0" w:after="40"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:color w:val="475569"/><w:sz w:val="19"/></w:rPr><w:t>${escapeXml(subtitleParts)}</w:t></w:r></w:p>` : ''}
+    <w:p><w:pPr><w:spacing w:before="0" w:after="140"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:b/><w:color w:val="0051C3"/><w:sz w:val="18"/></w:rPr><w:t>${escapeXml(badgesLine)}</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="${usableTwips}" w:type="dxa"/>
+        <w:tblLayout w:type="fixed"/>
+        <w:tblBorders>
+          <w:top w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>
+          <w:left w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>
+          <w:bottom w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>
+          <w:right w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>
+          <w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>
+          <w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>
+        </w:tblBorders>
+      </w:tblPr>
+      <w:tblGrid>${gridColsXml}</w:tblGrid>
+      ${headerRowXml}${bodyRowsXml}${footerRowXml}
+    </w:tbl>
+    ${ds.summaryNote ? `<w:p><w:pPr><w:spacing w:before="110" w:after="40"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:b/><w:color w:val="1E3A5F"/><w:sz w:val="17"/></w:rPr><w:t>${escapeXml(ds.summaryNote)}</w:t></w:r></w:p>` : ''}`;
+  });
+
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    ${sectionBlocks.join('\n')}
+    <w:sectPr>
+      <w:pgSz w:w="${pgW}" w:h="${pgH}"${isLandscape ? ' w:orient="landscape"' : ''}/>
+      <w:pgMar w:top="${marginTwips}" w:right="${marginTwips}" w:bottom="${marginTwips}" w:left="${marginTwips}" w:header="400" w:footer="400" w:gutter="0"/>
+    </w:sectPr>
+  </w:body>
+</w:document>`;
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`;
+  const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+  const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="20"/></w:rPr></w:rPrDefault></w:docDefaults>
+</w:styles>`;
+
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', contentTypesXml);
+  zip.file('_rels/.rels', relsXml);
+  zip.file('word/_rels/document.xml.rels', docRelsXml);
+  zip.file('word/styles.xml', stylesXml);
+  zip.file('word/document.xml', documentXml);
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
+export async function exportMultiDatasetToWord(
+  datasets: GradebookExportDataset[],
+  fileBaseName: string
+): Promise<void> {
+  const bytes = await buildMultiDatasetDocxBytes(datasets);
+  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
+  triggerBlobDownload(blob, `${sanitizeExportFileName(fileBaseName)}.docx`);
+}
+
+

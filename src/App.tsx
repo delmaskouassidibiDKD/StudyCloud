@@ -58,6 +58,7 @@ const GoogleSecuritySetupPage = lazyWithRetry(() => import('./components/auth/Go
 const NotificationsView = lazyWithRetry(() => import('./components/NotificationsView').then(m => ({ default: m.NotificationsView })), 'NotificationsView');
 const TeacherClassesView = lazyWithRetry(() => import('./components/teacher/TeacherClassesView').then(m => ({ default: m.TeacherClassesView })), 'TeacherClassesView');
 const SchoolDropPortalView = lazyWithRetry(() => import('./components/teacher/schools/SchoolDropPortalView').then(m => ({ default: m.SchoolDropPortalView })), 'SchoolDropPortalView');
+const SchoolOfficialExportPublicView = lazyWithRetry(() => import('./components/teacher/schools/SchoolOfficialExportPublicView').then(m => ({ default: m.SchoolOfficialExportPublicView })), 'SchoolOfficialExportPublicView');
 
 const AppViewFallback: React.FC = () => (
   <div className="w-full h-full min-h-[60vh] flex items-center justify-center bg-[#FDFBF7] dark:bg-[#0b0f19]">
@@ -103,6 +104,18 @@ export default function App() {
       const qTok = p.get('noteflow_depot')?.trim();
       if (qTok && /^[a-f0-9]{16,80}$/i.test(qTok)) return qTok;
       const pathMatch = window.location.pathname.match(/^\/noteflow-depot\/([a-f0-9]{16,80})\/?$/i);
+      if (pathMatch) return pathMatch[1];
+    } catch {}
+    return null;
+  });
+
+  // Détecter un lien public de dossier officiel État (?noteflow_export=<token>)
+  const [noteflowExportToken, setNoteflowExportToken] = useState<string | null>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      const qTok = p.get('noteflow_export')?.trim();
+      if (qTok && /^[a-f0-9]{16,80}$/i.test(qTok)) return qTok;
+      const pathMatch = window.location.pathname.match(/^\/noteflow-export\/([a-f0-9]{16,80})\/?$/i);
       if (pathMatch) return pathMatch[1];
     } catch {}
     return null;
@@ -2381,6 +2394,23 @@ export default function App() {
             if (isAuthenticated) {
               setCurrentTab('teacher-classes');
             }
+          }}
+        />
+      </React.Suspense>
+    );
+  }
+
+  // Portail public de téléchargement d'un dossier officiel État NoteFlow (accessible sans compte StudyCloud)
+  if (noteflowExportToken) {
+    return (
+      <React.Suspense fallback={<AppViewFallback />}>
+        <SchoolOfficialExportPublicView
+          shareToken={noteflowExportToken}
+          onBackToHome={() => {
+            try {
+              window.history.replaceState({}, '', '/');
+            } catch {}
+            setNoteflowExportToken(null);
           }}
         />
       </React.Suspense>
