@@ -110,6 +110,7 @@ export interface StudioAgentState {
   creditsSpentSession: number;
   creditsRemaining: number | null;
   lastError: string | null;
+  lastTurnTruncated?: boolean;
   updatedAt: string;
 }
 
@@ -131,6 +132,7 @@ const DEFAULT_STUDIO_STATE: StudioAgentState = {
   creditsSpentSession: 0,
   creditsRemaining: null,
   lastError: null,
+  lastTurnTruncated: false,
   updatedAt: new Date(0).toISOString(),
 };
 
@@ -1181,6 +1183,8 @@ ${composed.userPrompt}`;
       });
 
       // 5. Exécution en streaming AI SDK v7 (boucle autonome jusqu'à 18 étapes + reprise native)
+      this.patchState({ lastTurnTruncated: false });
+      let lastFinishReason = "";
       const result = streamText({
         model: resolveModel.model,
         system: systemPrompt,
@@ -1188,13 +1192,16 @@ ${composed.userPrompt}`;
         tools: allTools,
         stopWhen: stepCountIs(18),
         abortSignal: options?.abortSignal,
-        onStepFinish: ({ usage }) => {
+        onStepFinish: ({ usage, finishReason }) => {
           totalInputTokens += Number(usage?.inputTokens || 0);
           totalOutputTokens += Number(usage?.outputTokens || 0);
+          if (typeof finishReason === "string" && finishReason) {
+            lastFinishReason = finishReason;
+          }
         },
         onError: async ({ error }) => {
           const msg = error instanceof Error ? error.message : String(error || "Erreur LLM");
-          this.patchState({ lastError: msg.slice(0, 240) });
+          this.patchState({ lastError: msg.slice(0, 240), lastTurnTruncated: false });
           await finalizeBilling("error");
         },
         onFinish: async (event) => {
@@ -1204,6 +1211,9 @@ ${composed.userPrompt}`;
               totalInputTokens = Number(event.totalUsage.inputTokens || 0);
               totalOutputTokens = Number(event.totalUsage.outputTokens || 0);
             }
+            const finalReason = String((event as any)?.finishReason || lastFinishReason || "");
+            const hitTokenLimit = finalReason === "length" || finalReason === "max_tokens";
+            this.patchState({ lastTurnTruncated: hitTokenLimit });
 
             if (hadMutatingWrites) {
               const snap = await sandbox.exportSnapshot(projectId).catch(() => null);

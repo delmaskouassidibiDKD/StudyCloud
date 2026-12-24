@@ -410,6 +410,8 @@ export async function sendChatMessageToAi(params: {
   power_mode_used?: boolean;
   power_mode_fallback_reason?: string;
   openrouter_model?: string;
+  finish_reason?: string;
+  truncated?: boolean;
   usage?: any;
 }> {
   const isPowerMode = Boolean(params.powerMode || params.engine === 'gemini');
@@ -939,6 +941,14 @@ export async function sendChatMessageToAi(params: {
     tokens: typeof data.tokens === 'number' ? data.tokens : (typeof data.credits === 'number' ? data.credits : (data.usage?.totalTokens || (typeof data.tokens === 'string' ? parseInt(data.tokens, 10) : undefined))),
     credits: typeof data.credits === 'number' ? data.credits : (typeof data.tokens === 'number' ? data.tokens : (data.usage?.totalTokens || undefined)),
     credits_deducted: respCreditsDeducted,
+    finish_reason: data.finish_reason || data.finishReason || undefined,
+    truncated: Boolean(
+      data.truncated ||
+      data.finish_reason === 'length' ||
+      data.finish_reason === 'max_tokens' ||
+      data.finishReason === 'length' ||
+      data.finishReason === 'max_tokens'
+    ),
     usage: data.usage || undefined,
   };
 }
@@ -1397,6 +1407,7 @@ export async function sendDelmasChatMessage(params: {
       const unified = await sendChatMessageToAi({
         prompt: params.message,
         message: params.message,
+        messages: params.history || [],
         history: params.history || [],
         userId: uid && uid !== 'default-user' ? uid : undefined,
         selectedModel: params.selectedModel.trim(),
@@ -1413,7 +1424,8 @@ export async function sendDelmasChatMessage(params: {
           success: true,
           response: String(unified.response || (unified as any).chat_response || ''),
           model: unified.model || params.selectedModel,
-        };
+          truncated: Boolean(unified.truncated),
+        } as any;
       }
     } catch (unifiedErr: any) {
       if (

@@ -1996,6 +1996,475 @@ export async function executeMaintProAiActions(
           detail: `Fichier « ${safeBaseName}.${format} » généré et téléchargé.`,
           targetSection: 'reports',
         });
+      } else if (act.type === 'DELETE_WORKBOARD_ROWS') {
+        const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
+        const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook);
+        if (!currentWb || currentWb.sheets.length === 0) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: 'Aucun tableau de suivi enregistré à modifier.',
+            targetSection: 'workboards',
+          });
+        } else {
+          const targetSheet = findTargetSheet(currentWb, p.sheetName);
+          const requestedNums = new Set<number>(
+            (Array.isArray(p.rowNumbers) ? p.rowNumbers : [])
+              .map((n: any) => Math.floor(Number(n)))
+              .filter((n: number) => Number.isFinite(n) && n >= 1)
+          );
+          const matchQuery = normLoose(p.matchText || p.searchText || '');
+          const removedNums: number[] = [];
+
+          const remainingRows = targetSheet.rows.filter((row, idx) => {
+            const rowNumber = idx + 1;
+            if (requestedNums.has(rowNumber)) {
+              removedNums.push(rowNumber);
+              return false;
+            }
+            if (matchQuery) {
+              const rowHaystack = normLoose(
+                `${Object.values(row.cells || {}).join(' ')} ${row.location || ''} ${row.costFcfa ?? ''}`
+              );
+              if (rowHaystack.includes(matchQuery)) {
+                removedNums.push(rowNumber);
+                return false;
+              }
+            }
+            return true;
+          });
+
+          if (removedNums.length === 0) {
+            results.push({
+              actionId: act.id,
+              type: act.type,
+              label: act.label,
+              ok: false,
+              detail: `Aucune ligne correspondante trouvée dans « ${targetSheet.tabLabel} ».`,
+              targetSection: 'workboards',
+            });
+          } else {
+            let updatedSheet = renumberSheetRows({
+              ...targetSheet,
+              rows: remainingRows,
+              updatedAt: new Date().toISOString(),
+            });
+            updatedSheet = autoComputeSheetPercentages(updatedSheet).sheet;
+            let nextWb: WorkBoardsWorkbook = {
+              ...currentWb,
+              activeSheetId: targetSheet.id,
+              sheets: currentWb.sheets.map((s) => (s.id === targetSheet.id ? updatedSheet : s)),
+            };
+            if (p.syncToMonth !== false) {
+              nextWb = syncWorkbookToMonthly(nextWb).workbook;
+            }
+            await MaintProAPI.saveWorkboards(nextWb);
+            notifyWorkboardsUpdated();
+            mutated = true;
+            results.push({
+              actionId: act.id,
+              type: act.type,
+              label: act.label,
+              ok: true,
+              detail: `${removedNums.length} ligne(s) supprimée(s) dans « ${targetSheet.tabLabel} » (n° ${removedNums.slice(0, 12).join(', ')}).`,
+              targetSection: 'workboards',
+              sheetName: targetSheet.tabLabel,
+              rowNumbers: removedNums,
+            });
+          }
+        }
+      } else if (act.type === 'DELETE_WORKBOARD_SHEET') {
+        const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
+        const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook);
+        if (!currentWb || currentWb.sheets.length <= 1) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: 'Impossible de supprimer le dernier onglet du classeur de suivi.',
+            targetSection: 'workboards',
+          });
+        } else {
+          const targetSheet = findTargetSheet(currentWb, p.sheetName || p.tabLabel);
+          const remaining = currentWb.sheets.filter((s) => s.id !== targetSheet.id);
+          if (remaining.length === currentWb.sheets.length || remaining.length === 0) {
+            results.push({
+              actionId: act.id,
+              type: act.type,
+              label: act.label,
+              ok: false,
+              detail: `Onglet « ${p.sheetName || 'cible'} » introuvable ou protégé.`,
+              targetSection: 'workboards',
+            });
+          } else {
+            let nextWb: WorkBoardsWorkbook = {
+              ...currentWb,
+              activeSheetId: currentWb.activeSheetId === targetSheet.id ? remaining[0].id : currentWb.activeSheetId,
+              sheets: remaining,
+            };
+            nextWb = syncWorkbookToMonthly(nextWb).workbook;
+            await MaintProAPI.saveWorkboards(nextWb);
+            notifyWorkboardsUpdated();
+            mutated = true;
+            results.push({
+              actionId: act.id,
+              type: act.type,
+              label: act.label,
+              ok: true,
+              detail: `Tableau « ${targetSheet.tabLabel} » supprimé définitivement.`,
+              targetSection: 'workboards',
+              sheetName: targetSheet.tabLabel,
+            });
+          }
+        }
+      } else if (act.type === 'DELETE_TASK') {
+        const target = resolveTask(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Ordre de travail introuvable (${p.workOrderNumber || p.taskRef || p.taskId || 'non précisé'}).`,
+            targetSection: 'schedule',
+          });
+        } else {
+          await MaintProAPI.deleteTask(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Ordre de travail ${target.workOrderNumber || ''} « ${target.title} » supprimé.`.trim(),
+            targetSection: 'schedule',
+            entityRef: target.workOrderNumber || target.id,
+          });
+        }
+      } else if (act.type === 'CLEAR_DAY_TASKS') {
+        const dateIso = String(p.date || todayIso).slice(0, 10);
+        const mode = p.mode === 'COMPLETED_ONLY' || p.mode === 'PENDING_ONLY' ? p.mode : 'ALL';
+        const resClear = await MaintProAPI.clearDayTasks(dateIso, mode);
+        mutated = true;
+        results.push({
+          actionId: act.id,
+          type: act.type,
+          label: act.label,
+          ok: true,
+          detail: `${resClear?.deletedCount ?? 0} ordre(s) de travail supprimé(s) pour le ${dateIso}.`,
+          targetSection: 'schedule',
+        });
+      } else if (act.type === 'DELETE_REQUEST') {
+        const target = resolveRequest(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Demande d’intervention introuvable (${p.requestNumber || p.requestRef || p.requestId || 'non précisée'}).`,
+            targetSection: 'requests',
+          });
+        } else {
+          await MaintProAPI.deleteRequest(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Demande ${target.number} « ${target.title} » supprimée.`,
+            targetSection: 'requests',
+            entityRef: target.number,
+          });
+        }
+      } else if (act.type === 'DELETE_PM_PLAN') {
+        const target = resolvePmPlan(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Plan préventif introuvable (${p.code || p.planRef || p.planId || 'non précisé'}).`,
+            targetSection: 'preventive',
+          });
+        } else {
+          await MaintProAPI.deletePmPlan(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Plan préventif ${target.code} « ${target.title} » supprimé.`,
+            targetSection: 'preventive',
+            entityRef: target.code,
+          });
+        }
+      } else if (act.type === 'DELETE_INSPECTION') {
+        const target = resolveInspection(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Inspection introuvable (${p.code || p.inspRef || p.inspectionId || 'non précisée'}).`,
+            targetSection: 'inspections',
+          });
+        } else {
+          await MaintProAPI.deleteInspection(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Inspection ${target.code} « ${target.title} » supprimée.`,
+            targetSection: 'inspections',
+            entityRef: target.code,
+          });
+        }
+      } else if (act.type === 'DELETE_ASSET') {
+        const target = resolveAsset(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Équipement introuvable (${p.code || p.assetRef || p.assetId || 'non précisé'}).`,
+            targetSection: 'assets',
+          });
+        } else {
+          await MaintProAPI.deleteAsset(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Équipement ${target.code} « ${target.name} » supprimé du parc.`,
+            targetSection: 'assets',
+            entityRef: target.code,
+          });
+        }
+      } else if (act.type === 'DELETE_SITE') {
+        const target = resolveSite(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Site/zone introuvable (${p.code || p.siteRef || p.siteId || 'non précisé'}).`,
+            targetSection: 'sites',
+          });
+        } else {
+          await MaintProAPI.deleteSite(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Site ${target.code} « ${target.name} » supprimé.`,
+            targetSection: 'sites',
+            entityRef: target.code,
+          });
+        }
+      } else if (act.type === 'DELETE_STOCK_PART') {
+        const target = resolveStockPart(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Article de stock introuvable (${p.reference || p.partRef || p.stockPartId || 'non précisé'}).`,
+            targetSection: 'vouchers',
+          });
+        } else {
+          await MaintProAPI.deleteStockPart(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Article de stock ${target.reference} « ${target.name} » supprimé.`,
+            targetSection: 'vouchers',
+            entityRef: target.reference,
+          });
+        }
+      } else if (act.type === 'DELETE_MISSING_PART') {
+        const target = resolveMissingPart(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Pièce manquante introuvable (${p.reference || p.partRef || p.missingPartId || 'non précisée'}).`,
+            targetSection: 'vouchers',
+          });
+        } else {
+          await MaintProAPI.deleteMissingPart(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Pièce manquante « ${target.name} » supprimée.`,
+            targetSection: 'vouchers',
+            entityRef: target.reference || target.id,
+          });
+        }
+      } else if (act.type === 'DELETE_VOUCHER') {
+        const target = resolveVoucher(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Bon d’achat/sortie introuvable (${p.number || p.voucherRef || p.voucherId || 'non précisé'}).`,
+            targetSection: 'vouchers',
+          });
+        } else {
+          await MaintProAPI.deleteVoucher(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Bon ${target.number} supprimé.`,
+            targetSection: 'vouchers',
+            entityRef: target.number,
+          });
+        }
+      } else if (act.type === 'DELETE_SUPPLIER') {
+        const target = resolveSupplier(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Fournisseur introuvable (${p.supplierRef || p.name || p.supplierId || 'non précisé'}).`,
+            targetSection: 'suppliers',
+          });
+        } else {
+          await MaintProAPI.deleteSupplier(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Fournisseur « ${target.name} » supprimé.`,
+            targetSection: 'suppliers',
+            entityRef: target.name,
+          });
+        }
+      } else if (act.type === 'DELETE_TEAM_MEMBER') {
+        const target = resolveTeamMember(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Membre d’équipe introuvable (${p.memberRef || p.name || p.memberId || 'non précisé'}).`,
+            targetSection: 'team',
+          });
+        } else {
+          await MaintProAPI.deleteTeamMember(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Membre « ${target.name} » supprimé de l’équipe.`,
+            targetSection: 'team',
+            entityRef: target.name,
+          });
+        }
+      } else if (act.type === 'DELETE_BILLING_DOC') {
+        const target = resolveBillingDoc(p);
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Document devis/facture introuvable (${p.number || p.docRef || p.docId || 'non précisé'}).`,
+            targetSection: 'billing',
+          });
+        } else if (target.status === 'PAYE') {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Suppression bloquée par sécurité comptable : le document ${target.number} est déjà au statut PAYÉ.`,
+            targetSection: 'billing',
+            entityRef: target.number,
+          });
+        } else {
+          await MaintProAPI.deleteBillingDoc(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Document ${target.number} « ${target.subject} » supprimé.`,
+            targetSection: 'billing',
+            entityRef: target.number,
+          });
+        }
+      } else if (act.type === 'DELETE_DOCUMENT') {
+        const idRaw = String(p.documentId || '').trim();
+        const refAll = normKey(p.docRef || p.title || p.fileName);
+        const target =
+          state.documents.find((d) => {
+            if (idRaw && d.id === idRaw) return true;
+            if (refAll) {
+              if (normKey(d.title).includes(refAll) || refAll.includes(normKey(d.title))) return true;
+              if (normKey(d.fileName).includes(refAll) || refAll.includes(normKey(d.fileName))) return true;
+            }
+            return false;
+          }) || null;
+        if (!target) {
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: false,
+            detail: `Document GED introuvable (${p.docRef || p.title || p.documentId || 'non précisé'}).`,
+            targetSection: 'documents',
+          });
+        } else {
+          await MaintProAPI.deleteDocument(target.id);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            type: act.type,
+            label: act.label,
+            ok: true,
+            detail: `Document GED « ${target.title} » supprimé.`,
+            targetSection: 'documents',
+            entityRef: target.title,
+          });
+        }
       } else {
         results.push({
           actionId: act.id,

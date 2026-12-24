@@ -239,6 +239,7 @@ interface Message {
   retryPrompt?: string;
   tokens?: number;
   credits?: number;
+  truncated?: boolean;
   usage?: any;
 }
 
@@ -4857,13 +4858,6 @@ export function AssistantChat({
 
     setImportingFileIds((prev) => ({ ...prev, [stableId]: true }));
     setIsPreparingAttachment(true);
-    showImportFeedback({
-      type: 'info',
-      message: itemIsImage
-        ? `Analyse visuelle de « ${fileName} » en cours…`
-        : `Préparation et envoi de « ${fileName} » vers l'IA…`,
-      fileName,
-    });
 
     try {
       let preparedImg: { base64: string; mimeType: string } | null = null;
@@ -5131,15 +5125,6 @@ export function AssistantChat({
         [stableId]: true,
         ...(lowerSentName ? { [`name:${lowerSentName}`]: true } : {}),
       }));
-
-      showImportFeedback(
-        {
-          type: 'success',
-          message: `« ${fileName} » prêt pour l'IA — posez votre question ou appuyez sur Envoyer.`,
-          fileName,
-        },
-        5500
-      );
 
       return true;
     } catch (err: any) {
@@ -6667,6 +6652,7 @@ export function AssistantChat({
     outcome: string;
     finalText: string;
     modelName: string;
+    truncated?: boolean;
   }) => {
     const active = activeAgentStreamRef.current;
     if (!active || active.convId !== payload.conversationId) return;
@@ -6677,6 +6663,7 @@ export function AssistantChat({
     setRetryingMessageId(null);
 
     const incomingClean = stripAiReasoningScratchpad(payload.finalText || '').trim();
+    const isTruncated = Boolean(payload.truncated);
     let persistedFinal = incomingClean;
 
     if (currentConversationIdRef.current === payload.conversationId) {
@@ -6685,7 +6672,7 @@ export function AssistantChat({
           if (m.id !== active.aiMsgId) return m;
           const resolvedText = incomingClean || (m.text || '').trim() || "Je vous écoute.";
           persistedFinal = resolvedText;
-          return { ...m, text: resolvedText, isStreaming: false, isError: false, model: payload.modelName || m.model };
+          return { ...m, text: resolvedText, isStreaming: false, isError: false, model: payload.modelName || m.model, truncated: isTruncated };
         });
         messagesRef.current = next;
         safeSetItem(`studycloud_conv_msgs_${payload.conversationId}`, JSON.stringify(next));
@@ -8209,13 +8196,19 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       }
 
       // Traitement / importation à la demande uniquement au moment de l'envoi du message si un fichier sélectionné n'a pas encore été envoyé
-      for (let docIdx = 0; docIdx < allDocs.length; docIdx++) {
-        const docItem = allDocs[docIdx];
-        if (!isDocumentReadyInSession(targetConvId, docItem)) {
-          await importAndSyncFileToAi(docItem, {
-            isHead: docIdx === 0,
-            conversationIdOverride: targetConvId,
-          }).catch(() => {});
+      // (sauf pour une simple salutation informelle afin d'éviter toute analyse silencieuse inutile)
+      const isSimpleCasualMsg = /^(salut|slt|bonjour|bjr|bonsoir|bsr|coucou|cc|hello|hi|hey|yo|ca va|ça va|merci|ok|okay|d'accord|super|parfait|cool|oui|non)[\s!?.]*$/i.test(
+        String(userText || '').trim()
+      );
+      if (!isSimpleCasualMsg) {
+        for (let docIdx = 0; docIdx < allDocs.length; docIdx++) {
+          const docItem = allDocs[docIdx];
+          if (!isDocumentReadyInSession(targetConvId, docItem)) {
+            await importAndSyncFileToAi(docItem, {
+              isHead: docIdx === 0,
+              conversationIdOverride: targetConvId,
+            }).catch(() => {});
+          }
         }
       }
 
@@ -9779,16 +9772,21 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         : convertTokensToCredits(respTokens, tokensPerCredit);
 
       // Mettre à jour le cache local pour targetConvId en remplaçant le message streaming par la réponse finale
+      const isAiTruncated = Boolean(
+        aiResult?.truncated ||
+        aiResult?.finish_reason === 'length' ||
+        aiResult?.finish_reason === 'max_tokens'
+      );
       const currentConvMsgsRaw = safeGetItem(`studycloud_conv_msgs_${targetConvId}`);
       let currentConvMsgs: Message[] = [];
       if (currentConvMsgsRaw) {
         try { currentConvMsgs = JSON.parse(currentConvMsgsRaw) || []; } catch { }
       }
       const finalizedConvMsgs = currentConvMsgs.map(m =>
-        m.id === aiMsgId ? { ...m, text: fullResponseText, isStreaming: false, model: effectiveModelName, tokens: respTokens, credits: respCredits } : m
+        m.id === aiMsgId ? { ...m, text: fullResponseText, isStreaming: false, model: effectiveModelName, tokens: respTokens, credits: respCredits, truncated: isAiTruncated } : m
       );
       if (!finalizedConvMsgs.some(m => m.id === aiMsgId)) {
-        finalizedConvMsgs.push({ id: aiMsgId, text: fullResponseText, sender: 'ai', isStreaming: false, model: effectiveModelName, tokens: respTokens, credits: respCredits });
+        finalizedConvMsgs.push({ id: aiMsgId, text: fullResponseText, sender: 'ai', isStreaming: false, model: effectiveModelName, tokens: respTokens, credits: respCredits, truncated: isAiTruncated });
       }
       safeSetItem(`studycloud_conv_msgs_${targetConvId}`, JSON.stringify(finalizedConvMsgs));
 
@@ -9854,10 +9852,10 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             setMessages(prev => {
               const exists = prev.some(m => m.id === aiMsgId);
               if (!exists) {
-                return [...prev, { id: aiMsgId, text: fullResponseText, sender: 'ai', isStreaming: false, model: effectiveModelName, tokens: respTokens, credits: respCredits }];
+                return [...prev, { id: aiMsgId, text: fullResponseText, sender: 'ai', isStreaming: false, model: effectiveModelName, tokens: respTokens, credits: respCredits, truncated: isAiTruncated }];
               }
               return prev.map(m =>
-                m.id === aiMsgId ? { ...m, text: fullResponseText, isStreaming: false, model: effectiveModelName, tokens: respTokens, credits: respCredits } : m
+                m.id === aiMsgId ? { ...m, text: fullResponseText, isStreaming: false, model: effectiveModelName, tokens: respTokens, credits: respCredits, truncated: isAiTruncated } : m
               );
             });
             setRetryingMessageId(null);
@@ -11028,35 +11026,21 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
                     {!msg.isStreaming && msg.text && !msg.isError && !isNetworkErrorMessage(msg) && (() => {
                       const isLastAssistant = msg.id === messages[messages.length - 1]?.id;
-                      const trimmedMsg = msg.text.trim();
-                      const tailSnippet = trimmedMsg.slice(-340);
-                      const offersContinuation =
-                        isLastAssistant &&
-                        trimmedMsg.length >= 500 &&
-                        /(?:(?:voulez-vous|souhaitez-vous|veux-tu|tu veux|vous voulez)\s+(?:que\s+je\s+)?(?:continuer|continue|poursuivre|poursuive|passer\s+[àa]\s+la\s+suite|voir\s+la\s+suite|la\s+suite|les\s+(?:questions|exercices|[ée]tapes|parties)\s+suivantes?)|on\s+continue\s*\?|continuer\s*\?|la\s+suite\s*\?|je\s+poursuis\s*\?|dois-je\s+continuer|on\s+passe\s+[àa]\s+la\s+suite|continuer\s*:\s*oui|calcul\s+est\s+vaste)/i.test(
-                          tailSnippet
-                        );
-                      if (!offersContinuation) return null;
+                      if (!isLastAssistant || !msg.truncated) return null;
 
-                      const lastHeadingMatches = [...msg.text.matchAll(/(?:^|\n)(#{1,3}\s+[^\n]+|Question\s+\d+|Exercice\s+\d+|[EÉ]tape\s+\d+|Partie\s+[A-Z0-9]+)/gi)];
-                      const lastHeading = lastHeadingMatches.length > 0
-                        ? lastHeadingMatches[lastHeadingMatches.length - 1][1].trim().replace(/^#{1,3}\s*/, '')
-                        : '';
-
-                      const continuePrompt = lastHeading
-                        ? `Oui, continue s'il te plaît avec la suite exacte (tu t'es arrêté à « ${lastHeading} », enchaîne directement sans répéter le début).`
-                        : `Oui, continue s'il te plaît avec la suite exacte de ce que tu viens d'expliquer (enchaîne directement là où tu t'es arrêté, sans répéter ce qui a déjà été dit).`;
+                      const continuePrompt =
+                        "Continue exactement là où tu t'es arrêté, sans répéter ce que tu as déjà écrit.";
 
                       return (
-                        <div className="mt-3.5 mb-1 pl-1 flex items-center gap-2 flex-wrap animate-fadeIn">
+                        <div className="mt-3 mb-1 pl-1 flex items-center gap-2 flex-wrap animate-fadeIn">
                           <button
                             type="button"
                             disabled={isAiBusy}
                             onClick={() => { if (!isAiBusy) sendMessage(continuePrompt, undefined, { isContinuation: true }); }}
-                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 via-amber-500 to-yellow-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs sm:text-sm font-extrabold shadow-lg shadow-orange-500/30 active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none border border-amber-300/40 group"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 hover:text-white text-xs sm:text-[13px] font-bold shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none group"
                           >
-                            <span>Poursuivre la suite exacte</span>
-                            <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                            <span>Continuer la réponse</span>
+                            <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
                           </button>
                         </div>
                       );
@@ -11222,25 +11206,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             }}
             className="relative flex flex-col gap-2 rounded-[20px] sm:rounded-[22.5px] p-2.5 sm:p-3.5 transition-all w-full h-full max-w-full box-border bg-[#282a2f]"
           >
-            {importFeedback && (
+            {importFeedback && importFeedback.type === 'error' && (
               <div
                 role="status"
-                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] sm:text-xs animate-fadeIn ${
-                  importFeedback.type === 'error'
-                    ? 'bg-rose-950/80 border-rose-500/50 text-rose-200'
-                    : importFeedback.type === 'success'
-                      ? 'bg-emerald-950/75 border-emerald-500/45 text-emerald-200'
-                      : 'bg-sky-950/75 border-sky-500/45 text-sky-200'
-                }`}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] sm:text-xs animate-fadeIn bg-rose-950/80 border-rose-500/50 text-rose-200"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
-                  {importFeedback.type === 'info' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-sky-300" />
-                  ) : importFeedback.type === 'success' ? (
-                    <Check className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                  ) : (
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
-                  )}
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
                   <span className="font-medium truncate">{importFeedback.message}</span>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">

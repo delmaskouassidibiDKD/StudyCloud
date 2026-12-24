@@ -35,6 +35,7 @@ export interface CreationAgentRemoteState {
   creditsSpentSession: number;
   creditsRemaining: number | null;
   lastError: string | null;
+  lastTurnTruncated?: boolean;
   updatedAt: string;
 }
 
@@ -87,6 +88,7 @@ interface CreationAgentBridgeProps {
     outcome: string;
     finalText: string;
     modelName: string;
+    truncated?: boolean;
   }) => void;
   onCreationArtifact?: (artifact: CreationAgentArtifact) => void;
   onFilesState?: (files: CreationAgentFileSummary[], priorityFileId: string | null) => void;
@@ -269,6 +271,7 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
         outcome: ev?.outcome || 'completed',
         finalText: extracted?.text || '',
         modelName,
+        truncated: Boolean(remoteStateRef.current?.lastTurnTruncated),
       });
     },
     onError: (err) => {

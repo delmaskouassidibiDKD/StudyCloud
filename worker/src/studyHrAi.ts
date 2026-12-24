@@ -2837,6 +2837,7 @@ export async function handleStudyHrAiRoutes(
         modelUsed: selectedDisplayLabel,
         creditsUsed: billing.creditsDeducted,
         creditsRemaining: billing.creditsRemaining,
+        truncated: Boolean(pipelineRes.truncated),
       };
     };
 

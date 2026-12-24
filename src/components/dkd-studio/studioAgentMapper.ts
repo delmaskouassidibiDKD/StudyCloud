@@ -40,6 +40,7 @@ export interface StudioAgentRemoteState {
   creditsSpentSession: number;
   creditsRemaining: number | null;
   lastError: string | null;
+  lastTurnTruncated?: boolean;
   updatedAt: string;
 }
 
@@ -447,6 +448,7 @@ export function mapUIMessagesToStudioView(params: {
       thinkingSummary: fullThinking ? fullThinking.slice(0, 1200) : undefined,
       qaReport,
       stepsExecuted: activities.length || undefined,
+      truncated: i === lastMsgIdx && Boolean(remoteState?.lastTurnTruncated),
     });
   }
 

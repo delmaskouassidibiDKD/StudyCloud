@@ -1070,6 +1070,8 @@ export type SafeMaintAiActionType =
   | 'CREATE_WORKBOARD_SHEET'
   | 'ADD_WORKBOARD_ROWS'
   | 'UPDATE_WORKBOARD_CELLS'
+  | 'DELETE_WORKBOARD_ROWS'
+  | 'DELETE_WORKBOARD_SHEET'
   | 'FORMAT_WORKBOARD'
   | 'ADD_WORKBOARD_COLUMN'
   | 'SYNC_WORKBOARD_MONTH'
@@ -1078,35 +1080,49 @@ export type SafeMaintAiActionType =
   | 'CREATE_REQUEST'
   | 'UPDATE_REQUEST'
   | 'CONVERT_REQUEST_TO_TASK'
+  | 'DELETE_REQUEST'
   | 'CREATE_TASK'
   | 'UPDATE_TASK'
   | 'CONSUME_TASK_PART'
   | 'ATTACH_CHAT_IMAGE_TO_TASK'
+  | 'DELETE_TASK'
+  | 'CLEAR_DAY_TASKS'
   | 'CREATE_PM_PLAN'
   | 'UPDATE_PM_PLAN'
   | 'TRIGGER_PM_PLAN'
+  | 'DELETE_PM_PLAN'
   | 'CREATE_INSPECTION'
   | 'UPDATE_INSPECTION'
+  | 'DELETE_INSPECTION'
   | 'CREATE_ASSET'
   | 'UPDATE_ASSET'
   | 'IMPORT_ASSETS_BULK'
+  | 'DELETE_ASSET'
   | 'CREATE_SITE'
   | 'UPDATE_SITE'
+  | 'DELETE_SITE'
   | 'CREATE_STOCK_PART'
   | 'ADJUST_STOCK_PART'
   | 'UPDATE_STOCK_PART'
+  | 'DELETE_STOCK_PART'
   | 'CREATE_MISSING_PART'
   | 'UPDATE_MISSING_PART'
+  | 'DELETE_MISSING_PART'
   | 'CREATE_VOUCHER'
   | 'UPDATE_VOUCHER'
+  | 'DELETE_VOUCHER'
   | 'CREATE_SUPPLIER'
   | 'UPDATE_SUPPLIER'
+  | 'DELETE_SUPPLIER'
   | 'CREATE_TEAM_MEMBER'
   | 'UPDATE_TEAM_MEMBER'
+  | 'DELETE_TEAM_MEMBER'
   | 'CREATE_BILLING_DOC'
   | 'UPDATE_BILLING_DOC'
   | 'CONVERT_QUOTE_TO_INVOICE'
+  | 'DELETE_BILLING_DOC'
   | 'ARCHIVE_CHAT_ATTACHMENT_TO_GED'
+  | 'DELETE_DOCUMENT'
   | 'UPDATE_SETTINGS'
   | 'NAVIGATE_AND_FILTER'
   | 'EXPORT_WORKSHOP_REPORT';
@@ -1119,6 +1135,7 @@ export interface SanitizedMaintAiAction {
   targetSection: string;
   category?: string;
   changePreview?: string;
+  destructive?: boolean;
   payload: Record<string, any>;
 }
 
@@ -1126,6 +1143,8 @@ const ALLOWED_AI_ACTION_TYPES = new Set<string>([
   'CREATE_WORKBOARD_SHEET',
   'ADD_WORKBOARD_ROWS',
   'UPDATE_WORKBOARD_CELLS',
+  'DELETE_WORKBOARD_ROWS',
+  'DELETE_WORKBOARD_SHEET',
   'FORMAT_WORKBOARD',
   'ADD_WORKBOARD_COLUMN',
   'SYNC_WORKBOARD_MONTH',
@@ -1134,35 +1153,49 @@ const ALLOWED_AI_ACTION_TYPES = new Set<string>([
   'CREATE_REQUEST',
   'UPDATE_REQUEST',
   'CONVERT_REQUEST_TO_TASK',
+  'DELETE_REQUEST',
   'CREATE_TASK',
   'UPDATE_TASK',
   'CONSUME_TASK_PART',
   'ATTACH_CHAT_IMAGE_TO_TASK',
+  'DELETE_TASK',
+  'CLEAR_DAY_TASKS',
   'CREATE_PM_PLAN',
   'UPDATE_PM_PLAN',
   'TRIGGER_PM_PLAN',
+  'DELETE_PM_PLAN',
   'CREATE_INSPECTION',
   'UPDATE_INSPECTION',
+  'DELETE_INSPECTION',
   'CREATE_ASSET',
   'UPDATE_ASSET',
   'IMPORT_ASSETS_BULK',
+  'DELETE_ASSET',
   'CREATE_SITE',
   'UPDATE_SITE',
+  'DELETE_SITE',
   'CREATE_STOCK_PART',
   'ADJUST_STOCK_PART',
   'UPDATE_STOCK_PART',
+  'DELETE_STOCK_PART',
   'CREATE_MISSING_PART',
   'UPDATE_MISSING_PART',
+  'DELETE_MISSING_PART',
   'CREATE_VOUCHER',
   'UPDATE_VOUCHER',
+  'DELETE_VOUCHER',
   'CREATE_SUPPLIER',
   'UPDATE_SUPPLIER',
+  'DELETE_SUPPLIER',
   'CREATE_TEAM_MEMBER',
   'UPDATE_TEAM_MEMBER',
+  'DELETE_TEAM_MEMBER',
   'CREATE_BILLING_DOC',
   'UPDATE_BILLING_DOC',
   'CONVERT_QUOTE_TO_INVOICE',
+  'DELETE_BILLING_DOC',
   'ARCHIVE_CHAT_ATTACHMENT_TO_GED',
+  'DELETE_DOCUMENT',
   'UPDATE_SETTINGS',
   'NAVIGATE_AND_FILTER',
   'EXPORT_WORKSHOP_REPORT',
@@ -2381,6 +2414,310 @@ export function sanitizeProposedMaintActions(rawList: unknown): SanitizedMaintAi
           reportKind,
           format,
           title: cleanStr(p.title || `Rapport_MaintPro_${todayIso}`, 80),
+        },
+      });
+    } else if (rawType === 'DELETE_WORKBOARD_ROWS') {
+      const sheetName = cleanStr(p.sheetName || p.title || 'Travaux Journaliers', 80);
+      const rawNums = Array.isArray(p.rowNumbers)
+        ? p.rowNumbers
+        : typeof p.rowNumber === 'number'
+        ? [p.rowNumber]
+        : [];
+      const rowNumbers = Array.from(
+        new Set(
+          rawNums
+            .map((n: any) => Math.round(Number(n)))
+            .filter((n: number) => Number.isFinite(n) && n >= 1 && n <= 500)
+        )
+      ).slice(0, 80);
+      const matchText = cleanStr(p.matchText || p.searchText || '', 120);
+      const deleteAllEmpty = Boolean(p.deleteAllEmpty);
+      const clearAllRows = Boolean(p.clearAllRows);
+      if (rowNumbers.length === 0 && !matchText && !deleteAllEmpty && !clearAllRows) continue;
+      const summary = clearAllRows
+        ? `Vider toutes les lignes de la feuille « ${sheetName} »`
+        : deleteAllEmpty
+        ? `Supprimer les lignes vides de « ${sheetName} »`
+        : rowNumbers.length > 0
+        ? `Supprimer ligne(s) #${rowNumbers.join(', #')} dans « ${sheetName} »`
+        : `Supprimer les lignes contenant « ${matchText} » dans « ${sheetName} »`;
+      out.push({
+        id,
+        type: 'DELETE_WORKBOARD_ROWS',
+        label: `Supprimer des lignes — ${sheetName}`,
+        summary,
+        targetSection: 'workboards',
+        category: 'Tableaux 3D',
+        changePreview: clearAllRows
+          ? 'Vidage du tableau'
+          : rowNumbers.length > 0
+          ? `-${rowNumbers.length} ligne${rowNumbers.length > 1 ? 's' : ''}`
+          : 'Suppression ciblée',
+        destructive: true,
+        payload: {
+          sheetName,
+          ...(rowNumbers.length > 0 ? { rowNumbers } : {}),
+          ...(matchText ? { matchText } : {}),
+          ...(deleteAllEmpty ? { deleteAllEmpty: true } : {}),
+          ...(clearAllRows ? { clearAllRows: true } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_WORKBOARD_SHEET') {
+      const sheetName = cleanStr(p.sheetName || p.title || '', 80);
+      if (!sheetName) continue;
+      out.push({
+        id,
+        type: 'DELETE_WORKBOARD_SHEET',
+        label: `Supprimer la feuille « ${sheetName} »`,
+        summary: `Suppression définitive de l’onglet « ${sheetName} » dans Tableaux 3D`,
+        targetSection: 'workboards',
+        category: 'Tableaux 3D',
+        changePreview: 'Suppression onglet',
+        destructive: true,
+        payload: { sheetName },
+      });
+    } else if (rawType === 'DELETE_TASK') {
+      const taskRef = cleanStr(p.taskRef || p.workOrderNumber || p.taskId || p.title || '', 120);
+      if (!taskRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_TASK',
+        label: `Supprimer l’ordre de travail « ${taskRef} »`,
+        summary: 'Suppression définitive de cet OT après votre confirmation',
+        targetSection: 'schedule',
+        category: 'Ordres de travail',
+        changePreview: 'Suppression OT',
+        destructive: true,
+        payload: {
+          taskRef,
+          ...(p.taskId ? { taskId: cleanStr(p.taskId, 80) } : {}),
+          ...(p.workOrderNumber ? { workOrderNumber: cleanStr(p.workOrderNumber, 60) } : {}),
+        },
+      });
+    } else if (rawType === 'CLEAR_DAY_TASKS') {
+      const dateIso = sanitizeIsoDate(p.dateIso || p.date || p.scheduledDate, '');
+      if (!dateIso) continue;
+      const mode = String(p.mode || 'all').toLowerCase() === 'completed' ? 'completed' : 'all';
+      out.push({
+        id,
+        type: 'CLEAR_DAY_TASKS',
+        label:
+          mode === 'completed'
+            ? `Supprimer les OT terminés du ${dateIso}`
+            : `Vider les OT planifiés du ${dateIso}`,
+        summary:
+          mode === 'completed'
+            ? `Supprime uniquement les tâches résolues/clôturées du ${dateIso}`
+            : `Supprime tous les ordres de travail planifiés le ${dateIso}`,
+        targetSection: 'schedule',
+        category: 'Ordres de travail',
+        changePreview: `Purge ${dateIso}`,
+        destructive: true,
+        payload: { dateIso, mode },
+      });
+    } else if (rawType === 'DELETE_REQUEST') {
+      const requestRef = cleanStr(p.requestRef || p.requestNumber || p.requestId || p.title || '', 120);
+      if (!requestRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_REQUEST',
+        label: `Supprimer la demande « ${requestRef} »`,
+        summary: 'Suppression définitive de la demande d’intervention (DI)',
+        targetSection: 'requests',
+        category: 'Demandes (DI)',
+        changePreview: 'Suppression DI',
+        destructive: true,
+        payload: {
+          requestRef,
+          ...(p.requestId ? { requestId: cleanStr(p.requestId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_PM_PLAN') {
+      const planRef = cleanStr(p.planRef || p.planId || p.code || p.title || '', 120);
+      if (!planRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_PM_PLAN',
+        label: `Supprimer le plan préventif « ${planRef} »`,
+        summary: 'Suppression définitive de ce plan de maintenance préventive',
+        targetSection: 'preventive',
+        category: 'Préventif',
+        changePreview: 'Suppression PM',
+        destructive: true,
+        payload: {
+          planRef,
+          ...(p.planId ? { planId: cleanStr(p.planId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_INSPECTION') {
+      const inspRef = cleanStr(p.inspRef || p.inspectionId || p.code || p.title || '', 120);
+      if (!inspRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_INSPECTION',
+        label: `Supprimer l’inspection « ${inspRef} »`,
+        summary: 'Suppression définitive de cette ronde / fiche d’inspection',
+        targetSection: 'inspections',
+        category: 'Inspections',
+        changePreview: 'Suppression ronde',
+        destructive: true,
+        payload: {
+          inspRef,
+          ...(p.inspectionId ? { inspectionId: cleanStr(p.inspectionId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_ASSET') {
+      const assetRef = cleanStr(p.assetRef || p.code || p.assetId || p.name || '', 120);
+      if (!assetRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_ASSET',
+        label: `Supprimer l’équipement « ${assetRef} »`,
+        summary: 'Suppression définitive de cet équipement du parc',
+        targetSection: 'assets',
+        category: 'Équipements',
+        changePreview: 'Suppression équipement',
+        destructive: true,
+        payload: {
+          assetRef,
+          ...(p.assetId ? { assetId: cleanStr(p.assetId, 80) } : {}),
+          ...(p.code ? { code: cleanStr(p.code, 40) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_SITE') {
+      const siteRef = cleanStr(p.siteRef || p.siteId || p.code || p.name || '', 120);
+      if (!siteRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_SITE',
+        label: `Supprimer le site « ${siteRef} »`,
+        summary: 'Suppression définitive de ce site / zone',
+        targetSection: 'sites',
+        category: 'Sites & Zones',
+        changePreview: 'Suppression site',
+        destructive: true,
+        payload: {
+          siteRef,
+          ...(p.siteId ? { siteId: cleanStr(p.siteId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_STOCK_PART') {
+      const partRef = cleanStr(p.partRef || p.stockPartId || p.reference || p.name || '', 120);
+      if (!partRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_STOCK_PART',
+        label: `Supprimer la pièce en stock « ${partRef} »`,
+        summary: 'Suppression définitive de cette référence du magasin',
+        targetSection: 'vouchers',
+        category: 'Magasin / Stock',
+        changePreview: 'Suppression stock',
+        destructive: true,
+        payload: {
+          partRef,
+          ...(p.stockPartId ? { stockPartId: cleanStr(p.stockPartId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_MISSING_PART') {
+      const partRef = cleanStr(p.partRef || p.missingPartId || p.reference || p.name || '', 120);
+      if (!partRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_MISSING_PART',
+        label: `Supprimer la pièce manquante « ${partRef} »`,
+        summary: 'Retrait définitif de cette pièce manquante',
+        targetSection: 'vouchers',
+        category: 'Pièces manquantes',
+        changePreview: 'Suppression pièce',
+        destructive: true,
+        payload: {
+          partRef,
+          ...(p.missingPartId ? { missingPartId: cleanStr(p.missingPartId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_VOUCHER') {
+      const voucherRef = cleanStr(p.voucherRef || p.voucherId || p.number || p.title || '', 120);
+      if (!voucherRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_VOUCHER',
+        label: `Supprimer le bon « ${voucherRef} »`,
+        summary: 'Suppression définitive de ce bon de sortie',
+        targetSection: 'vouchers',
+        category: 'Bons de sortie',
+        changePreview: 'Suppression bon',
+        destructive: true,
+        payload: {
+          voucherRef,
+          ...(p.voucherId ? { voucherId: cleanStr(p.voucherId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_SUPPLIER') {
+      const supplierRef = cleanStr(p.supplierRef || p.supplierId || p.name || '', 120);
+      if (!supplierRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_SUPPLIER',
+        label: `Supprimer le fournisseur « ${supplierRef} »`,
+        summary: 'Suppression définitive de ce fournisseur',
+        targetSection: 'suppliers',
+        category: 'Fournisseurs',
+        changePreview: 'Suppression fournisseur',
+        destructive: true,
+        payload: {
+          supplierRef,
+          ...(p.supplierId ? { supplierId: cleanStr(p.supplierId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_TEAM_MEMBER') {
+      const memberRef = cleanStr(p.memberRef || p.memberId || p.name || '', 120);
+      if (!memberRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_TEAM_MEMBER',
+        label: `Retirer « ${memberRef} » de l’équipe`,
+        summary: 'Suppression définitive de cette fiche membre',
+        targetSection: 'team',
+        category: 'Équipe',
+        changePreview: 'Suppression membre',
+        destructive: true,
+        payload: {
+          memberRef,
+          ...(p.memberId ? { memberId: cleanStr(p.memberId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_BILLING_DOC') {
+      const docRef = cleanStr(p.docRef || p.number || p.docId || p.subject || '', 120);
+      if (!docRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_BILLING_DOC',
+        label: `Supprimer le devis/facture « ${docRef} »`,
+        summary: 'Suppression du document (bloqué automatiquement si facture déjà payée)',
+        targetSection: 'billing',
+        category: 'Facturation',
+        changePreview: 'Suppression doc',
+        destructive: true,
+        payload: {
+          docRef,
+          ...(p.docId ? { docId: cleanStr(p.docId, 80) } : {}),
+        },
+      });
+    } else if (rawType === 'DELETE_DOCUMENT') {
+      const documentRef = cleanStr(p.documentRef || p.documentId || p.title || '', 120);
+      if (!documentRef) continue;
+      out.push({
+        id,
+        type: 'DELETE_DOCUMENT',
+        label: `Supprimer le document GED « ${documentRef} »`,
+        summary: 'Suppression définitive de ce document technique',
+        targetSection: 'documents',
+        category: 'Documents GED',
+        changePreview: 'Suppression GED',
+        destructive: true,
+        payload: {
+          documentRef,
+          ...(p.documentId ? { documentId: cleanStr(p.documentId, 80) } : {}),
         },
       });
     }

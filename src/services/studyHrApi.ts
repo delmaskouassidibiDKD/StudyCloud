@@ -448,6 +448,7 @@ export const studyHrApi = {
     modelUsed: string;
     creditsUsed: number;
     creditsRemaining: number | null;
+    truncated?: boolean;
   }> => {
     if (!opts?.onStreamDelta) {
       return studyHrFetch('/api/studyhr/ai/assist', {

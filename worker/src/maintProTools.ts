@@ -87,7 +87,7 @@ function normalizeToolPayloadInput(rawPayload: unknown, extraParamsJson?: string
     }
   }
   // Si un modèle a sérialisé rows/updates/lines/points/items en chaîne JSON, on les parse proprement
-  for (const arrKey of ['rows', 'updates', 'columns', 'lines', 'points', 'items', 'technicianNames', 'checklist', 'skills', 'certifications']) {
+  for (const arrKey of ['rows', 'updates', 'columns', 'lines', 'points', 'items', 'technicianNames', 'checklist', 'skills', 'certifications', 'rowNumbers']) {
     if (typeof base[arrKey] === 'string') {
       try {
         const parsed = JSON.parse(base[arrKey]);
@@ -756,12 +756,14 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
 
   const propose_workboard_action = tool({
     description:
-      'Propose une action sur les Tableaux de suivi 3D : créer un tableau (CREATE_WORKBOARD_SHEET), ajouter des lignes (ADD_WORKBOARD_ROWS), modifier cellules/cocher OK/prix/lieu (UPDATE_WORKBOARD_CELLS), formater (FORMAT_WORKBOARD), ajouter une colonne (ADD_WORKBOARD_COLUMN), consolider le mois (SYNC_WORKBOARD_MONTH), cocher le suivi 01..31 ou S1..S5 (UPDATE_WORKBOARD_TRACKER), ou convertir une ligne en OT officiel (CONVERT_WORKBOARD_ROW_TO_TASK).',
+      'Propose une action sur les Tableaux de suivi 3D : créer un tableau (CREATE_WORKBOARD_SHEET), ajouter des lignes (ADD_WORKBOARD_ROWS), modifier cellules/cocher OK/prix/lieu (UPDATE_WORKBOARD_CELLS), supprimer des lignes ou vider une feuille (DELETE_WORKBOARD_ROWS), supprimer un onglet/feuille (DELETE_WORKBOARD_SHEET), formater (FORMAT_WORKBOARD), ajouter une colonne (ADD_WORKBOARD_COLUMN), consolider le mois (SYNC_WORKBOARD_MONTH), cocher le suivi 01..31 ou S1..S5 (UPDATE_WORKBOARD_TRACKER), ou convertir une ligne en OT officiel (CONVERT_WORKBOARD_ROW_TO_TASK).',
     inputSchema: z.object({
       actionType: z.enum([
         'CREATE_WORKBOARD_SHEET',
         'ADD_WORKBOARD_ROWS',
         'UPDATE_WORKBOARD_CELLS',
+        'DELETE_WORKBOARD_ROWS',
+        'DELETE_WORKBOARD_SHEET',
         'FORMAT_WORKBOARD',
         'ADD_WORKBOARD_COLUMN',
         'SYNC_WORKBOARD_MONTH',
@@ -780,6 +782,10 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
           rows: z.array(z.any()).optional().describe('Liste des lignes à ajouter (objets {DATE, "ZON./MAC.", PROBLEME, ACTION, EQUIPE, DELAI, S, costFcfa, location, done} ou tableaux)'),
           updates: z.array(z.any()).optional().describe('Liste de modifications [{rowNumber, done, costFcfa, location, cells: {...}}]'),
           rowNumber: z.number().optional().describe('Numéro de ligne (1-indexé)'),
+          rowNumbers: z.array(z.number()).optional().describe('Liste des numéros de lignes (1-indexés) à supprimer pour DELETE_WORKBOARD_ROWS'),
+          matchText: z.string().optional().describe('Texte présent dans les lignes à supprimer pour DELETE_WORKBOARD_ROWS'),
+          deleteAllEmpty: z.boolean().optional().describe('Supprimer toutes les lignes vides du tableau'),
+          clearAllRows: z.boolean().optional().describe('Vider toutes les lignes du tableau'),
           label: z.string().optional().describe('Libellé de colonne à ajouter'),
           width: z.number().optional(),
           headerColor: z.string().optional(),
@@ -800,13 +806,16 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
 
   const propose_work_order_action = tool({
     description:
-      'Propose une action sur les Ordres de Travail (OT) : créer un OT (CREATE_TASK), modifier statut/équipe/dates/cause racine/résolution/temps arrêt/coût/HSE (UPDATE_TASK), consommer une pièce du magasin sur un OT (CONSUME_TASK_PART), ou joindre une photo envoyée dans le chat à un OT (ATTACH_CHAT_IMAGE_TO_TASK).',
+      'Propose une action sur les Ordres de Travail (OT) : créer un OT (CREATE_TASK), modifier statut/équipe/dates/cause racine/résolution/temps arrêt/coût/HSE (UPDATE_TASK), consommer une pièce du magasin sur un OT (CONSUME_TASK_PART), joindre une photo envoyée dans le chat à un OT (ATTACH_CHAT_IMAGE_TO_TASK), supprimer un OT (DELETE_TASK), ou vider les OT d’une date (CLEAR_DAY_TASKS).',
     inputSchema: z.object({
-      actionType: z.enum(['CREATE_TASK', 'UPDATE_TASK', 'CONSUME_TASK_PART', 'ATTACH_CHAT_IMAGE_TO_TASK']),
+      actionType: z.enum(['CREATE_TASK', 'UPDATE_TASK', 'CONSUME_TASK_PART', 'ATTACH_CHAT_IMAGE_TO_TASK', 'DELETE_TASK', 'CLEAR_DAY_TASKS']),
       payload: z
         .object({
           taskRef: z.string().optional(),
+          taskId: z.string().optional(),
           workOrderNumber: z.string().optional(),
+          dateIso: z.string().optional(),
+          mode: z.string().optional(),
           title: z.string().optional(),
           description: z.string().optional(),
           assetName: z.string().optional(),
@@ -838,12 +847,14 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
 
   const propose_request_action = tool({
     description:
-      'Propose une action sur les Demandes d’intervention (DI) : créer une demande (CREATE_REQUEST), qualifier/approuver/rejeter/clôturer une demande (UPDATE_REQUEST), ou convertir une demande existante en Ordre de Travail (CONVERT_REQUEST_TO_TASK).',
+      'Propose une action sur les Demandes d’intervention (DI) : créer une demande (CREATE_REQUEST), qualifier/approuver/rejeter/clôturer une demande (UPDATE_REQUEST), convertir une demande existante en Ordre de Travail (CONVERT_REQUEST_TO_TASK), ou supprimer une demande (DELETE_REQUEST).',
     inputSchema: z.object({
-      actionType: z.enum(['CREATE_REQUEST', 'UPDATE_REQUEST', 'CONVERT_REQUEST_TO_TASK']),
+      actionType: z.enum(['CREATE_REQUEST', 'UPDATE_REQUEST', 'CONVERT_REQUEST_TO_TASK', 'DELETE_REQUEST']),
       payload: z
         .object({
           requestRef: z.string().optional(),
+          requestId: z.string().optional(),
+          requestNumber: z.string().optional(),
           title: z.string().optional(),
           description: z.string().optional(),
           assetName: z.string().optional(),
@@ -865,13 +876,24 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
 
   const propose_preventive_inspection_action = tool({
     description:
-      'Propose une action sur la Maintenance Préventive ou les Inspections/Rondes : créer/modifier/déclencher un plan préventif (CREATE_PM_PLAN, UPDATE_PM_PLAN, TRIGGER_PM_PLAN) ou créer/saisir les relevés d’une inspection (CREATE_INSPECTION, UPDATE_INSPECTION).',
+      'Propose une action sur la Maintenance Préventive ou les Inspections/Rondes : créer/modifier/déclencher/supprimer un plan préventif (CREATE_PM_PLAN, UPDATE_PM_PLAN, TRIGGER_PM_PLAN, DELETE_PM_PLAN) ou créer/saisir/supprimer une inspection (CREATE_INSPECTION, UPDATE_INSPECTION, DELETE_INSPECTION).',
     inputSchema: z.object({
-      actionType: z.enum(['CREATE_PM_PLAN', 'UPDATE_PM_PLAN', 'TRIGGER_PM_PLAN', 'CREATE_INSPECTION', 'UPDATE_INSPECTION']),
+      actionType: z.enum([
+        'CREATE_PM_PLAN',
+        'UPDATE_PM_PLAN',
+        'TRIGGER_PM_PLAN',
+        'DELETE_PM_PLAN',
+        'CREATE_INSPECTION',
+        'UPDATE_INSPECTION',
+        'DELETE_INSPECTION',
+      ]),
       payload: z
         .object({
           planRef: z.string().optional(),
+          planId: z.string().optional(),
           inspRef: z.string().optional(),
+          inspectionId: z.string().optional(),
+          code: z.string().optional(),
           title: z.string().optional(),
           assetName: z.string().optional(),
           triggerType: z.string().optional(),
@@ -896,13 +918,15 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
 
   const propose_asset_site_action = tool({
     description:
-      'Propose une action sur le Parc Équipements ou les Sites/Zones : créer/modifier un équipement (CREATE_ASSET, UPDATE_ASSET), importer plusieurs équipements en masse (IMPORT_ASSETS_BULK), ou créer/modifier un site/zone (CREATE_SITE, UPDATE_SITE).',
+      'Propose une action sur le Parc Équipements ou les Sites/Zones : créer/modifier/supprimer un équipement (CREATE_ASSET, UPDATE_ASSET, DELETE_ASSET), importer plusieurs équipements en masse (IMPORT_ASSETS_BULK), ou créer/modifier/supprimer un site/zone (CREATE_SITE, UPDATE_SITE, DELETE_SITE).',
     inputSchema: z.object({
-      actionType: z.enum(['CREATE_ASSET', 'UPDATE_ASSET', 'IMPORT_ASSETS_BULK', 'CREATE_SITE', 'UPDATE_SITE']),
+      actionType: z.enum(['CREATE_ASSET', 'UPDATE_ASSET', 'IMPORT_ASSETS_BULK', 'DELETE_ASSET', 'CREATE_SITE', 'UPDATE_SITE', 'DELETE_SITE']),
       payload: z
         .object({
           assetRef: z.string().optional(),
+          assetId: z.string().optional(),
           siteRef: z.string().optional(),
+          siteId: z.string().optional(),
           code: z.string().optional(),
           name: z.string().optional(),
           category: z.string().optional(),
@@ -929,24 +953,33 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
 
   const propose_inventory_voucher_supplier_action = tool({
     description:
-      'Propose une action sur le Magasin, les Bons de sortie ou les Fournisseurs : créer/ajuster(+/-)/modifier une pièce stock (CREATE_STOCK_PART, ADJUST_STOCK_PART, UPDATE_STOCK_PART), créer/avancer une pièce manquante (CREATE_MISSING_PART, UPDATE_MISSING_PART), créer/avancer un bon de sortie (CREATE_VOUCHER, UPDATE_VOUCHER), ou créer/modifier un fournisseur (CREATE_SUPPLIER, UPDATE_SUPPLIER).',
+      'Propose une action sur le Magasin, les Bons de sortie ou les Fournisseurs : créer/ajuster/modifier/supprimer une pièce stock (CREATE_STOCK_PART, ADJUST_STOCK_PART, UPDATE_STOCK_PART, DELETE_STOCK_PART), créer/avancer/supprimer une pièce manquante (CREATE_MISSING_PART, UPDATE_MISSING_PART, DELETE_MISSING_PART), créer/avancer/supprimer un bon de sortie (CREATE_VOUCHER, UPDATE_VOUCHER, DELETE_VOUCHER), ou créer/modifier/supprimer un fournisseur (CREATE_SUPPLIER, UPDATE_SUPPLIER, DELETE_SUPPLIER).',
     inputSchema: z.object({
       actionType: z.enum([
         'CREATE_STOCK_PART',
         'ADJUST_STOCK_PART',
         'UPDATE_STOCK_PART',
+        'DELETE_STOCK_PART',
         'CREATE_MISSING_PART',
         'UPDATE_MISSING_PART',
+        'DELETE_MISSING_PART',
         'CREATE_VOUCHER',
         'UPDATE_VOUCHER',
+        'DELETE_VOUCHER',
         'CREATE_SUPPLIER',
         'UPDATE_SUPPLIER',
+        'DELETE_SUPPLIER',
       ]),
       payload: z
         .object({
           partRef: z.string().optional(),
+          stockPartId: z.string().optional(),
+          missingPartId: z.string().optional(),
           voucherRef: z.string().optional(),
+          voucherId: z.string().optional(),
           supplierRef: z.string().optional(),
+          supplierId: z.string().optional(),
+          number: z.string().optional(),
           reference: z.string().optional(),
           name: z.string().optional(),
           title: z.string().optional(),
@@ -984,20 +1017,28 @@ export function createMaintProAgentTools(ctx: MaintToolsBuildContext): MaintTool
 
   const propose_team_billing_ged_action = tool({
     description:
-      'Propose une action sur l’Équipe, la Facturation ou les Documents techniques (GED) : créer/modifier un membre ou ses habilitations (CREATE_TEAM_MEMBER, UPDATE_TEAM_MEMBER), créer/modifier un devis ou une facture (CREATE_BILLING_DOC, UPDATE_BILLING_DOC), transformer un devis en facture (CONVERT_QUOTE_TO_INVOICE), ou classer un fichier/photo envoyé dans le chat dans la GED (ARCHIVE_CHAT_ATTACHMENT_TO_GED).',
+      'Propose une action sur l’Équipe, la Facturation ou les Documents techniques (GED) : créer/modifier/supprimer un membre (CREATE_TEAM_MEMBER, UPDATE_TEAM_MEMBER, DELETE_TEAM_MEMBER), créer/modifier/supprimer un devis ou une facture non payée (CREATE_BILLING_DOC, UPDATE_BILLING_DOC, DELETE_BILLING_DOC), transformer un devis en facture (CONVERT_QUOTE_TO_INVOICE), ou classer/supprimer un document en GED (ARCHIVE_CHAT_ATTACHMENT_TO_GED, DELETE_DOCUMENT).',
     inputSchema: z.object({
       actionType: z.enum([
         'CREATE_TEAM_MEMBER',
         'UPDATE_TEAM_MEMBER',
+        'DELETE_TEAM_MEMBER',
         'CREATE_BILLING_DOC',
         'UPDATE_BILLING_DOC',
         'CONVERT_QUOTE_TO_INVOICE',
+        'DELETE_BILLING_DOC',
         'ARCHIVE_CHAT_ATTACHMENT_TO_GED',
+        'DELETE_DOCUMENT',
       ]),
       payload: z
         .object({
           memberRef: z.string().optional(),
+          memberId: z.string().optional(),
           docRef: z.string().optional(),
+          docId: z.string().optional(),
+          number: z.string().optional(),
+          documentRef: z.string().optional(),
+          documentId: z.string().optional(),
           name: z.string().optional(),
           role: z.string().optional(),
           specialty: z.string().optional(),

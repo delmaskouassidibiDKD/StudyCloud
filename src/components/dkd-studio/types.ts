@@ -174,6 +174,7 @@ export interface StudioChatMessage {
   creditsSpent?: number;
   imagePreview?: string;
   snapshotBefore?: Record<string, string>;
+  truncated?: boolean;
 }
 
 export interface StudioProjectSummary {

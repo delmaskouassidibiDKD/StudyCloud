@@ -137,6 +137,7 @@ interface SellerAiUiMessage {
   credits_deducted?: number;
   modelUsed?: string;
   isError?: boolean;
+  truncated?: boolean;
   createdAt: number;
 }
 
@@ -1148,6 +1149,7 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         credits: aiRes.credits,
         credits_deducted: aiRes.credits_deducted,
         modelUsed: aiRes.model || activeModelDisplayName,
+        truncated: Boolean(aiRes.truncated),
         createdAt: Date.now(),
       };
 
@@ -1707,54 +1709,76 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
                         <MathText text={msg.content} />
                       </div>
                       {!msg.isError && (
-                        <div className="flex items-center gap-1.5 pl-1 text-[10.5px] text-zinc-400 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              navigator.clipboard?.writeText(msg.content);
-                              setCopiedMsgId(msg.id);
-                              setTimeout(() => setCopiedMsgId((cur) => (cur === msg.id ? null : cur)), 1800);
-                            }}
-                            className="p-1 rounded-lg hover:bg-zinc-800 hover:text-white cursor-pointer"
-                            title="Copier"
-                          >
-                            {copiedMsgId === msg.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleReactMessage(msg.id, 'like')}
-                            className={`p-1 rounded-lg hover:bg-zinc-800 cursor-pointer ${
-                              msg.reaction === 'like' ? 'text-emerald-400' : 'hover:text-white'
-                            }`}
-                            title="Utile"
-                          >
-                            <ThumbsUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleReactMessage(msg.id, 'dislike')}
-                            className={`p-1 rounded-lg hover:bg-zinc-800 cursor-pointer ${
-                              msg.reaction === 'dislike' ? 'text-rose-400' : 'hover:text-white'
-                            }`}
-                            title="À améliorer"
-                          >
-                            <ThumbsDown className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenCreditsMsgIds((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(msg.id)) next.delete(msg.id);
-                                else next.add(msg.id);
-                                return next;
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-700 text-amber-300 font-bold cursor-pointer"
-                          >
-                            <Coins className="w-3 h-3" />
-                            <span>{showCredits ? `Consommation : ${getMessageCreditsDisplay(msg)}` : 'Crédits'}</span>
-                          </button>
+                        <div className="space-y-2">
+                          {msg.sender === 'ai' &&
+                            msg.id === messages[messages.length - 1]?.id &&
+                            Boolean(msg.truncated) &&
+                            !isThinking && (
+                              <div className="pl-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleSendMessage(
+                                      'Continue exactement là où tu t’es arrêté, sans répéter ce que tu as déjà écrit.'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 hover:text-white text-xs font-bold transition-colors cursor-pointer"
+                                >
+                                  <span>Continuer la réponse</span>
+                                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                                </button>
+                              </div>
+                            )}
+
+                          <div className="flex items-center gap-1.5 pl-1 text-[10.5px] text-zinc-400 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(msg.content);
+                                setCopiedMsgId(msg.id);
+                                setTimeout(() => setCopiedMsgId((cur) => (cur === msg.id ? null : cur)), 1800);
+                              }}
+                              className="p-1 rounded-lg hover:bg-zinc-800 hover:text-white cursor-pointer"
+                              title="Copier"
+                            >
+                              {copiedMsgId === msg.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReactMessage(msg.id, 'like')}
+                              className={`p-1 rounded-lg hover:bg-zinc-800 cursor-pointer ${
+                                msg.reaction === 'like' ? 'text-emerald-400' : 'hover:text-white'
+                              }`}
+                              title="Utile"
+                            >
+                              <ThumbsUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReactMessage(msg.id, 'dislike')}
+                              className={`p-1 rounded-lg hover:bg-zinc-800 cursor-pointer ${
+                                msg.reaction === 'dislike' ? 'text-rose-400' : 'hover:text-white'
+                              }`}
+                              title="À améliorer"
+                            >
+                              <ThumbsDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenCreditsMsgIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(msg.id)) next.delete(msg.id);
+                                  else next.add(msg.id);
+                                  return next;
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-700 text-amber-300 font-bold cursor-pointer"
+                            >
+                              <Coins className="w-3 h-3" />
+                              <span>{showCredits ? `Consommation : ${getMessageCreditsDisplay(msg)}` : 'Crédits'}</span>
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

@@ -719,6 +719,7 @@ export interface AxioAiModelOption {
   direct_file_mode?: boolean;
   paid_credits_only?: boolean;
   detected_vision?: boolean;
+  supports_vision?: boolean;
 }
 
 export interface AxioAiConversation {
@@ -775,6 +776,7 @@ export interface AxioAiChatMessage {
   modelUsed?: string;
   intent?: string;
   creditsUsed?: number;
+  truncated?: boolean;
   createdAt: number;
 }
 

@@ -118,6 +118,7 @@ export interface CreationAgentState {
   creditsSpentSession: number;
   creditsRemaining: number | null;
   lastError: string | null;
+  lastTurnTruncated?: boolean;
   updatedAt: string;
 }
 
@@ -134,6 +135,7 @@ const DEFAULT_CREATION_STATE: CreationAgentState = {
   creditsSpentSession: 0,
   creditsRemaining: null,
   lastError: null,
+  lastTurnTruncated: false,
   updatedAt: new Date(0).toISOString(),
 };
 
@@ -2228,6 +2230,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
         execute: async ({ writer }) => {
           let succeeded = false;
           let lastErrMsg = "";
+          let turnTruncated = false;
 
           for (let idx = 0; idx < attemptChain.length; idx++) {
             const attempt = attemptChain[idx];
@@ -2236,6 +2239,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
             let emittedText = "";
             let textStarted = false;
             let attemptErr: unknown = null;
+            let attemptFinishReason = "";
             const textId = `txt_${Date.now()}_${idx}`;
 
             try {
@@ -2248,9 +2252,12 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
                   ? { tools: attempt.tools, stopWhen: stepCountIs(5) }
                   : {}),
                 abortSignal: options?.abortSignal,
-                onStepFinish: ({ usage }) => {
+                onStepFinish: ({ usage, finishReason }) => {
                   totalInputTokens += Number(usage?.inputTokens || 0);
                   totalOutputTokens += Number(usage?.outputTokens || 0);
+                  if (typeof finishReason === "string" && finishReason) {
+                    attemptFinishReason = finishReason;
+                  }
                 },
                 onError: ({ error }) => {
                   attemptErr = error;
@@ -2267,6 +2274,9 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
                   emittedText += part.text;
                   emittedCharsTotal += part.text.length;
                   writer.write({ type: "text-delta", id: textId, delta: part.text });
+                } else if (part.type === "finish") {
+                  const fr = String((part as any).finishReason || "");
+                  if (fr) attemptFinishReason = fr;
                 } else if (part.type === "error") {
                   attemptErr = (part as any).error || new Error("Erreur flux LLM");
                   break;
@@ -2277,9 +2287,18 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
                 writer.write({ type: "text-end", id: textId });
               }
 
+              if (!attemptFinishReason) {
+                attemptFinishReason = String(
+                  (await Promise.resolve((res as any).finishReason).catch(() => "")) || ""
+                );
+              }
+              const hitTokenLimit =
+                attemptFinishReason === "length" || attemptFinishReason === "max_tokens";
+
               const createdArtifactDuringAttempt = (this.state.creationsCount || 0) > initialCreationsCount;
 
               if (emittedText.trim().length > 0) {
+                turnTruncated = hitTokenLimit;
                 succeeded = true;
                 break;
               }
@@ -2288,6 +2307,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
                 writer.write({ type: "text-start", id: `${textId}_done` });
                 writer.write({ type: "text-delta", id: `${textId}_done`, delta: confirmText });
                 writer.write({ type: "text-end", id: `${textId}_done` });
+                turnTruncated = false;
                 succeeded = true;
                 break;
               }
@@ -2318,10 +2338,15 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
             this.patchState({
               status: "idle",
               lastError: lastErrMsg ? lastErrMsg.slice(0, 200) : null,
+              lastTurnTruncated: false,
             });
             await finalizeBilling("error");
           } else {
-            this.patchState({ status: "idle", lastError: null });
+            this.patchState({
+              status: "idle",
+              lastError: null,
+              lastTurnTruncated: turnTruncated,
+            });
             await finalizeBilling("completed");
           }
         },

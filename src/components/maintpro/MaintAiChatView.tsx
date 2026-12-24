@@ -1454,6 +1454,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           ? {
               ...res.assistantMessage,
               toolTraces: res.toolTraces || res.assistantMessage.toolTraces || [],
+              truncated: Boolean(res.truncated || res.assistantMessage.truncated),
             }
           : {
               id: `ai_${Date.now()}`,
@@ -1474,6 +1475,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
               blockedBySafety: Boolean(res.blockedBySafety),
               tokensUsed: Number(res.tokensUsed || 0),
               creditsUsed: Number(res.creditsUsed || 0),
+              truncated: Boolean(res.truncated),
               createdAt: new Date().toISOString(),
             };
 
@@ -2213,6 +2215,10 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                         const selectedActions = proposed.filter((a) => !uncheckedMap[a.id]);
                         const selectedCount = selectedActions.length;
                         const isMulti = proposed.length > 1;
+                        const isActionDestructive = (a: { type: string; destructive?: boolean }) =>
+                          Boolean(a.destructive) || a.type.startsWith('DELETE_') || a.type === 'CLEAR_DAY_TASKS';
+                        const hasDestructive = proposed.some(isActionDestructive);
+                        const hasSelectedDestructive = selectedActions.some(isActionDestructive);
 
                         const toggleActionCheck = (actionId: string) => {
                           setUncheckedActionIdsByMsg((prev) => {
@@ -2225,13 +2231,36 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                         };
 
                         return (
-                          <div className="rounded-xl border border-[#2457D6]/30 dark:border-blue-500/35 bg-blue-50/60 dark:bg-[#1B2A3C] p-4 space-y-3">
+                          <div
+                            className={`rounded-xl border p-4 space-y-3 ${
+                              hasDestructive
+                                ? 'border-rose-400/50 dark:border-rose-500/45 bg-rose-50/75 dark:bg-rose-950/25'
+                                : 'border-[#2457D6]/30 dark:border-blue-500/35 bg-blue-50/60 dark:bg-[#1B2A3C]'
+                            }`}
+                          >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-[13px] font-bold text-[#1D46B3] dark:text-blue-300">
-                                Proposition d’actions ({proposed.length} action{proposed.length > 1 ? 's' : ''})
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-[13px] font-bold ${
+                                  hasDestructive
+                                    ? 'text-rose-700 dark:text-rose-300'
+                                    : 'text-[#1D46B3] dark:text-blue-300'
+                                }`}
+                              >
+                                {hasDestructive && <AlertTriangle className="w-4 h-4 shrink-0" />}
+                                <span>
+                                  {hasDestructive
+                                    ? `Confirmation de suppression (${proposed.length} action${proposed.length > 1 ? 's' : ''})`
+                                    : `Proposition d’actions (${proposed.length} action${proposed.length > 1 ? 's' : ''})`}
+                                </span>
                               </span>
                               {!execResults && isMulti && (
-                                <span className="text-[11px] font-semibold text-slate-600 dark:text-blue-200/80">
+                                <span
+                                  className={`text-[11px] font-semibold ${
+                                    hasDestructive
+                                      ? 'text-rose-700/80 dark:text-rose-200/80'
+                                      : 'text-slate-600 dark:text-blue-200/80'
+                                  }`}
+                                >
                                   {selectedCount}/{proposed.length} sélectionnée{selectedCount > 1 ? 's' : ''}
                                 </span>
                               )}
@@ -2242,6 +2271,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                                 const resItem = execResults?.find((r) => r.actionId === act.id);
                                 const isChecked = !uncheckedMap[act.id];
                                 const wasSkipped = Boolean(execResults) && !resItem;
+                                const actDestructive = isActionDestructive(act);
 
                                 return (
                                   <div
@@ -2249,6 +2279,8 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                                     className={`p-2.5 rounded-lg border flex items-start justify-between gap-3 transition-opacity ${
                                       wasSkipped || (!execResults && !isChecked)
                                         ? 'bg-white/50 dark:bg-[#141E27]/50 border-slate-200/60 dark:border-[#293746]/60 opacity-60'
+                                        : actDestructive
+                                        ? 'bg-white/95 dark:bg-[#1E151B] border-rose-300/80 dark:border-rose-500/40'
                                         : 'bg-white/95 dark:bg-[#141E27] border-slate-200/80 dark:border-[#293746]'
                                     }`}
                                   >
@@ -2261,7 +2293,9 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                                           aria-label={isChecked ? 'Désélectionner cette action' : 'Sélectionner cette action'}
                                           className={`mt-0.5 w-4.5 h-4.5 rounded border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                                             isChecked
-                                              ? 'bg-[#2457D6] border-[#2457D6] text-white'
+                                              ? actDestructive
+                                                ? 'bg-rose-600 border-rose-600 text-white'
+                                                : 'bg-[#2457D6] border-[#2457D6] text-white'
                                               : 'bg-white dark:bg-[#1B2632] border-slate-300 dark:border-[#3A4D60]'
                                           }`}
                                         >
@@ -2270,13 +2304,24 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                                       )}
                                       <div className="min-w-0 space-y-0.5">
                                         <div className="flex flex-wrap items-center gap-1.5">
+                                          {actDestructive && (
+                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/70 border border-rose-300/80 dark:border-rose-500/50 text-[10px] font-bold uppercase tracking-wide text-rose-700 dark:text-rose-300">
+                                              Suppression définitive
+                                            </span>
+                                          )}
                                           {act.category && (
                                             <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#223244] text-[10px] font-bold uppercase tracking-wide text-slate-600 dark:text-blue-200">
                                               {act.category}
                                             </span>
                                           )}
                                           {act.changePreview && (
-                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-700/50 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                            <span
+                                              className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10.5px] font-semibold ${
+                                                actDestructive
+                                                  ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200/80 dark:border-rose-700/50 text-rose-700 dark:text-rose-300'
+                                                  : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200/80 dark:border-emerald-700/50 text-emerald-700 dark:text-emerald-300'
+                                              }`}
+                                            >
                                               {act.changePreview}
                                             </span>
                                           )}
@@ -2299,7 +2344,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                                           }`}
                                         >
                                           {resItem.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
-                                          <span>{resItem.ok ? 'Enregistré' : 'Échec'}</span>
+                                          <span>{resItem.ok ? (actDestructive ? 'Supprimé' : 'Enregistré') : 'Échec'}</span>
                                         </span>
                                         {resItem.ok && onNavigate && resItem.targetSection && (
                                           <button
@@ -2320,8 +2365,16 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
 
                             {!execResults && (
                               <div className="space-y-2.5 pt-1">
-                                <p className="text-[11.5px] font-medium text-[#1D46B3] dark:text-blue-200/90">
-                                  {isMulti
+                                <p
+                                  className={`text-[11.5px] font-medium ${
+                                    hasSelectedDestructive
+                                      ? 'text-rose-700 dark:text-rose-200/90'
+                                      : 'text-[#1D46B3] dark:text-blue-200/90'
+                                  }`}
+                                >
+                                  {hasSelectedDestructive
+                                    ? 'Attention : cette suppression est définitive. Vérifiez la sélection puis confirmez pour exécuter dans MaintPro.'
+                                    : isMulti
                                     ? 'Décochez une ligne si nécessaire, puis confirmez pour exécuter dans MaintPro.'
                                     : 'J’attends votre confirmation pour effectuer cette tâche.'}
                                 </p>
@@ -2330,16 +2383,26 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                                     type="button"
                                     disabled={executingMsgId === msg.id || selectedCount === 0}
                                     onClick={() => void handleAcceptActions(msg.id, selectedActions)}
-                                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
+                                    className={`inline-flex items-center gap-1.5 h-9 px-4 rounded-md disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors ${
+                                      hasSelectedDestructive
+                                        ? 'bg-rose-600 hover:bg-rose-700'
+                                        : 'bg-emerald-600 hover:bg-emerald-700'
+                                    }`}
                                   >
                                     {executingMsgId === msg.id ? (
                                       <AiBreathingLoader size="sm" tone="white" />
+                                    ) : hasSelectedDestructive ? (
+                                      <AlertTriangle className="w-4 h-4" />
                                     ) : (
                                       <CheckCircle2 className="w-4 h-4" />
                                     )}
                                     <span>
                                       {executingMsgId === msg.id
                                         ? 'Exécution en cours…'
+                                        : hasSelectedDestructive
+                                        ? !isMulti
+                                          ? 'Confirmer la suppression'
+                                          : `Confirmer la suppression (${selectedCount}/${proposed.length})`
                                         : !isMulti
                                         ? 'Accepter et enregistrer'
                                         : selectedCount === proposed.length
@@ -2361,6 +2424,24 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                           </div>
                         );
                       })()}
+
+                      {/* Bouton Continuer la réponse — affiché STRICTEMENT si la limite de tokens a été atteinte */}
+                      {msg.id === messages[messages.length - 1]?.id && Boolean(msg.truncated) && !sending && (
+                        <div className="pt-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSend(
+                                'Continue exactement là où tu t’es arrêté, sans répéter ce que tu as déjà écrit.'
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-400/60 dark:border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-xs font-bold text-amber-800 dark:text-amber-200 transition-colors cursor-pointer"
+                          >
+                            <span>Continuer la réponse</span>
+                            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                        </div>
+                      )}
 
                       {/* 2 à 3 questions de suivi cliquables (masquées tant qu'une confirmation d'action est en attente) */}
                       {!(proposed.length > 0 && !execResults && !isDismissed) &&

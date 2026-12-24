@@ -177,6 +177,7 @@ interface UiChatMessage {
   credits_deducted?: number;
   isStreaming?: boolean;
   isError?: boolean;
+  truncated?: boolean;
   createdAt: number;
 }
 
@@ -1798,8 +1799,8 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
   };
 
   // Envoi d'un message à l'Assistant Delmas (facturation en crédits IA selon les tokens consommés, identique au Menu Création)
-  const handleSendMessage = async () => {
-    const rawText = inputValue.trim();
+  const handleSendMessage = async (overridePrompt?: string) => {
+    const rawText = (typeof overridePrompt === 'string' ? overridePrompt : inputValue).trim();
     if ((!rawText && pendingAttachments.length === 0) || isGenerating || isImportingFiles) {
       return;
     }
@@ -1932,7 +1933,9 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     upsertOptimisticConversation(targetConversationId, autoTitle, liveContext);
 
     setMessages(messagesWithUser);
-    setInputValue('');
+    if (typeof overridePrompt !== 'string') {
+      setInputValue('');
+    }
     setPendingAttachments([]);
     setFileUploadWarning(null);
 
@@ -2705,6 +2708,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
           credits: respCredits,
           credits_deducted: respCredits,
           isStreaming: false,
+          truncated: Boolean(aiRes?.truncated),
           createdAt: Date.now(),
         };
         const baseLive = liveMessagesByConvRef.current.get(targetConversationId) || messagesWithUser;
@@ -3825,6 +3829,26 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
 
                     {!msg.isStreaming && msg.content && !msg.isError && (
                       <div className="flex flex-col mt-2.5 pl-1">
+                        {msg.sender === 'ai' &&
+                          msg.id === messages[messages.length - 1]?.id &&
+                          Boolean(msg.truncated) &&
+                          !isGenerating && (
+                            <div className="mb-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleSendMessage(
+                                    'Continue exactement là où tu t’es arrêté, sans répéter ce que tu as déjà écrit.'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 hover:text-white text-xs font-bold transition-colors cursor-pointer"
+                              >
+                                <span>Continuer la réponse</span>
+                                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                              </button>
+                            </div>
+                          )}
+
                         {/* Pastille de consommation en crédits IA (identique au Menu Création) */}
                         {openCreditsMsgIds.has(msg.id) && (
                           <div className="mb-2 px-2.5 py-1 rounded-lg bg-zinc-900/95 border border-amber-500/35 text-amber-300 inline-flex items-center gap-1.5 text-xs animate-fadeIn shadow-xs w-fit">

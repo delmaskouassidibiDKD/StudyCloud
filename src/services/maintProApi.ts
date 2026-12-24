@@ -68,6 +68,7 @@ export interface LiaAssistResponse {
   toolTraces?: MaintAiToolTrace[];
   dataLimits: string[];
   draft: MaintAiDraft | null;
+  truncated?: boolean;
   userMessage?: MaintAiChatMessage;
   assistantMessage?: MaintAiChatMessage;
 }

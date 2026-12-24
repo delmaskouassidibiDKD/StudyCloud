@@ -997,6 +997,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           modelUsed: res.modelUsed,
           intent: res.intent,
           creditsUsed: res.creditsUsed,
+          truncated: Boolean(res.truncated),
           createdAt: Date.now(),
         };
 
@@ -1820,6 +1821,27 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                         )}
                       </div>
                     )}
+
+                    {/* Bouton Continuer la réponse — affiché STRICTEMENT si la limite de tokens a été atteinte */}
+                    {!isUser &&
+                      msg.id === messages[messages.length - 1]?.id &&
+                      Boolean(msg.truncated) &&
+                      !sending && (
+                        <div className="mt-3 pt-2 border-t border-slate-100 dark:border-white/10">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSend(
+                                'Continue exactement là où tu t’es arrêté, sans répéter ce que tu as déjà écrit.'
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/60 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25 cursor-pointer"
+                          >
+                            <span>Continuer la réponse</span>
+                            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                          </button>
+                        </div>
+                      )}
 
                     {/* Questions de suivi cliquables (masquées tant qu'une confirmation d'action est en attente) */}
                     {!isUser &&

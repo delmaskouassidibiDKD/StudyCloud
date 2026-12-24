@@ -93,6 +93,8 @@ export interface EdgeGenerateResult {
   error?: string;
   toolCallCount?: number;
   extractedVisualDigest?: string;
+  finishReason?: string;
+  truncated?: boolean;
 }
 
 // ============================================================================
@@ -1246,6 +1248,8 @@ async function runSingleStreamSdkCall(params: {
     }
 
     const usageAny: any = await Promise.resolve(result.usage).catch(() => ({}));
+    const finishReason = String(await Promise.resolve((result as any).finishReason).catch(() => '') || '');
+    const truncated = finishReason === 'length' || finishReason === 'max_tokens';
     const pTok = Number(usageAny?.inputTokens || usageAny?.promptTokens || params.estPromptTokens);
     const cTok = Number(usageAny?.outputTokens || usageAny?.completionTokens || Math.ceil(trimmed.length / 4));
     return {
@@ -1258,6 +1262,8 @@ async function runSingleStreamSdkCall(params: {
       provider: params.provider,
       emittedAny,
       toolCallCount,
+      finishReason: finishReason || undefined,
+      truncated,
     };
   } catch (err: any) {
     return {
@@ -1365,6 +1371,8 @@ async function runSingleSdkCall(params: {
       };
     }
     const usageAny: any = res.usage || {};
+    const finishReason = String((res as any).finishReason || '');
+    const truncated = finishReason === 'length' || finishReason === 'max_tokens';
     const pTok = Number(usageAny.inputTokens || usageAny.promptTokens || params.estPromptTokens);
     const cTok = Number(usageAny.outputTokens || usageAny.completionTokens || Math.ceil(text.length / 4));
     return {
@@ -1376,6 +1384,8 @@ async function runSingleSdkCall(params: {
       modelId: params.modelId,
       provider: params.provider,
       toolCallCount,
+      finishReason: finishReason || undefined,
+      truncated,
     };
   } catch (err: any) {
     return {

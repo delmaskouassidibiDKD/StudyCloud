@@ -707,6 +707,29 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                       );
                     })()}
 
+                  {msg.role === 'assistant' &&
+                    msgIdx === messages.length - 1 &&
+                    Boolean(msg.truncated) &&
+                    !isRunning && (
+                      <div className="mt-2 pt-2 border-t border-neutral-800/80 flex justify-start">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            isNearBottomRef.current = true;
+                            onSendPrompt({
+                              prompt: 'Continue exactement là où tu t’es arrêté, sans répéter ce que tu as déjà écrit.',
+                              mode: permissionMode === 'plan' ? 'plan' : mode,
+                              imageDataUrl: null,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-[11px] font-bold text-amber-200 hover:text-white cursor-pointer transition-colors"
+                        >
+                          <span>Continuer la réponse</span>
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                        </button>
+                      </div>
+                    )}
+
                   {msg.role === 'assistant' && (msg.creditsSpent !== undefined || msg.snapshotBefore) && (
                     <div className="mt-2 pt-2 border-t border-neutral-800/80 flex items-center justify-between gap-2 text-[10px] text-neutral-500">
                       <span>

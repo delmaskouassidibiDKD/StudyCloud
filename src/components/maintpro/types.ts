@@ -478,49 +478,65 @@ export type MaintAiActionType =
   | 'SYNC_WORKBOARD_MONTH'
   | 'UPDATE_WORKBOARD_TRACKER'
   | 'CONVERT_WORKBOARD_ROW_TO_TASK'
+  | 'DELETE_WORKBOARD_ROWS'
+  | 'DELETE_WORKBOARD_SHEET'
   // Demandes d'intervention (DI)
   | 'CREATE_REQUEST'
   | 'UPDATE_REQUEST'
   | 'CONVERT_REQUEST_TO_TASK'
+  | 'DELETE_REQUEST'
   // Ordres de travail (OT)
   | 'CREATE_TASK'
   | 'UPDATE_TASK'
   | 'CONSUME_TASK_PART'
   | 'ATTACH_CHAT_IMAGE_TO_TASK'
+  | 'DELETE_TASK'
+  | 'CLEAR_DAY_TASKS'
   // Maintenance préventive
   | 'CREATE_PM_PLAN'
   | 'UPDATE_PM_PLAN'
   | 'TRIGGER_PM_PLAN'
+  | 'DELETE_PM_PLAN'
   // Inspections & Rondes
   | 'CREATE_INSPECTION'
   | 'UPDATE_INSPECTION'
+  | 'DELETE_INSPECTION'
   // Parc équipements
   | 'CREATE_ASSET'
   | 'UPDATE_ASSET'
   | 'IMPORT_ASSETS_BULK'
+  | 'DELETE_ASSET'
   // Sites & Zones
   | 'CREATE_SITE'
   | 'UPDATE_SITE'
+  | 'DELETE_SITE'
   // Magasin, Stock, Pièces manquantes & Bons
   | 'CREATE_STOCK_PART'
   | 'ADJUST_STOCK_PART'
   | 'UPDATE_STOCK_PART'
+  | 'DELETE_STOCK_PART'
   | 'CREATE_MISSING_PART'
   | 'UPDATE_MISSING_PART'
+  | 'DELETE_MISSING_PART'
   | 'CREATE_VOUCHER'
   | 'UPDATE_VOUCHER'
+  | 'DELETE_VOUCHER'
   // Fournisseurs
   | 'CREATE_SUPPLIER'
   | 'UPDATE_SUPPLIER'
+  | 'DELETE_SUPPLIER'
   // Équipe & Habilitations
   | 'CREATE_TEAM_MEMBER'
   | 'UPDATE_TEAM_MEMBER'
+  | 'DELETE_TEAM_MEMBER'
   // Devis & Factures
   | 'CREATE_BILLING_DOC'
   | 'UPDATE_BILLING_DOC'
   | 'CONVERT_QUOTE_TO_INVOICE'
+  | 'DELETE_BILLING_DOC'
   // Documents techniques GED
   | 'ARCHIVE_CHAT_ATTACHMENT_TO_GED'
+  | 'DELETE_DOCUMENT'
   // Paramètres, Pilotage UI & Exports
   | 'UPDATE_SETTINGS'
   | 'NAVIGATE_AND_FILTER'
@@ -534,6 +550,7 @@ export interface MaintAiProposedAction {
   targetSection: MaintSection;
   category?: string;
   changePreview?: string;
+  destructive?: boolean;
   payload: Record<string, any>;
 }
 
@@ -563,6 +580,7 @@ export interface MaintAiChatMessage {
   blockedBySafety: boolean;
   tokensUsed: number;
   creditsUsed: number;
+  truncated?: boolean;
   createdAt: string;
 }
 
