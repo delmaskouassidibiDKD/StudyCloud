@@ -105,8 +105,8 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
       icon: Inbox,
       badge: pendingSubmissionsCount > 0 ? pendingSubmissionsCount : undefined,
     },
-    { id: 'official_exports', label: "Envoi à l'État", icon: Landmark },
-    { id: 'school_settings', label: 'Paramètres & Équipe', icon: Settings },
+    { id: 'official_exports', label: 'Envoi au Ministère', icon: Landmark },
+    { id: 'school_settings', label: 'Paramètres & Collaborateurs', icon: Settings },
   ];
 
   const handleModeSwitch = (nextMode: NoteFlowSpaceMode) => {
@@ -150,15 +150,6 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 leading-none">
                   <span className={`font-extrabold text-sm tracking-tight ${tk.heading}`}>NoteFlow</span>
-                  <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                      isBlack
-                        ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
-                        : 'bg-blue-50 text-[#0051c3] border-blue-300'
-                    }`}
-                  >
-                    PRO
-                  </span>
                 </div>
                 <span className={`text-[10px] font-medium block mt-0.5 truncate ${tk.muted}`}>
                   StudyCloud Éducation
@@ -296,7 +287,14 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
                         </div>
                       )}
                       <div className="min-w-0">
-                        <div className={`text-xs font-bold truncate ${tk.heading}`}>{activeSchool.name}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className={`text-xs font-bold truncate ${tk.heading}`}>{activeSchool.name}</span>
+                          {activeSchool.isCollaborator && (
+                            <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 shrink-0">
+                              Collab.
+                            </span>
+                          )}
+                        </div>
                         <div className={`text-[10px] truncate ${tk.muted}`}>
                           {activeSchool.activeAcademicYear} · {formatRoleLabelFr(activeSchool.myRole)}
                         </div>
@@ -311,33 +309,76 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
 
                   {schoolDropdownOpen && (
                     <div
-                      className={`absolute left-0 right-0 mt-1.5 rounded-lg border p-1.5 z-40 shadow-lg space-y-1 ${
-                        isBlack ? 'bg-[#111827] border-slate-700' : 'bg-white border-slate-200'
+                      className={`absolute left-0 right-0 mt-1.5 rounded-lg border p-1.5 z-40 shadow-lg space-y-1.5 ${
+                        isBlack ? 'bg-[#111827] border-slate-600' : 'bg-white border-slate-300'
                       }`}
                     >
-                      <div className="max-h-48 overflow-y-auto space-y-0.5">
-                        {schools.map((s) => (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => {
-                              onSelectSchool(s.id);
-                              setSchoolDropdownOpen(false);
-                            }}
-                            className={`w-full px-2 py-1.5 rounded-md text-left flex items-center justify-between gap-2 text-xs transition cursor-pointer ${
-                              s.id === activeSchool.id
-                                ? isBlack
-                                  ? 'bg-blue-600/20 text-blue-300 font-semibold'
-                                  : 'bg-blue-50 text-[#0051c3] font-semibold'
-                                : isBlack
-                                ? 'text-slate-300 hover:bg-slate-800'
-                                : 'text-slate-700 hover:bg-slate-100'
-                            }`}
-                          >
-                            <span className="truncate">{s.name}</span>
-                            <span className="text-[10px] opacity-75 shrink-0 font-mono">{s.schoolCode}</span>
-                          </button>
-                        ))}
+                      <div className="max-h-56 overflow-y-auto space-y-1">
+                        {schools.filter((s) => !s.isCollaborator).length > 0 && (
+                          <div className="space-y-0.5">
+                            <div className={`px-2 pt-0.5 text-[9.5px] font-bold uppercase tracking-wider ${tk.subtle}`}>
+                              Mes écoles
+                            </div>
+                            {schools
+                              .filter((s) => !s.isCollaborator)
+                              .map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectSchool(s.id);
+                                    setSchoolDropdownOpen(false);
+                                  }}
+                                  className={`w-full px-2 py-1.5 rounded-md text-left flex items-center justify-between gap-2 text-xs transition cursor-pointer ${
+                                    s.id === activeSchool.id
+                                      ? isBlack
+                                        ? 'bg-blue-600/20 text-blue-300 font-semibold'
+                                        : 'bg-blue-50 text-[#0051c3] font-semibold'
+                                      : isBlack
+                                      ? 'text-slate-300 hover:bg-slate-800'
+                                      : 'text-slate-700 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <span className="truncate">{s.name}</span>
+                                  <span className="text-[10px] opacity-75 shrink-0 font-mono">{s.schoolCode}</span>
+                                </button>
+                              ))}
+                          </div>
+                        )}
+
+                        {schools.filter((s) => s.isCollaborator).length > 0 && (
+                          <div className={`space-y-0.5 ${schools.filter((s) => !s.isCollaborator).length > 0 ? `pt-1 border-t ${tk.border}` : ''}`}>
+                            <div className="px-2 pt-0.5 text-[9.5px] font-bold uppercase tracking-wider text-emerald-500">
+                              Écoles en collaboration
+                            </div>
+                            {schools
+                              .filter((s) => s.isCollaborator)
+                              .map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectSchool(s.id);
+                                    setSchoolDropdownOpen(false);
+                                  }}
+                                  className={`w-full px-2 py-1.5 rounded-md text-left flex items-center justify-between gap-2 text-xs transition cursor-pointer ${
+                                    s.id === activeSchool.id
+                                      ? isBlack
+                                        ? 'bg-emerald-600/20 text-emerald-300 font-semibold'
+                                        : 'bg-emerald-50 text-emerald-700 font-semibold'
+                                      : isBlack
+                                      ? 'text-slate-300 hover:bg-slate-800'
+                                      : 'text-slate-700 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <span className="truncate">{s.name}</span>
+                                  <span className="text-[9.5px] font-bold opacity-80 shrink-0">
+                                    {formatRoleLabelFr(s.myRole)}
+                                  </span>
+                                </button>
+                              ))}
+                          </div>
+                        )}
                       </div>
                       <div className={`pt-1 border-t ${tk.border}`}>
                         <button

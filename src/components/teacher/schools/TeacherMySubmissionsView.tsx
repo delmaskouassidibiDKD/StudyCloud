@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { DriveProFileIcon } from '../../drive-pro/DriveProFileIcons';
 import {
+  buildNoteFlowDownloadUrl,
   extractDropTokenFromInput,
   fetchTeacherLinkedSchools,
   fetchTeacherMySubmissions,
@@ -481,9 +482,14 @@ export const TeacherMySubmissionsView: React.FC<TeacherMySubmissionsViewProps> =
                         <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                           {sub.files.pdfUrl && (
                             <a
-                              href={resolveNoteFlowMediaUrl(sub.files.pdfUrl)}
+                              href={buildNoteFlowDownloadUrl(
+                                sub.files.pdfUrl,
+                                `${sub.className}_${sub.subjectName}_${sub.termLabel}.pdf`
+                              )}
+                              download={`${sub.className}_${sub.subjectName}_${sub.termLabel}.pdf`}
                               target="_blank"
                               rel="noopener noreferrer"
+                              title={`Télécharger ${sub.className} — ${sub.subjectName} (PDF)`}
                               className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1.5 ${tk.btnSecondary}`}
                             >
                               <DriveProFileIcon extension="pdf" size={16} />
@@ -492,9 +498,14 @@ export const TeacherMySubmissionsView: React.FC<TeacherMySubmissionsViewProps> =
                           )}
                           {sub.files.wordUrl && (
                             <a
-                              href={resolveNoteFlowMediaUrl(sub.files.wordUrl)}
+                              href={buildNoteFlowDownloadUrl(
+                                sub.files.wordUrl,
+                                `${sub.className}_${sub.subjectName}_${sub.termLabel}.docx`
+                              )}
+                              download={`${sub.className}_${sub.subjectName}_${sub.termLabel}.docx`}
                               target="_blank"
                               rel="noopener noreferrer"
+                              title={`Télécharger ${sub.className} — ${sub.subjectName} (Word)`}
                               className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1.5 ${tk.btnSecondary}`}
                             >
                               <DriveProFileIcon extension="docx" size={16} />
@@ -503,9 +514,14 @@ export const TeacherMySubmissionsView: React.FC<TeacherMySubmissionsViewProps> =
                           )}
                           {sub.files.excelUrl && (
                             <a
-                              href={resolveNoteFlowMediaUrl(sub.files.excelUrl)}
+                              href={buildNoteFlowDownloadUrl(
+                                sub.files.excelUrl,
+                                `${sub.className}_${sub.subjectName}_${sub.termLabel}.xlsx`
+                              )}
+                              download={`${sub.className}_${sub.subjectName}_${sub.termLabel}.xlsx`}
                               target="_blank"
                               rel="noopener noreferrer"
+                              title={`Télécharger ${sub.className} — ${sub.subjectName} (Excel)`}
                               className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1.5 ${tk.btnSecondary}`}
                             >
                               <DriveProFileIcon extension="xlsx" size={16} />

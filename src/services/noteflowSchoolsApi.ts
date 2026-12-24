@@ -31,6 +31,7 @@ export interface SchoolSpaceSummary {
   brandColor: string;
   logoUrl: string | null;
   myRole?: SchoolAdminRole;
+  isCollaborator?: boolean;
   stats?: {
     teachersCount: number;
     classesCount: number;
@@ -347,6 +348,29 @@ export function resolveNoteFlowMediaUrl(signedPath: string | null | undefined): 
 }
 
 /**
+ * Construit une URL de téléchargement forcé (Content-Disposition: attachment)
+ * portant toujours le nom exact du fichier (classe + matière + période).
+ */
+export function buildNoteFlowDownloadUrl(
+  signedPath: string | null | undefined,
+  fileName?: string | null
+): string {
+  const resolved = resolveNoteFlowMediaUrl(signedPath);
+  if (!resolved) return '#';
+  try {
+    const u = new URL(resolved);
+    if (u.pathname.includes('/api/noteflow/media')) {
+      u.searchParams.set('dl', '1');
+      if (fileName && fileName.trim()) {
+        u.searchParams.set('name', fileName.trim());
+      }
+      return u.toString();
+    }
+  } catch {}
+  return resolved;
+}
+
+/**
  * Construit le lien de dépôt partageable pour un professeur.
  * Fonctionne à la fois comme portail web rapide (sans compte) et dans NoteFlow connecté.
  */
@@ -510,7 +534,7 @@ export async function fetchSchoolWorkspace(schoolId: string): Promise<SchoolWork
 
 export async function addSchoolMember(
   schoolId: string,
-  payload: { email: string; role: SchoolAdminRole }
+  payload: { fullName: string; email: string; role: SchoolAdminRole }
 ): Promise<{ member: SchoolMemberItem }> {
   const res = await nfFetch<{ success: boolean; member: SchoolMemberItem }>(
     `/api/noteflow/schools/${encodeURIComponent(schoolId)}/members`,
@@ -534,6 +558,17 @@ export async function removeSchoolMember(schoolId: string, memberId: string): Pr
   await nfFetch(`/api/noteflow/schools/${encodeURIComponent(schoolId)}/members/${encodeURIComponent(memberId)}`, {
     method: 'DELETE',
   });
+}
+
+export async function bulkDeleteSchoolMembers(
+  schoolId: string,
+  ids: string[]
+): Promise<{ deletedCount: number }> {
+  const res = await nfFetch<{ success: boolean; deletedCount: number }>(
+    `/api/noteflow/schools/${encodeURIComponent(schoolId)}/members/bulk-delete`,
+    { method: 'POST', body: { ids } }
+  );
+  return { deletedCount: res.deletedCount || 0 };
 }
 
 // ============================================================================

@@ -740,25 +740,28 @@ export const SchoolSubmissionsInboxView: React.FC<SchoolSubmissionsInboxViewProp
                           {activeSubmission.files.pdfUrl && (
                             <NoteFlowCompactFileCard
                               extension="pdf"
-                              title={`${activeSubmission.className}_${activeSubmission.subjectName}.pdf`}
+                              title={`${activeSubmission.className} — ${activeSubmission.subjectName}`}
+                              fileName={`${activeSubmission.className}_${activeSubmission.subjectName}_${activeSubmission.termLabel}.pdf`}
                               meta="PDF officiel"
-                              href={resolveNoteFlowMediaUrl(activeSubmission.files.pdfUrl)}
+                              href={resolveNoteFlowMediaUrl(activeSubmission.files.pdfUrl) || '#'}
                             />
                           )}
                           {activeSubmission.files.wordUrl && (
                             <NoteFlowCompactFileCard
                               extension="docx"
-                              title={`${activeSubmission.className}_${activeSubmission.subjectName}.docx`}
+                              title={`${activeSubmission.className} — ${activeSubmission.subjectName}`}
+                              fileName={`${activeSubmission.className}_${activeSubmission.subjectName}_${activeSubmission.termLabel}.docx`}
                               meta="Document Word"
-                              href={resolveNoteFlowMediaUrl(activeSubmission.files.wordUrl)}
+                              href={resolveNoteFlowMediaUrl(activeSubmission.files.wordUrl) || '#'}
                             />
                           )}
                           {activeSubmission.files.excelUrl && (
                             <NoteFlowCompactFileCard
                               extension="xlsx"
-                              title={`${activeSubmission.className}_${activeSubmission.subjectName}.xlsx`}
+                              title={`${activeSubmission.className} — ${activeSubmission.subjectName}`}
+                              fileName={`${activeSubmission.className}_${activeSubmission.subjectName}_${activeSubmission.termLabel}.xlsx`}
                               meta="Tableur Excel"
-                              href={resolveNoteFlowMediaUrl(activeSubmission.files.excelUrl)}
+                              href={resolveNoteFlowMediaUrl(activeSubmission.files.excelUrl) || '#'}
                             />
                           )}
                           {activeSubmission.files.extraUrl && (
@@ -767,9 +770,19 @@ export const SchoolSubmissionsInboxView: React.FC<SchoolSubmissionsInboxViewProp
                                 activeSubmission.files.extraFileName || activeSubmission.files.extraUrl,
                                 'pdf'
                               )}
-                              title={activeSubmission.files.extraFileName || 'Pièce jointe'}
+                              title={
+                                activeSubmission.files.extraFileName ||
+                                `${activeSubmission.className} — ${activeSubmission.subjectName}`
+                              }
+                              fileName={
+                                activeSubmission.files.extraFileName ||
+                                `${activeSubmission.className}_${activeSubmission.subjectName}_${activeSubmission.termLabel}.${getFileExtension(
+                                  activeSubmission.files.extraUrl,
+                                  'pdf'
+                                )}`
+                              }
                               meta="Fichier joint"
-                              href={resolveNoteFlowMediaUrl(activeSubmission.files.extraUrl)}
+                              href={resolveNoteFlowMediaUrl(activeSubmission.files.extraUrl) || '#'}
                             />
                           )}
                         </div>

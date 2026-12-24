@@ -424,18 +424,32 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
     classDatasets: Array<{ sheetName: string; dataset: GradebookExportDataset }>;
   } => {
     const schoolLabel = school?.shortName || school?.schoolCode || 'Etablissement';
+    const classPart = (() => {
+      if (selectedSummaries.length === 1) {
+        const only = selectedSummaries[0];
+        const subjects = Array.from(new Set(only.submissions.map((s) => s.subjectName).filter(Boolean)));
+        if (subjects.length === 1) {
+          return `${only.className}_${subjects[0]}`;
+        }
+        return only.className;
+      }
+      if (selectedSummaries.length > 1 && selectedSummaries.length <= 3) {
+        return selectedSummaries.map((c) => c.className).join('-');
+      }
+      return `${selectedSummaries.length}_Classes`;
+    })();
     const fileBaseName = sanitizeExportFileName(
-      `${schoolLabel}_Etat_${activeTerm || 'Periode'}_${school?.activeAcademicYear || ''}`
+      `${classPart}_${activeTerm || 'Periode'}_Ministere_${schoolLabel}`
     );
 
     const globalSummaryDataset: GradebookExportDataset = {
       fileBaseName: `${fileBaseName}_Synthese`,
-      title: `SYNTHÈSE OFFICIELLE ÉTABLISSEMENT — ${activeTerm || 'Période'}`,
+      title: `SYNTHÈSE OFFICIELLE MINISTÈRE — ${activeTerm || 'Période'}`,
       subtitle: `Année scolaire ${school?.activeAcademicYear || ''} · ${selectedSummaries.length} classe(s) sélectionnée(s)`,
       schoolName: school?.name || '',
       metaBadges: [
         school?.schoolCode ? `Code : ${school.schoolCode}` : '',
-        school?.ministryCode ? `Code État/DREN : ${school.ministryCode}` : '',
+        school?.ministryCode ? `Code Ministère / DREN : ${school.ministryCode}` : '',
         `Effectif total : ${selectionStats.totalStudents}`,
         selectionStats.globalAvg !== null
           ? `Moyenne globale : ${selectionStats.globalAvg.toFixed(2)}/${scale}`
@@ -483,7 +497,7 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
         subtitle: `${activeTerm || 'Période'} · Année scolaire ${school?.activeAcademicYear || ''}`,
         schoolName: school?.name || '',
         metaBadges: [
-          school?.ministryCode ? `DREN/Code État : ${school.ministryCode}` : '',
+          school?.ministryCode ? `Code Ministère / DREN : ${school.ministryCode}` : '',
           `Effectif : ${c.studentCount}`,
           c.classAvg !== null ? `Moy. Classe : ${c.classAvg.toFixed(2)}/${scale}` : '',
           c.passRate !== null ? `Réussite : ${c.passRate.toFixed(1)}%` : '',
@@ -535,7 +549,7 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
       if (fmtExcel) {
         exportOfficialConsolidatedWorkbook({
           fileBaseName,
-          summarySheetName: 'Synthese_Etat',
+          summarySheetName: 'Synthese_Ministere',
           summaryDataset: globalSummaryDataset,
           subjectSheets: classDatasets,
         });
@@ -584,7 +598,7 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
       if (includeExcel) {
         const bytes = buildOfficialConsolidatedXlsxBytes({
           fileBaseName,
-          summarySheetName: 'Synthese_Etat',
+          summarySheetName: 'Synthese_Ministere',
           summaryDataset: globalSummaryDataset,
           subjectSheets: classDatasets,
         });
@@ -676,12 +690,12 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
     [allClassesFlat, previewClassName]
   );
 
-  // État chargement / aucune école
+  // Chargement / aucune école
   if (loading && !workspace) {
     return (
       <div className={`flex-1 flex flex-col min-h-0 ${tk.page}`}>
         <NoteFlowSectionHeader
-          title="Envoi à l'État & Packs officiels"
+          title="Envoi au Ministère & Dossiers officiels"
           subtitle="Sélectionnez les niveaux et classes à consolider."
           onOpenMobileMenu={onOpenMobileMenu}
         />
@@ -696,8 +710,8 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
     return (
       <div className={`flex-1 flex flex-col min-h-0 ${tk.page}`}>
         <NoteFlowSectionHeader
-          title="Envoi à l'État & Packs officiels"
-          subtitle="Consolidez les moyennes de vos classes pour transmission officielle."
+          title="Envoi au Ministère & Dossiers officiels"
+          subtitle="Consolidez les moyennes de vos classes pour transmission au Ministère de l'Éducation."
           onOpenMobileMenu={onOpenMobileMenu}
         />
         <div className="flex-1 flex items-center justify-center p-6">
@@ -726,7 +740,7 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
   return (
     <div className={`flex-1 flex flex-col min-h-0 overflow-hidden ${tk.page}`}>
       <NoteFlowSectionHeader
-        title="Envoi à l'État & Packs officiels"
+        title="Envoi au Ministère & Dossiers officiels"
         subtitle={`${school.name} · Cochez les niveaux et classes, choisissez vos formats ou publiez un lien officiel`}
         onOpenMobileMenu={onOpenMobileMenu}
         actions={
@@ -882,7 +896,7 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
               {
                 label: 'Classes prêtes cochées',
                 value: `${selectionStats.totalClasses} / ${allClassesFlat.length}`,
-                sub: 'dans le pack État',
+                sub: 'dans le dossier Ministère',
               },
               {
                 label: 'Élèves consolidés',
@@ -1134,7 +1148,7 @@ export const SchoolOfficialExportsView: React.FC<SchoolOfficialExportsViewProps>
                       id: 'csv',
                       checked: fmtCsv,
                       set: setFmtCsv,
-                      label: 'CSV État (.csv)',
+                      label: 'CSV Ministère (.csv)',
                       desc: 'Synthèse tabulaire locale (téléchargement direct)',
                     },
                   ].map((item) => (

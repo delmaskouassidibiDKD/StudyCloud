@@ -245,7 +245,7 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
                   Bienvenue dans l’espace Administration École NoteFlow
                 </h2>
                 <p className={`text-sm ${tk.muted}`}>
-                  Centralisez automatiquement toutes les moyennes de vos professeurs par niveau et par classe, puis générez vos dossiers officiels pour l’État.
+                  Centralisez automatiquement toutes les moyennes de vos professeurs par niveau et par classe, puis générez vos dossiers officiels pour le Ministère de l’Éducation.
                 </p>
               </div>
             </div>
@@ -283,7 +283,7 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
                 },
                 {
                   step: '04',
-                  title: "Réception & Envoi à l'État",
+                  title: 'Réception & Envoi au Ministère',
                   desc: 'Validez les relevés reçus et exportez vos classes en Excel, PDF, Word ou lien officiel.',
                   icon: Landmark,
                 },
@@ -358,7 +358,7 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
               className={`h-8 px-3 rounded-lg text-xs flex items-center gap-1.5 ${tk.btnPrimary}`}
             >
               <Landmark className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Envoi à l&apos;État</span>
+              <span className="hidden sm:inline">Envoi au Ministère</span>
             </button>
           </div>
         }

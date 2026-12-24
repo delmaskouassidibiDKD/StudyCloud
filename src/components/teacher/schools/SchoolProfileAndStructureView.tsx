@@ -30,6 +30,7 @@ import {
 import {
   addSchoolMember,
   addSchoolStructureItems,
+  bulkDeleteSchoolMembers,
   bulkDeleteSchoolStructureItems,
   deleteSchoolSpace,
   deleteSchoolStructureItem,
@@ -140,8 +141,10 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
   const [editBrandColor, setEditBrandColor] = useState('#0051c3');
   const [editLogoBase64, setEditLogoBase64] = useState<string | null>(null);
 
+  const [inviteFullName, setInviteFullName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<SchoolAdminRole>('censor');
+  const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (!school) return;
@@ -607,12 +610,20 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
 
   const handleInviteMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteEmail.trim()) return;
+    if (!inviteFullName.trim() || !inviteEmail.trim()) {
+      notify('err', 'Saisissez le nom complet StudyCloud et l’email StudyCloud du collaborateur.');
+      return;
+    }
     setBusy(true);
     try {
-      await addSchoolMember(school.id, { email: inviteEmail.trim(), role: inviteRole });
+      await addSchoolMember(school.id, {
+        fullName: inviteFullName.trim(),
+        email: inviteEmail.trim(),
+        role: inviteRole,
+      });
+      setInviteFullName('');
       setInviteEmail('');
-      notify('ok', 'Collaborateur ajouté avec succès.');
+      notify('ok', 'Collaborateur vérifié et ajouté à l’équipe administrative.');
       onRefresh();
     } catch (err: any) {
       notify('err', err?.message || "Impossible d'ajouter ce collaborateur.");
@@ -1595,7 +1606,7 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
               />
             </div>
             <div className="sm:col-span-4">
-              <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>Code Ministère / État</label>
+              <label className={`block text-xs font-semibold mb-1 ${tk.text}`}>Code Ministère / DREN</label>
               <input
                 type="text"
                 disabled={!canEdit}
@@ -1735,60 +1746,149 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
           </div>
         </form>
 
-        {/* Équipe administrative RBAC */}
+        {/* Collaborateurs & Équipe administrative RBAC */}
         <div className={`rounded-xl border overflow-hidden ${tk.card}`}>
-          <div className={`px-5 py-3.5 border-b flex items-center justify-between ${tk.border}`}>
+          <div className={`px-5 py-3.5 border-b flex items-center justify-between gap-3 flex-wrap ${tk.border}`}>
             <div className="flex items-center gap-2">
               <Users className="w-4 h-4 text-[#0051c3] dark:text-blue-400" />
               <div>
                 <h2 className={`text-sm font-bold ${tk.heading}`}>
-                  Équipe administrative ({workspace?.members.length || 0})
+                  Collaborateurs & Équipe administrative ({workspace?.members.length || 0})
                 </h2>
                 <p className={`text-xs ${tk.muted}`}>
-                  Directeur (total), Censeur (structure, profs & validation), Secrétaire (exports & consultation)
+                  Ajoutez un collaborateur avec son nom exact StudyCloud et son email StudyCloud : il pourra ouvrir votre établissement depuis son espace École.
                 </p>
               </div>
             </div>
+
+            {isDirector && (() => {
+              const removableMembers = (workspace?.members || []).filter((m) => m.userId !== school.ownerUserId);
+              if (removableMembers.length === 0) return null;
+              const allChecked =
+                removableMembers.length > 0 &&
+                removableMembers.every((m) => selectedMemberIds.includes(m.id));
+              return (
+                <div className="flex items-center gap-2">
+                  <label className={`inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer select-none ${tk.text}`}>
+                    <input
+                      type="checkbox"
+                      checked={allChecked}
+                      onChange={() =>
+                        setSelectedMemberIds(allChecked ? [] : removableMembers.map((m) => m.id))
+                      }
+                      className="w-3.5 h-3.5 rounded accent-[#0051c3] cursor-pointer"
+                    />
+                    <span>Tout cocher</span>
+                  </label>
+                  {selectedMemberIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          title: `Retirer ${selectedMemberIds.length} collaborateur(s) ?`,
+                          message: `Voulez-vous vraiment retirer les ${selectedMemberIds.length} collaborateur(s) sélectionné(s) de cet établissement ? Ils n'auront plus accès aux données de l'école.`,
+                          confirmLabel: 'OK, retirer',
+                          onConfirm: async () => {
+                            setBusy(true);
+                            try {
+                              await bulkDeleteSchoolMembers(school.id, selectedMemberIds);
+                              setSelectedMemberIds([]);
+                              setConfirmState(null);
+                              notify('ok', 'Collaborateurs retirés.');
+                              onRefresh();
+                            } catch (err: any) {
+                              notify('err', err?.message || 'Erreur lors de la suppression.');
+                            } finally {
+                              setBusy(false);
+                            }
+                          },
+                        })
+                      }
+                      className="h-8 px-3 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Retirer ({selectedMemberIds.length})</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="p-5 space-y-4">
             {isDirector && (
-              <form onSubmit={handleInviteMember} className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="email"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="Email du compte StudyCloud du collaborateur"
-                  className={`flex-1 h-9 px-3 rounded-lg text-xs ${tk.input}`}
-                />
-                <select
-                  value={inviteRole}
-                  onChange={(e) => setInviteRole(e.target.value as SchoolAdminRole)}
-                  className={`h-9 px-3 rounded-lg text-xs ${tk.input}`}
-                >
-                  <option value="censor">Censeur</option>
-                  <option value="secretary">Secrétaire</option>
-                  <option value="director">Co-Directeur</option>
-                </select>
-                <button
-                  type="submit"
-                  disabled={busy || !inviteEmail.trim()}
-                  className={`h-9 px-4 rounded-lg text-xs flex items-center justify-center gap-1.5 ${tk.btnPrimary}`}
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>Ajouter</span>
-                </button>
+              <form onSubmit={handleInviteMember} className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={inviteFullName}
+                    onChange={(e) => setInviteFullName(e.target.value)}
+                    placeholder="Nom complet StudyCloud (exact)"
+                    className={`sm:col-span-4 h-9 px-3 rounded-lg text-xs ${tk.input}`}
+                  />
+                  <input
+                    type="email"
+                    required
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="Email du compte StudyCloud"
+                    className={`sm:col-span-4 h-9 px-3 rounded-lg text-xs ${tk.input}`}
+                  />
+                  <select
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value as SchoolAdminRole)}
+                    className={`sm:col-span-2 h-9 px-3 rounded-lg text-xs ${tk.input}`}
+                  >
+                    <option value="censor">Censeur</option>
+                    <option value="secretary">Secrétaire</option>
+                    <option value="director">Co-Directeur</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={busy || !inviteFullName.trim() || !inviteEmail.trim()}
+                    className={`sm:col-span-2 h-9 px-4 rounded-lg text-xs flex items-center justify-center gap-1.5 ${tk.btnPrimary}`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Ajouter</span>
+                  </button>
+                </div>
+                <p className={`text-[11px] ${tk.muted}`}>
+                  Directeur (accès complet), Censeur (structure, professeurs, validation & dossiers Ministère), Secrétaire (consultation & téléchargements). Le compte StudyCloud est vérifié automatiquement.
+                </p>
               </form>
             )}
 
             <div className={`divide-y border rounded-lg overflow-hidden ${tk.border} ${tk.divide}`}>
               {(workspace?.members || []).map((m) => {
                 const isOwner = m.userId === school.ownerUserId;
+                const isChecked = selectedMemberIds.includes(m.id);
                 return (
                   <div key={m.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className={`text-xs font-bold truncate ${tk.heading}`}>{m.name}</div>
-                      <div className={`text-[11px] truncate ${tk.muted}`}>{m.email}</div>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {isDirector && !isOwner && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() =>
+                            setSelectedMemberIds((prev) =>
+                              prev.includes(m.id) ? prev.filter((id) => id !== m.id) : [...prev, m.id]
+                            )
+                          }
+                          className="w-3.5 h-3.5 rounded accent-[#0051c3] cursor-pointer shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className={`text-xs font-bold truncate ${tk.heading}`}>{m.name}</span>
+                          {isOwner && (
+                            <span className="px-1.5 py-0.2 rounded text-[9.5px] font-bold bg-blue-500/15 text-blue-500 border border-blue-500/30 shrink-0">
+                              Créateur
+                            </span>
+                          )}
+                        </div>
+                        <div className={`text-[11px] truncate ${tk.muted}`}>{m.email}</div>
+                      </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {isDirector && !isOwner ? (
@@ -1796,8 +1896,13 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                           <select
                             value={m.role}
                             onChange={async (e) => {
-                              await updateSchoolMemberRole(school.id, m.id, e.target.value as SchoolAdminRole);
-                              onRefresh();
+                              try {
+                                await updateSchoolMemberRole(school.id, m.id, e.target.value as SchoolAdminRole);
+                                notify('ok', `Rôle de ${m.name} mis à jour.`);
+                                onRefresh();
+                              } catch (err: any) {
+                                notify('err', err?.message || 'Impossible de modifier ce rôle.');
+                              }
                             }}
                             className={`h-7 px-2 rounded-md text-xs ${tk.input}`}
                           >
@@ -1816,8 +1921,12 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
                                   setBusy(true);
                                   try {
                                     await removeSchoolMember(school.id, m.id);
+                                    setSelectedMemberIds((prev) => prev.filter((id) => id !== m.id));
                                     setConfirmState(null);
+                                    notify('ok', `${m.name} retiré de l'équipe.`);
                                     onRefresh();
+                                  } catch (err: any) {
+                                    notify('err', err?.message || 'Impossible de retirer ce collaborateur.');
                                   } finally {
                                     setBusy(false);
                                   }

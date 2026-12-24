@@ -305,7 +305,7 @@ export const CreateSchoolModal: React.FC<CreateSchoolModalProps> = ({ open, onCl
             </div>
             <div className="sm:col-span-5">
               <label className={`block text-xs font-semibold mb-1.5 ${tk.text}`}>
-                Code Ministère / État (facultatif)
+                Code Ministère / DREN (facultatif)
               </label>
               <input
                 type="text"

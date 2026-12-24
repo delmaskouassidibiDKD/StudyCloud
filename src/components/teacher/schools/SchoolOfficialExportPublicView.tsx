@@ -19,6 +19,7 @@ import {
 import { NoteFlow3DIcon } from '../../HomeApp3DIcons';
 import { DriveProFileIcon } from '../../drive-pro/DriveProFileIcons';
 import {
+  buildNoteFlowDownloadUrl,
   fetchPublicOfficialExportPack,
   resolveNoteFlowMediaUrl,
   type PublicOfficialExportPackResponse,
@@ -103,8 +104,8 @@ export const SchoolOfficialExportPublicView: React.FC<SchoolOfficialExportPublic
           ext: 'xlsx',
           label: 'Classeur Excel consolidé',
           sub: 'Synthèse globale + 1 onglet par classe',
-          fileName: pack.files.excelFileName || 'Dossier_Officiel.xlsx',
-          url: resolveNoteFlowMediaUrl(pack.files.excelUrl),
+          fileName: pack.files.excelFileName || 'Dossier_Ministere.xlsx',
+          url: buildNoteFlowDownloadUrl(pack.files.excelUrl, pack.files.excelFileName || 'Dossier_Ministere.xlsx'),
           size: pack.files.excelSizeBytes,
           btn: 'bg-emerald-600 hover:bg-emerald-700 text-white',
         }
@@ -115,8 +116,8 @@ export const SchoolOfficialExportPublicView: React.FC<SchoolOfficialExportPublic
           ext: 'pdf',
           label: 'Dossier PDF officiel',
           sub: 'Document mis en page prêt à imprimer',
-          fileName: pack.files.pdfFileName || 'Dossier_Officiel.pdf',
-          url: resolveNoteFlowMediaUrl(pack.files.pdfUrl),
+          fileName: pack.files.pdfFileName || 'Dossier_Ministere.pdf',
+          url: buildNoteFlowDownloadUrl(pack.files.pdfUrl, pack.files.pdfFileName || 'Dossier_Ministere.pdf'),
           size: pack.files.pdfSizeBytes,
           btn: 'bg-[#0051c3] hover:bg-[#0044a6] text-white',
         }
@@ -127,8 +128,8 @@ export const SchoolOfficialExportPublicView: React.FC<SchoolOfficialExportPublic
           ext: 'docx',
           label: 'Rapport Word (.docx)',
           sub: 'Document éditable multi-classes',
-          fileName: pack.files.wordFileName || 'Dossier_Officiel.docx',
-          url: resolveNoteFlowMediaUrl(pack.files.wordUrl),
+          fileName: pack.files.wordFileName || 'Dossier_Ministere.docx',
+          url: buildNoteFlowDownloadUrl(pack.files.wordUrl, pack.files.wordFileName || 'Dossier_Ministere.docx'),
           size: pack.files.wordSizeBytes,
           btn: 'bg-slate-900 hover:bg-slate-800 text-white',
         }
@@ -194,7 +195,7 @@ export const SchoolOfficialExportPublicView: React.FC<SchoolOfficialExportPublic
                   </h1>
                   <p className="text-xs text-slate-500 font-medium mt-0.5">
                     {[
-                      school.ministryCode ? `Code État/DREN : ${school.ministryCode}` : '',
+                      school.ministryCode ? `Code Ministère / DREN : ${school.ministryCode}` : '',
                       school.schoolCode ? `Code : ${school.schoolCode}` : '',
                       [school.district, school.city, school.country].filter(Boolean).join(', '),
                     ]

@@ -322,14 +322,30 @@ export const NoteFlowCompactFileCard: React.FC<NoteFlowCompactFileCardProps> = (
   const displayLabel = label || title || fileName || extension.toUpperCase();
   const displayMeta =
     meta || (sizeBytes && sizeBytes > 0 ? formatBytesCompact(sizeBytes) : extension.toUpperCase());
+  const effectiveFileName = fileName || (title && title.includes('.') ? title : undefined);
+
+  const finalHref = (() => {
+    if (!download || !href) return href;
+    try {
+      const u = new URL(href, typeof window !== 'undefined' ? window.location.origin : 'https://studycloud.app');
+      if (u.pathname.includes('/api/noteflow/media')) {
+        u.searchParams.set('dl', '1');
+        if (effectiveFileName) {
+          u.searchParams.set('name', effectiveFileName);
+        }
+        return u.toString();
+      }
+    } catch {}
+    return href;
+  })();
 
   return (
     <a
-      href={href}
+      href={finalHref}
       target="_blank"
       rel="noopener noreferrer"
-      download={download ? fileName || true : undefined}
-      className={`group inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border transition min-w-[140px] max-w-[240px] ${
+      download={download ? effectiveFileName || true : undefined}
+      className={`group inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border transition min-w-[145px] max-w-[260px] ${
         isBlack
           ? 'bg-[#0f172a] border-slate-700 hover:border-blue-500 text-slate-100'
           : 'bg-white border-slate-300 hover:border-[#0051c3] text-slate-900 shadow-2xs'
@@ -339,7 +355,9 @@ export const NoteFlowCompactFileCard: React.FC<NoteFlowCompactFileCardProps> = (
         <DriveProFileIcon extension={extension} size={22} />
       </div>
       <div className="min-w-0 flex-1 leading-tight">
-        <div className="text-[11px] font-bold truncate">{displayLabel}</div>
+        <div className="text-[11px] font-bold truncate" title={displayLabel}>
+          {displayLabel}
+        </div>
         <div className={`text-[10px] truncate tabular-nums ${isBlack ? 'text-slate-400' : 'text-slate-600'}`}>
           {displayMeta}
         </div>

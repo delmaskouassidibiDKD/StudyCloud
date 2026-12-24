@@ -1650,6 +1650,7 @@ export async function handleNoteFlowSchoolRoutes(
         brandColor: s.brand_color || '#00313d',
         logoUrl: await createSignedMediaPath(s.logo_r2_key, jwtSecret),
         myRole: s.my_role as SchoolRole,
+        isCollaborator: String(s.owner_user_id) !== String(userId),
         stats: {
           teachersCount: Number(s.teachers_count || 0),
           classesCount: Number(s.classes_count || 0),
@@ -2081,13 +2082,41 @@ export async function handleNoteFlowSchoolRoutes(
     // ------------------------------------------------------------------------
     // ÉQUIPE ADMINISTRATIVE (Directeur uniquement)
     // ------------------------------------------------------------------------
+    if (subPath === 'members/bulk-delete' && method === 'POST') {
+      if (role !== 'director') {
+        return errorResponse("Seul le Directeur principal peut retirer des collaborateurs administratifs.", 403, origin);
+      }
+      const body: any = await request.json().catch(() => ({}));
+      const ids: string[] = Array.isArray(body.ids)
+        ? body.ids.map((v: any) => String(v || '').trim()).filter((v: string) => /^[a-zA-Z0-9_-]+$/.test(v)).slice(0, 100)
+        : [];
+      if (ids.length === 0) return errorResponse('Aucun collaborateur sélectionné.', 400, origin);
+      let deletedCount = 0;
+      for (const mid of ids) {
+        const existing: any = await db
+          .prepare(`SELECT id, user_id FROM nf_school_members WHERE id = ? AND school_space_id = ? LIMIT 1`)
+          .bind(mid, schoolId)
+          .first()
+          .catch(() => null);
+        if (!existing || String(existing.user_id) === String(school.owner_user_id)) continue;
+        await db.prepare(`DELETE FROM nf_school_members WHERE id = ? AND school_space_id = ?`).bind(mid, schoolId).run();
+        deletedCount++;
+      }
+      await logAudit(db, schoolId, userId, actorLabel, 'members_bulk_deleted', schoolId, { count: deletedCount });
+      return jsonResponse({ success: true, deletedCount }, 200, origin);
+    }
+
     if (subPath === 'members' && method === 'POST') {
       if (role !== 'director') {
         return errorResponse("Seul le Directeur principal peut inviter des collaborateurs administratifs.", 403, origin);
       }
       const body: any = await request.json().catch(() => ({}));
+      const memberFullName = String(body.fullName || body.name || '').trim().slice(0, 120);
       const memberEmail = String(body.email || '').trim().toLowerCase();
       const memberRole = ['censor', 'secretary', 'director'].includes(String(body.role)) ? String(body.role) : 'secretary';
+      if (memberFullName.length < 2) {
+        return errorResponse('Le nom complet StudyCloud du collaborateur est obligatoire.', 400, origin);
+      }
       if (!memberEmail || !memberEmail.includes('@')) {
         return errorResponse('Adresse email StudyCloud valide requise.', 400, origin);
       }
@@ -2104,7 +2133,18 @@ export async function handleNoteFlowSchoolRoutes(
           origin
         );
       }
+      if (
+        foundUser.name &&
+        normalizeNameForComparison(memberFullName) !== normalizeNameForComparison(foundUser.name)
+      ) {
+        return errorResponse(
+          `Le nom saisi ne correspond pas exactement au nom du compte StudyCloud associé à cet email (nom attendu : « ${foundUser.name} »).`,
+          400,
+          origin
+        );
+      }
 
+      const canonicalName = String(foundUser.name || memberFullName).trim();
       const now = Date.now();
       const memId = `nfmem_${crypto.randomUUID()}`;
       await db
@@ -2117,14 +2157,14 @@ export async function handleNoteFlowSchoolRoutes(
              member_name = excluded.member_name,
              updated_at = excluded.updated_at`
         )
-        .bind(memId, schoolId, foundUser.id, foundUser.email, foundUser.name || memberEmail, memberRole, userId, now, now)
+        .bind(memId, schoolId, foundUser.id, foundUser.email, canonicalName, memberRole, userId, now, now)
         .run();
 
-      await logAudit(db, schoolId, userId, actorLabel, 'member_added', foundUser.id, { email: foundUser.email, role: memberRole });
+      await logAudit(db, schoolId, userId, actorLabel, 'member_added', foundUser.id, { email: foundUser.email, name: canonicalName, role: memberRole });
       return jsonResponse(
         {
           success: true,
-          member: { id: memId, userId: foundUser.id, email: foundUser.email, name: foundUser.name || memberEmail, role: memberRole },
+          member: { id: memId, userId: foundUser.id, email: foundUser.email, name: canonicalName, role: memberRole },
         },
         201,
         origin
@@ -2987,7 +3027,7 @@ export async function handleNoteFlowSchoolRoutes(
 
     if (subPath === 'export-packs' && method === 'POST') {
       if (role !== 'director' && role !== 'censor') {
-        return errorResponse("Seul le Directeur ou le Censeur peut publier un lien officiel d'envoi à l'État.", 403, origin);
+        return errorResponse("Seul le Directeur ou le Censeur peut publier un lien officiel d'envoi au Ministère.", 403, origin);
       }
       const body: any = await request.json().catch(() => ({}));
       const title = String(body.title || `Export officiel — ${school.name}`).trim().slice(0, 160);
@@ -3042,9 +3082,9 @@ export async function handleNoteFlowSchoolRoutes(
       let excelKey: string | null = null;
       let pdfKey: string | null = null;
       let wordKey: string | null = null;
-      const excelName = sanitizeSafeFileName(body.excelFileName || `Export_Etat_${termLabel}.xlsx`, 'Export_Etat.xlsx');
-      const pdfName = sanitizeSafeFileName(body.pdfFileName || `Export_Etat_${termLabel}.pdf`, 'Export_Etat.pdf');
-      const wordName = sanitizeSafeFileName(body.wordFileName || `Export_Etat_${termLabel}.docx`, 'Export_Etat.docx');
+      const excelName = sanitizeSafeFileName(body.excelFileName || `Dossier_Ministere_${termLabel}.xlsx`, 'Dossier_Ministere.xlsx');
+      const pdfName = sanitizeSafeFileName(body.pdfFileName || `Dossier_Ministere_${termLabel}.pdf`, 'Dossier_Ministere.pdf');
+      const wordName = sanitizeSafeFileName(body.wordFileName || `Dossier_Ministere_${termLabel}.docx`, 'Dossier_Ministere.docx');
 
       if (excelBytes) {
         excelKey = `noteflow-schools/${schoolId}/export-packs/${packId}/${excelName}`;
