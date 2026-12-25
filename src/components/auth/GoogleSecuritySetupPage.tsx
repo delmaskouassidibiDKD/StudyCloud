@@ -3,16 +3,14 @@ import { useAuth } from '../../context/AuthContext';
 import { StudyCloudAPI } from '../../services/api';
 import { DnaLogo } from '../DnaLogo';
 import {
-  Lock,
   Eye,
   EyeOff,
-  HelpCircle,
-  KeyRound,
   ArrowRight,
   AlertCircle,
   Clock,
 } from 'lucide-react';
 import { validatePasswordRules } from './AuthPage';
+import { GoogleBrandLogo, AUTH_CANVAS_STYLE } from './AuthBrandIcons';
 
 export function GoogleSecuritySetupPage() {
   const { user, token, updateProfile, logout } = useAuth();
@@ -187,226 +185,292 @@ export function GoogleSecuritySetupPage() {
 
   return (
     <div
-      className="min-h-dvh h-dvh w-full flex flex-col justify-center items-center px-6 sm:px-12 md:px-16 py-6 text-white relative overflow-hidden select-none"
-      style={{
-        background: 'linear-gradient(135deg, #090a16 0%, #101228 35%, #18173d 70%, #0d1222 100%)',
-      }}
+      className="fixed inset-0 z-[99997] overflow-y-auto overflow-x-hidden text-white select-none"
+      style={AUTH_CANVAS_STYLE}
     >
-      {/* Halos lumineux subtils en arrière-plan */}
-      <div className="absolute top-0 left-1/4 w-[800px] h-[800px] bg-orange-600/10 rounded-full blur-[150px] pointer-events-none" />
-      <div className="absolute bottom-0 right-1/4 w-[700px] h-[700px] bg-blue-600/10 rounded-full blur-[140px] pointer-events-none" />
+      <div className="min-h-full w-full flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 py-8 sm:py-10">
+        {/* Cadre principal structuré, carré et professionnel */}
+        <div className="relative z-10 w-full max-w-5xl bg-[#0F172A] border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+          <div className="grid grid-cols-1 md:grid-cols-12">
+            {/* Colonne gauche (Navigation & sécurité du compte Google) */}
+            <aside className="md:col-span-4 bg-[#0C1324] border-b md:border-b-0 md:border-r border-white/10 p-6 sm:p-8 flex flex-col justify-between gap-6">
+              <div>
+                {/* Identité StudyCloud */}
+                <div className="flex items-center justify-between gap-3 pb-5 mb-5 border-b border-white/10 notranslate">
+                  <div className="flex items-center gap-2.5">
+                    <DnaLogo className="w-9 h-9 shrink-0" glow={false} />
+                    <div className="flex flex-col leading-tight">
+                      <span className="font-black text-lg tracking-tight leading-none">
+                        <span className="text-orange-500">Study</span>
+                        <span className="text-blue-400">Cloud</span>
+                      </span>
+                      <span className="text-[8.5px] text-white/50 font-bold uppercase tracking-[0.16em] mt-1">
+                        DKD TECHNOLOGIES
+                      </span>
+                    </div>
+                  </div>
+                  {/* Timer compact sur mobile */}
+                  <div
+                    className={`md:hidden flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border text-xs font-mono font-bold ${
+                      timeLeft < 180
+                        ? 'bg-red-500/15 border-red-500/45 text-red-300'
+                        : 'bg-[#090E1A] border-white/15 text-orange-400'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>{formatTime(timeLeft)}</span>
+                  </div>
+                </div>
 
-      {/* Contenu principal généreusement dimensionné directement sur le fond */}
-      <div className="w-full max-w-5xl flex flex-col justify-center z-10 my-auto">
-        {/* En-tête de la marque et titre */}
-        <div className="mb-6">
-          <div className="flex items-center gap-3.5 mb-2.5">
-            <DnaLogo className="w-9 h-9 sm:w-10 sm:h-10 drop-shadow-[0_0_14px_rgba(234,88,12,0.6)] shrink-0" glow={true} />
-            <span className="font-black text-2xl sm:text-3xl tracking-tight">
-              <span className="text-orange-500">Study</span>
-              <span className="text-blue-500">Cloud</span>
-            </span>
-            <span className="text-xs sm:text-sm px-3.5 py-1 rounded-full font-bold bg-orange-500/20 text-orange-300 border border-orange-500/30">
-              Sécurité obligatoire
-            </span>
-            <div
-              className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-bold transition-all shadow-sm ${
-                timeLeft < 180
-                  ? 'bg-red-500/20 border-red-500/50 text-red-300 animate-pulse'
-                  : 'bg-orange-500/10 border-orange-500/30 text-orange-300'
-              }`}
-              title="Temps restant pour finaliser votre compte"
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>{formatTime(timeLeft)}</span>
-            </div>
-            {user?.email && (
-              <span className="text-sm sm:text-base text-white/60 ml-auto truncate max-w-[360px] hidden sm:inline font-medium">
-                {user.email}
-              </span>
-            )}
-          </div>
+                {/* Compte Google connecté */}
+                {user?.email && (
+                  <div className="p-3 rounded-[4px] bg-[#090E1A] border border-white/12 mb-5">
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-7 h-7 rounded-[3px] bg-white flex items-center justify-center shrink-0">
+                        <GoogleBrandLogo size={16} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-white/45">
+                          Compte Google lié
+                        </p>
+                        <p className="text-xs font-medium text-white truncate">{user.email}</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
-          <h1 className="text-2xl sm:text-3xl md:text-4xl font-black text-white tracking-tight">
-            Sécurisez votre compte Google
-          </h1>
-          <p className="text-sm sm:text-base md:text-lg text-white/70 mt-1.5 leading-relaxed">
-            Définissez votre mot de passe et vos 2 questions secrètes pour récupérer votre espace à tout moment.
-          </p>
-        </div>
-
-        {/* Message d'erreur si présent */}
-        {error && (
-          <div className="mb-4 px-5 py-3 rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center gap-3 text-red-200 text-sm sm:text-base animate-shake">
-            <AlertCircle className="w-5 h-5 flex-shrink-0 text-red-400" />
-            <span className="leading-tight">{error}</span>
-          </div>
-        )}
-
-        {/* Formulaire fluide, large et confortable */}
-        <form onSubmit={handleSubmit} className="space-y-5">
-          {/* Section Mot de passe */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <label className="text-sm sm:text-base md:text-lg font-bold text-white/90 flex items-center gap-2.5">
-                <Lock className="w-4 h-4 sm:w-5 sm:h-5 text-orange-400" />
-                <span>Nouveau mot de passe *</span>
-              </label>
-              <span className="text-xs sm:text-sm text-white/50">Utilisable pour vous reconnecter</span>
-            </div>
-
-            <div className="relative">
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                minLength={6}
-                placeholder="Entrez votre mot de passe"
-                className="w-full pl-5 pr-14 py-3.5 sm:py-4 rounded-2xl text-base sm:text-lg font-medium text-white placeholder-white/30 outline-none focus:ring-2 focus:ring-orange-500/60 transition-all bg-white/[0.06] border border-white/15"
-                autoComplete="off"
-                data-lpignore="true"
-                data-1p-ignore="true"
-                data-form-type="other"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                className="absolute right-5 top-1/2 -translate-y-1/2 text-white/40 hover:text-white transition-colors cursor-pointer"
-                title={showPassword ? 'Masquer' : 'Afficher'}
-              >
-                {showPassword ? <EyeOff className="w-5 h-5 sm:w-6 sm:h-6" /> : <Eye className="w-5 h-5 sm:w-6 sm:h-6" />}
-              </button>
-            </div>
-
-            {/* Critères du mot de passe en 4 capsules horizontales bien visibles */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 mt-3">
-              <div className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all ${
-                password.length >= 6 ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-white/5 text-white/40 border border-white/5'
-              }`}>
-                <span>{password.length >= 6 ? '✓' : '○'}</span>
-                <span>Min. 6 car.</span>
+                {/* Parcours structuré */}
+                <div className="hidden md:block space-y-0 divide-y divide-white/10 border-t border-b border-white/10">
+                  <div className="py-3.5 flex items-start gap-3">
+                    <span className="w-6 h-6 rounded-[3px] bg-[#EA580C] text-white text-[11px] font-mono font-bold flex items-center justify-center shrink-0">
+                      01
+                    </span>
+                    <div>
+                      <p className="text-xs font-bold text-white">Sécurité du compte</p>
+                      <p className="text-[11px] text-white/50 mt-0.5 leading-relaxed">
+                        Mot de passe personnel et questions de récupération.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="py-3.5 flex items-start gap-3 opacity-55">
+                    <span className="w-6 h-6 rounded-[3px] bg-[#090E1A] border border-white/20 text-white/60 text-[11px] font-mono font-bold flex items-center justify-center shrink-0">
+                      02
+                    </span>
+                    <div>
+                      <p className="text-xs font-semibold text-white/80">Configuration du profil</p>
+                      <p className="text-[11px] text-white/45 mt-0.5 leading-relaxed">
+                        Statut, coordonnées et finalisation de l’espace.
+                      </p>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all ${
-                /[a-zA-Z]/.test(password) ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-white/5 text-white/40 border border-white/5'
-              }`}>
-                <span>{/[a-zA-Z]/.test(password) ? '✓' : '○'}</span>
-                <span>Des lettres</span>
-              </div>
-              <div className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all ${
-                /[0-9]/.test(password) ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-white/5 text-white/40 border border-white/5'
-              }`}>
-                <span>{/[0-9]/.test(password) ? '✓' : '○'}</span>
-                <span>Des chiffres</span>
-              </div>
-              <div className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all ${
-                /[^a-zA-Z0-9]/.test(password) ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-white/5 text-white/40 border border-white/5'
-              }`}>
-                <span>{/[^a-zA-Z0-9]/.test(password) ? '✓' : '○'}</span>
-                <span>Spécial (@, #, !)</span>
-              </div>
-            </div>
-          </div>
 
-          {/* Section Questions secrètes de récupération (2 colonnes spacieuses) */}
-          <div className="pt-2">
-            <div className="flex items-center gap-2 text-sm sm:text-base md:text-lg font-bold text-orange-400 mb-3">
-              <KeyRound className="w-4 h-4 sm:w-5 sm:h-5" />
-              <span>Questions secrètes de récupération de compte</span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 sm:gap-6">
-              {/* Question 1 */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs sm:text-sm md:text-base font-bold text-white/80 flex items-center gap-2">
-                    <HelpCircle className="w-4 h-4 text-orange-400" />
-                    <span>Question 1 *</span>
-                  </label>
-                  <span className={`text-xs font-semibold ${securityAnswer1.length >= 30 ? 'text-amber-400' : 'text-white/40'}`}>
-                    {securityAnswer1.length}/30 car. max
+              {/* Compteur desktop */}
+              <div className="hidden md:block">
+                <div
+                  className={`p-3.5 rounded-[4px] border flex items-center justify-between ${
+                    timeLeft < 180
+                      ? 'bg-red-500/12 border-red-500/45 text-red-200'
+                      : 'bg-[#090E1A] border-white/12 text-white/80'
+                  }`}
+                  title="Temps restant pour finaliser cette étape"
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <Clock className={`w-4 h-4 ${timeLeft < 180 ? 'text-red-400' : 'text-orange-400'}`} />
+                    <span>Délai de l’étape</span>
+                  </div>
+                  <span className={`font-mono font-bold text-sm tabular-nums ${timeLeft < 180 ? 'text-red-300' : 'text-orange-400'}`}>
+                    {formatTime(timeLeft)}
                   </span>
                 </div>
-                <select
-                  value={securityQuestion1}
-                  onChange={(e) => setSecurityQuestion1(e.target.value)}
-                  className="w-full px-4 py-3 sm:py-3.5 rounded-2xl text-xs sm:text-sm md:text-base font-medium text-white bg-slate-900/95 border border-white/15 outline-none focus:ring-2 focus:ring-orange-500/50 cursor-pointer truncate"
-                >
-                  <option value="Quelle est votre ville de naissance ?">Quelle est votre ville de naissance ?</option>
-                  <option value="Quel est le nom de votre premier animal de compagnie ?">Quel est le nom de votre premier animal de compagnie ?</option>
-                  <option value="Quel est votre plat ivoirien préféré ?">Quel est votre plat ivoirien préféré ?</option>
-                  <option value="Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?">Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?</option>
-                </select>
-                <input
-                  type="text"
-                  value={securityAnswer1}
-                  onChange={(e) => setSecurityAnswer1(e.target.value.slice(0, 30))}
-                  maxLength={30}
-                  placeholder="Votre réponse secrète 1 (max 30 car.) *"
-                  required
-                  className="w-full px-4 py-3 sm:py-3.5 rounded-2xl text-xs sm:text-sm md:text-base font-medium text-white placeholder-white/30 outline-none focus:ring-2 focus:ring-orange-500/60 bg-white/[0.06] border border-white/15"
-                />
+              </div>
+            </aside>
+
+            {/* Colonne droite (Formulaire de sécurité carré) */}
+            <div className="md:col-span-8 p-6 sm:p-8 lg:p-10">
+              <div className="pb-4 mb-6 border-b border-white/10">
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1">
+                  Étape 1 — Protection du compte
+                </p>
+                <h1 className="text-2xl font-bold text-white tracking-tight">
+                  Sécurisez votre compte Google
+                </h1>
+                <p className="text-xs sm:text-sm text-white/55 mt-1 leading-relaxed">
+                  Définissez votre mot de passe StudyCloud et vos deux questions secrètes pour récupérer votre espace à tout moment.
+                </p>
               </div>
 
-              {/* Question 2 */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs sm:text-sm md:text-base font-bold text-white/80 flex items-center gap-2">
-                    <HelpCircle className="w-4 h-4 text-orange-400" />
-                    <span>Question 2 *</span>
-                  </label>
-                  <span className={`text-xs font-semibold ${securityAnswer2.length >= 30 ? 'text-amber-400' : 'text-white/40'}`}>
-                    {securityAnswer2.length}/30 car. max
-                  </span>
+              {error && (
+                <div className="mb-5 p-3.5 rounded-[4px] bg-red-500/12 border border-red-500/35 flex items-start gap-2.5 text-red-200 text-xs sm:text-sm">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+                  <span className="leading-relaxed">{error}</span>
                 </div>
-                <select
-                  value={securityQuestion2}
-                  onChange={(e) => setSecurityQuestion2(e.target.value)}
-                  className="w-full px-4 py-3 sm:py-3.5 rounded-2xl text-xs sm:text-sm md:text-base font-medium text-white bg-slate-900/95 border border-white/15 outline-none focus:ring-2 focus:ring-orange-500/50 cursor-pointer truncate"
-                >
-                  <option value="Quel est le prénom de votre mère ?">Quel est le prénom de votre mère ?</option>
-                  <option value="Quel était votre surnom à l'école ?">Quel était votre surnom à l'école ?</option>
-                  <option value="Dans quelle commune avez-vous grandi ?">Dans quelle commune avez-vous grandi ?</option>
-                  <option value="Quel est le nom de votre école primaire ?">Quel est le nom de votre école primaire ?</option>
-                </select>
-                <input
-                  type="text"
-                  value={securityAnswer2}
-                  onChange={(e) => setSecurityAnswer2(e.target.value.slice(0, 30))}
-                  maxLength={30}
-                  placeholder="Votre réponse secrète 2 (max 30 car.) *"
-                  required
-                  className="w-full px-4 py-3 sm:py-3.5 rounded-2xl text-xs sm:text-sm md:text-base font-medium text-white placeholder-white/30 outline-none focus:ring-2 focus:ring-orange-500/60 bg-white/[0.06] border border-white/15"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Bouton Continuer */}
-          <div className="pt-3 flex justify-end">
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full sm:w-auto px-10 py-4 rounded-2xl font-black text-base sm:text-lg tracking-wide text-white transition-all shadow-xl flex items-center justify-center gap-3 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:brightness-110 active:scale-[0.98]"
-              style={{
-                background: 'linear-gradient(135deg, #f97316 0%, #ea580c 50%, #c2410c 100%)',
-                boxShadow: '0 8px 24px rgba(234, 88, 12, 0.45)',
-              }}
-            >
-              {isLoading ? (
-                <>
-                  <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Enregistrement...</span>
-                </>
-              ) : (
-                <>
-                  <span>Appliquer et continuer</span>
-                  <ArrowRight className="w-5 h-5" />
-                </>
               )}
-            </button>
+
+              <form onSubmit={handleSubmit} className="space-y-6">
+                {/* Section Mot de passe */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-white/85">
+                      Nouveau mot de passe <span className="text-orange-400">*</span>
+                    </label>
+                    <span className="text-[11px] text-white/45">Utilisable pour vous reconnecter par email</span>
+                  </div>
+
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      minLength={6}
+                      placeholder="Saisissez votre mot de passe"
+                      className="w-full h-11 pl-3.5 pr-11 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      data-form-type="other"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white transition-colors cursor-pointer"
+                      title={showPassword ? 'Masquer' : 'Afficher'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+
+                  {/* Critères du mot de passe alignés en 4 cases carrées */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                    <div className={`px-3 py-2 rounded-[4px] text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-colors ${
+                      password.length >= 6 ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/35' : 'bg-[#090E1A] text-white/45 border-white/10'
+                    }`}>
+                      <span>{password.length >= 6 ? '✓' : '—'}</span>
+                      <span>Min. 6 car.</span>
+                    </div>
+                    <div className={`px-3 py-2 rounded-[4px] text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-colors ${
+                      /[a-zA-Z]/.test(password) ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/35' : 'bg-[#090E1A] text-white/45 border-white/10'
+                    }`}>
+                      <span>{/[a-zA-Z]/.test(password) ? '✓' : '—'}</span>
+                      <span>Des lettres</span>
+                    </div>
+                    <div className={`px-3 py-2 rounded-[4px] text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-colors ${
+                      /[0-9]/.test(password) ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/35' : 'bg-[#090E1A] text-white/45 border-white/10'
+                    }`}>
+                      <span>{/[0-9]/.test(password) ? '✓' : '—'}</span>
+                      <span>Des chiffres</span>
+                    </div>
+                    <div className={`px-3 py-2 rounded-[4px] text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-colors ${
+                      /[^a-zA-Z0-9]/.test(password) ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/35' : 'bg-[#090E1A] text-white/45 border-white/10'
+                    }`}>
+                      <span>{/[^a-zA-Z0-9]/.test(password) ? '✓' : '—'}</span>
+                      <span>Spécial (@, #, !)</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section Questions secrètes de récupération */}
+                <div className="pt-5 border-t border-white/10 space-y-3.5">
+                  <div>
+                    <p className="text-xs font-bold text-white uppercase tracking-wider">
+                      Questions secrètes de récupération
+                    </p>
+                    <p className="text-[11px] text-white/50 mt-0.5">
+                      Ces deux réponses servent à vérifier votre identité en cas de perte de mot de passe.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* Question 1 */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-white/80">
+                          Question secrète 1 <span className="text-orange-400">*</span>
+                        </label>
+                        <span className={`text-[10.5px] font-mono font-semibold tabular-nums ${securityAnswer1.length >= 30 ? 'text-amber-400' : 'text-white/45'}`}>
+                          {securityAnswer1.length}/30
+                        </span>
+                      </div>
+                      <select
+                        value={securityQuestion1}
+                        onChange={(e) => setSecurityQuestion1(e.target.value)}
+                        className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none cursor-pointer transition-colors"
+                      >
+                        <option value="Quelle est votre ville de naissance ?" className="bg-[#0F172A] text-white">Quelle est votre ville de naissance ?</option>
+                        <option value="Quel est le nom de votre premier animal de compagnie ?" className="bg-[#0F172A] text-white">Quel est le nom de votre premier animal de compagnie ?</option>
+                        <option value="Quel est votre plat ivoirien préféré ?" className="bg-[#0F172A] text-white">Quel est votre plat ivoirien préféré ?</option>
+                        <option value="Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?" className="bg-[#0F172A] text-white">Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={securityAnswer1}
+                        onChange={(e) => setSecurityAnswer1(e.target.value.slice(0, 30))}
+                        maxLength={30}
+                        placeholder="Votre réponse secrète 1 (max 30 car.) *"
+                        required
+                        className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                      />
+                    </div>
+
+                    {/* Question 2 */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-white/80">
+                          Question secrète 2 <span className="text-orange-400">*</span>
+                        </label>
+                        <span className={`text-[10.5px] font-mono font-semibold tabular-nums ${securityAnswer2.length >= 30 ? 'text-amber-400' : 'text-white/45'}`}>
+                          {securityAnswer2.length}/30
+                        </span>
+                      </div>
+                      <select
+                        value={securityQuestion2}
+                        onChange={(e) => setSecurityQuestion2(e.target.value)}
+                        className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none cursor-pointer transition-colors"
+                      >
+                        <option value="Quel est le prénom de votre mère ?" className="bg-[#0F172A] text-white">Quel est le prénom de votre mère ?</option>
+                        <option value="Quel était votre surnom à l'école ?" className="bg-[#0F172A] text-white">Quel était votre surnom à l'école ?</option>
+                        <option value="Dans quelle commune avez-vous grandi ?" className="bg-[#0F172A] text-white">Dans quelle commune avez-vous grandi ?</option>
+                        <option value="Quel est le nom de votre école primaire ?" className="bg-[#0F172A] text-white">Quel est le nom de votre école primaire ?</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={securityAnswer2}
+                        onChange={(e) => setSecurityAnswer2(e.target.value.slice(0, 30))}
+                        maxLength={30}
+                        placeholder="Votre réponse secrète 2 (max 30 car.) *"
+                        required
+                        className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bouton Continuer */}
+                <div className="pt-4 border-t border-white/10 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={isLoading}
+                    className="w-full sm:w-auto h-11 px-7 rounded-[4px] font-bold text-sm text-white bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isLoading ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        <span>Enregistrement...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Appliquer et continuer</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </form>
+        </div>
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { DnaLogo } from '../DnaLogo';
 import { X } from 'lucide-react';
+import { GmailBrandLogo } from './AuthBrandIcons';
 
 interface PhonePushNotificationProps {
   title?: string;
@@ -80,68 +81,57 @@ export function PhonePushNotification({
 
   return (
     <div
-      className={`fixed top-4 left-1/2 -translate-x-1/2 z-[999999] w-[94%] max-w-[420px] transition-all duration-300 ease-out select-none ${
-        isVisible ? 'translate-y-0 opacity-100 scale-100' : '-translate-y-12 opacity-0 scale-95'
+      className={`fixed top-4 left-1/2 -translate-x-1/2 z-[999999] w-[94%] max-w-[420px] transition-all duration-200 ease-out select-none ${
+        isVisible ? 'translate-y-0 opacity-100' : '-translate-y-8 opacity-0'
       }`}
     >
       <div
-        className="relative overflow-hidden rounded-2xl p-3.5 shadow-2xl cursor-pointer active:scale-[0.98] transition-transform"
+        className="relative overflow-hidden rounded-[4px] p-3.5 shadow-2xl cursor-pointer bg-[#0F172A] border border-white/20"
         onClick={handleDismiss}
-        style={{
-          background: 'rgba(15, 23, 42, 0.95)',
-          backdropFilter: 'blur(20px)',
-          border: '1px solid rgba(255, 255, 255, 0.15)',
-          boxShadow: '0 20px 50px rgba(0, 0, 0, 0.7), 0 0 1px 1px rgba(255, 255, 255, 0.1)',
-        }}
       >
-        {/* Header style notification WhatsApp */}
-        <div className="flex items-center justify-between gap-2 mb-1.5">
+        {/* En-tête sobre */}
+        <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-white/10">
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
-              <DnaLogo className="w-4 h-4" glow={false} />
-            </div>
-            <span className="text-[11px] font-black text-white/90 tracking-wide uppercase">
+            <DnaLogo className="w-4 h-4 shrink-0" glow={false} />
+            <span className="text-[11px] font-bold text-white tracking-wider uppercase">
               {title}
-            </span>
-            <span className="text-[9px] font-medium text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded-full border border-emerald-500/20">
-              WhatsApp Alert
             </span>
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-white/40 font-medium">maintenant</span>
+            <span className="text-[10px] text-white/45 font-medium">Maintenant</span>
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 handleDismiss();
               }}
-              className="w-5 h-5 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/50 hover:text-white transition-colors"
+              className="w-5 h-5 rounded-[3px] bg-white/[0.06] hover:bg-white/15 border border-white/10 flex items-center justify-center text-white/60 hover:text-white transition-colors cursor-pointer"
             >
               <X className="w-3 h-3" />
             </button>
           </div>
         </div>
 
-        {/* Message body */}
-        <div className="flex items-start gap-2.5 pl-0.5">
-          <div className="w-2 h-2 rounded-full bg-orange-500 shrink-0 mt-1.5 animate-ping" />
-          <div className="flex-1">
-            <p className="text-xs font-bold text-white leading-snug">
-              {message}
-            </p>
-            {targetEmail && (
-              <p className="text-[11px] font-mono text-orange-400 font-semibold mt-0.5 break-all">
-                ✉️ Envoyé à : {targetEmail}
-              </p>
-            )}
-          </div>
+        {/* Corps du message */}
+        <div className="space-y-1.5">
+          <p className="text-xs font-semibold text-white leading-snug">
+            {message}
+          </p>
+          {targetEmail && (
+            <div className="flex items-center gap-2 text-[11px] font-mono text-orange-400 font-semibold break-all">
+              <span className="w-4 h-4 rounded-[2px] bg-white flex items-center justify-center shrink-0">
+                <GmailBrandLogo size={12} />
+              </span>
+              <span>Envoyé à : {targetEmail}</span>
+            </div>
+          )}
         </div>
 
-        {/* Dynamic progress bar at the bottom */}
-        <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-white/10">
+        {/* Barre de progression fine */}
+        <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-white/10">
           <div
-            className="h-full bg-gradient-to-r from-orange-500 via-amber-400 to-emerald-400 transition-all duration-75"
+            className="h-full bg-[#EA580C] transition-all duration-75"
             style={{ width: `${progress}%` }}
           />
         </div>

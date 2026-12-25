@@ -60,19 +60,19 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
         <button
           type="button"
           onClick={() => setIsOpen(!isOpen)}
-          className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/80 hover:bg-slate-800/90 text-white/90 hover:text-white border border-white/15 backdrop-blur-md shadow-lg text-xs font-semibold transition-all cursor-pointer active:scale-95"
+          className="flex items-center gap-2 h-8 px-3 rounded-[4px] bg-[#0F172A] hover:bg-[#162033] text-white/85 hover:text-white border border-white/15 text-xs font-semibold transition-colors cursor-pointer"
           title="Changer de langue / Change language"
           aria-label="Sélectionner la langue"
         >
-          <Globe className="w-4 h-4 text-orange-400 shrink-0" />
+          <Globe className="w-3.5 h-3.5 text-white/60 shrink-0" />
           <span className="font-medium tracking-wide">{currentOption.label}</span>
-          <ChevronDown className={`w-3.5 h-3.5 text-white/60 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
+          <ChevronDown className={`w-3.5 h-3.5 text-white/55 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`} />
         </button>
 
         {isOpen && (
-          <div className="absolute right-0 top-full mt-2 w-48 py-1.5 bg-[#0f172a]/95 backdrop-blur-xl border border-white/15 rounded-2xl shadow-2xl z-50 max-h-72 overflow-y-auto no-scrollbar animate-in fade-in zoom-in-95 duration-150">
-            <div className="px-3 py-1.5 border-b border-white/10 text-[10px] font-bold uppercase tracking-wider text-white/40">
-              Choisir la langue
+          <div className="absolute right-0 top-full mt-1.5 w-48 py-1 bg-[#0F172A] border border-white/15 rounded-[4px] shadow-xl z-50 max-h-72 overflow-y-auto no-scrollbar">
+            <div className="px-3 py-1.5 border-b border-white/10 text-[10px] font-bold uppercase tracking-wider text-white/45">
+              Langue d'affichage
             </div>
             {SUPPORTED_LANGUAGES.map((lang) => {
               const isSelected = currentLang === lang.code;
@@ -81,10 +81,10 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
                   key={lang.code}
                   type="button"
                   onClick={() => handleSelect(lang)}
-                  className={`w-full flex items-center justify-between px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer text-left ${
+                  className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium transition-colors cursor-pointer text-left ${
                     isSelected
-                      ? 'bg-orange-500/20 text-orange-400 font-bold'
-                      : 'text-slate-200 hover:bg-white/10'
+                      ? 'bg-orange-500/15 text-orange-400 font-semibold'
+                      : 'text-slate-200 hover:bg-white/[0.06]'
                   }`}
                 >
                   <span className="truncate">{lang.label}</span>

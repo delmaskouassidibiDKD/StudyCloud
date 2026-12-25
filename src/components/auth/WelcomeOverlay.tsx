@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
-import { BookOpen, Users, Globe, Sparkles, ArrowRight, Shield } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
+import { DnaLogo } from '../DnaLogo';
+import { AUTH_CANVAS_STYLE } from './AuthBrandIcons';
 
 interface WelcomeOverlayProps {
   onConnect: () => void;
 }
 
 const features = [
-  { icon: BookOpen, label: 'Organisez vos cours & documents', color: 'text-orange-400' },
-  { icon: Users, label: 'Partagez avec vos camarades', color: 'text-emerald-400' },
-  { icon: Globe, label: 'Accédez aux ressources publiques', color: 'text-blue-400' },
-  { icon: Sparkles, label: 'Assistant IA Delmas intégré', color: 'text-purple-400' },
+  { num: '01', label: 'Organisez vos cours, documents et dossiers professionnels' },
+  { num: '02', label: 'Partagez vos fichiers de manière sécurisée en un clic' },
+  { num: '03', label: 'Accédez à l’explorateur de ressources et à la place de marché' },
+  { num: '04', label: 'Assistant IA Delmas intégré à votre espace de travail' },
 ];
 
 export function WelcomeOverlay({ onConnect }: WelcomeOverlayProps) {
@@ -17,122 +19,65 @@ export function WelcomeOverlay({ onConnect }: WelcomeOverlayProps) {
 
   const handleConnect = () => {
     setIsExiting(true);
-    setTimeout(() => onConnect(), 300);
+    setTimeout(() => onConnect(), 250);
   };
 
   return (
     <div
-      className={`fixed inset-0 z-[99999] flex flex-col items-center justify-center overflow-hidden transition-all duration-300 ${
-        isExiting ? 'opacity-0 scale-105' : 'opacity-100 scale-100'
+      className={`fixed inset-0 z-[99999] flex flex-col items-center justify-center overflow-y-auto p-4 sm:p-6 transition-opacity duration-200 text-white ${
+        isExiting ? 'opacity-0' : 'opacity-100'
       }`}
-      style={{
-        background: 'linear-gradient(135deg, #0f0c29 0%, #1a1a3e 40%, #24243e 70%, #0f2027 100%)',
-      }}
+      style={AUTH_CANVAS_STYLE}
     >
-      {/* Animated background orbs */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div
-          className="absolute top-[-10%] left-[-5%] w-[500px] h-[500px] rounded-full opacity-20 blur-[80px] animate-pulse"
-          style={{ background: 'radial-gradient(circle, #EA580C 0%, transparent 70%)' }}
-        />
-        <div
-          className="absolute bottom-[-10%] right-[-5%] w-[400px] h-[400px] rounded-full opacity-15 blur-[80px] animate-pulse"
-          style={{ background: 'radial-gradient(circle, #7C3AED 0%, transparent 70%)', animationDelay: '1.5s' }}
-        />
-        <div
-          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] rounded-full opacity-10 blur-[100px]"
-          style={{ background: 'radial-gradient(circle, #0EA5E9 0%, transparent 70%)' }}
-        />
-      </div>
-
-      {/* Grid pattern overlay */}
-      <div
-        className="absolute inset-0 opacity-5 pointer-events-none"
-        style={{
-          backgroundImage: `linear-gradient(rgba(255,255,255,0.1) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.1) 1px, transparent 1px)`,
-          backgroundSize: '40px 40px',
-        }}
-      />
-
-      {/* Main card */}
-      <div className="relative z-10 flex flex-col items-center max-w-md w-full mx-4 px-8 py-10 text-center"
-        style={{
-          background: 'rgba(255,255,255,0.05)',
-          backdropFilter: 'blur(20px)',
-          border: '1px solid rgba(255,255,255,0.12)',
-          borderRadius: '24px',
-          boxShadow: '0 32px 80px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.1)',
-        }}
-      >
-        {/* Logo */}
-        <div className="mb-6 flex flex-col items-center gap-3">
-          <div
-            className="w-16 h-16 rounded-2xl flex items-center justify-center shadow-lg"
-            style={{ background: 'linear-gradient(135deg, #EA580C, #F97316)', boxShadow: '0 8px 32px rgba(234,88,12,0.4)' }}
-          >
-            <BookOpen className="w-8 h-8 text-white" strokeWidth={2.5} />
-          </div>
-          <div>
-            <h1 className="text-2xl font-black text-white tracking-tight leading-tight">
-              Study<span style={{ color: '#F97316' }}>Cloud</span>
+      {/* Panneau principal structuré et carré */}
+      <div className="relative z-10 w-full max-w-md bg-[#0F172A] border border-white/15 rounded-[4px] p-6 sm:p-8 shadow-2xl">
+        {/* Identité StudyCloud officielle */}
+        <div className="flex items-center gap-3 pb-5 mb-5 border-b border-white/10 notranslate select-none">
+          <DnaLogo className="w-10 h-10 shrink-0" glow={false} />
+          <div className="flex flex-col leading-tight">
+            <h1 className="text-xl font-black tracking-tight leading-none">
+              <span className="text-orange-500">Study</span>
+              <span className="text-blue-400">Cloud</span>
             </h1>
-            <p className="text-xs text-white/50 font-medium mt-0.5">by DKD Technologies</p>
+            <p className="text-[9px] text-white/50 font-bold uppercase tracking-[0.18em] mt-1">
+              DKD TECHNOLOGIES
+            </p>
           </div>
         </div>
 
-        {/* Headline */}
-        <h2 className="text-xl font-extrabold text-white leading-snug mb-2">
-          Votre plateforme d'études<br />
-          <span style={{ color: '#F97316' }}>connectée & intelligente</span>
+        {/* Titre */}
+        <h2 className="text-xl font-bold text-white leading-snug tracking-tight mb-2">
+          Votre plateforme numérique professionnelle tout-en-un
         </h2>
-        <p className="text-sm text-white/60 font-medium mb-8 leading-relaxed">
-          Organisez vos cours, collaborez avec vos camarades et boostez vos révisions avec l'IA.
+        <p className="text-xs sm:text-sm text-white/55 font-medium mb-6 leading-relaxed">
+          Organisez vos documents, collaborez et accédez à tous vos outils cloud depuis un seul compte sécurisé.
         </p>
 
-        {/* Features list */}
-        <div className="w-full space-y-2.5 mb-8">
-          {features.map(({ icon: Icon, label, color }, i) => (
-            <div
-              key={i}
-              className="flex items-center gap-3 px-4 py-2.5 rounded-xl text-left"
-              style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.07)' }}
-            >
-              <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0`}
-                style={{ background: 'rgba(255,255,255,0.08)' }}>
-                <Icon className={`w-3.5 h-3.5 ${color}`} />
-              </div>
-              <span className="text-sm text-white/80 font-medium">{label}</span>
+        {/* Liste structurée sans icônes décoratives */}
+        <div className="divide-y divide-white/10 border-t border-b border-white/10 mb-6">
+          {features.map(({ num, label }) => (
+            <div key={num} className="flex items-start gap-3 py-3 text-left">
+              <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">{num}</span>
+              <span className="text-xs sm:text-sm text-white/80 font-medium leading-relaxed">{label}</span>
             </div>
           ))}
         </div>
 
-        {/* CTA Button */}
+        {/* Bouton principal carré */}
         <button
           id="welcome-connect-btn"
           type="button"
           onClick={handleConnect}
-          className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-white text-sm flex items-center justify-center gap-2.5 transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] cursor-pointer group"
-          style={{
-            background: 'linear-gradient(135deg, #EA580C 0%, #F97316 50%, #FB923C 100%)',
-            boxShadow: '0 8px 32px rgba(234,88,12,0.4), 0 1px 0 rgba(255,255,255,0.2) inset',
-          }}
+          className="w-full h-11 px-5 rounded-[4px] font-bold text-white text-sm bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
-          <Shield className="w-4 h-4" />
-          Se connecter pour continuer
-          <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
+          <span>Se connecter pour continuer</span>
+          <ArrowRight className="w-4 h-4" />
         </button>
 
-        {/* Footnote */}
-        <p className="text-[11px] text-white/30 font-medium mt-5 leading-relaxed">
-          🔒 Vos données sont sécurisées et associées à votre compte unique.
-          <br />
-          Connexion rapide via Google ou Email.
+        {/* Note */}
+        <p className="text-[11px] text-white/40 font-medium text-center mt-5 leading-relaxed">
+          Vos données sont chiffrées et associées à votre compte unique. Connexion via Email ou Google.
         </p>
-      </div>
-
-      {/* Version badge */}
-      <div className="absolute bottom-4 left-0 right-0 flex justify-center pointer-events-none">
-        <span className="text-[10px] text-white/20 font-medium">StudyCloud v1.0 · Cloudflare Workers · D1 · R2</span>
       </div>
     </div>
   );

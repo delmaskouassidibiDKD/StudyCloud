@@ -1,27 +1,18 @@
 import React, { useState } from 'react';
 import {
-  GraduationCap,
-  Briefcase,
-  Building2,
-  Globe,
-  User,
   ChevronRight,
   ChevronLeft,
   CheckCircle2,
   AlertCircle,
-  BookOpen,
-  Phone,
-  FileText,
-  Camera,
   Check,
-  ShieldCheck,
   Upload,
   Clock,
 } from 'lucide-react';
 import { StudyCloudAPI } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
-import { compressAvatarImage, getAvatarFromEmail } from '../../services/imageUtils';
+import { compressAvatarImage } from '../../services/imageUtils';
 import { DnaLogo } from '../DnaLogo';
+import { AUTH_CANVAS_STYLE } from './AuthBrandIcons';
 import studentLogo from '../../assets/student-logo.jpg';
 import proLogo from '../../assets/pro-logo.jpg';
 
@@ -725,12 +716,14 @@ export function OnboardingPage() {
     }
   };
 
-  const inputClass = `w-full px-4 py-3.5 rounded-xl text-sm font-medium text-white placeholder-white/30 outline-none focus:ring-2 focus:ring-orange-500/50 transition-all`;
-  const inputStyle = { background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.14)' };
+  const inputClass =
+    'w-full h-11 px-3.5 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors';
+  const textareaClass =
+    'w-full px-3.5 py-2.5 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors resize-none';
 
   // Calcul du pourcentage de progression
   const getProgressPercentage = () => {
-    if (step === 1) return 33;
+    if (step === 1) return isStudent === false ? 50 : 33;
     if (isStudent) {
       return step === 2 ? 66 : 100;
     } else {
@@ -738,350 +731,355 @@ export function OnboardingPage() {
     }
   };
 
+  const totalSteps = isStudent === false ? 2 : 3;
+  const sidebarSteps =
+    isStudent === false
+      ? [
+          { num: 1, title: 'Type de profil', desc: 'Étudiant ou standard / pro' },
+          { num: 2, title: 'Identité & coordonnées', desc: 'Nom, pays, téléphone, activité' },
+        ]
+      : [
+          { num: 1, title: 'Type de profil', desc: 'Étudiant ou standard / pro' },
+          { num: 2, title: 'Identité & coordonnées', desc: 'Nom, pays, téléphone, photo' },
+          { num: 3, title: 'Parcours académique', desc: 'Établissement, filière, niveau' },
+        ];
+
   return (
     <div
-      className="fixed inset-0 z-[99997] overflow-y-auto"
-      style={{ background: 'linear-gradient(135deg, #090818 0%, #111028 35%, #18153d 70%, #0a1322 100%)' }}
+      className="fixed inset-0 z-[99997] overflow-y-auto overflow-x-hidden text-white"
+      style={AUTH_CANVAS_STYLE}
     >
-      {/* Background orbs */}
-      <div className="fixed inset-0 overflow-hidden pointer-events-none">
-        <div
-          className="absolute top-[-10%] left-[20%] w-[450px] h-[450px] rounded-full opacity-15 blur-[90px] animate-pulse"
-          style={{ background: 'radial-gradient(circle, #10B981 0%, transparent 70%)' }}
-        />
-        <div
-          className="absolute bottom-[-5%] right-[10%] w-[400px] h-[400px] rounded-full opacity-15 blur-[90px]"
-          style={{ background: 'radial-gradient(circle, #EA580C 0%, transparent 70%)' }}
-        />
-      </div>
-
-      <div className="min-h-full w-full flex flex-col items-center justify-start py-8 sm:py-14 px-4 sm:px-8 lg:px-12 relative z-10">
-        <div className="w-full max-w-4xl lg:max-w-5xl">
-          {/* Header */}
-          <div className="flex items-center justify-between mb-6">
-            <div className="flex items-center gap-3.5">
-              <DnaLogo className="w-10 h-10 drop-shadow-[0_0_10px_rgba(234,88,12,0.6)] shrink-0" glow={true} />
-              <div>
-                <div className="flex items-center gap-1.5 notranslate leading-none mb-1">
-                  <span className="text-xl font-black tracking-tight">
-                    <span className="text-orange-500">Study</span>
-                    <span className="text-blue-400">Cloud</span>
-                  </span>
-                  <span className="text-[10px] uppercase font-bold tracking-widest px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-400 border border-orange-500/30">
-                    DKD Technologies
-                  </span>
-                </div>
-                <h2 className="text-base font-black text-white leading-tight">
-                  {step === 1 && 'Configuration de votre profil'}
-                  {step === 2 && (isStudent ? 'Votre identité & coordonnées' : 'Informations importantes de votre compte')}
-                  {step === 3 && 'Votre établissement & études'}
-                </h2>
-                <p className="text-xs text-white/50 font-medium">
-                  {step === 1 && 'Étape 1 sur ' + (isStudent === false ? '2' : '3') + ' · Identification du profil'}
-                  {step === 2 && (isStudent ? 'Étape 2 sur 3 · Coordonnées personnelles' : 'Étape 2 sur 2 · Finalisation du compte')}
-                  {step === 3 && 'Étape 3 sur 3 · Cursus académique'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              {/* Décompteur de 7 minutes */}
-              <div
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-bold transition-all shadow-sm ${
-                  timeLeft < 180
-                    ? 'bg-red-500/20 border-red-500/50 text-red-300 animate-pulse'
-                    : 'bg-orange-500/10 border-orange-500/30 text-orange-300'
-                }`}
-                title="Délai restant pour finaliser votre inscription"
-              >
-                <Clock className="w-3.5 h-3.5" />
-                <span>{formatTime(timeLeft)}</span>
-              </div>
-
-              <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-[11px] font-semibold text-white/70">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Compte sécurisé</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Progress bar */}
-          <div className="w-full h-2.5 rounded-full mb-8 sm:mb-10" style={{ background: 'rgba(255,255,255,0.08)' }}>
+      <div className="min-h-full w-full flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 py-8 sm:py-10">
+        {/* Cadre principal structuré, carré et professionnel */}
+        <div className="relative z-10 w-full max-w-5xl bg-[#0F172A] border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+          {/* Barre fine de progression en haut du cadre */}
+          <div className="w-full h-1 bg-white/10">
             <div
-              className="h-2.5 rounded-full transition-all duration-500"
-              style={{
-                width: `${getProgressPercentage()}%`,
-                background: 'linear-gradient(90deg, #EA580C, #10B981)',
-                boxShadow: '0 0 14px rgba(234,88,12,0.6)',
-              }}
+              className="h-full bg-[#EA580C] transition-all duration-300"
+              style={{ width: `${getProgressPercentage()}%` }}
             />
           </div>
 
-          {/* Message d'erreur global */}
-          {error && (
-            <div
-              className="mb-6 p-4 rounded-2xl flex items-start gap-3 animate-shake"
-              style={{ background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.35)' }}
-            >
-              <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
-              <p className="text-xs sm:text-sm text-red-300 font-medium leading-relaxed">{error}</p>
-            </div>
-          )}
+          <div className="grid grid-cols-1 md:grid-cols-12">
+            {/* Colonne gauche : Navigation d'étapes structurée */}
+            <aside className="md:col-span-4 bg-[#0C1324] border-b md:border-b-0 md:border-r border-white/10 p-6 sm:p-8 flex flex-col justify-between gap-6">
+              <div>
+                {/* Identité StudyCloud officielle */}
+                <div className="flex items-center justify-between gap-3 pb-5 mb-5 border-b border-white/10 notranslate select-none">
+                  <div className="flex items-center gap-2.5">
+                    <DnaLogo className="w-9 h-9 shrink-0" glow={false} />
+                    <div className="flex flex-col leading-tight">
+                      <span className="text-lg font-black tracking-tight leading-none">
+                        <span className="text-orange-500">Study</span>
+                        <span className="text-blue-400">Cloud</span>
+                      </span>
+                      <span className="text-[8.5px] uppercase font-bold tracking-[0.16em] text-white/50 mt-1">
+                        DKD TECHNOLOGIES
+                      </span>
+                    </div>
+                  </div>
 
-          {/* ════════════════════════════════════════════════════════════════════════
-              ÉTAPE 1 : QUESTION ESSENTIELLE : "Êtes-vous étudiant ?"
-              ════════════════════════════════════════════════════════════════════════ */}
-          {step === 1 && (
-            <div className="space-y-8 sm:space-y-10">
-              <div className="text-center">
-                <div className="inline-flex items-center px-4 py-1.5 rounded-full bg-orange-500/15 border border-orange-500/30 text-orange-400 text-xs font-bold uppercase tracking-wider mb-3">
-                  Question essentielle
+                  {/* Indicateur compact sur mobile */}
+                  <div className="flex md:hidden items-center gap-2">
+                    <span className="text-[11px] font-mono font-bold text-white/60">
+                      {step}/{totalSteps}
+                    </span>
+                    <div
+                      className={`flex items-center gap-1 px-2 py-1 rounded-[4px] border text-[11px] font-mono font-bold tabular-nums ${
+                        timeLeft < 180
+                          ? 'bg-red-500/15 border-red-500/45 text-red-300'
+                          : 'bg-[#090E1A] border-white/15 text-orange-400'
+                      }`}
+                    >
+                      <Clock className="w-3 h-3" />
+                      <span>{formatTime(timeLeft)}</span>
+                    </div>
+                  </div>
                 </div>
-                <h3 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight">
-                  Êtes-vous actuellement étudiant ?
-                </h3>
-                <p className="text-sm sm:text-base text-white/60 mt-2 font-medium leading-relaxed max-w-xl mx-auto">
-                  Afin de vous proposer des services et une expérience parfaitement adaptés à vos besoins.
+
+                {/* Liste verticale des étapes (desktop) */}
+                <div className="hidden md:block divide-y divide-white/10 border-t border-b border-white/10">
+                  {sidebarSteps.map((s) => {
+                    const isDone = step > s.num;
+                    const isCurrent = step === s.num;
+                    return (
+                      <div
+                        key={s.num}
+                        className={`py-3.5 flex items-start gap-3 ${!isCurrent && !isDone ? 'opacity-50' : ''}`}
+                      >
+                        <span
+                          className={`w-6 h-6 rounded-[3px] text-[11px] font-mono font-bold flex items-center justify-center shrink-0 border ${
+                            isDone
+                              ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-400'
+                              : isCurrent
+                                ? 'bg-[#EA580C] border-orange-400/50 text-white'
+                                : 'bg-[#090E1A] border-white/20 text-white/60'
+                          }`}
+                        >
+                          {isDone ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : `0${s.num}`}
+                        </span>
+                        <div className="min-w-0">
+                          <p className={`text-xs font-bold ${isCurrent ? 'text-white' : 'text-white/80'}`}>
+                            {s.title}
+                          </p>
+                          <p className="text-[11px] text-white/45 mt-0.5 leading-relaxed">{s.desc}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Bloc compte & compteur (desktop) */}
+              <div className="hidden md:block space-y-2.5">
+                {user?.email && (
+                  <div className="px-3.5 py-2.5 rounded-[4px] bg-[#090E1A] border border-white/10">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-white/40">Compte actif</p>
+                    <p className="text-xs font-medium text-white/85 truncate mt-0.5">{user.email}</p>
+                  </div>
+                )}
+                <div
+                  className={`px-3.5 py-2.5 rounded-[4px] border flex items-center justify-between ${
+                    timeLeft < 180
+                      ? 'bg-red-500/12 border-red-500/45 text-red-200'
+                      : 'bg-[#090E1A] border-white/12 text-white/80'
+                  }`}
+                  title="Délai restant pour finaliser cette étape"
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <Clock className={`w-3.5 h-3.5 ${timeLeft < 180 ? 'text-red-400' : 'text-orange-400'}`} />
+                    <span>Délai de l’étape</span>
+                  </div>
+                  <span className={`font-mono font-bold text-sm tabular-nums ${timeLeft < 180 ? 'text-red-300' : 'text-orange-400'}`}>
+                    {formatTime(timeLeft)}
+                  </span>
+                </div>
+              </div>
+            </aside>
+
+            {/* Colonne droite : Contenu de l'étape */}
+            <div className="md:col-span-8 p-6 sm:p-8 lg:p-10">
+              {/* En-tête de l'étape */}
+              <div className="pb-4 mb-6 border-b border-white/10">
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1">
+                  Étape {step} sur {totalSteps}
+                </p>
+                <h2 className="text-2xl font-bold text-white tracking-tight">
+                  {step === 1 && 'Êtes-vous actuellement étudiant ?'}
+                  {step === 2 && (isStudent ? 'Votre identité et coordonnées' : 'Informations de votre compte')}
+                  {step === 3 && 'Votre établissement et parcours'}
+                </h2>
+                <p className="text-xs sm:text-sm text-white/55 mt-1 leading-relaxed">
+                  {step === 1 && 'Sélectionnez le profil correspondant à votre situation pour adapter votre espace.'}
+                  {step === 2 &&
+                    (isStudent
+                      ? 'Renseignez vos coordonnées personnelles pour sécuriser votre profil.'
+                      : 'Renseignez vos informations essentielles pour accéder directement à votre espace.')}
+                  {step === 3 && 'Indiquez votre établissement, votre filière et votre niveau d’études.'}
                 </p>
               </div>
 
-              {/* 2 Grandes Cartes de Choix Interactives sans les points d'informations */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8 pt-1">
-                {/* Option 1 : OUI, JE SUIS ÉTUDIANT */}
-                <div
-                  id="onboard-choice-student"
-                  onClick={() => {
-                    setIsStudent(true);
-                    if (!isCustomAvatar) setAvatarUrl(studentLogo);
-                    setError(null);
-                  }}
-                  className={`relative p-8 sm:p-10 rounded-3xl cursor-pointer transition-all duration-300 flex flex-col justify-between ${
-                    isStudent === true
-                      ? 'ring-2 ring-emerald-400 bg-emerald-500/15 scale-[1.02] shadow-[0_0_35px_rgba(16,185,129,0.3)]'
-                      : 'bg-white/[0.04] hover:bg-white/[0.08] hover:scale-[1.01] border border-white/10'
-                  }`}
-                  style={{ backdropFilter: 'blur(16px)' }}
-                >
-                  {isStudent === true && (
-                    <div className="absolute top-6 right-6 w-7 h-7 rounded-full bg-emerald-500 flex items-center justify-center text-white shadow-lg">
-                      <Check className="w-4 h-4 stroke-[3]" />
-                    </div>
-                  )}
+              {/* Message d'erreur global */}
+              {error && (
+                <div className="mb-5 p-3.5 rounded-[4px] bg-red-500/12 border border-red-500/35 flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <p className="text-xs sm:text-sm text-red-200 font-medium leading-relaxed">{error}</p>
+                </div>
+              )}
 
-                  <div>
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-white border-2 border-emerald-400/80 flex items-center justify-center mb-6 p-2 shadow-[0_0_20px_rgba(16,185,129,0.35)] overflow-hidden">
-                      <img src={studentLogo} alt="Profil étudiant" className="w-full h-full object-contain" />
-                    </div>
+              {/* ════════════════════════════════════════════════════════════════════════
+                  ÉTAPE 1 : QUESTION ESSENTIELLE : "Êtes-vous étudiant ?"
+                  ════════════════════════════════════════════════════════════════════════ */}
+              {step === 1 && (
+                <div className="space-y-6">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* Option 1 : OUI, JE SUIS ÉTUDIANT */}
+                    <button
+                      type="button"
+                      id="onboard-choice-student"
+                      onClick={() => {
+                        setIsStudent(true);
+                        if (!isCustomAvatar) setAvatarUrl(studentLogo);
+                        setError(null);
+                      }}
+                      className={`relative p-5 sm:p-6 rounded-[4px] text-left cursor-pointer transition-colors border flex flex-col justify-between ${
+                        isStudent === true
+                          ? 'bg-orange-500/[0.08] border-orange-500'
+                          : 'bg-[#090E1A] border-white/15 hover:border-white/30'
+                      }`}
+                    >
+                      {isStudent === true && (
+                        <div className="absolute top-4 right-4 w-5 h-5 rounded-[3px] bg-[#EA580C] flex items-center justify-center text-white">
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        </div>
+                      )}
 
-                    <span className="text-xs font-extrabold uppercase tracking-widest text-emerald-400 block mb-2">
-                      Profil académique
-                    </span>
-                    <h4 className="text-xl sm:text-2xl font-black text-white mb-3">
-                      Oui, je suis étudiant
-                    </h4>
-                    <p className="text-sm text-white/70 font-medium leading-relaxed">
-                      Vous êtes au lycée, à l'université, en BTS, en école supérieure ou en préparation de concours.
-                    </p>
+                      <div>
+                        <div className="w-14 h-14 rounded-[4px] bg-white border border-white/20 flex items-center justify-center mb-4 p-1.5 overflow-hidden">
+                          <img src={studentLogo} alt="Profil étudiant" className="w-full h-full object-contain" />
+                        </div>
+                        <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-orange-400 block mb-1">
+                          Profil académique
+                        </span>
+                        <h4 className="text-base sm:text-lg font-bold text-white mb-1.5">
+                          Oui, je suis étudiant
+                        </h4>
+                        <p className="text-xs text-white/55 leading-relaxed">
+                          Lycée, université, BTS, grande école ou préparation de concours.
+                        </p>
+                      </div>
+                    </button>
+
+                    {/* Option 2 : NON, JE NE SUIS PAS ÉTUDIANT */}
+                    <button
+                      type="button"
+                      id="onboard-choice-non-student"
+                      onClick={() => {
+                        setIsStudent(false);
+                        if (!isCustomAvatar) setAvatarUrl(proLogo);
+                        setError(null);
+                      }}
+                      className={`relative p-5 sm:p-6 rounded-[4px] text-left cursor-pointer transition-colors border flex flex-col justify-between ${
+                        isStudent === false
+                          ? 'bg-orange-500/[0.08] border-orange-500'
+                          : 'bg-[#090E1A] border-white/15 hover:border-white/30'
+                      }`}
+                    >
+                      {isStudent === false && (
+                        <div className="absolute top-4 right-4 w-5 h-5 rounded-[3px] bg-[#EA580C] flex items-center justify-center text-white">
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="w-14 h-14 rounded-[4px] bg-white border border-white/20 flex items-center justify-center mb-4 p-1.5 overflow-hidden">
+                          <img src={proLogo} alt="Profil standard / pro" className="w-full h-full object-contain" />
+                        </div>
+                        <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-orange-400 block mb-1">
+                          Profil standard / Pro
+                        </span>
+                        <h4 className="text-base sm:text-lg font-bold text-white mb-1.5">
+                          Non, je ne suis pas étudiant
+                        </h4>
+                        <p className="text-xs text-white/55 leading-relaxed">
+                          Professionnel, enseignant, particulier, commerçant ou indépendant.
+                        </p>
+                      </div>
+                    </button>
+                  </div>
+
+                  <div className="pt-4 border-t border-white/10 flex justify-end">
+                    <button
+                      id="onboard-continue-btn"
+                      type="button"
+                      onClick={handleProceedFromStep1}
+                      className={`w-full sm:w-auto h-11 px-7 rounded-[4px] font-bold text-white text-sm flex items-center justify-center gap-2 bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 transition-colors cursor-pointer ${
+                        isStudent === null ? 'opacity-65' : ''
+                      }`}
+                    >
+                      <span>Continuer</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
+              )}
 
-                {/* Option 2 : NON, JE NE SUIS PAS ÉTUDIANT */}
-                <div
-                  id="onboard-choice-non-student"
-                  onClick={() => {
-                    setIsStudent(false);
-                    if (!isCustomAvatar) setAvatarUrl(proLogo);
-                    setError(null);
-                  }}
-                  className={`relative p-8 sm:p-10 rounded-3xl cursor-pointer transition-all duration-300 flex flex-col justify-between ${
-                    isStudent === false
-                      ? 'ring-2 ring-orange-500 bg-orange-500/15 scale-[1.02] shadow-[0_0_35px_rgba(234,88,12,0.3)]'
-                      : 'bg-white/[0.04] hover:bg-white/[0.08] hover:scale-[1.01] border border-white/10'
-                  }`}
-                  style={{ backdropFilter: 'blur(16px)' }}
-                >
-                  {isStudent === false && (
-                    <div className="absolute top-6 right-6 w-7 h-7 rounded-full bg-orange-500 flex items-center justify-center text-white shadow-lg">
-                      <Check className="w-4 h-4 stroke-[3]" />
+              {/* ════════════════════════════════════════════════════════════════════════
+                  ÉTAPE 2 : IDENTITÉ & COORDONNÉES
+                  ════════════════════════════════════════════════════════════════════════ */}
+              {step === 2 && (
+                <form onSubmit={handleStep2Submit} noValidate className="space-y-5">
+                  {!isStudent && (
+                    <div className="p-3.5 rounded-[4px] bg-[#090E1A] border border-white/12 text-xs text-white/75 leading-relaxed">
+                      En tant qu’utilisateur non-étudiant, aucune information scolaire n’est demandée. Complétez ces champs essentiels pour accéder directement à StudyCloud.
                     </div>
                   )}
-
-                  <div>
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-white border-2 border-orange-400/80 flex items-center justify-center mb-6 p-2 shadow-[0_0_20px_rgba(234,88,12,0.35)] overflow-hidden">
-                      <img src={proLogo} alt="Profil standard / pro" className="w-full h-full object-contain" />
-                    </div>
-
-                    <span className="text-xs font-extrabold uppercase tracking-widest text-orange-400 block mb-2">
-                      Profil standard / Pro
-                    </span>
-                    <h4 className="text-xl sm:text-2xl font-black text-white mb-3">
-                      Non, je ne suis pas étudiant
-                    </h4>
-                    <p className="text-sm text-white/70 font-medium leading-relaxed">
-                      Vous êtes un professionnel, un enseignant, un particulier, un commerçant ou un indépendant.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-2 flex justify-center">
-                <button
-                  id="onboard-continue-btn"
-                  type="button"
-                  onClick={handleProceedFromStep1}
-                  className={`w-full sm:max-w-md py-4 sm:py-5 px-8 rounded-2xl font-black text-white text-base sm:text-lg flex items-center justify-center gap-2.5 transition-all cursor-pointer shadow-xl ${
-                    isStudent !== null
-                      ? 'hover:scale-[1.02] active:scale-[0.99] opacity-100'
-                      : 'opacity-70 hover:opacity-90'
-                  }`}
-                  style={{
-                    background:
-                      isStudent === true
-                        ? 'linear-gradient(135deg, #059669, #10B981)'
-                        : 'linear-gradient(135deg, #EA580C, #F97316)',
-                    boxShadow:
-                      isStudent === true
-                        ? '0 8px 30px rgba(16,185,129,0.45)'
-                        : '0 8px 30px rgba(234,88,12,0.45)',
-                  }}
-                >
-                  Continuer
-                  <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6" />
-                </button>
-              </div>
-            </div>
-          )}
-
-            {/* ════════════════════════════════════════════════════════════════════════
-                ÉTAPE 2 :
-                - Si NON-ÉTUDIANT : Profil Standard / Pro (Nom, Pays, Tel, Profession, Bio, Avatar)
-                - Si ÉTUDIANT : Coordonnées (Nom, Pays, Tel, Avatar)
-                ════════════════════════════════════════════════════════════════════════ */}
-            {step === 2 && (
-              <form onSubmit={handleStep2Submit} noValidate className="space-y-6 sm:space-y-8 bg-white/[0.03] border border-white/10 rounded-3xl p-6 sm:p-10 backdrop-blur-xl shadow-2xl">
-                {/* Bannière explicative pour non-étudiant */}
-                {!isStudent && (
-                  <div
-                    className="p-4 sm:p-5 rounded-2xl flex items-start sm:items-center gap-3.5"
-                    style={{
-                      background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.14), rgba(99, 102, 241, 0.08))',
-                      border: '1px solid rgba(59, 130, 246, 0.25)',
-                    }}
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-400/30 flex items-center justify-center shrink-0 text-blue-400">
-                      <Briefcase className="w-5 h-5" />
-                    </div>
-                    <p className="text-xs sm:text-sm text-blue-200/90 font-medium leading-relaxed">
-                      En tant qu'utilisateur non-étudiant, vous n'avez pas de questions scolaires à remplir. Renseignez simplement vos informations essentielles pour accéder directement à l'ensemble des services.
-                    </p>
-                  </div>
-                )}
-
-                <div className="space-y-5">
-                  <div className="border-b border-white/10 pb-2">
-                    <p className="text-xs font-black text-orange-400 uppercase tracking-wider">
-                      {isStudent ? 'Vos coordonnées personnelles' : 'Informations importantes de votre profil'}
-                    </p>
-                  </div>
 
                   {/* Nom complet */}
                   <div>
-                    <label className="text-xs font-bold text-white/80 mb-2 block">
-                      Nom complet *
+                    <label htmlFor="onboard-name" className="text-xs font-semibold text-white/80 mb-1.5 block">
+                      Nom complet <span className="text-orange-400">*</span>
                     </label>
-                    <div className="relative">
-                      <User className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-white/40" />
-                      <input
-                        id="onboard-name"
-                        type="text"
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="Ex : Konan Alexandre"
-                        required
-                        autoFocus
-                        className={`${inputClass} pl-11`}
-                        style={inputStyle}
-                      />
-                    </div>
+                    <input
+                      id="onboard-name"
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Ex : Konan Alexandre"
+                      required
+                      autoFocus
+                      className={inputClass}
+                    />
                   </div>
 
-                  {/* Pays & Téléphone en 2 colonnes avec indicatif dynamique */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                  {/* Pays & Téléphone en 2 colonnes */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
                     <div>
-                      <label className="text-xs font-bold text-white/80 mb-2 block">
-                        Pays *
+                      <label htmlFor="onboard-country" className="text-xs font-semibold text-white/80 mb-1.5 block">
+                        Pays <span className="text-orange-400">*</span>
                       </label>
-                      <div className="relative">
-                        <Globe className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-white/40 pointer-events-none z-10" />
-                        <select
-                          id="onboard-country"
-                          value={country}
-                          onChange={(e) => setCountry(e.target.value)}
-                          required
-                          className={`${inputClass} pl-11 cursor-pointer`}
-                          style={{ ...inputStyle, WebkitAppearance: 'none' }}
-                        >
-                          {COUNTRIES.map((c) => {
-                            const meta = COUNTRY_DATA[c];
-                            return (
-                              <option key={c} value={c} style={{ background: '#1a1a3e', color: 'white' }}>
-                                {meta ? `${meta.flag} ${c} (${meta.dialCode})` : c}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
+                      <select
+                        id="onboard-country"
+                        value={country}
+                        onChange={(e) => setCountry(e.target.value)}
+                        required
+                        className={`${inputClass} cursor-pointer`}
+                      >
+                        {COUNTRIES.map((c) => {
+                          const meta = COUNTRY_DATA[c];
+                          return (
+                            <option key={c} value={c} className="bg-[#0F172A] text-white">
+                              {meta ? `${c} (${meta.dialCode})` : c}
+                            </option>
+                          );
+                        })}
+                      </select>
                     </div>
 
                     <div>
-                      <label className="text-xs font-bold text-white/80 mb-2 flex items-center justify-between">
-                        <span>Numéro de téléphone *</span>
-                        <span className="text-[11px] font-semibold text-orange-400">
-                          Indicatif {currentCountry.dialCode} • {currentCountry.digitHint}
+                      <label htmlFor="onboard-phone" className="text-xs font-semibold text-white/80 mb-1.5 flex items-center justify-between gap-2">
+                        <span>Numéro de téléphone <span className="text-orange-400">*</span></span>
+                        <span className="text-[10.5px] font-mono text-white/50">
+                          {currentCountry.digitHint}
                         </span>
                       </label>
                       <div
-                        className={`flex rounded-xl overflow-hidden transition-all ${
+                        className={`flex h-11 rounded-[4px] overflow-hidden bg-[#090E1A] border transition-colors ${
                           phone.trim() && !phoneValidation.isValid && phoneValidation.count > 0
-                            ? 'ring-2 ring-red-500/50'
+                            ? 'border-red-500/80'
                             : phone.trim() && phoneValidation.isValid
-                            ? 'ring-2 ring-emerald-500/50'
-                            : ''
+                              ? 'border-emerald-500/75'
+                              : 'border-white/15 focus-within:border-orange-500'
                         }`}
-                        style={inputStyle}
                       >
-                        {/* Badge indicatif pays */}
                         <div
-                          className="flex items-center gap-1.5 px-3.5 py-3.5 bg-white/10 border-r border-white/10 text-orange-400 font-extrabold text-sm select-none shrink-0"
+                          className="flex items-center px-3 bg-white/[0.04] border-r border-white/12 text-orange-400 font-mono font-bold text-xs select-none shrink-0"
                           title={`Indicatif téléphonique pour ${country}`}
                         >
-                          <span className="text-base leading-none">{currentCountry.flag}</span>
-                          <span className="tracking-tight">{currentCountry.dialCode}</span>
+                          {currentCountry.dialCode}
                         </div>
                         <input
                           id="onboard-phone"
                           type="tel"
                           value={phone}
                           onChange={(e) => {
-                            // Autoriser les chiffres, espaces et tirets
                             const cleaned = e.target.value.replace(/[^\d\s\-\.]/g, '');
                             setPhone(cleaned);
                             if (error) setError(null);
                           }}
                           placeholder={currentCountry.placeholder}
                           required
-                          className="w-full px-4 py-3.5 text-sm font-medium text-white placeholder-white/30 outline-none bg-transparent"
+                          className="w-full px-3 text-sm font-medium text-white placeholder-white/35 outline-none bg-transparent"
                         />
                       </div>
 
-                      {/* Indicateur de validation en temps réel du nombre de chiffres */}
-                      <div className="mt-1.5 min-h-[18px] text-[11px] flex items-center gap-1.5">
+                      <div className="mt-1.5 min-h-[16px] text-[11px] flex items-center gap-1.5">
                         {!phone.trim() ? (
-                          <span className="text-white/40">
-                            Exigé pour {country} : <strong className="text-white/70">{currentCountry.digitHint}</strong> (ex : {currentCountry.placeholder})
+                          <span className="text-white/45">
+                            Exigé pour {country} : <strong className="text-white/75">{currentCountry.digitHint}</strong> (ex : {currentCountry.placeholder})
                           </span>
                         ) : phoneValidation.isValid ? (
-                          <span className="text-emerald-400 flex items-center gap-1 font-semibold">
+                          <span className="text-emerald-400 flex items-center gap-1 font-medium">
                             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                             Numéro valide ({phoneValidation.count} chiffres)
                           </span>
@@ -1095,53 +1093,47 @@ export function OnboardingPage() {
                     </div>
                   </div>
 
-                  {/* Champ "Profession / Domaine d'activité" affiché UNIQUEMENT si NON-ÉTUDIANT */}
+                  {/* Profession / Domaine (non-étudiants uniquement) */}
                   {!isStudent && (
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <label className="text-xs font-bold text-white/80 block">
-                          Profession ou domaine d'activité *
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="onboard-profession" className="text-xs font-semibold text-white/80">
+                          Profession ou domaine d’activité <span className="text-orange-400">*</span>
                         </label>
-                        <span className="text-[11px] font-semibold text-orange-400/90 bg-orange-500/10 px-2 py-0.5 rounded-md border border-orange-500/20">
-                          Obligatoire
-                        </span>
-                      </div>
-                      <div className="relative">
-                        <Building2 className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-white/40" />
-                        <input
-                          id="onboard-profession"
-                          type="text"
-                          list="domain-suggestions-list"
-                          value={profession}
-                          onChange={(e) => setProfession(e.target.value)}
-                          placeholder="Sélectionnez un domaine ci-dessous ou saisissez le vôtre..."
-                          required
-                          className={`${inputClass} pl-11`}
-                          style={inputStyle}
-                        />
-                        <datalist id="domain-suggestions-list">
-                          {SUGGESTED_DOMAINS.map((dom) => (
-                            <option key={dom} value={dom} />
-                          ))}
-                        </datalist>
+                        <span className="text-[10.5px] font-semibold text-white/45">Obligatoire</span>
                       </div>
 
-                      {/* Suggestions interactives avec espacement soigné */}
-                      <div className="mt-3 space-y-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-white/60 font-medium flex items-center gap-1.5">
-                            <span>✨ Suggestions (cliquez pour choisir ou écrivez librement) :</span>
+                      <input
+                        id="onboard-profession"
+                        type="text"
+                        list="domain-suggestions-list"
+                        value={profession}
+                        onChange={(e) => setProfession(e.target.value)}
+                        placeholder="Sélectionnez un domaine ci-dessous ou saisissez le vôtre..."
+                        required
+                        className={inputClass}
+                      />
+                      <datalist id="domain-suggestions-list">
+                        {SUGGESTED_DOMAINS.map((dom) => (
+                          <option key={dom} value={dom} />
+                        ))}
+                      </datalist>
+
+                      <div className="pt-1 space-y-2">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-white/55 font-medium">
+                            Suggestions (cliquez pour choisir ou saisissez librement) :
                           </span>
                           <button
                             type="button"
                             onClick={() => setShowAllDomains((prev) => !prev)}
-                            className="text-orange-400 hover:text-orange-300 font-bold transition-colors cursor-pointer text-xs"
+                            className="text-orange-400 hover:text-orange-300 font-semibold transition-colors cursor-pointer"
                           >
-                            {showAllDomains ? 'Moins de choix ▲' : `+ Voir plus (${SUGGESTED_DOMAINS.length}) ▼`}
+                            {showAllDomains ? 'Voir moins' : `Voir tout (${SUGGESTED_DOMAINS.length})`}
                           </button>
                         </div>
 
-                        <div className="flex flex-wrap gap-2 max-h-44 overflow-y-auto p-1">
+                        <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
                           {(showAllDomains ? SUGGESTED_DOMAINS : SUGGESTED_DOMAINS.slice(0, 8)).map((dom) => {
                             const isSelected = profession.trim().toLowerCase() === dom.toLowerCase();
                             return (
@@ -1149,13 +1141,14 @@ export function OnboardingPage() {
                                 key={dom}
                                 type="button"
                                 onClick={() => setProfession(dom)}
-                                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all cursor-pointer border ${
+                                className={`px-2.5 py-1.5 rounded-[4px] text-[11.5px] font-medium transition-colors cursor-pointer border ${
                                   isSelected
-                                    ? 'bg-orange-600 text-white border-orange-400 shadow-[0_0_12px_rgba(234,88,12,0.4)] scale-[1.02]'
-                                    : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/80 hover:text-white border-white/10'
+                                    ? 'bg-[#EA580C] text-white border-orange-400/50'
+                                    : 'bg-[#090E1A] hover:bg-white/[0.06] text-white/75 hover:text-white border-white/12'
                                 }`}
                               >
-                                {isSelected ? '✓ ' : ''}{dom}
+                                {isSelected ? '✓ ' : ''}
+                                {dom}
                               </button>
                             );
                           })}
@@ -1164,14 +1157,14 @@ export function OnboardingPage() {
                     </div>
                   )}
 
-                  {/* Photo de profil ou Logo (Import direct - pas de lien URL) */}
+                  {/* Photo de profil ou Logo */}
                   <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <label className="text-xs font-bold text-white/80 block">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-semibold text-white/80">
                         {isStudent ? 'Photo de profil' : 'Photo de profil ou logo'}
                       </label>
-                      <span className="text-[11px] font-semibold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                        {isCustomAvatar ? 'Image personnalisée importée' : 'Associée à votre adresse email'}
+                      <span className="text-[11px] font-medium text-white/50">
+                        {isCustomAvatar ? 'Image personnalisée importée' : 'Logo par défaut actif'}
                       </span>
                     </div>
 
@@ -1183,21 +1176,18 @@ export function OnboardingPage() {
                       className="hidden"
                     />
 
-                    <div
-                      className="p-4 sm:p-5 rounded-2xl flex flex-col sm:flex-row items-center gap-5 transition-all"
-                      style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)' }}
-                    >
-                      <div className="relative shrink-0 w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden border-2 border-orange-500/40 shadow-[0_0_20px_rgba(234,88,12,0.2)] bg-black/40 flex items-center justify-center group">
+                    <div className="p-4 rounded-[4px] bg-[#090E1A] border border-white/12 flex flex-col sm:flex-row items-center gap-4">
+                      <div className="relative shrink-0 w-18 h-18 sm:w-20 sm:h-20 rounded-[4px] overflow-hidden border border-white/20 bg-white flex items-center justify-center group">
                         <img
                           src={avatarUrl || (!isStudent ? proLogo : studentLogo)}
                           alt="Aperçu photo de profil"
                           className="w-full h-full object-cover"
                         />
-                        <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                        <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                           <button
                             type="button"
                             onClick={() => fileInputRef.current?.click()}
-                            className="text-[11px] font-bold text-white bg-orange-600 px-2.5 py-1 rounded-lg shadow-sm hover:bg-orange-500 cursor-pointer"
+                            className="text-[11px] font-semibold text-white bg-[#EA580C] px-2 py-1 rounded-[3px] cursor-pointer"
                           >
                             Changer
                           </button>
@@ -1205,250 +1195,209 @@ export function OnboardingPage() {
                       </div>
 
                       <div className="flex-1 text-center sm:text-left min-w-0">
-                        <h4 className="text-sm font-bold text-white mb-1">
-                          {isCustomAvatar ? "Photo ou logo importé" : (!isStudent ? "Logo officiel Profil Professionnel" : "Logo officiel Profil Étudiant")}
+                        <h4 className="text-xs font-bold text-white mb-1">
+                          {isCustomAvatar
+                            ? 'Photo ou logo personnalisé'
+                            : !isStudent
+                              ? 'Logo officiel Profil Professionnel'
+                              : 'Logo officiel Profil Étudiant'}
                         </h4>
-                        <p className="text-xs text-white/50 mb-3 leading-relaxed">
-                          Formats acceptés : JPG, PNG, BMP (max 1 Mo). Si vous n'importez pas d'image, le logo adapté à votre profil sera utilisé.
+                        <p className="text-[11px] text-white/50 mb-3 leading-relaxed">
+                          Formats acceptés : JPG, PNG, BMP (1 Mo max). Sans import, le logo officiel de votre profil est appliqué.
                         </p>
-                        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => fileInputRef.current?.click()}
-                            className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-white/10 hover:bg-white/15 border border-white/15 transition-all flex items-center gap-2 cursor-pointer"
-                          >
-                            <Upload className="w-3.5 h-3.5 text-orange-400" />
-                            {isCustomAvatar ? "Changer l'image" : "Importer une image"}
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="h-9 px-3.5 rounded-[4px] text-xs font-semibold text-white bg-[#162033] hover:bg-[#1E2B44] border border-white/20 transition-colors inline-flex items-center gap-2 cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-orange-400" />
+                          <span>{isCustomAvatar ? "Changer l'image" : 'Importer une image'}</span>
+                        </button>
                       </div>
                     </div>
 
                     {avatarError && (
-                      <div className="mt-2.5 p-3 rounded-xl bg-red-500/15 border border-red-500/30 flex items-center gap-2 text-xs text-red-300 font-medium">
+                      <div className="mt-2 p-2.5 rounded-[4px] bg-red-500/12 border border-red-500/35 flex items-center gap-2 text-xs text-red-200 font-medium">
                         <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
                         <span>{avatarError}</span>
                       </div>
                     )}
                   </div>
 
-                  {/* Courte bio pour les non-étudiants */}
+                  {/* Bio courte (non-étudiants) */}
                   {!isStudent && (
                     <div>
-                      <label className="text-xs font-bold text-white/80 mb-2 block">
-                        Courte présentation / Bio (optionnel)
+                      <label htmlFor="onboard-bio" className="text-xs font-semibold text-white/80 mb-1.5 block">
+                        Courte présentation (optionnel)
                       </label>
-                      <div className="relative">
-                        <FileText className="absolute left-4 top-3.5 w-4 h-4 text-white/40" />
-                        <textarea
-                          id="onboard-bio"
-                          value={bio}
-                          onChange={(e) => setBio(e.target.value)}
-                          placeholder="Présentez brièvement vos activités ou vos objectifs..."
-                          rows={3}
-                          className={`${inputClass} pl-11 resize-none`}
-                          style={inputStyle}
-                        />
-                      </div>
+                      <textarea
+                        id="onboard-bio"
+                        value={bio}
+                        onChange={(e) => setBio(e.target.value)}
+                        placeholder="Présentez brièvement vos activités ou vos objectifs..."
+                        rows={3}
+                        className={textareaClass}
+                      />
                     </div>
                   )}
-                </div>
 
-                {/* Boutons d'action */}
-                <div className="flex gap-4 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStep(1);
-                      setError(null);
-                    }}
-                    className="flex-none px-5 py-3.5 rounded-2xl font-bold text-sm text-white/70 hover:text-white transition-all cursor-pointer flex items-center gap-2"
-                    style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)' }}
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                    Retour
-                  </button>
+                  {/* Boutons d'action */}
+                  <div className="pt-4 border-t border-white/10 flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep(1);
+                        setError(null);
+                      }}
+                      className="h-11 px-4 rounded-[4px] font-semibold text-sm text-white/75 hover:text-white bg-[#090E1A] hover:bg-white/[0.06] border border-white/15 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                      <span>Retour</span>
+                    </button>
 
-                  <button
-                    id={isStudent ? 'onboard-next-school-btn' : 'onboard-submit-pro-btn'}
-                    type="submit"
-                    disabled={isLoading}
-                    className="flex-1 py-4 px-6 rounded-2xl font-black text-white text-sm sm:text-base flex items-center justify-center gap-2.5 transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer shadow-xl"
-                    style={{
-                      background: isStudent
-                        ? 'linear-gradient(135deg, #EA580C, #F97316)'
-                        : 'linear-gradient(135deg, #059669, #10B981)',
-                      boxShadow: isStudent
-                        ? '0 8px 25px rgba(234,88,12,0.45)'
-                        : '0 8px 25px rgba(16,185,129,0.45)',
-                    }}
-                  >
-                    {isLoading ? (
-                      <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                      </svg>
-                    ) : isStudent ? (
-                      <>
-                        Étape suivante (Études)
-                        <ChevronRight className="w-5 h-5" />
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="w-5 h-5" />
-                        Terminer et accéder à StudyCloud
-                      </>
-                    )}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* ════════════════════════════════════════════════════════════════════════
-                ÉTAPE 3 : PARCOURS ACADÉMIQUE (UNIQUEMENT POUR LES ÉTUDIANTS)
-                ════════════════════════════════════════════════════════════════════════ */}
-            {step === 3 && isStudent && (
-              <form onSubmit={handleStep3Submit} noValidate className="space-y-6 sm:space-y-8 bg-white/[0.03] border border-white/10 rounded-3xl p-6 sm:p-10 backdrop-blur-xl shadow-2xl">
-                <div className="space-y-5">
-                  <div className="border-b border-white/10 pb-2">
-                    <p className="text-xs font-bold text-emerald-400 uppercase tracking-widest">
-                      Votre cursus étudiant
-                    </p>
+                    <button
+                      id={isStudent ? 'onboard-next-school-btn' : 'onboard-submit-pro-btn'}
+                      type="submit"
+                      disabled={isLoading}
+                      className="flex-1 sm:flex-none h-11 px-6 rounded-[4px] font-bold text-white text-sm bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 flex items-center justify-center gap-2 transition-colors disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {isLoading ? (
+                        <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                        </svg>
+                      ) : isStudent ? (
+                        <>
+                          <span>Étape suivante (Études)</span>
+                          <ChevronRight className="w-4 h-4" />
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Terminer et accéder à StudyCloud</span>
+                        </>
+                      )}
+                    </button>
                   </div>
+                </form>
+              )}
 
+              {/* ════════════════════════════════════════════════════════════════════════
+                  ÉTAPE 3 : PARCOURS ACADÉMIQUE (ÉTUDIANTS UNIQUEMENT)
+                  ════════════════════════════════════════════════════════════════════════ */}
+              {step === 3 && isStudent && (
+                <form onSubmit={handleStep3Submit} noValidate className="space-y-5">
                   {/* École & Filière en 2 colonnes */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="text-xs font-bold text-white/80 mb-2 block">
-                        École / Université *
+                      <label htmlFor="onboard-school" className="text-xs font-semibold text-white/80 mb-1.5 block">
+                        École / Université <span className="text-orange-400">*</span>
                       </label>
-                      <div className="relative">
-                        <Building2 className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-white/40" />
-                        <input
-                          id="onboard-school"
-                          type="text"
-                          value={school}
-                          onChange={(e) => setSchool(e.target.value)}
-                          placeholder="Ex : CME, INPHB, Univ. FHB..."
-                          required
-                          autoFocus
-                          className={`${inputClass} pl-11`}
-                          style={inputStyle}
-                        />
-                      </div>
+                      <input
+                        id="onboard-school"
+                        type="text"
+                        value={school}
+                        onChange={(e) => setSchool(e.target.value)}
+                        placeholder="Ex : CME, INPHB, Univ. FHB..."
+                        required
+                        autoFocus
+                        className={inputClass}
+                      />
                     </div>
 
                     <div>
-                      <label className="text-xs font-bold text-white/80 mb-2 block">
-                        Filière / Spécialité *
+                      <label htmlFor="onboard-filiere" className="text-xs font-semibold text-white/80 mb-1.5 block">
+                        Filière / Spécialité <span className="text-orange-400">*</span>
                       </label>
-                      <div className="relative">
-                        <GraduationCap className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-white/40" />
-                        <input
-                          id="onboard-filiere"
-                          type="text"
-                          value={filiere}
-                          onChange={(e) => setFiliere(e.target.value)}
-                          placeholder="Ex : Informatique, Électrotech..."
-                          required
-                          className={`${inputClass} pl-11`}
-                          style={inputStyle}
-                        />
-                      </div>
+                      <input
+                        id="onboard-filiere"
+                        type="text"
+                        value={filiere}
+                        onChange={(e) => setFiliere(e.target.value)}
+                        placeholder="Ex : Informatique, Électrotech..."
+                        required
+                        className={inputClass}
+                      />
                     </div>
                   </div>
 
                   {/* Niveau d'études */}
                   <div>
-                    <label className="text-xs font-bold text-white/80 mb-2 block">
-                      Niveau d'études *
+                    <label htmlFor="onboard-level" className="text-xs font-semibold text-white/80 mb-1.5 block">
+                      Niveau d’études <span className="text-orange-400">*</span>
                     </label>
-                    <div className="relative">
-                      <BookOpen className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-white/40 pointer-events-none z-10" />
-                      <select
-                        id="onboard-level"
-                        value={level}
-                        onChange={(e) => setLevel(e.target.value)}
-                        required
-                        className={`${inputClass} pl-11 cursor-pointer`}
-                        style={{ ...inputStyle, WebkitAppearance: 'none' }}
-                      >
-                        <option value="" style={{ background: '#1a1a3e', color: '#aaa' }}>
-                          Choisir un niveau d'études...
+                    <select
+                      id="onboard-level"
+                      value={level}
+                      onChange={(e) => setLevel(e.target.value)}
+                      required
+                      className={`${inputClass} cursor-pointer`}
+                    >
+                      <option value="" className="bg-[#0F172A] text-white/60">
+                        Choisir un niveau d’études...
+                      </option>
+                      {LEVELS.map((l) => (
+                        <option key={l} value={l} className="bg-[#0F172A] text-white">
+                          {l}
                         </option>
-                        {LEVELS.map((l) => (
-                          <option key={l} value={l} style={{ background: '#1a1a3e', color: 'white' }}>
-                            {l}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                      ))}
+                    </select>
                   </div>
 
                   {/* Bio courte */}
                   <div>
-                    <label className="text-xs font-bold text-white/80 mb-2 block">
+                    <label htmlFor="onboard-bio" className="text-xs font-semibold text-white/80 mb-1.5 block">
                       Bio courte (optionnel)
                     </label>
-                    <div className="relative">
-                      <FileText className="absolute left-4 top-3.5 w-4 h-4 text-white/40" />
-                      <textarea
-                        id="onboard-bio"
-                        value={bio}
-                        onChange={(e) => setBio(e.target.value)}
-                        placeholder="Quelques mots sur vos études, vos objectifs..."
-                        rows={3}
-                        className={`${inputClass} pl-11 resize-none`}
-                        style={inputStyle}
-                      />
-                    </div>
+                    <textarea
+                      id="onboard-bio"
+                      value={bio}
+                      onChange={(e) => setBio(e.target.value)}
+                      placeholder="Quelques mots sur vos études ou vos objectifs..."
+                      rows={3}
+                      className={textareaClass}
+                    />
                   </div>
-                </div>
 
-                <div className="flex gap-4 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStep(2);
-                      setError(null);
-                    }}
-                    className="flex-none px-5 py-3.5 rounded-2xl font-bold text-sm text-white/70 hover:text-white transition-all cursor-pointer flex items-center gap-2"
-                    style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)' }}
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                    Retour
-                  </button>
+                  <div className="pt-4 border-t border-white/10 flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep(2);
+                        setError(null);
+                      }}
+                      className="h-11 px-4 rounded-[4px] font-semibold text-sm text-white/75 hover:text-white bg-[#090E1A] hover:bg-white/[0.06] border border-white/15 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                      <span>Retour</span>
+                    </button>
 
-                  <button
-                    id="onboard-submit-student-btn"
-                    type="submit"
-                    disabled={isLoading}
-                    className="flex-1 py-4 px-6 rounded-2xl font-black text-white text-sm sm:text-base flex items-center justify-center gap-2.5 transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer shadow-xl"
-                    style={{
-                      background: isLoading
-                        ? 'rgba(16,185,129,0.4)'
-                        : 'linear-gradient(135deg, #059669, #10B981)',
-                      boxShadow: isLoading ? 'none' : '0 8px 25px rgba(16,185,129,0.45)',
-                    }}
-                  >
-                    {isLoading ? (
-                      <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                      </svg>
-                    ) : (
-                      <CheckCircle2 className="w-5 h-5" />
-                    )}
-                    {isLoading ? 'Enregistrement...' : 'Terminer et accéder à StudyCloud'}
-                  </button>
-                </div>
-              </form>
-            )}
+                    <button
+                      id="onboard-submit-student-btn"
+                      type="submit"
+                      disabled={isLoading}
+                      className="flex-1 sm:flex-none h-11 px-6 rounded-[4px] font-bold text-white text-sm bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 flex items-center justify-center gap-2 transition-colors disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {isLoading ? (
+                        <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                        </svg>
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4" />
+                      )}
+                      <span>{isLoading ? 'Enregistrement...' : 'Terminer et accéder à StudyCloud'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
 
-          {/* Footnote */}
-          <p className="text-xs sm:text-sm text-white/30 font-medium text-center mt-8 sm:mt-10 leading-relaxed">
-            Ces informations permettent de configurer votre profil et de vous proposer les outils adaptés.
-          </p>
+              {/* Note de bas de formulaire */}
+              <p className="text-[11px] text-white/40 mt-6 pt-4 border-t border-white/10 leading-relaxed">
+                Ces informations permettent de configurer votre espace StudyCloud et d’adapter les services à votre profil.
+              </p>
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Mail, Clock, RefreshCw, ArrowLeft, CheckCircle2, AlertTriangle, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Clock, RefreshCw, ArrowLeft, CheckCircle2, AlertTriangle, ShieldAlert } from 'lucide-react';
 import { StudyCloudAPI } from '../../services/api';
 import { DnaLogo } from '../DnaLogo';
+import { GmailBrandLogo, AUTH_CANVAS_STYLE } from './AuthBrandIcons';
 
 interface EmailPendingVerificationProps {
   email: string;
@@ -164,7 +165,7 @@ export function EmailPendingVerification({
         const res: any = await StudyCloudAPI.checkVerificationStatus(email);
         if (res && res.confirmed && res.token && res.user && isMounted) {
           setIsAutoDetected(true);
-          setMessage("🎉 Confirmation validée avec succès ! Passage automatique à l'étape suivante...");
+          setMessage("Confirmation validée avec succès. Passage automatique à l'étape suivante...");
 
           localStorage.removeItem('sc_pending_verification_email');
           localStorage.removeItem('sc_pending_verification_is_login');
@@ -302,7 +303,7 @@ export function EmailPendingVerification({
           localStorage.setItem(BLOCKED_KEY, blockDate);
           setError(`Quota de 5 renvois atteint. Votre compte est suspendu temporairement pendant ${stageHours} heure${stageHours > 1 ? 's' : ''}.`);
         } else {
-          setMessage('✨ Un nouveau lien de confirmation vient de vous être envoyé par email !');
+          setMessage('Un nouveau lien de confirmation vient de vous être envoyé par email.');
         }
       } else {
         if (res.isBlocked && res.blockedUntil) {
@@ -351,260 +352,252 @@ export function EmailPendingVerification({
 
   return (
     <div
-      className="fixed inset-0 z-[99998] flex flex-col items-center justify-start sm:justify-center overflow-y-auto px-4 sm:px-8 py-6 sm:py-8"
-      style={{
-        background: isLogin
-          ? 'linear-gradient(135deg, #09091d 0%, #0d1230 40%, #111a42 70%, #08111e 100%)'
-          : 'linear-gradient(135deg, #0f0c29 0%, #1a1a3e 40%, #24243e 70%, #0f2027 100%)',
-      }}
+      className="fixed inset-0 z-[99998] overflow-y-auto overflow-x-hidden text-white"
+      style={AUTH_CANVAS_STYLE}
     >
-      {/* Background orbs (Différenciés selon le mode Login 2FA ou Inscription) */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        {isLogin ? (
-          <>
-            <div
-              className="absolute top-[-10%] right-[-5%] w-[500px] h-[500px] rounded-full opacity-20 blur-[100px] animate-pulse"
-              style={{ background: 'radial-gradient(circle, #06B6D4 0%, transparent 70%)' }}
-            />
-            <div
-              className="absolute bottom-[-10%] left-[-5%] w-[450px] h-[450px] rounded-full opacity-20 blur-[100px] animate-pulse"
-              style={{ background: 'radial-gradient(circle, #4F46E5 0%, transparent 70%)', animationDelay: '2s' }}
-            />
-          </>
-        ) : (
-          <>
-            <div
-              className="absolute top-[-10%] right-[-5%] w-[450px] h-[450px] rounded-full opacity-15 blur-[90px] animate-pulse"
-              style={{ background: 'radial-gradient(circle, #EA580C 0%, transparent 70%)' }}
-            />
-            <div
-              className="absolute bottom-[-10%] left-[-5%] w-[400px] h-[400px] rounded-full opacity-15 blur-[90px] animate-pulse"
-              style={{ background: 'radial-gradient(circle, #2563EB 0%, transparent 70%)', animationDelay: '2s' }}
-            />
-          </>
-        )}
-      </div>
+      <div className="min-h-full w-full flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 py-8 sm:py-10">
+        {/* Cadre principal structuré, carré et professionnel */}
+        <div className="relative z-10 w-full max-w-4xl bg-[#0F172A] border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+          <div className="grid grid-cols-1 md:grid-cols-12">
+            {/* Colonne gauche (Guide de vérification structuré) */}
+            <aside className="md:col-span-5 bg-[#0C1324] border-b md:border-b-0 md:border-r border-white/10 p-6 sm:p-8 flex flex-col justify-between gap-6">
+              <div>
+                {/* Marque StudyCloud officielle */}
+                <div className="flex items-center gap-2.5 pb-5 mb-5 border-b border-white/10 notranslate select-none">
+                  <DnaLogo className="w-9 h-9 shrink-0" glow={false} />
+                  <div className="flex flex-col leading-tight">
+                    <h1 className="font-black tracking-tight text-lg leading-none">
+                      <span className="text-orange-500">Study</span>
+                      <span className="text-blue-400">Cloud</span>
+                    </h1>
+                    <p className="text-[8.5px] text-white/50 font-bold uppercase tracking-[0.16em] mt-1">
+                      DKD TECHNOLOGIES
+                    </p>
+                  </div>
+                </div>
 
-      {/* Direct Content Container - Agrandissement & espacement premium */}
-      <div className="relative z-10 w-full max-w-2xl lg:max-w-3xl my-auto py-2">
-        {/* Top brand header with official DnaLogo */}
-        <div className="flex items-center justify-between mb-5 pb-3 border-b border-white/10">
-          <div className="flex items-center gap-3 notranslate select-none">
-            <DnaLogo className="w-9 h-9 drop-shadow-[0_0_2px_rgba(0,0,0,1)]" glow={true} />
-            <div className="flex flex-col leading-tight">
-              <h1 className="font-extrabold tracking-tight text-2xl leading-none">
-                <span className="text-orange-500">Study</span>
-                <span className="text-blue-500">Cloud</span>
-              </h1>
-              <p className="text-[10px] text-amber-400 font-bold uppercase tracking-widest mt-0.5">
-                DKD TECHNOLOGIES
-              </p>
-            </div>
-          </div>
-        </div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-2">
+                  {isLogin ? 'Validation de session' : 'Vérification d’inscription'}
+                </p>
+                <h3 className="text-base font-bold text-white leading-snug mb-4">
+                  {isLogin
+                    ? 'Confirmez cette connexion depuis votre boîte mail.'
+                    : 'Finalisez la validation de votre adresse email.'}
+                </h3>
 
-        {/* Big animated icon - Design distinct pour Connexion 2FA vs Inscription */}
-        <div className="flex justify-center mb-5">
-          {isLogin ? (
-            <div className="relative">
-              <div
-                className="w-20 h-20 sm:w-22 sm:h-22 rounded-3xl flex items-center justify-center shadow-2xl animate-pulse"
-                style={{
-                  background: 'linear-gradient(135deg, #1E1B4B 0%, #2563EB 50%, #06B6D4 100%)',
-                  boxShadow: '0 16px 45px rgba(6,182,212,0.35)',
-                }}
-              >
-                <ShieldCheck className="w-10 h-10 sm:w-12 sm:h-12 text-white" strokeWidth={2.2} />
+                {/* Étapes numérotées */}
+                <div className="divide-y divide-white/10 border-t border-b border-white/10">
+                  <div className="py-3 flex items-start gap-3">
+                    <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">01</span>
+                    <div>
+                      <p className="text-xs font-semibold text-white">Ouvrez votre boîte mail</p>
+                      <p className="text-[11px] text-white/50 mt-0.5 leading-relaxed">
+                        Consultez votre messagerie (et le dossier Spams si besoin).
+                      </p>
+                    </div>
+                  </div>
+                  <div className="py-3 flex items-start gap-3">
+                    <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">02</span>
+                    <div>
+                      <p className="text-xs font-semibold text-white">Cliquez sur le lien sécurisé</p>
+                      <p className="text-[11px] text-white/50 mt-0.5 leading-relaxed">
+                        Le lien à usage unique valide votre identité immédiatement.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="py-3 flex items-start gap-3">
+                    <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">03</span>
+                    <div>
+                      <p className="text-xs font-semibold text-white">Accès automatique</p>
+                      <p className="text-[11px] text-white/50 mt-0.5 leading-relaxed">
+                        Cette page détecte la confirmation et vous redirige sans action supplémentaire.
+                      </p>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-          ) : (
-            <div
-              className="w-20 h-20 sm:w-22 sm:h-22 rounded-3xl flex items-center justify-center shadow-2xl animate-pulse"
-              style={{
-                background: 'linear-gradient(135deg, #EA580C 0%, #F97316 50%, #2563EB 100%)',
-                boxShadow: '0 16px 45px rgba(234,88,12,0.45)',
-              }}
-            >
-              <Mail className="w-10 h-10 sm:w-12 sm:h-12 text-white" strokeWidth={2.2} />
-            </div>
-          )}
-        </div>
 
-        {/* Main Heading */}
-        <h2 className="text-2xl sm:text-3xl font-black text-white text-center mb-2 tracking-tight">
-          {isLogin ? 'Autorisation de connexion requise 🛡️' : 'Vérifiez votre boîte email 🎓'}
-        </h2>
-        <p className="text-sm sm:text-base text-white/70 text-center leading-relaxed mb-4 max-w-xl mx-auto">
-          {isLogin
-            ? "Pour sécuriser l'accès à vos cours et protéger vos données, un lien d'autorisation à usage unique a été envoyé à :"
-            : 'Un lien de confirmation sécurisé a été envoyé à votre adresse pour valider votre compte :'}
-        </p>
-
-        {/* Highlighted Email Badge */}
-        <div
-          className={`border rounded-2xl px-6 py-3 text-center mb-5 shadow-inner max-w-xl mx-auto ${
-            isLogin ? 'bg-cyan-950/30 border-cyan-500/30' : 'bg-white/10 border-white/20'
-          }`}
-        >
-          <span
-            className={`text-base sm:text-lg font-mono font-black break-all select-all tracking-wide ${
-              isLogin ? 'text-cyan-300' : 'text-orange-400'
-            }`}
-          >
-            {email}
-          </span>
-        </div>
-
-        {/* Message / Error banners */}
-        {message && (
-          <div className="mb-5 p-4 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-sm font-semibold flex items-center gap-3 shadow-lg">
-            <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-400" />
-            <span>{message}</span>
-          </div>
-        )}
-
-        {error && (
-          <div className="mb-5 p-4 rounded-2xl bg-red-500/20 border border-red-500/40 text-red-200 text-sm font-semibold flex items-center gap-3 shadow-lg">
-            <AlertTriangle className="w-5 h-5 shrink-0 text-red-400" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Indication disponible lorsque le décompteur de 70s est terminé */}
-        {!isBlocked && secondsLeft === 0 && (
-          <div className="mb-5 p-4 rounded-2xl bg-blue-500/15 border border-blue-500/30 text-blue-200 flex items-start gap-3 shadow-lg shadow-blue-500/5">
-            <Mail className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="font-bold text-sm sm:text-base text-blue-300">
-                Vous n'avez pas encore reçu l'email de confirmation ?
+              <p className="hidden md:block text-[11px] text-white/40 leading-relaxed">
+                Protection anti-usurpation StudyCloud · Lien valable pour une durée limitée.
               </p>
-              <p className="text-xs sm:text-sm text-blue-200/80 leading-relaxed">
-                Vérifiez vos courriers indésirables (spams) ou cliquez sur le bouton ci-dessous pour renvoyer un nouvel email sécurisé.
-              </p>
-            </div>
-          </div>
-        )}
+            </aside>
 
-        {/* Blocked alert banner */}
-        {isBlocked ? (
-          <div className="mb-5 p-5 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-200 space-y-3">
-            <div className="flex items-center gap-2 font-extrabold text-sm text-amber-300">
-              <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0" />
-              <span>
-                Limite de 5 renvois atteinte (Palier {blockStage} : {blockStage === 2 ? '3 heures' : blockStage === 3 ? '24 heures' : '1 heure'})
-              </span>
-            </div>
-            <p className="text-xs leading-relaxed text-amber-200/80">
-              Vous avez demandé 5 renvois d'email sans confirmation. Par mesure de sécurité anti-spam, le système est temporairement suspendu pendant {blockStage === 2 ? '3 heures' : blockStage === 3 ? '24 heures' : '1 heure'}.
-            </p>
-            <div className="flex items-center justify-between pt-2 border-t border-amber-500/20 text-xs sm:text-sm">
-              <span className="font-bold text-amber-300">Temps d'attente restant :</span>
-              <span className="font-mono font-black text-white bg-amber-500/30 px-3 py-1 rounded-lg border border-amber-500/40">
-                ⏳ {formatBlockedTime()}
-              </span>
-            </div>
-          </div>
-        ) : (
-          /* Quota counter indicator with animated steps */
-          <div className="mb-4 px-3.5 py-3 rounded-2xl bg-white/5 border border-white/10 flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs sm:text-sm">
-              <div className="flex items-center gap-2">
-                <span className="text-white/70">Renvois effectués :</span>
-                <span className={`font-mono font-black text-sm px-2.5 py-0.5 rounded-lg ${
-                  resendCount >= 4 ? 'bg-amber-500/25 text-amber-300 border border-amber-500/40' : 'bg-white/10 text-white'
-                }`}>
-                  {resendCount} / 5
+            {/* Colonne droite (Statut et actions email) */}
+            <div className="md:col-span-7 p-6 sm:p-8 flex flex-col justify-center">
+              {/* En-tête avec vrai logo Email / Gmail */}
+              <div className="flex items-start gap-3.5 pb-4 mb-5 border-b border-white/10">
+                <div className="w-11 h-11 rounded-[4px] bg-white border border-white/20 flex items-center justify-center shrink-0">
+                  <GmailBrandLogo size={26} />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                    {isLogin ? 'Autorisation de connexion requise' : 'Vérifiez votre boîte email'}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-white/55 mt-1 leading-relaxed">
+                    {isLogin
+                      ? "Un lien d'autorisation à usage unique a été envoyé à votre adresse :"
+                      : 'Un lien de confirmation sécurisé a été envoyé à votre adresse :'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Adresse email ciblée */}
+              <div className="rounded-[4px] px-4 py-3 mb-5 bg-[#090E1A] border border-white/15 flex items-center justify-between gap-3">
+                <span className="text-sm sm:text-base font-mono font-bold text-orange-400 break-all select-all">
+                  {email}
+                </span>
+                <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-[3px] bg-white/[0.06] border border-white/10 text-white/65 shrink-0">
+                  En attente
                 </span>
               </div>
-              <span className="text-xs font-semibold text-white/50">
-                {resendCount >= 5 ? (
-                  <span className="text-amber-400 font-bold">Quota atteint</span>
-                ) : (
-                  <span>{Math.max(0, 5 - resendCount)} disponible{Math.max(0, 5 - resendCount) > 1 ? 's' : ''}</span>
-                )}
-              </span>
-            </div>
 
-            {/* 5-step visual dots bar */}
-            <div className="grid grid-cols-5 gap-1.5 pt-0.5">
-              {[1, 2, 3, 4, 5].map((step) => {
-                const isFilled = step <= resendCount;
-                return (
-                  <div
-                    key={step}
-                    className={`h-2 rounded-full transition-all duration-300 ${
-                      isFilled
-                        ? isLogin
-                          ? 'bg-cyan-400 shadow-[0_0_8px_rgba(6,182,212,0.7)]'
-                          : 'bg-orange-500 shadow-[0_0_8px_rgba(249,115,22,0.7)]'
-                        : 'bg-white/15'
-                    }`}
-                  />
-                );
-              })}
+              {/* Bannières Message / Erreur */}
+              {message && (
+                <div className="mb-4 p-3.5 rounded-[4px] bg-emerald-500/12 border border-emerald-500/35 text-emerald-200 text-xs sm:text-sm font-medium flex items-start gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
+                  <span>{message}</span>
+                </div>
+              )}
+
+              {error && (
+                <div className="mb-4 p-3.5 rounded-[4px] bg-red-500/12 border border-red-500/35 text-red-200 text-xs sm:text-sm font-medium flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              {/* Aide lorsque le délai de 70s est écoulé */}
+              {!isBlocked && secondsLeft === 0 && (
+                <div className="mb-4 p-3.5 rounded-[4px] bg-[#090E1A] border border-white/15 text-white/80 space-y-1">
+                  <p className="font-semibold text-xs sm:text-sm text-white">
+                    Vous n’avez pas encore reçu l’email ?
+                  </p>
+                  <p className="text-xs text-white/55 leading-relaxed">
+                    Vérifiez votre dossier Spams / Courriers indésirables ou cliquez ci-dessous pour envoyer un nouveau lien.
+                  </p>
+                </div>
+              )}
+
+              {/* Blocage temporaire ou compteur de renvois */}
+              {isBlocked ? (
+                <div className="mb-5 p-4 rounded-[4px] bg-amber-500/10 border border-amber-500/35 text-amber-200 space-y-2.5">
+                  <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-amber-300">
+                    <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>
+                      Limite de 5 renvois atteinte (Palier {blockStage} : {blockStage === 2 ? '3 heures' : blockStage === 3 ? '24 heures' : '1 heure'})
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-amber-200/80">
+                    Vous avez demandé 5 renvois sans confirmation. Par mesure de sécurité anti-spam, le renvoi est suspendu pendant {blockStage === 2 ? '3 heures' : blockStage === 3 ? '24 heures' : '1 heure'}.
+                  </p>
+                  <div className="flex items-center justify-between pt-2 border-t border-amber-500/20 text-xs">
+                    <span className="font-semibold text-amber-300">Temps d’attente restant :</span>
+                    <span className="font-mono font-bold text-white bg-amber-500/20 px-2.5 py-1 rounded-[3px] border border-amber-500/35 tabular-nums">
+                      {formatBlockedTime()}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="mb-5 p-3.5 rounded-[4px] bg-[#090E1A] border border-white/12 flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="text-white/60">Renvois effectués :</span>
+                      <span
+                        className={`font-mono font-bold text-xs px-2 py-0.5 rounded-[3px] border ${
+                          resendCount >= 4
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                            : 'bg-white/[0.06] text-white border-white/10'
+                        }`}
+                      >
+                        {resendCount} / 5
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-medium text-white/50">
+                      {resendCount >= 5 ? (
+                        <span className="text-amber-400 font-semibold">Quota atteint</span>
+                      ) : (
+                        <span>
+                          {Math.max(0, 5 - resendCount)} disponible{Math.max(0, 5 - resendCount) > 1 ? 's' : ''}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  {/* Barre segmentée carrée (5 paliers) */}
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {[1, 2, 3, 4, 5].map((step) => {
+                      const isFilled = step <= resendCount;
+                      return (
+                        <div
+                          key={step}
+                          className={`h-1.5 rounded-[2px] transition-colors ${
+                            isFilled
+                              ? isLogin
+                                ? 'bg-blue-500'
+                                : 'bg-orange-500'
+                              : 'bg-white/12'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Bouton principal de renvoi */}
+              <button
+                type="button"
+                onClick={handleResend}
+                disabled={secondsLeft > 0 || isBlocked || isLoading || isAutoDetected}
+                className={`w-full h-11 px-5 rounded-[4px] font-bold text-sm flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
+                  secondsLeft > 0 || isBlocked || isLoading || isAutoDetected
+                    ? 'bg-[#090E1A] text-white/40 cursor-not-allowed border-white/12'
+                    : isLogin
+                      ? 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white border-blue-400/35'
+                      : 'bg-[#EA580C] hover:bg-[#D94E07] text-white border-orange-400/35'
+                }`}
+              >
+                {isAutoDetected ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <span>Validation confirmée · Redirection...</span>
+                  </>
+                ) : isLoading ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Envoi du lien en cours...</span>
+                  </>
+                ) : isBlocked ? (
+                  <>
+                    <Clock className="w-4 h-4 text-amber-400" />
+                    <span>Bloqué pendant {formatBlockedTime()}</span>
+                  </>
+                ) : secondsLeft > 0 ? (
+                  <>
+                    <Clock className="w-4 h-4 text-orange-400" />
+                    <span className="tabular-nums">Lien actif · Renvoyer dans {formatSeconds(secondsLeft)}</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-4 h-4" />
+                    <span>Renvoyer l’email de confirmation</span>
+                  </>
+                )}
+              </button>
+
+              {/* Retour / modifier l'email */}
+              <div className="mt-5 pt-4 border-t border-white/10 flex justify-between items-center gap-3 flex-wrap">
+                <button
+                  type="button"
+                  onClick={onBackToLogin}
+                  className="text-xs font-semibold text-white/65 hover:text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Modifier l’email ou retourner à la connexion</span>
+                </button>
+              </div>
             </div>
           </div>
-        )}
-
-        {/* Main Action Button (Resend with Countdown or Claim New) */}
-        <button
-          type="button"
-          onClick={handleResend}
-          disabled={secondsLeft > 0 || isBlocked || isLoading || isAutoDetected}
-          className={`w-full py-4 sm:py-4.5 px-6 rounded-2xl font-black text-base sm:text-lg flex items-center justify-center gap-3 transition-all cursor-pointer shadow-xl ${
-            secondsLeft > 0 || isBlocked || isLoading || isAutoDetected
-              ? 'bg-white/10 text-white/40 cursor-not-allowed border border-white/10'
-              : isLogin
-              ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white shadow-cyan-500/30 hover:scale-[1.01] active:scale-[0.99]'
-              : 'bg-gradient-to-r from-orange-500 via-orange-600 to-orange-500 hover:from-orange-600 hover:to-orange-700 text-white shadow-orange-500/30 hover:scale-[1.01] active:scale-[0.99]'
-          }`}
-        >
-          {isAutoDetected ? (
-            <>
-              <CheckCircle2 className="w-5 h-5 text-emerald-400 animate-bounce" />
-              <span>Connexion validée ! Accès en cours...</span>
-            </>
-          ) : isLoading ? (
-            <>
-              <RefreshCw className="w-5 h-5 animate-spin" />
-              <span>Génération du lien en cours...</span>
-            </>
-          ) : isBlocked ? (
-            <>
-              <Clock className="w-5 h-5 text-amber-400" />
-              <span>Bloqué pendant {formatBlockedTime()}</span>
-            </>
-          ) : secondsLeft > 0 ? (
-            <>
-              <Clock
-                className={`w-5 h-5 animate-spin ${isLogin ? 'text-cyan-300' : 'text-orange-400'}`}
-                style={{ animationDuration: '4s' }}
-              />
-              <span>Lien actif · Renvoyer disponible dans ({formatSeconds(secondsLeft)})</span>
-            </>
-          ) : (
-            <>
-              <RefreshCw className="w-5 h-5" />
-              <span>Renvoyer l'email de confirmation</span>
-            </>
-          )}
-        </button>
-
-        {/* Help text */}
-        <p className="text-xs sm:text-sm text-white/50 text-center mt-5 leading-relaxed">
-          Pensez à vérifier votre dossier <strong>Spams / Courriers indésirables</strong> si l'email n'apparaît pas dans la minute.
-        </p>
-
-        {/* Back / Change email */}
-        <div className="mt-6 pt-4 border-t border-white/10 flex justify-center">
-          <button
-            type="button"
-            onClick={onBackToLogin}
-            className="text-sm sm:text-base font-bold text-white/70 hover:text-white flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Modifier l'email ou retourner à la connexion</span>
-          </button>
         </div>
       </div>
     </div>
