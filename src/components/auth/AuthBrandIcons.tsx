@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useEffect, useId } from 'react';
 
 interface BrandIconProps {
   className?: string;
@@ -115,12 +115,44 @@ export const GoogleBrandLogo: React.FC<BrandIconProps> = ({ className = '', size
 );
 
 /**
- * Fond architectural sobre et professionnel partagé par tous les écrans d'authentification et d'inscription.
- * Aucun halo fluo clignotant ni couleur criarde.
+ * Fond bleu profond historique de StudyCloud pour tous les écrans d'accueil, connexion et inscription.
  */
 export const AUTH_CANVAS_STYLE: React.CSSProperties = {
-  backgroundColor: '#090E1A',
+  backgroundColor: '#0f0c29',
   backgroundImage:
-    'linear-gradient(rgba(255,255,255,0.024) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.024) 1px, transparent 1px)',
-  backgroundSize: '40px 40px',
+    'linear-gradient(135deg, #0f0c29 0%, #1a1a3e 40%, #24243e 70%, #0f2027 100%)',
 };
+
+/**
+ * Verrouille la couleur du body & theme-color sur le bleu StudyCloud pendant les écrans d'authentification.
+ * Empêche totalement le fond marron/beige d'apparaître sur iPhone lors du défilement ou de l'ouverture du clavier.
+ */
+export function useAuthViewportLock(): void {
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const html = document.documentElement;
+    const prevAttr = html.dataset.scAuth;
+    html.dataset.scAuth = '1';
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    const prevThemeColor = metaTheme?.getAttribute('content') || '#070a13';
+    if (metaTheme) {
+      metaTheme.setAttribute('content', '#0f0c29');
+    }
+
+    try {
+      window.scrollTo(0, 0);
+    } catch {}
+
+    return () => {
+      if (prevAttr) {
+        html.dataset.scAuth = prevAttr;
+      } else {
+        delete html.dataset.scAuth;
+      }
+      if (metaTheme) {
+        metaTheme.setAttribute('content', prevThemeColor);
+      }
+    };
+  }, []);
+}

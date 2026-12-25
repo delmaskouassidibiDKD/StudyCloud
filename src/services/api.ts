@@ -1869,11 +1869,25 @@ export const StudyCloudAPI = {
   },
 
   async verifyEmail(token: string) {
-    return requestAuth(`/api/auth/verify-email?token=${encodeURIComponent(token)}`, { method: 'GET' });
+    return requestAuth(`/api/auth/verify-email?token=${encodeURIComponent(token)}&_t=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
   },
 
-  async checkVerificationStatus(email: string) {
-    return requestAuth(`/api/auth/check-verification-status?email=${encodeURIComponent(email)}`, { method: 'GET' });
+  async checkVerificationStatus(email: string, signal?: AbortSignal) {
+    return requestAuth(
+      `/api/auth/check-verification-status?email=${encodeURIComponent(email)}&_t=${Date.now()}`,
+      { method: 'GET', cache: 'no-store', signal }
+    );
+  },
+
+  async exchangeVerifyTicket(ticket: string) {
+    return requestAuth('/api/auth/exchange-verify-ticket', {
+      method: 'POST',
+      cache: 'no-store',
+      body: JSON.stringify({ ticket }),
+    });
   },
 
   async login(data: { email: string; password: string }) {

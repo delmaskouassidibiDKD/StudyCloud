@@ -119,7 +119,10 @@ function findScrollableAncestor(el: HTMLElement): HTMLElement | null {
   while (cur && cur !== document.body && cur !== document.documentElement) {
     const style = window.getComputedStyle(cur);
     const oy = style.overflowY;
-    if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && cur.scrollHeight > cur.clientHeight + 8) {
+    if (
+      (oy === 'auto' || oy === 'scroll' || oy === 'overlay') &&
+      (cur.scrollHeight > cur.clientHeight + 8 || style.position === 'fixed')
+    ) {
       return cur;
     }
     cur = cur.parentElement;
@@ -132,6 +135,13 @@ function ensureElementVisibleAboveKeyboard(target: HTMLElement) {
   if (window.innerWidth >= 1024) return;
   if (target.closest('[data-kb-self-managed="true"]')) return;
   if (!document.contains(target)) return;
+
+  const isAuthLocked = document.documentElement.dataset.scAuth === '1';
+  if (isAuthLocked) {
+    try {
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+    } catch {}
+  }
 
   const kbH = readKeyboardHeightPx();
   const vv = window.visualViewport;
@@ -156,6 +166,10 @@ function ensureElementVisibleAboveKeyboard(target: HTMLElement) {
       return;
     }
   }
+
+  // Sur iPhone en mode Auth (fixed inset-0), ne jamais appeler scrollIntoView sur window
+  // afin d'éviter le soulèvement de la page qui expose le fond du body
+  if (isAuthLocked) return;
 
   try {
     target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });

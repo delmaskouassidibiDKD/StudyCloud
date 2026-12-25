@@ -133,9 +133,9 @@ export const SharedLinksView: React.FC<SharedLinksViewProps> = ({
     'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_10px_22px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] active:translate-y-0 font-extrabold';
 
   return (
-    <div className="flex flex-col space-y-5 pb-24 pt-[102px] sm:pt-[108px] md:pt-[76px] animate-fadeIn min-h-screen px-2.5 sm:px-5 md:px-8">
+    <div className="flex flex-col space-y-5 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] pt-[calc(102px+env(safe-area-inset-top,0px))] sm:pt-[calc(108px+env(safe-area-inset-top,0px))] md:pt-[76px] animate-fadeIn min-h-dvh px-2.5 sm:px-5 md:px-8">
       {/* Bande d'en-tête professionnelle moderne (finition verre perle-slate / nuit profonde + boutons 3D modèle image 4) */}
-      <div className="fixed top-0 left-0 right-0 md:left-64 z-40 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 backdrop-blur-xl border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_10px_30px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.72)] px-3 sm:px-5 md:px-8 py-2.5 transition-all">
+      <div className="fixed top-0 left-0 right-0 md:left-64 z-40 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 backdrop-blur-xl border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_10px_30px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.72)] px-3 sm:px-5 md:px-8 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-2.5 md:py-2.5 transition-all">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 max-w-7xl mx-auto w-full">
           {/* Ligne 1 (mobile) / Gauche (desktop) : Boutons utilitaires 3D + Champ de recherche moderne */}
           <div className="flex items-center gap-2 sm:gap-2.5 w-full md:w-auto md:flex-1 min-w-0">

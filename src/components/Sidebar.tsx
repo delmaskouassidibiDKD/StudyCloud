@@ -368,11 +368,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, foldersCou
         </nav>
       </aside>
 
-      {/* Bottom Navigation Bar Mobile avec halo lumineux doux sur l'icône active */}
+      {/* Bottom Navigation Bar Mobile — s'étend proprement jusqu'au bas physique (Home Indicator iPhone & Android) */}
       <div 
         aria-hidden={isMobileBottomNavHidden}
         style={isMobileBottomNavHidden ? { display: 'none' } : undefined}
-        className={`mobile-fixed-bottom bottom-nav bg-[#070a13]/95 backdrop-blur-xl border-t border-white/10 px-2 py-1 z-[99999] flex items-center justify-around shadow-[0px_-4px_20px_rgba(0,0,0,0.5)] md:!hidden transition-all duration-300 ${
+        className={`mobile-fixed-bottom bottom-nav bg-[#070a13]/98 backdrop-blur-xl border-t border-white/10 px-2 pt-1.5 z-[99999] flex items-center justify-around shadow-[0px_-4px_20px_rgba(0,0,0,0.5)] md:!hidden transition-colors duration-200 ${
           isMobileBottomNavHidden ? '!hidden pointer-events-none' : ''
         }`}
       >

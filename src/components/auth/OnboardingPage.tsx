@@ -12,7 +12,7 @@ import { StudyCloudAPI } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { compressAvatarImage } from '../../services/imageUtils';
 import { DnaLogo } from '../DnaLogo';
-import { AUTH_CANVAS_STYLE } from './AuthBrandIcons';
+import { AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
 import studentLogo from '../../assets/student-logo.jpg';
 import proLogo from '../../assets/pro-logo.jpg';
 
@@ -303,6 +303,7 @@ export const SUGGESTED_DOMAINS = [
 ];
 
 export function OnboardingPage() {
+  useAuthViewportLock();
   const { user, token, updateProfile, logout } = useAuth();
 
   // Étape 1 : Profiling ("Êtes-vous étudiant ?")
@@ -717,9 +718,9 @@ export function OnboardingPage() {
   };
 
   const inputClass =
-    'w-full h-11 px-3.5 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors';
+    'w-full h-11 px-3.5 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/40 bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors';
   const textareaClass =
-    'w-full px-3.5 py-2.5 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors resize-none';
+    'w-full px-3.5 py-2.5 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/40 bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors resize-none';
 
   // Calcul du pourcentage de progression
   const getProgressPercentage = () => {
@@ -746,12 +747,18 @@ export function OnboardingPage() {
 
   return (
     <div
-      className="fixed inset-0 z-[99997] overflow-y-auto overflow-x-hidden text-white"
+      className="fixed inset-0 z-[99997] overflow-y-auto overflow-x-hidden overscroll-contain text-white"
       style={AUTH_CANVAS_STYLE}
     >
-      <div className="min-h-full w-full flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 py-8 sm:py-10">
+      <div
+        className="min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
+        style={{
+          paddingTop: 'calc(1.5rem + env(safe-area-inset-top, 0px))',
+          paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
+        }}
+      >
         {/* Cadre principal structuré, carré et professionnel */}
-        <div className="relative z-10 w-full max-w-5xl bg-[#0F172A] border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+        <div className="relative z-10 w-full max-w-5xl bg-[#12163b]/65 backdrop-blur-md border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
           {/* Barre fine de progression en haut du cadre */}
           <div className="w-full h-1 bg-white/10">
             <div
@@ -762,7 +769,7 @@ export function OnboardingPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-12">
             {/* Colonne gauche : Navigation d'étapes structurée */}
-            <aside className="md:col-span-4 bg-[#0C1324] border-b md:border-b-0 md:border-r border-white/10 p-6 sm:p-8 flex flex-col justify-between gap-6">
+            <aside className="md:col-span-4 bg-[#0e1233]/70 border-b md:border-b-0 md:border-r border-white/12 p-6 sm:p-8 flex flex-col justify-between gap-6">
               <div>
                 {/* Identité StudyCloud officielle */}
                 <div className="flex items-center justify-between gap-3 pb-5 mb-5 border-b border-white/10 notranslate select-none">

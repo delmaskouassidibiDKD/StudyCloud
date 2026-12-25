@@ -8506,127 +8506,131 @@ a:hover{transform:translateY(-2px)}
         return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
       }
       
-      function htmlResponse(title: string, message: string, success: boolean, userId?: string, token?: string): Response {
+      function htmlResponse(title: string, message: string, success: boolean, userId?: string, token?: string, returnUrl?: string): Response {
+        const safeReturnUrl = returnUrl || 'https://studycloud.dkd-technologies.com/';
         const html = `<!DOCTYPE html>
 <html lang="fr">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${title} - DKD</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0f0c29">
+    <title>${title} - StudyCloud</title>
     <style>
-        body {
+        html, body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            background-color: #0f172a;
+            background: linear-gradient(135deg, #0f0c29 0%, #1a1a3e 40%, #24243e 70%, #0f2027 100%);
+            background-color: #0f0c29;
             color: #f8fafc;
             display: flex;
             justify-content: center;
             align-items: center;
-            min-height: 100vh;
+            min-height: 100dvh;
             margin: 0;
-            padding: 1rem;
+            padding: calc(1rem + env(safe-area-inset-top, 0px)) 1rem calc(1rem + env(safe-area-inset-bottom, 0px));
             box-sizing: border-box;
         }
         .card {
-            background: #1e293b;
-            padding: 2.2rem 1.8rem;
-            border-radius: 1.25rem;
-            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4);
-            text-align: center;
-            max-width: 420px;
+            background: rgba(18, 22, 59, 0.78);
+            padding: 2rem 1.75rem;
+            border-radius: 4px;
+            box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+            text-align: left;
+            max-width: 440px;
             width: 100%;
-            border: 1px solid #334155;
+            border: 1px solid rgba(255, 255, 255, 0.16);
             box-sizing: border-box;
         }
-        .icon {
-            font-size: 3.2rem;
-            margin-bottom: 1rem;
-        }
-        h1 { font-size: 1.5rem; margin-bottom: 0.5rem; color: ${success ? '#4ade80' : '#f87171'}; font-weight: 800; }
-        p { color: #94a3b8; font-size: 0.95rem; line-height: 1.5; margin-bottom: 1.5rem; }
-        .btn {
+        .badge {
             display: inline-block;
+            font-size: 0.7rem;
+            font-weight: 700;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            padding: 0.25rem 0.6rem;
+            border-radius: 3px;
+            margin-bottom: 0.85rem;
+            color: ${success ? '#34d399' : '#f87171'};
+            background: ${success ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.14)'};
+            border: 1px solid ${success ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.35)'};
+        }
+        h1 { font-size: 1.35rem; margin: 0 0 0.65rem 0; color: #ffffff; font-weight: 800; }
+        p { color: rgba(255, 255, 255, 0.72); font-size: 0.92rem; line-height: 1.55; margin: 0 0 1.4rem 0; }
+        .btn {
+            display: block;
             width: 100%;
+            text-align: center;
             box-sizing: border-box;
-            background: ${success ? '#EA580C' : '#475569'};
-            color: white;
-            padding: 0.8rem 1.5rem;
-            border-radius: 0.75rem;
+            background: ${success ? '#EA580C' : '#334155'};
+            color: #ffffff;
+            padding: 0.85rem 1.25rem;
+            border-radius: 4px;
             text-decoration: none;
             font-weight: 700;
-            font-size: 0.95rem;
-            border: none;
+            font-size: 0.92rem;
+            border: 1px solid ${success ? 'rgba(251, 146, 60, 0.45)' : 'rgba(255, 255, 255, 0.18)'};
             cursor: pointer;
-            transition: all 0.2s;
         }
-        .btn:hover { background: ${success ? '#c2410c' : '#334155'}; }
-        .hint { margin-top: 1rem; font-size: 0.8rem; color: #64748b; }
+        .btn:hover { background: ${success ? '#d94e07' : '#475569'}; }
+        .hint { margin-top: 1rem; margin-bottom: 0; font-size: 0.78rem; color: rgba(255, 255, 255, 0.5); text-align: center; }
     </style>
 </head>
 <body>
     <div class="card">
-        <div class="icon">${success ? '✅' : '❌'}</div>
+        <div class="badge">${success ? 'Email confirmé' : 'Action requise'}</div>
         <h1>${title}</h1>
         <p>${message}</p>
-        <button type="button" id="returnApp" class="btn">${success ? 'Retourner à l\'application' : 'Fermer cette fenêtre'}</button>
-        <p class="hint" id="hintText">${success ? 'Votre appareil a validé votre confirmation. Vous pouvez fermer cet onglet.' : 'Vous pouvez fermer cet onglet et demander un nouveau lien.'}</p>
+        <a id="returnApp" class="btn" href="${safeReturnUrl}">${success ? 'Accéder à StudyCloud' : 'Retourner sur StudyCloud'}</a>
+        <p class="hint" id="hintText">${success ? 'Redirection automatique vers StudyCloud en cours… Si vous utilisez l’application installée sur iPhone, vous pouvez aussi revenir dessus directement.' : 'Appuyez sur le bouton ci-dessus pour revenir sur StudyCloud.'}</p>
     </div>
 
     <script>
-        const isSuccess = ${success};
-        const userId = "${userId || ''}";
-        const authToken = "${token || ''}";
+        var isSuccess = ${success ? 'true' : 'false'};
+        var userId = ${JSON.stringify(userId || '')};
+        var targetUrl = ${JSON.stringify(safeReturnUrl)};
+        var shouldAutoRedirect = ${Boolean(success && returnUrl) ? 'true' : 'false'};
 
-        // 1. Stockage local standardisé pour synchroniser l'application sur le même appareil
         try {
             localStorage.setItem('dkd_verification_status', JSON.stringify({
                 status: isSuccess ? 'confirmed' : 'expired',
                 userId: userId,
-                token: authToken,
                 timestamp: Date.now()
             }));
         } catch(e) {}
 
         try {
-            const bc = new BroadcastChannel('studycloud_email_verification');
-            bc.postMessage({ success: isSuccess, userId: userId, token: authToken });
+            var bc = new BroadcastChannel('studycloud_email_verification');
+            bc.postMessage({ success: isSuccess, userId: userId });
         } catch(e) {}
 
         try {
             localStorage.setItem('sc_email_verified_signal', JSON.stringify({
                 success: isSuccess,
                 userId: userId,
-                token: authToken,
                 time: Date.now()
             }));
         } catch(e) {}
 
-        // 2. Tentative de déclenchement d'un deep link si l'app mobile est installée et fermeture
-        document.getElementById('returnApp')?.addEventListener('click', (e) => {
-            e.preventDefault();
-            try {
-                window.location.href = "dkdapp://verified?userId=" + userId;
-            } catch (err) {}
-
-            try {
-                window.open('', '_self', '');
-                window.close();
-            } catch (err) {}
-
-            setTimeout(() => {
-                const hint = document.getElementById('hintText');
-                if (hint) {
-                    hint.innerText = "Vous pouvez fermer cet onglet et retourner dans votre application StudyCloud.";
-                    hint.style.color = '#38bdf8';
+        if (shouldAutoRedirect && targetUrl) {
+            setTimeout(function() {
+                try {
+                    window.location.replace(targetUrl);
+                } catch (err) {
+                    window.location.href = targetUrl;
                 }
-            }, 500);
-        });
+            }, 900);
+        }
     </script>
 </body>
 </html>`;
 
         return new Response(html, {
-          headers: { "Content-Type": "text/html;charset=UTF-8", ...corsHeaders('*') },
-          status: success ? 200 : 400
+          headers: {
+            "Content-Type": "text/html;charset=UTF-8",
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            ...corsHeaders('*'),
+          },
+          status: success ? 200 : 400,
         });
       }
 
@@ -10174,9 +10178,15 @@ a:hover{transform:translateY(-2px)}
           } catch (e2) {}
         }
 
+        const withNoStore = (resp: Response) => {
+          resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+          resp.headers.set('Pragma', 'no-cache');
+          return resp;
+        };
+
         // 2. Si aucune demande trouvée, aucune vérification en attente
         if (!latestVerif) {
-          return jsonResponse({
+          return withNoStore(jsonResponse({
             success: true,
             confirmed: false,
             clicked: false,
@@ -10185,7 +10195,7 @@ a:hover{transform:translateY(-2px)}
             isBlocked: false,
             blockedUntil: null,
             blockStage: 0,
-          }, 200, origin);
+          }, 200, origin));
         }
 
         // 3. Vérifier si CETTE tentative précise a été validée par clic sur le lien de l'email
@@ -10193,12 +10203,17 @@ a:hover{transform:translateY(-2px)}
 
         if (isConfirmed) {
           // Sécurité C-3 : La récupération du JWT par polling n'est autorisée que pendant la fenêtre immédiate
-          // suivant la confirmation (90 secondes max) et tant que le jeton n'a pas été révoqué/expiré.
-          const confirmedTimeMs = latestVerif.confirmed_at
-            ? new Date(latestVerif.confirmed_at).getTime()
-            : (latestVerif.created_at ? new Date(latestVerif.created_at).getTime() : 0);
-          const ageSinceConfirmMs = confirmedTimeMs > 0 ? (Date.now() - confirmedTimeMs) : 0;
-          const MAX_POLL_WINDOW_MS = 90 * 1000;
+          // suivant la confirmation (5 minutes max pour laisser le temps de revenir depuis Apple Mail / Gmail sur iPhone)
+          const parseUtcMs = (raw?: string | null) => {
+            if (!raw) return 0;
+            const s = String(raw).trim();
+            const normalized = !s.includes('T') && !s.endsWith('Z') ? s.replace(' ', 'T') + 'Z' : s;
+            const parsed = Date.parse(normalized);
+            return Number.isFinite(parsed) ? parsed : 0;
+          };
+          const confirmedTimeMs = parseUtcMs(latestVerif.confirmed_at) || parseUtcMs(latestVerif.created_at);
+          const ageSinceConfirmMs = confirmedTimeMs > 0 ? Math.max(0, Date.now() - confirmedTimeMs) : 0;
+          const MAX_POLL_WINDOW_MS = 5 * 60 * 1000;
 
           if (ageSinceConfirmMs > MAX_POLL_WINDOW_MS) {
             if (latestVerif.confirmed_jwt) {
@@ -10206,7 +10221,7 @@ a:hover{transform:translateY(-2px)}
                 await env.DB.prepare('UPDATE email_verifications SET confirmed_jwt = NULL WHERE id = ?').bind(latestVerif.id).run();
               } catch {}
             }
-            return jsonResponse({
+            return withNoStore(jsonResponse({
               success: true,
               confirmed: false,
               clicked: false,
@@ -10216,7 +10231,7 @@ a:hover{transform:translateY(-2px)}
               isBlocked: false,
               blockedUntil: null,
               blockStage: 0,
-            }, 200, origin);
+            }, 200, origin));
           }
 
           // L'utilisateur a bien cliqué sur le lien de confirmation envoyé pour cette tentative récente
@@ -10227,13 +10242,13 @@ a:hover{transform:translateY(-2px)}
             try {
               await env.DB.prepare('UPDATE email_verifications SET confirmed_jwt = NULL WHERE id = ?').bind(latestVerif.id).run();
             } catch (e3) {}
-            return jsonResponse({
+            return withNoStore(jsonResponse({
               success: true,
               confirmed: true,
               clicked: true,
               token: jwtToken,
               user: sanitizeUser(user),
-            }, 200, origin, buildSessionCookie(jwtToken));
+            }, 200, origin, buildSessionCookie(jwtToken)));
           }
         }
 
@@ -10254,7 +10269,7 @@ a:hover{transform:translateY(-2px)}
           }
         }
 
-        return jsonResponse({
+        return withNoStore(jsonResponse({
           success: true,
           confirmed: false,
           clicked: false,
@@ -10263,7 +10278,7 @@ a:hover{transform:translateY(-2px)}
           isBlocked,
           blockedUntil,
           blockStage,
-        }, 200, origin);
+        }, 200, origin));
       }
 
       // GET /verify (et alias /api/auth/verify-email) — Page intermédiaire autonome
@@ -10295,11 +10310,12 @@ a:hover{transform:translateY(-2px)}
           // Si déjà validé : ne jamais régénérer ni exposer de JWT sur un lien déjà utilisé (M-5)
           if (Number(record.used) === 1 || Number(record.confirmed) === 1) {
             return htmlResponse(
-              "Confirmation déjà effectuée !",
-              "Ce lien ne peut plus être réutilisé car la confirmation a déjà été validée. Cet e-mail est déjà associé à un compte. Vous pouvez retourner dans l'application pour vous connecter.",
+              "Confirmation déjà effectuée",
+              "Ce lien a déjà été validé. Vous pouvez accéder directement à StudyCloud pour poursuivre.",
               true,
               record.user_id,
-              undefined
+              undefined,
+              'https://studycloud.dkd-technologies.com/'
             );
           }
 
@@ -10443,19 +10459,115 @@ a:hover{transform:translateY(-2px)}
             }, 200, origin, buildSessionCookie(jwtToken));
           }
 
-          // 4. Renvoyer la page HTML de succès
+          // 4. Générer un ticket cryptographique à usage unique (5 min, haché SHA-256 en D1)
+          // Permet un retour automatique et sécurisé vers StudyCloud sur iPhone Safari / Apple Mail / Gmail iOS
+          let directReturnUrl = 'https://studycloud.dkd-technologies.com/';
+          try {
+            await env.DB.prepare(
+              `CREATE TABLE IF NOT EXISTS sso_exchange_tickets (
+                ticket_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                target_app TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                used INTEGER DEFAULT 0,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+              )`
+            ).run();
+            const evBytes = new Uint8Array(32);
+            crypto.getRandomValues(evBytes);
+            const rawEvTicket =
+              'ev_' + Array.from(evBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+            const evTicketHash = await hashToken(rawEvTicket);
+            const evNowMs = Date.now();
+            const evExpiresAt = evNowMs + 5 * 60 * 1000;
+            await env.DB.prepare(
+              `INSERT INTO sso_exchange_tickets (ticket_hash, user_id, target_app, expires_at, used, created_at)
+               VALUES (?, ?, 'email_verify', ?, 0, ?)`
+            ).bind(evTicketHash, user.id, evExpiresAt, new Date(evNowMs).toISOString()).run();
+            directReturnUrl = `https://studycloud.dkd-technologies.com/?ev_ticket=${encodeURIComponent(rawEvTicket)}`;
+          } catch (evErr) {
+            console.error('Erreur génération ticket retour email:', evErr);
+          }
+
+          // 5. Renvoyer la page HTML de succès avec redirection directe vers StudyCloud
           return htmlResponse(
-            "Confirmation réussie !",
+            "Confirmation réussie",
             isNewUser
-              ? "Votre adresse email est vérifiée. Vous disposez maintenant de 30 minutes pour finaliser les informations obligatoires de votre profil dans l'application."
-              : "Votre connexion a été confirmée avec succès. Vous pouvez maintenant retourner dans l'application pour continuer.",
+              ? "Votre adresse email est vérifiée. Vous disposez maintenant de 30 minutes pour finaliser les informations de votre profil dans StudyCloud."
+              : "Votre connexion a été confirmée avec succès. Vous allez être redirigé vers StudyCloud.",
             true,
             user.id,
-            jwtToken
+            undefined,
+            directReturnUrl
           );
         } catch (err) {
           console.error('Erreur verify:', err);
           return htmlResponse("Erreur serveur", "Une erreur technique est survenue lors de la validation.", false);
+        }
+      }
+
+      // POST /api/auth/exchange-verify-ticket — Échange à usage unique après clic sur l'email (fiable sur iPhone Safari/Mail)
+      if (path === '/api/auth/exchange-verify-ticket' && method === 'POST') {
+        const body: any = await request.json().catch(() => ({}));
+        const rawTicket = String(body?.ticket || '').trim();
+        if (!rawTicket || !rawTicket.startsWith('ev_') || rawTicket.length < 24) {
+          return errorResponse('Lien de confirmation invalide ou expiré.', 401, origin);
+        }
+
+        try {
+          await env.DB.prepare(
+            `CREATE TABLE IF NOT EXISTS sso_exchange_tickets (
+              ticket_hash TEXT PRIMARY KEY,
+              user_id TEXT NOT NULL,
+              target_app TEXT NOT NULL,
+              expires_at INTEGER NOT NULL,
+              used INTEGER DEFAULT 0,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )`
+          ).run();
+
+          const ticketHash = await hashToken(rawTicket);
+          const nowMs = Date.now();
+          const consumed: any = await env.DB.prepare(
+            `UPDATE sso_exchange_tickets
+             SET used = 1
+             WHERE ticket_hash = ? AND target_app = 'email_verify' AND used = 0 AND expires_at > ?
+             RETURNING user_id`
+          ).bind(ticketHash, nowMs).first();
+
+          if (!consumed?.user_id) {
+            return errorResponse('Ce lien de confirmation a déjà été utilisé ou a expiré.', 401, origin);
+          }
+
+          const user: any = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(consumed.user_id).first();
+          if (!user) {
+            return errorResponse('Compte introuvable.', 404, origin);
+          }
+          if (await isEmailOrUserBlocked(env.DB, user.email, user.id)) {
+            return jsonResponse({
+              success: false,
+              accountBlocked: true,
+              code: 'ACCOUNT_BLOCKED',
+              error: BLOCKED_ACCOUNT_MESSAGE,
+            }, 403, origin);
+          }
+
+          const jwtToken = await createJWT({ userId: user.id, email: user.email, name: user.name });
+          const tokenHash = await hashToken(jwtToken);
+          const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+          await upsertAuthSession(env.DB, user.id, tokenHash, sessionExpiresAt);
+
+          const resp = jsonResponse({
+            success: true,
+            token: jwtToken,
+            user: sanitizeUser(user),
+          }, 200, origin, buildSessionCookie(jwtToken));
+          resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+          resp.headers.set('Pragma', 'no-cache');
+          return resp;
+        } catch (err) {
+          console.error('Erreur exchange-verify-ticket:', err);
+          return errorResponse('Erreur lors de la validation du lien.', 500, origin);
         }
       }
 

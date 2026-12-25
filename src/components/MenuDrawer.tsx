@@ -129,7 +129,7 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
             animate={{ x: 0 }}
             exit={{ x: '-100%' }}
             transition={{ type: 'tween', ease: 'easeOut', duration: 0.22 }}
-            className="fixed top-0 left-0 bottom-0 z-[9999] w-[272px] sm:w-[288px] md:w-[300px] bg-slate-50 dark:bg-[#070a13] border-r border-slate-200/90 dark:border-slate-800 px-3.5 pt-3.5 pb-5 flex flex-col shadow-2xl"
+            className="fixed top-0 left-0 bottom-0 z-[9999] w-[272px] sm:w-[288px] md:w-[300px] bg-slate-50 dark:bg-[#070a13] border-r border-slate-200/90 dark:border-slate-800 px-3.5 pt-[calc(0.875rem+env(safe-area-inset-top,0px))] pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] flex flex-col shadow-2xl"
           >
             {/* En-tête de la barre latérale */}
             <div className="flex items-center justify-between pb-3 mb-2.5 border-b border-slate-200/90 dark:border-slate-800 gap-2 min-h-[42px]">

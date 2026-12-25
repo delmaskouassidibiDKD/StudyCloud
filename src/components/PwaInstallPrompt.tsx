@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Download, X, Share, PlusSquare, MoreVertical, MonitorDown, Check, Copy, Smartphone } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Download, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
@@ -16,22 +17,9 @@ declare global {
   }
 }
 
-const DISMISS_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24h si l'utilisateur clique "Plus tard"
-
-function detectPlatform() {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
-    return { isIOS: false, isAndroid: false, isIOSSafari: false, isInAppBrowser: false, isMobile: false };
-  }
-  const ua = navigator.userAgent || '';
-  const isIOS =
-    /iphone|ipad|ipod/i.test(ua) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const isAndroid = /android/i.test(ua);
-  const isInAppBrowser = /fban|fbav|instagram|whatsapp|tiktok|snapchat|micromessenger|line\//i.test(ua);
-  const isIOSSafari = isIOS && /safari/i.test(ua) && !/crios|fxios|opios|edgios/i.test(ua) && !isInAppBrowser;
-  const isMobile = isIOS || isAndroid || window.innerWidth < 768;
-  return { isIOS, isAndroid, isIOSSafari, isInAppBrowser, isMobile };
-}
+const KEY_INSTALLED = 'studycloud_pwa_installed';
+const KEY_STAGE_AUTH_DONE = 'sc_pwa_stage_auth_done';
+const KEY_STAGE_POST_LOGIN_DONE = 'sc_pwa_stage_post_login_done';
 
 function isRunningStandalone(): boolean {
   if (typeof window === 'undefined') return false;
@@ -44,63 +32,66 @@ function isRunningStandalone(): boolean {
   return false;
 }
 
-function isDismissedRecently(): boolean {
+function readFlag(key: string): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    if (sessionStorage.getItem('studycloud_pwa_dismissed') === 'true') return true;
-    const rawTs = localStorage.getItem('studycloud_pwa_dismissed_at');
-    if (rawTs) {
-      const ts = Number(rawTs);
-      if (Number.isFinite(ts) && Date.now() - ts < DISMISS_COOLDOWN_MS) {
-        return true;
-      }
-    }
-  } catch {}
-  return false;
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
 }
 
+/**
+ * Bannière d'installation PWA StudyCloud :
+ * - Affichée UNIQUEMENT en haut de l'écran, en format carré propre.
+ * - Déclenche TOUJOURS l'installation automatique native en 1 clic (aucun écran d'étapes manuelles).
+ * - Règle stricte des 2 apparitions :
+ *   1) À l'accueil d'inscription / connexion (si non installée).
+ *   2) Une dernière fois en haut juste après la connexion (si l'utilisateur ne l'a pas encore installée).
+ */
 export const PwaInstallPrompt: React.FC = () => {
-  const platform = useMemo(() => detectPlatform(), []);
+  const { isAuthenticated, needsOnboarding, needsSecuritySetup } = useAuth();
+
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(
     () => (typeof window !== 'undefined' ? window.__SC_DEFERRED_INSTALL_PROMPT__ || null : null)
   );
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
     if (isRunningStandalone()) return true;
     try {
-      return localStorage.getItem('studycloud_pwa_installed') === 'true';
+      return localStorage.getItem(KEY_INSTALLED) === 'true' && !window.__SC_DEFERRED_INSTALL_PROMPT__;
     } catch {
       return false;
     }
   });
-  const [dismissed, setDismissed] = useState<boolean>(() => isDismissedRecently());
-  const [readyToShow, setReadyToShow] = useState<boolean>(
-    () => typeof window !== 'undefined' && Boolean(window.__SC_DEFERRED_INSTALL_PROMPT__)
+  const [authStageDone, setAuthStageDone] = useState<boolean>(() => readFlag(KEY_STAGE_AUTH_DONE));
+  const [postLoginStageDone, setPostLoginStageDone] = useState<boolean>(() =>
+    readFlag(KEY_STAGE_POST_LOGIN_DONE)
   );
-  const [positionMode, setPositionMode] = useState<'bottom' | 'top'>('bottom');
   const [updateBannerVisible, setUpdateBannerVisible] = useState<boolean>(false);
-  const [installing, setInstalling] = useState(false);
-  const [showManualSteps, setShowManualSteps] = useState(false);
-  const [linkCopied, setLinkCopied] = useState(false);
+  const [installing, setInstalling] = useState<boolean>(false);
+
+  // Étape active :
+  // - 'auth' : écran de connexion / inscription
+  // - 'post-login' : une fois connecté dans l'application (dernière apparition si non installée)
+  // - 'hidden' : pendant onboarding / configuration sécurité (ne pas gêner)
+  const activeStage: 'auth' | 'post-login' | 'hidden' = !isAuthenticated
+    ? 'auth'
+    : needsOnboarding || needsSecuritySetup
+      ? 'hidden'
+      : 'post-login';
 
   useEffect(() => {
     const handleUpdateBannerVisibility = (e: Event) => {
       const visible = Boolean((e as CustomEvent)?.detail?.visible);
       setUpdateBannerVisible(visible);
     };
+
     const handleShowInstallTop = () => {
       if (isRunningStandalone()) return;
-      try {
-        if (localStorage.getItem('studycloud_pwa_installed') === 'true' && !window.__SC_DEFERRED_INSTALL_PROMPT__) {
-          return;
-        }
-        sessionStorage.removeItem('studycloud_pwa_dismissed');
-        localStorage.removeItem('studycloud_pwa_dismissed_at');
-      } catch {}
-      setIsInstalled(false);
-      setDismissed(false);
-      setShowManualSteps(false);
-      setPositionMode('top');
-      setReadyToShow(true);
+      if (window.__SC_DEFERRED_INSTALL_PROMPT__) {
+        setDeferredPrompt(window.__SC_DEFERRED_INSTALL_PROMPT__);
+        setIsInstalled(false);
+      }
     };
 
     window.addEventListener('studycloud_update_banner_visibility', handleUpdateBannerVisibility);
@@ -115,27 +106,20 @@ export const PwaInstallPrompt: React.FC = () => {
     if (isRunningStandalone()) {
       setIsInstalled(true);
       try {
-        localStorage.setItem('studycloud_pwa_installed', 'true');
+        localStorage.setItem(KEY_INSTALLED, 'true');
       } catch {}
       return;
     }
 
-    // Si l'événement natif a déjà été capturé dans index.html avant React
     if (window.__SC_DEFERRED_INSTALL_PROMPT__) {
       setDeferredPrompt(window.__SC_DEFERRED_INSTALL_PROMPT__);
-      setReadyToShow(true);
+      setIsInstalled(false);
     }
-
-    // Sur première visite (iOS, Android ou Ordinateur), afficher la bannière automatiquement
-    // après un court délai même si le navigateur ne déclenche pas beforeinstallprompt (ex: iPhone Safari, Firefox, WebView)
-    const showTimer = window.setTimeout(() => {
-      setReadyToShow(true);
-    }, 900);
 
     const handleReadyFromHead = () => {
       if (window.__SC_DEFERRED_INSTALL_PROMPT__) {
         setDeferredPrompt(window.__SC_DEFERRED_INSTALL_PROMPT__);
-        setReadyToShow(true);
+        setIsInstalled(false);
       }
     };
 
@@ -144,24 +128,26 @@ export const PwaInstallPrompt: React.FC = () => {
       const promptEvent = e as BeforeInstallPromptEvent;
       window.__SC_DEFERRED_INSTALL_PROMPT__ = promptEvent;
       setDeferredPrompt(promptEvent);
-      setReadyToShow(true);
-      // Si l'utilisateur n'a pas encore installé et qu'un prompt natif arrive, effacer le drapeau installé obsolète
+      // Si le navigateur propose à nouveau l'installation, l'app n'est pas installée
       try {
-        if (localStorage.getItem('studycloud_pwa_installed') === 'true') {
-          localStorage.removeItem('studycloud_pwa_installed');
-          setIsInstalled(false);
+        if (localStorage.getItem(KEY_INSTALLED) === 'true') {
+          localStorage.removeItem(KEY_INSTALLED);
         }
       } catch {}
+      setIsInstalled(false);
     };
 
     const handleAppInstalled = () => {
       window.__SC_DEFERRED_INSTALL_PROMPT__ = null;
-      setIsInstalled(true);
       setDeferredPrompt(null);
-      setShowManualSteps(false);
+      setIsInstalled(true);
       try {
-        localStorage.setItem('studycloud_pwa_installed', 'true');
+        localStorage.setItem(KEY_INSTALLED, 'true');
+        localStorage.setItem(KEY_STAGE_AUTH_DONE, '1');
+        localStorage.setItem(KEY_STAGE_POST_LOGIN_DONE, '1');
       } catch {}
+      setAuthStageDone(true);
+      setPostLoginStageDone(true);
     };
 
     window.addEventListener('studycloud_install_prompt_ready', handleReadyFromHead);
@@ -169,85 +155,91 @@ export const PwaInstallPrompt: React.FC = () => {
     window.addEventListener('appinstalled', handleAppInstalled);
 
     return () => {
-      window.clearTimeout(showTimer);
       window.removeEventListener('studycloud_install_prompt_ready', handleReadyFromHead);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
   }, []);
 
-  const handleInstallClick = async () => {
-    const promptEvent = deferredPrompt || window.__SC_DEFERRED_INSTALL_PROMPT__;
-
-    // 1. Installation directe en 1 clic si disponible (Android Chrome/Edge/Samsung & Ordinateur Chrome/Edge)
-    if (promptEvent && !installing) {
-      setInstalling(true);
+  const markCurrentStageDone = () => {
+    if (activeStage === 'auth') {
+      setAuthStageDone(true);
       try {
-        await promptEvent.prompt();
-        const choiceResult = await promptEvent.userChoice;
-        window.__SC_DEFERRED_INSTALL_PROMPT__ = null;
-        setDeferredPrompt(null);
-        if (choiceResult.outcome === 'accepted') {
-          setIsInstalled(true);
-          try {
-            localStorage.setItem('studycloud_pwa_installed', 'true');
-          } catch {}
-        }
-      } catch {
-        window.__SC_DEFERRED_INSTALL_PROMPT__ = null;
-        setDeferredPrompt(null);
-        setShowManualSteps(true);
-      } finally {
-        setInstalling(false);
-      }
-      return;
+        localStorage.setItem(KEY_STAGE_AUTH_DONE, '1');
+      } catch {}
+    } else if (activeStage === 'post-login') {
+      setPostLoginStageDone(true);
+      try {
+        localStorage.setItem(KEY_STAGE_POST_LOGIN_DONE, '1');
+      } catch {}
     }
-
-    // 2. iPhone / iPad (iOS) ou navigateur ne supportant pas beforeinstallprompt :
-    // afficher les instructions directes adaptées à l'appareil
-    setShowManualSteps(true);
   };
 
-  const handleCopyLink = async () => {
+  const handleInstallClick = async () => {
+    const promptEvent = deferredPrompt || window.__SC_DEFERRED_INSTALL_PROMPT__;
+    if (!promptEvent || installing) return;
+
+    setInstalling(true);
     try {
-      await navigator.clipboard.writeText(window.location.origin);
-      setLinkCopied(true);
-      setTimeout(() => setLinkCopied(false), 2500);
-    } catch {}
+      await promptEvent.prompt();
+      const choiceResult = await promptEvent.userChoice;
+      window.__SC_DEFERRED_INSTALL_PROMPT__ = null;
+      setDeferredPrompt(null);
+      if (choiceResult.outcome === 'accepted') {
+        setIsInstalled(true);
+        try {
+          localStorage.setItem(KEY_INSTALLED, 'true');
+          localStorage.setItem(KEY_STAGE_AUTH_DONE, '1');
+          localStorage.setItem(KEY_STAGE_POST_LOGIN_DONE, '1');
+        } catch {}
+        setAuthStageDone(true);
+        setPostLoginStageDone(true);
+      } else {
+        // L'utilisateur a refusé le dialogue natif : marquer cette apparition comme faite
+        markCurrentStageDone();
+      }
+    } catch {
+      window.__SC_DEFERRED_INSTALL_PROMPT__ = null;
+      setDeferredPrompt(null);
+      markCurrentStageDone();
+    } finally {
+      setInstalling(false);
+    }
   };
 
   const handleDismiss = () => {
-    setDismissed(true);
-    setShowManualSteps(false);
-    try {
-      sessionStorage.setItem('studycloud_pwa_dismissed', 'true');
-      localStorage.setItem('studycloud_pwa_dismissed_at', String(Date.now()));
-    } catch {}
+    markCurrentStageDone();
   };
 
-  if (isInstalled || dismissed || !readyToShow || (positionMode === 'top' && updateBannerVisible)) {
+  const promptEvent = deferredPrompt || (typeof window !== 'undefined' ? window.__SC_DEFERRED_INSTALL_PROMPT__ : null);
+
+  // Ne s'affiche QUE si l'installation automatique native est prête, non installée,
+  // et sur l'une des 2 apparitions autorisées (accueil inscription OU 1re fois après connexion)
+  const shouldShowForStage =
+    (activeStage === 'auth' && !authStageDone) ||
+    (activeStage === 'post-login' && !postLoginStageDone);
+
+  if (isInstalled || !promptEvent || !shouldShowForStage || updateBannerVisible) {
     return null;
   }
 
-  const hasDirectNativePrompt = Boolean(deferredPrompt || window.__SC_DEFERRED_INSTALL_PROMPT__);
-
   return (
-    <div className={`${positionMode === 'top' ? 'pwa-prompt-container-top' : 'pwa-prompt-container'} animate-bounceIn select-none`}>
-      <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-[#141720]/95 backdrop-blur-2xl border border-blue-500/40 p-3.5 sm:p-4 shadow-[0_16px_50px_rgba(0,0,0,0.85),0_0_30px_rgba(37,99,235,0.35)] text-white">
-        <div className="absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-orange-500 via-blue-500 to-indigo-500" />
+    <div className="pwa-prompt-container-top select-none">
+      <div className="relative overflow-hidden rounded-[4px] bg-[#12163b]/95 backdrop-blur-xl border border-white/20 p-3 sm:p-3.5 shadow-2xl text-white">
+        <div className="absolute top-0 left-0 right-0 h-[2px] bg-[#EA580C]" />
 
         <button
           type="button"
           onClick={handleDismiss}
-          className="absolute top-2.5 right-2.5 p-1 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/80 rounded-full transition-colors cursor-pointer"
+          className="absolute top-2.5 right-2.5 p-1 text-white/55 hover:text-white hover:bg-white/10 rounded-[3px] transition-colors cursor-pointer"
           title="Fermer"
           aria-label="Fermer la bannière d'installation"
         >
           <X className="w-4 h-4" />
         </button>
 
-        <div className="flex items-start gap-3">
-          <div className="relative shrink-0 w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden shadow-xl border border-white/15 bg-zinc-900">
+        <div className="flex items-center gap-3 pr-6">
+          <div className="relative shrink-0 w-11 h-11 rounded-[4px] overflow-hidden border border-white/20 bg-[#090E1A]">
             <img
               src="/icons/icon-192x192.png"
               alt="StudyCloud"
@@ -255,132 +247,31 @@ export const PwaInstallPrompt: React.FC = () => {
             />
           </div>
 
-          <div className="flex-1 min-w-0 pr-3 sm:pr-4">
-            <h3 className="text-xs sm:text-sm font-black text-white tracking-tight truncate mb-0.5">
-              Télécharger StudyCloud
+          <div className="flex-1 min-w-0">
+            <h3 className="text-xs sm:text-sm font-bold text-white tracking-tight truncate">
+              Installer StudyCloud
             </h3>
-            <p className="text-[11px] text-zinc-300 leading-snug mb-2.5">
-              {platform.isIOS ? (
-                <>Installez l'application sur votre <strong>iPhone / iPad</strong> pour un accès direct et rapide.</>
-              ) : (
-                <>Téléchargez l'application pour l'utiliser <strong>directement et même hors connexion</strong>.</>
-              )}
+            <p className="text-[11px] text-white/70 leading-snug mt-0.5">
+              Ajoutez l’application directement sur votre écran pour un accès instantané.
             </p>
-
-            {!showManualSteps ? (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={installing}
-                  onClick={handleInstallClick}
-                  className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-500 hover:from-blue-500 hover:to-indigo-500 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-[0_2px_12px_rgba(37,99,235,0.45)] active:scale-95 transition-all cursor-pointer disabled:opacity-70"
-                >
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {installing
-                      ? 'Téléchargement...'
-                      : hasDirectNativePrompt
-                        ? "Télécharger l'application"
-                        : 'Télécharger'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDismiss}
-                  className="py-2 px-3 rounded-xl bg-zinc-800/90 hover:bg-zinc-700/90 text-zinc-300 hover:text-white font-semibold text-xs transition-colors cursor-pointer shrink-0"
-                >
-                  Plus tard
-                </button>
-              </div>
-            ) : (
-              <div className="mt-1 space-y-2 rounded-xl bg-white/[0.06] border border-white/10 p-2.5 text-[11px] text-zinc-200">
-                {platform.isIOS ? (
-                  <>
-                    <div className="font-bold text-blue-300 flex items-center gap-1.5">
-                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                      <span>Installation rapide sur iPhone / iPad :</span>
-                    </div>
-                    {platform.isInAppBrowser && (
-                      <p className="text-[10.5px] text-amber-300 leading-snug">
-                        Ouvrez d'abord ce lien dans <strong>Safari</strong> pour installer l'application.
-                      </p>
-                    )}
-                    <ol className="space-y-1.5 text-[11px] leading-snug">
-                      <li className="flex items-start gap-1.5">
-                        <span className="font-black text-orange-400">1.</span>
-                        <span>
-                          Appuyez sur le bouton <Share className="inline w-3.5 h-3.5 text-blue-400 -mt-0.5 mx-0.5" /> <strong>Partager</strong>{' '}
-                          {platform.isIOSSafari ? 'en bas de Safari' : 'en haut ou en bas du navigateur'}.
-                        </span>
-                      </li>
-                      <li className="flex items-start gap-1.5">
-                        <span className="font-black text-orange-400">2.</span>
-                        <span>
-                          Choisissez <PlusSquare className="inline w-3.5 h-3.5 text-emerald-400 -mt-0.5 mx-0.5" /> <strong>« Sur l'écran d'accueil »</strong> puis appuyez sur <strong>Ajouter</strong>.
-                        </span>
-                      </li>
-                    </ol>
-                  </>
-                ) : platform.isAndroid ? (
-                  <>
-                    <div className="font-bold text-blue-300 flex items-center gap-1.5">
-                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                      <span>Installation sur Android :</span>
-                    </div>
-                    {platform.isInAppBrowser ? (
-                      <p className="text-[11px] text-amber-300 leading-snug">
-                        Ouvrez ce lien dans <strong>Google Chrome</strong>, puis appuyez sur <strong>Installer l'application</strong>.
-                      </p>
-                    ) : (
-                      <ol className="space-y-1.5 text-[11px] leading-snug">
-                        <li className="flex items-start gap-1.5">
-                          <span className="font-black text-orange-400">1.</span>
-                          <span>
-                            Appuyez sur le menu <MoreVertical className="inline w-3.5 h-3.5 text-blue-400 -mt-0.5" /> en haut à droite du navigateur.
-                          </span>
-                        </li>
-                        <li className="flex items-start gap-1.5">
-                          <span className="font-black text-orange-400">2.</span>
-                          <span>
-                            Appuyez sur <strong>« Installer l'application »</strong> ou <strong>« Ajouter à l'écran d'accueil »</strong>.
-                          </span>
-                        </li>
-                      </ol>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <div className="font-bold text-blue-300 flex items-center gap-1.5">
-                      <MonitorDown className="w-3.5 h-3.5 shrink-0" />
-                      <span>Installation sur Ordinateur :</span>
-                    </div>
-                    <p className="text-[11px] leading-snug">
-                      Cliquez sur l'icône <strong>Installer</strong> dans la barre d'adresse en haut à droite (ou ouvrez le menu <MoreVertical className="inline w-3 h-3 text-blue-400 -mt-0.5" /> → <strong>« Installer StudyCloud »</strong>).
-                    </p>
-                  </>
-                )}
-
-                <div className="flex items-center gap-2 pt-1">
-                  {platform.isInAppBrowser && (
-                    <button
-                      type="button"
-                      onClick={handleCopyLink}
-                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer transition-colors"
-                    >
-                      {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{linkCopied ? 'Lien copié !' : 'Copier le lien'}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={handleDismiss}
-                    className="flex-1 py-1.5 px-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-[11px] cursor-pointer transition-colors"
-                  >
-                    Compris
-                  </button>
-                </div>
-              </div>
-            )}
+            <div className="flex items-center gap-2 mt-2.5">
+              <button
+                type="button"
+                disabled={installing}
+                onClick={handleInstallClick}
+                className="flex-1 h-9 px-3 rounded-[4px] bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>{installing ? 'Installation...' : 'Télécharger'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDismiss}
+                className="h-9 px-3 rounded-[4px] bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-white/80 hover:text-white font-semibold text-xs transition-colors cursor-pointer shrink-0"
+              >
+                Plus tard
+              </button>
+            </div>
           </div>
         </div>
       </div>

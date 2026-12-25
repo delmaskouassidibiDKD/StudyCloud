@@ -10,9 +10,10 @@ import {
   Clock,
 } from 'lucide-react';
 import { validatePasswordRules } from './AuthPage';
-import { GoogleBrandLogo, AUTH_CANVAS_STYLE } from './AuthBrandIcons';
+import { GoogleBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
 
 export function GoogleSecuritySetupPage() {
+  useAuthViewportLock();
   const { user, token, updateProfile, logout } = useAuth();
 
   const [password, setPassword] = useState('');
@@ -185,15 +186,21 @@ export function GoogleSecuritySetupPage() {
 
   return (
     <div
-      className="fixed inset-0 z-[99997] overflow-y-auto overflow-x-hidden text-white select-none"
+      className="fixed inset-0 z-[99997] overflow-y-auto overflow-x-hidden overscroll-contain text-white select-none"
       style={AUTH_CANVAS_STYLE}
     >
-      <div className="min-h-full w-full flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 py-8 sm:py-10">
+      <div
+        className="min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
+        style={{
+          paddingTop: 'calc(1.5rem + env(safe-area-inset-top, 0px))',
+          paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
+        }}
+      >
         {/* Cadre principal structuré, carré et professionnel */}
-        <div className="relative z-10 w-full max-w-5xl bg-[#0F172A] border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+        <div className="relative z-10 w-full max-w-5xl bg-[#12163b]/65 backdrop-blur-md border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
           <div className="grid grid-cols-1 md:grid-cols-12">
             {/* Colonne gauche (Navigation & sécurité du compte Google) */}
-            <aside className="md:col-span-4 bg-[#0C1324] border-b md:border-b-0 md:border-r border-white/10 p-6 sm:p-8 flex flex-col justify-between gap-6">
+            <aside className="md:col-span-4 bg-[#0e1233]/70 border-b md:border-b-0 md:border-r border-white/12 p-6 sm:p-8 flex flex-col justify-between gap-6">
               <div>
                 {/* Identité StudyCloud */}
                 <div className="flex items-center justify-between gap-3 pb-5 mb-5 border-b border-white/10 notranslate">

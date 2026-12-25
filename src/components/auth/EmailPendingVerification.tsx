@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Clock, RefreshCw, ArrowLeft, CheckCircle2, AlertTriangle, ShieldAlert } from 'lucide-react';
 import { StudyCloudAPI } from '../../services/api';
 import { DnaLogo } from '../DnaLogo';
-import { GmailBrandLogo, AUTH_CANVAS_STYLE } from './AuthBrandIcons';
+import { GmailBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
 
 interface EmailPendingVerificationProps {
   email: string;
@@ -17,14 +17,20 @@ export function EmailPendingVerification({
   onBackToLogin,
   onEmailVerified,
 }: EmailPendingVerificationProps) {
+  useAuthViewportLock();
   const [secondsLeft, setSecondsLeft] = useState(70);
   const [blockedUntil, setBlockedUntil] = useState<string | null>(null);
   const [blockStage, setBlockStage] = useState(1);
   const [resendCount, setResendCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
+  const [isManualChecking, setIsManualChecking] = useState(false);
   const [isAutoDetected, setIsAutoDetected] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const inFlightControllerRef = useRef<AbortController | null>(null);
+  const inFlightStartedAtRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+  const isAutoDetectedRef = useRef<boolean>(false);
 
   const isBlocked = !!blockedUntil && new Date(blockedUntil).getTime() > Date.now();
 
@@ -152,74 +158,117 @@ export function EmailPendingVerification({
     };
   }, [email]);
 
-  // Polling automatique et détection instantanée (cross-device et même appareil)
-  useEffect(() => {
-    let isMounted = true;
-    let isChecking = false;
+  // Vérification en direct auprès du serveur (avec protection anti-gel iOS Safari/PWA)
+  const runVerificationCheck = useCallback(async (forceManual = false) => {
+    if (!email || isAutoDetectedRef.current) return;
+    if (!forceManual && typeof document !== 'undefined' && document.hidden) return;
 
-    const checkStatus = async () => {
-      if (isChecking || !email || isAutoDetected || (typeof document !== 'undefined' && document.hidden)) return;
-      isChecking = true;
-
-      try {
-        const res: any = await StudyCloudAPI.checkVerificationStatus(email);
-        if (res && res.confirmed && res.token && res.user && isMounted) {
-          setIsAutoDetected(true);
-          setMessage("Confirmation validée avec succès. Passage automatique à l'étape suivante...");
-
-          localStorage.removeItem('sc_pending_verification_email');
-          localStorage.removeItem('sc_pending_verification_is_login');
-          localStorage.removeItem('sc_onboarding_expired_notice');
-          localStorage.removeItem('sc_verification_expired_notice');
-          localStorage.removeItem('dkd_verification_status');
-          localStorage.removeItem('sc_email_verified_signal');
-
-          setTimeout(() => {
-            if (onEmailVerified) {
-              onEmailVerified(res.token, res.user);
-            } else {
-              localStorage.setItem('sc_auth_token', res.token);
-              localStorage.setItem('sc_auth_user', JSON.stringify(res.user));
-              if (res.user?.id) localStorage.setItem('unifolder_user_id', String(res.user.id));
-              localStorage.setItem('sc_last_active_at', String(Date.now()));
-              window.location.reload();
-            }
-          }, 400);
-        } else if (res && !res.confirmed && isMounted) {
-          // Synchronisation en direct des quotas et blocages depuis la base de données
-          if (typeof res.resendCount === 'number') {
-            setResendCount(res.resendCount);
-            localStorage.setItem(COUNT_KEY, res.resendCount.toString());
-          }
-          if (res.isBlocked && res.blockedUntil) {
-            setBlockedUntil(res.blockedUntil);
-            localStorage.setItem(BLOCKED_KEY, res.blockedUntil);
-          } else if (!res.isBlocked && !res.blockedUntil) {
-            if (blockedUntil) {
-              setBlockedUntil(null);
-              localStorage.removeItem(BLOCKED_KEY);
-            }
-          }
-          if (typeof res.blockStage === 'number' && res.blockStage > 0) {
-            setBlockStage(res.blockStage);
-          }
-        }
-      } catch (e) {
-        // Ignorer silencieusement les erreurs réseaux temporaires de polling
-      } finally {
-        isChecking = false;
+    // Sur iPhone/iOS, une requête lancée juste avant de passer dans l'app Mail peut rester gelée :
+    // si une requête précédente dure > 6s (ou si forceManual), on l'annule proprement et on relance.
+    if (inFlightControllerRef.current) {
+      const elapsed = Date.now() - inFlightStartedAtRef.current;
+      if (forceManual || elapsed > 6000) {
+        try {
+          inFlightControllerRef.current.abort();
+        } catch {}
+        inFlightControllerRef.current = null;
+      } else {
+        return;
       }
-    };
+    }
 
-    // 1. Polling régulier optimisé toutes les 2,5 secondes (divise par 3 la consommation CPU sans perte de réactivité)
+    const controller = new AbortController();
+    inFlightControllerRef.current = controller;
+    inFlightStartedAtRef.current = Date.now();
+    const timeoutId = window.setTimeout(() => {
+      try {
+        controller.abort();
+      } catch {}
+    }, 6500);
+
+    if (forceManual) {
+      setIsManualChecking(true);
+      setError(null);
+    }
+
+    try {
+      const res: any = await StudyCloudAPI.checkVerificationStatus(email, controller.signal);
+      if (res && res.confirmed && res.token && res.user && isMountedRef.current) {
+        isAutoDetectedRef.current = true;
+        setIsAutoDetected(true);
+        setMessage("Confirmation validée avec succès. Passage automatique à l'étape suivante...");
+
+        localStorage.removeItem('sc_pending_verification_email');
+        localStorage.removeItem('sc_pending_verification_is_login');
+        localStorage.removeItem('sc_onboarding_expired_notice');
+        localStorage.removeItem('sc_verification_expired_notice');
+        localStorage.removeItem('dkd_verification_status');
+        localStorage.removeItem('sc_email_verified_signal');
+
+        setTimeout(() => {
+          if (onEmailVerified) {
+            onEmailVerified(res.token, res.user);
+          } else {
+            localStorage.setItem('sc_auth_token', res.token);
+            localStorage.setItem('sc_auth_user', JSON.stringify(res.user));
+            if (res.user?.id) localStorage.setItem('unifolder_user_id', String(res.user.id));
+            localStorage.setItem('sc_last_active_at', String(Date.now()));
+            window.location.reload();
+          }
+        }, 300);
+      } else if (res && !res.confirmed && isMountedRef.current) {
+        if (typeof res.resendCount === 'number') {
+          setResendCount(res.resendCount);
+          localStorage.setItem(COUNT_KEY, res.resendCount.toString());
+        }
+        if (res.isBlocked && res.blockedUntil) {
+          setBlockedUntil(res.blockedUntil);
+          localStorage.setItem(BLOCKED_KEY, res.blockedUntil);
+        } else if (!res.isBlocked && !res.blockedUntil) {
+          setBlockedUntil((prev) => {
+            if (prev) localStorage.removeItem(BLOCKED_KEY);
+            return null;
+          });
+        }
+        if (typeof res.blockStage === 'number' && res.blockStage > 0) {
+          setBlockStage(res.blockStage);
+        }
+        if (forceManual) {
+          setError("La confirmation n'a pas encore été reçue. Cliquez sur le lien dans votre email puis réessayez.");
+        }
+      }
+    } catch {
+      if (forceManual && isMountedRef.current) {
+        setError("Impossible de vérifier pour le moment. Vérifiez votre connexion internet et réessayez.");
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (inFlightControllerRef.current === controller) {
+        inFlightControllerRef.current = null;
+      }
+      if (forceManual && isMountedRef.current) {
+        setIsManualChecking(false);
+      }
+    }
+  }, [email, onEmailVerified, COUNT_KEY, BLOCKED_KEY]);
+
+  // Polling automatique et détection instantanée (iPhone, Android, Ordinateur)
+  useEffect(() => {
+    isMountedRef.current = true;
+
+    // Vérification immédiate au montage
+    runVerificationCheck(false);
+
+    // 1. Polling régulier toutes les 2 secondes
     const pollInterval = setInterval(() => {
       if (typeof document === 'undefined' || !document.hidden) {
-        checkStatus();
+        runVerificationCheck(false);
       }
-    }, 2500);
+    }, 2000);
 
-    // 2. Détection immédiate dès que l'utilisateur revient sur l'application (quitte l'app mail et revient)
+    // 2. Réveil immédiat au retour depuis Apple Mail / Gmail sur iPhone (annule tout fetch gelé par iOS)
     const handleImmediateWakeUp = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const stored = localStorage.getItem('dkd_verification_status');
         if (stored) {
@@ -228,47 +277,61 @@ export function EmailPendingVerification({
             localStorage.removeItem('dkd_verification_status');
           }
         }
-      } catch (e) {}
-      checkStatus();
+      } catch {}
+      if (inFlightControllerRef.current) {
+        try {
+          inFlightControllerRef.current.abort();
+        } catch {}
+        inFlightControllerRef.current = null;
+      }
+      runVerificationCheck(false);
     };
 
     document.addEventListener('visibilitychange', handleImmediateWakeUp);
     window.addEventListener('focus', handleImmediateWakeUp);
     window.addEventListener('pageshow', handleImmediateWakeUp);
+    window.addEventListener('online', handleImmediateWakeUp);
 
-    // 3. Écoute instantanée sur le même appareil/navigateur via BroadcastChannel
+    // 3. Écoute instantanée sur le même navigateur via BroadcastChannel
     let broadcastChannel: BroadcastChannel | null = null;
     try {
       broadcastChannel = new BroadcastChannel('studycloud_email_verification');
       broadcastChannel.onmessage = (ev) => {
         if (ev.data && (ev.data.email === email || ev.data.success)) {
-          checkStatus();
+          runVerificationCheck(false);
         }
       };
-    } catch (e) {}
+    } catch {}
 
-    // 4. Écoute des signaux de stockage standardisés (dkd_verification_status et sc_email_verified_signal)
+    // 4. Écoute des signaux de stockage
     const handleStorageEvent = (e: StorageEvent) => {
       if (e.key === 'dkd_verification_status' || e.key === 'sc_email_verified_signal') {
-        checkStatus();
+        runVerificationCheck(false);
       }
     };
     window.addEventListener('storage', handleStorageEvent);
 
     return () => {
-      isMounted = false;
+      isMountedRef.current = false;
       clearInterval(pollInterval);
+      if (inFlightControllerRef.current) {
+        try {
+          inFlightControllerRef.current.abort();
+        } catch {}
+        inFlightControllerRef.current = null;
+      }
       document.removeEventListener('visibilitychange', handleImmediateWakeUp);
       window.removeEventListener('focus', handleImmediateWakeUp);
       window.removeEventListener('pageshow', handleImmediateWakeUp);
+      window.removeEventListener('online', handleImmediateWakeUp);
       window.removeEventListener('storage', handleStorageEvent);
       if (broadcastChannel) {
         try {
           broadcastChannel.close();
-        } catch (e) {}
+        } catch {}
       }
     };
-  }, [email, isBlocked, isAutoDetected, onEmailVerified]);
+  }, [email, runVerificationCheck]);
 
   // Renvoyer l'email
   const handleResend = async () => {
@@ -352,15 +415,21 @@ export function EmailPendingVerification({
 
   return (
     <div
-      className="fixed inset-0 z-[99998] overflow-y-auto overflow-x-hidden text-white"
+      className="fixed inset-0 z-[99998] overflow-y-auto overflow-x-hidden overscroll-contain text-white"
       style={AUTH_CANVAS_STYLE}
     >
-      <div className="min-h-full w-full flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 py-8 sm:py-10">
+      <div
+        className="min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
+        style={{
+          paddingTop: 'calc(1.5rem + env(safe-area-inset-top, 0px))',
+          paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
+        }}
+      >
         {/* Cadre principal structuré, carré et professionnel */}
-        <div className="relative z-10 w-full max-w-4xl bg-[#0F172A] border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+        <div className="relative z-10 w-full max-w-4xl bg-[#12163b]/65 backdrop-blur-md border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
           <div className="grid grid-cols-1 md:grid-cols-12">
             {/* Colonne gauche (Guide de vérification structuré) */}
-            <aside className="md:col-span-5 bg-[#0C1324] border-b md:border-b-0 md:border-r border-white/10 p-6 sm:p-8 flex flex-col justify-between gap-6">
+            <aside className="md:col-span-5 bg-[#0e1233]/70 border-b md:border-b-0 md:border-r border-white/12 p-6 sm:p-8 flex flex-col justify-between gap-6">
               <div>
                 {/* Marque StudyCloud officielle */}
                 <div className="flex items-center gap-2.5 pb-5 mb-5 border-b border-white/10 notranslate select-none">
@@ -544,6 +613,28 @@ export function EmailPendingVerification({
                 </div>
               )}
 
+              {/* Bouton direct de vérification (essentiel sur iPhone PWA au retour de l'app Mail) */}
+              {!isAutoDetected && (
+                <button
+                  type="button"
+                  onClick={() => runVerificationCheck(true)}
+                  disabled={isManualChecking}
+                  className="w-full h-11 px-5 mb-2.5 rounded-[4px] font-bold text-sm flex items-center justify-center gap-2 bg-[#1a73e8] hover:bg-[#1557b0] text-white border border-white/20 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isManualChecking ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Vérification en cours...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>J’ai confirmé mon email — Continuer</span>
+                    </>
+                  )}
+                </button>
+              )}
+
               {/* Bouton principal de renvoi */}
               <button
                 type="button"
@@ -551,7 +642,7 @@ export function EmailPendingVerification({
                 disabled={secondsLeft > 0 || isBlocked || isLoading || isAutoDetected}
                 className={`w-full h-11 px-5 rounded-[4px] font-bold text-sm flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
                   secondsLeft > 0 || isBlocked || isLoading || isAutoDetected
-                    ? 'bg-[#090E1A] text-white/40 cursor-not-allowed border-white/12'
+                    ? 'bg-white/[0.06] text-white/45 cursor-not-allowed border-white/15'
                     : isLogin
                       ? 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white border-blue-400/35'
                       : 'bg-[#EA580C] hover:bg-[#D94E07] text-white border-orange-400/35'

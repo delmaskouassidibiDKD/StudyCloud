@@ -7,7 +7,7 @@ import { LanguageSelector } from '../LanguageSelector';
 import { EmailPendingVerification } from './EmailPendingVerification';
 import { PhonePushNotification } from './PhonePushNotification';
 import { ForgotPasswordFlow } from './ForgotPasswordFlow';
-import { GmailBrandLogo, GoogleBrandLogo, AUTH_CANVAS_STYLE } from './AuthBrandIcons';
+import { GmailBrandLogo, GoogleBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
 
 interface AuthPageProps {
   onBack?: () => void;
@@ -63,6 +63,7 @@ export function validatePasswordRules(pwd: string): {
 }
 
 export function AuthPage({ onBack }: AuthPageProps) {
+  useAuthViewportLock();
   const { loginWithToken } = useAuth();
 
   // Mode direct : 'login' par défaut pour afficher la connexion immédiatement, ou 'register' si redirection
@@ -462,11 +463,11 @@ export function AuthPage({ onBack }: AuthPageProps) {
   // ─── Render ──────────────────────────────────────────────────────────────────
 
   const fieldClass =
-    'w-full h-11 px-3.5 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors';
+    'w-full h-11 px-3.5 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/40 bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors';
 
   return (
     <div
-      className="fixed inset-0 z-[99998] overflow-y-auto overflow-x-hidden text-white"
+      className="fixed inset-0 z-[99998] overflow-y-auto overflow-x-hidden overscroll-contain text-white"
       style={AUTH_CANVAS_STYLE}
     >
       {/* Notification bannière en haut de l'écran */}
@@ -478,27 +479,35 @@ export function AuthPage({ onBack }: AuthPageProps) {
         />
       )}
 
-      {/* Sélecteur de langue StudyCloud (en haut à droite) */}
-      <div className="fixed top-3 right-3 sm:top-5 sm:right-6 z-50">
+      {/* Sélecteur de langue StudyCloud (en haut à droite, respecte le creux iPhone) */}
+      <div className="fixed top-[max(0.75rem,env(safe-area-inset-top,0px))] right-[max(0.75rem,env(safe-area-inset-right,0px))] sm:top-5 sm:right-6 z-50">
         <LanguageSelector variant="floating" />
       </div>
 
-      <div className="min-h-full w-full flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 py-14 sm:py-10">
-        {/* Cadre principal structuré, carré et professionnel */}
-        <div className="relative z-10 w-full max-w-5xl bg-[#0F172A] border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+      <div
+        className="min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
+        style={{
+          paddingTop: 'calc(3.5rem + env(safe-area-inset-top, 0px))',
+          paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
+          paddingLeft: 'max(1rem, env(safe-area-inset-left, 0px))',
+          paddingRight: 'max(1rem, env(safe-area-inset-right, 0px))',
+        }}
+      >
+        {/* Cadre principal bleu StudyCloud structuré, carré et professionnel */}
+        <div className="relative z-10 w-full max-w-5xl bg-[#12163b]/60 backdrop-blur-md border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
           <div className="grid grid-cols-1 md:grid-cols-12">
             {/* Colonne gauche (Panneau institutionnel StudyCloud — desktop) */}
-            <aside className="hidden md:flex md:col-span-5 flex-col justify-between bg-[#0C1324] border-r border-white/10 p-7 lg:p-9">
+            <aside className="hidden md:flex md:col-span-5 flex-col justify-between bg-[#0e1233]/65 border-r border-white/12 p-7 lg:p-9">
               <div>
                 {/* Identité StudyCloud officielle */}
-                <div className="flex items-center gap-3 pb-6 mb-6 border-b border-white/10 notranslate select-none">
+                <div className="flex items-center gap-3 pb-6 mb-6 border-b border-white/12 notranslate select-none">
                   <DnaLogo className="w-10 h-10 shrink-0" glow={false} />
                   <div className="flex flex-col leading-tight">
                     <h1 className="font-black tracking-tight text-xl leading-none">
                       <span className="text-orange-500">Study</span>
                       <span className="text-blue-400">Cloud</span>
                     </h1>
-                    <p className="text-[9px] text-white/50 font-bold uppercase tracking-[0.18em] mt-1">
+                    <p className="text-[9px] text-amber-400 font-bold uppercase tracking-[0.18em] mt-1">
                       DKD TECHNOLOGIES
                     </p>
                   </div>
@@ -508,55 +517,55 @@ export function AuthPage({ onBack }: AuthPageProps) {
                 <h2 className="text-xl lg:text-2xl font-bold text-white leading-snug tracking-tight mb-2.5">
                   Votre écosystème numérique tout-en-un pour travailler, créer, stocker et explorer.
                 </h2>
-                <p className="text-xs text-white/55 leading-relaxed mb-6">
+                <p className="text-xs text-white/60 leading-relaxed mb-6">
                   Particuliers, étudiants, créateurs, indépendants et entreprises : un espace centralisé réunissant stockage cloud sécurisé, explorateur de ressources, place de marché et assistance IA.
                 </p>
 
                 {/* Liste structurée en lignes nettes */}
-                <div className="divide-y divide-white/10 border-t border-b border-white/10">
+                <div className="divide-y divide-white/12 border-t border-b border-white/12">
                   <div className="py-3 flex items-start gap-3">
-                    <span className="text-[11px] font-mono font-bold text-orange-400/90 mt-0.5 shrink-0">01</span>
+                    <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">01</span>
                     <div>
                       <h4 className="text-xs font-bold text-white mb-0.5">
                         Explorateur &amp; Hub de Ressources
                       </h4>
-                      <p className="text-[11px] text-white/50 leading-relaxed">
+                      <p className="text-[11px] text-white/55 leading-relaxed">
                         Outils incontournables du web, logiciels et liens organisés pour travailler efficacement.
                       </p>
                     </div>
                   </div>
 
                   <div className="py-3 flex items-start gap-3">
-                    <span className="text-[11px] font-mono font-bold text-orange-400/90 mt-0.5 shrink-0">02</span>
+                    <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">02</span>
                     <div>
                       <h4 className="text-xs font-bold text-white mb-0.5">
                         Place de Marché &amp; Boutique
                       </h4>
-                      <p className="text-[11px] text-white/50 leading-relaxed">
+                      <p className="text-[11px] text-white/55 leading-relaxed">
                         Créez votre boutique en ligne pour proposer vos documents numériques, fiches et contenus.
                       </p>
                     </div>
                   </div>
 
                   <div className="py-3 flex items-start gap-3">
-                    <span className="text-[11px] font-mono font-bold text-orange-400/90 mt-0.5 shrink-0">03</span>
+                    <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">03</span>
                     <div>
                       <h4 className="text-xs font-bold text-white mb-0.5">
                         Stockage Cloud &amp; Classeur 3D
                       </h4>
-                      <p className="text-[11px] text-white/50 leading-relaxed">
+                      <p className="text-[11px] text-white/55 leading-relaxed">
                         Sauvegardez vos documents, photos, audios et vidéos accessibles partout avec visionneuses intégrées.
                       </p>
                     </div>
                   </div>
 
                   <div className="py-3 flex items-start gap-3">
-                    <span className="text-[11px] font-mono font-bold text-orange-400/90 mt-0.5 shrink-0">04</span>
+                    <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">04</span>
                     <div>
                       <h4 className="text-xs font-bold text-white mb-0.5">
                         Assistant IA Delmas &amp; Partage
                       </h4>
-                      <p className="text-[11px] text-white/50 leading-relaxed">
+                      <p className="text-[11px] text-white/55 leading-relaxed">
                         Synthèses, rédaction, création pédagogique et partage sécurisé de dossiers en un clic.
                       </p>
                     </div>
@@ -565,14 +574,14 @@ export function AuthPage({ onBack }: AuthPageProps) {
               </div>
 
               {/* Pied de colonne */}
-              <div className="pt-6 flex items-center justify-between text-[11px] text-white/40">
+              <div className="pt-6 flex items-center justify-between text-[11px] text-white/45">
                 <span>DKD TECHNOLOGIES</span>
-                <span className="font-semibold text-white/60">Espace Cloud Sécurisé</span>
+                <span className="font-semibold text-orange-400">Espace Cloud Sécurisé</span>
               </div>
             </aside>
 
             {/* Colonne droite (Zone d'authentification / inscription) */}
-            <div className="md:col-span-7 p-6 sm:p-8 lg:p-10 flex flex-col justify-center">
+            <div className="md:col-span-7 p-5 sm:p-8 lg:p-10 flex flex-col justify-center">
               {/* Barre supérieure (Retour + Marque sur mobile) */}
               <div className="flex items-center justify-between gap-3 mb-5">
                 <div className="flex items-center gap-3">
@@ -580,7 +589,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                     <button
                       type="button"
                       onClick={() => { setShowRegisterEmailForm(false); setError(null); }}
-                      className="h-8 px-3 rounded-[4px] border border-white/15 bg-[#090E1A] hover:bg-white/[0.06] inline-flex items-center gap-1.5 text-xs font-semibold text-white/75 hover:text-white transition-colors cursor-pointer"
+                      className="h-8 px-3 rounded-[4px] border border-white/20 bg-white/[0.06] hover:bg-white/[0.12] inline-flex items-center gap-1.5 text-xs font-semibold text-white/80 hover:text-white transition-colors cursor-pointer"
                       title="Revenir au choix d'inscription"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
@@ -590,7 +599,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                     <button
                       type="button"
                       onClick={() => { setMode('login'); resetForm(); }}
-                      className="h-8 px-3 rounded-[4px] border border-white/15 bg-[#090E1A] hover:bg-white/[0.06] inline-flex items-center gap-1.5 text-xs font-semibold text-white/75 hover:text-white transition-colors cursor-pointer"
+                      className="h-8 px-3 rounded-[4px] border border-white/20 bg-white/[0.06] hover:bg-white/[0.12] inline-flex items-center gap-1.5 text-xs font-semibold text-white/80 hover:text-white transition-colors cursor-pointer"
                       title="Retour à la connexion"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
@@ -600,7 +609,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                     <button
                       type="button"
                       onClick={onBack}
-                      className="w-8 h-8 rounded-[4px] border border-white/15 bg-[#090E1A] flex items-center justify-center text-white/65 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+                      className="w-8 h-8 rounded-[4px] border border-white/20 bg-white/[0.06] flex items-center justify-center text-white/70 hover:text-white hover:bg-white/[0.12] transition-colors cursor-pointer"
                     >
                       <ArrowLeft className="w-4 h-4" />
                     </button>
@@ -614,7 +623,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                         <span className="text-orange-500">Study</span>
                         <span className="text-blue-400">Cloud</span>
                       </h1>
-                      <p className="text-[8px] text-white/50 font-bold uppercase tracking-[0.16em] mt-0.5">
+                      <p className="text-[8px] text-amber-400 font-bold uppercase tracking-[0.16em] mt-0.5">
                         DKD TECHNOLOGIES
                       </p>
                     </div>
@@ -625,19 +634,19 @@ export function AuthPage({ onBack }: AuthPageProps) {
               {/* ── CHOOSE MODE ── */}
               {mode === 'choose' && (
                 <>
-                  <div className="pb-4 mb-6 border-b border-white/10">
+                  <div className="pb-4 mb-6 border-b border-white/12">
                     <h2 className="text-2xl font-bold text-white tracking-tight mb-1">Connexion</h2>
-                    <p className="text-xs sm:text-sm text-white/55 font-medium">
+                    <p className="text-xs sm:text-sm text-white/60 font-medium">
                       Sélectionnez votre méthode d’accès à StudyCloud
                     </p>
                   </div>
 
-                  {/* Bouton Google officiel */}
+                  {/* Bouton Google officiel bleu */}
                   <button
                     id="auth-google-btn"
                     type="button"
                     onClick={() => handleGoogleSignIn('login')}
-                    className="w-full h-12 px-4 rounded-[4px] font-semibold text-sm text-white bg-[#162033] hover:bg-[#1E2B44] border border-white/20 hover:border-white/35 flex items-center justify-between transition-colors mb-3 cursor-pointer"
+                    className="w-full h-12 px-4 rounded-[4px] font-semibold text-sm text-white bg-[#1a73e8] hover:bg-[#1557b0] border border-white/20 flex items-center justify-between transition-colors mb-3 cursor-pointer"
                   >
                     <span className="flex items-center gap-3">
                       <span className="w-7 h-7 rounded-[3px] bg-white flex items-center justify-center shrink-0">
@@ -645,14 +654,14 @@ export function AuthPage({ onBack }: AuthPageProps) {
                       </span>
                       <span>Continuer avec Google</span>
                     </span>
-                    <ChevronRight className="w-4 h-4 text-white/50 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-white/75 shrink-0" />
                   </button>
 
                   {/* Séparateur */}
                   <div className="flex items-center gap-3 my-4">
-                    <div className="flex-1 h-px bg-white/10" />
-                    <span className="text-[11px] text-white/40 font-semibold tracking-wider uppercase">OU</span>
-                    <div className="flex-1 h-px bg-white/10" />
+                    <div className="flex-1 h-px bg-white/15" />
+                    <span className="text-[11px] text-white/45 font-semibold tracking-wider uppercase">OU</span>
+                    <div className="flex-1 h-px bg-white/15" />
                   </div>
 
                   {/* Boutons Email */}
@@ -661,7 +670,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                       id="auth-email-login-btn"
                       type="button"
                       onClick={() => { setMode('login'); resetForm(); }}
-                      className="w-full h-12 px-4 rounded-[4px] font-semibold text-sm text-white bg-[#162033] hover:bg-[#1E2B44] border border-white/20 hover:border-orange-500/60 flex items-center justify-between transition-colors cursor-pointer"
+                      className="w-full h-12 px-4 rounded-[4px] font-semibold text-sm text-white bg-white/[0.10] hover:bg-white/[0.16] border border-white/25 flex items-center justify-between transition-colors cursor-pointer"
                     >
                       <span className="flex items-center gap-3">
                         <span className="w-7 h-7 rounded-[3px] bg-white flex items-center justify-center shrink-0">
@@ -669,21 +678,21 @@ export function AuthPage({ onBack }: AuthPageProps) {
                         </span>
                         <span>Se connecter avec email</span>
                       </span>
-                      <ChevronRight className="w-4 h-4 text-white/50 shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-white/75 shrink-0" />
                     </button>
 
                     <button
                       id="auth-email-register-btn"
                       type="button"
                       onClick={() => { setMode('register'); resetForm(); }}
-                      className="w-full h-11 px-4 rounded-[4px] font-semibold text-sm text-white/85 bg-[#090E1A] hover:bg-white/[0.06] border border-white/15 flex items-center justify-center transition-colors cursor-pointer"
+                      className="w-full h-11 px-4 rounded-[4px] font-semibold text-sm text-white/90 bg-white/[0.05] hover:bg-white/[0.11] border border-white/15 flex items-center justify-center transition-colors cursor-pointer"
                     >
                       <span>Créer un compte</span>
                     </button>
                   </div>
 
                   {error && (
-                    <div className="mt-4 p-3 rounded-[4px] flex items-start gap-2 bg-red-500/12 border border-red-500/35">
+                    <div className="mt-4 p-3 rounded-[4px] flex items-start gap-2 bg-red-500/15 border border-red-500/40">
                       <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                       <p className="text-xs text-red-200 font-medium leading-relaxed">{error}</p>
                     </div>
@@ -694,14 +703,14 @@ export function AuthPage({ onBack }: AuthPageProps) {
               {/* ── LOGIN / REGISTER VIEWS ── */}
               {(mode === 'login' || mode === 'register') && (
                 <>
-                  <div className="pb-4 mb-5 border-b border-white/10">
+                  <div className="pb-4 mb-5 border-b border-white/12">
                     <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1">
                       {mode === 'register' ? 'Nouveau compte StudyCloud' : 'Accès membre'}
                     </p>
                     <h2 className="text-2xl font-bold text-white mb-1 tracking-tight">
                       {mode === 'register' ? 'Créer un compte' : 'Connexion à votre espace'}
                     </h2>
-                    <p className="text-xs sm:text-sm text-white/55 font-medium">
+                    <p className="text-xs sm:text-sm text-white/60 font-medium">
                       {mode === 'register'
                         ? (showRegisterEmailForm
                             ? 'Complétez les informations ci-dessous pour créer votre compte sécurisé.'
@@ -715,8 +724,8 @@ export function AuthPage({ onBack }: AuthPageProps) {
                     <div
                       className={`mb-5 p-3.5 rounded-[4px] flex items-start gap-3 border ${
                         accountNotFoundNotice.toLowerCase().includes('supprim') || accountNotFoundNotice.toLowerCase().includes('refus') || accountNotFoundNotice.toLowerCase().includes('écoulé') || accountNotFoundNotice.toLowerCase().includes('expir')
-                          ? 'bg-red-500/12 border-red-500/40'
-                          : 'bg-orange-500/10 border-orange-500/35'
+                          ? 'bg-red-500/15 border-red-500/45'
+                          : 'bg-orange-500/12 border-orange-500/40'
                       }`}
                     >
                       <AlertCircle className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
@@ -732,13 +741,13 @@ export function AuthPage({ onBack }: AuthPageProps) {
                           <button
                             type="button"
                             onClick={() => setAccountNotFoundNotice(null)}
-                            className="text-white/45 hover:text-white p-1 transition-colors rounded-[4px] hover:bg-white/10 cursor-pointer"
+                            className="text-white/50 hover:text-white p-1 transition-colors rounded-[4px] hover:bg-white/10 cursor-pointer"
                             title="Fermer"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                        <p className="text-xs text-white/85 leading-relaxed">
+                        <p className="text-xs text-white/90 leading-relaxed">
                           {accountNotFoundNotice}
                         </p>
                         {email && !accountNotFoundNotice.toLowerCase().includes('supprim') && (
@@ -751,7 +760,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                     </div>
                   )}
 
-                  {/* ── INSCRIPTION REPLIÉE : 2 BOUTONS PROS CARRÉS (VRAI LOGO EMAIL + VRAI LOGO GOOGLE) ── */}
+                  {/* ── INSCRIPTION REPLIÉE : 2 BOUTONS CARRÉS PROS (VRAI LOGO EMAIL + VRAI LOGO GOOGLE BLEU) ── */}
                   {mode === 'register' && !showRegisterEmailForm ? (
                     <div className="space-y-3 py-1">
                       {/* Bouton 1 : S'inscrire avec email (vrai logo Email / Gmail) */}
@@ -763,7 +772,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                           setError(null);
                           setSuccess(null);
                         }}
-                        className="w-full h-12 px-4 rounded-[4px] font-semibold text-sm text-white bg-[#162033] hover:bg-[#1E2B44] border border-white/20 hover:border-orange-500/70 flex items-center justify-between transition-colors cursor-pointer"
+                        className="w-full h-12 px-4 rounded-[4px] font-semibold text-sm text-white bg-white/[0.10] hover:bg-white/[0.16] border border-white/25 flex items-center justify-between transition-colors cursor-pointer"
                       >
                         <span className="flex items-center gap-3">
                           <span className="w-7 h-7 rounded-[3px] bg-white flex items-center justify-center shrink-0">
@@ -771,23 +780,23 @@ export function AuthPage({ onBack }: AuthPageProps) {
                           </span>
                           <span>S'inscrire avec email</span>
                         </span>
-                        <ChevronRight className="w-4 h-4 text-white/55 shrink-0" />
+                        <ChevronRight className="w-4 h-4 text-white/75 shrink-0" />
                       </button>
 
                       {/* Séparateur propre */}
                       <div className="flex items-center gap-3 py-1">
-                        <div className="flex-1 h-px bg-white/10" />
-                        <span className="text-[11px] font-semibold text-white/40 uppercase tracking-wider">OU</span>
-                        <div className="flex-1 h-px bg-white/10" />
+                        <div className="flex-1 h-px bg-white/15" />
+                        <span className="text-[11px] font-semibold text-white/45 uppercase tracking-wider">OU</span>
+                        <div className="flex-1 h-px bg-white/15" />
                       </div>
 
-                      {/* Bouton 2 : S'inscrire avec Google (vrai logo Google) */}
+                      {/* Bouton 2 : S'inscrire avec Google (bleu Google officiel) */}
                       <button
                         id="auth-register-google-btn"
                         type="button"
                         disabled={isGoogleLoading}
                         onClick={() => handleGoogleSignIn('register')}
-                        className="w-full h-12 px-4 rounded-[4px] font-semibold text-sm text-white bg-[#162033] hover:bg-[#1E2B44] border border-white/20 hover:border-white/40 flex items-center justify-between transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                        className="w-full h-12 px-4 rounded-[4px] font-semibold text-sm text-white bg-[#1a73e8] hover:bg-[#1557b0] border border-white/20 flex items-center justify-between transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                       >
                         {isGoogleLoading ? (
                           <span className="w-full flex items-center justify-center gap-2">
@@ -805,13 +814,13 @@ export function AuthPage({ onBack }: AuthPageProps) {
                               </span>
                               <span>S'inscrire avec Google</span>
                             </span>
-                            <ChevronRight className="w-4 h-4 text-white/55 shrink-0" />
+                            <ChevronRight className="w-4 h-4 text-white/80 shrink-0" />
                           </>
                         )}
                       </button>
 
                       {error && (
-                        <div className="p-3 rounded-[4px] bg-red-500/12 border border-red-500/35 text-red-200 text-xs flex items-start gap-2">
+                        <div className="p-3 rounded-[4px] bg-red-500/15 border border-red-500/40 text-red-200 text-xs flex items-start gap-2">
                           <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                           <p className="font-medium leading-relaxed">{error}</p>
                         </div>
@@ -821,7 +830,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                     /* ── FORMULAIRE CONNEXION OU FORMULAIRE INSCRIPTION DÉROULÉ (CHAMPS CARRÉS PRO) ── */
                     <div>
                       {mode === 'register' && (
-                        <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/10">
+                        <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/12">
                           <span className="inline-flex items-center gap-2.5 text-xs font-bold text-white">
                             <span className="w-6 h-6 rounded-[3px] bg-white flex items-center justify-center shrink-0">
                               <GmailBrandLogo size={15} />
@@ -831,7 +840,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                           <button
                             type="button"
                             onClick={() => { setShowRegisterEmailForm(false); setError(null); }}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-white/65 hover:text-white px-2.5 py-1 rounded-[4px] border border-white/15 bg-[#090E1A] hover:bg-white/[0.06] transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-white/70 hover:text-white px-2.5 py-1 rounded-[4px] border border-white/20 bg-white/[0.06] hover:bg-white/[0.12] transition-colors cursor-pointer"
                           >
                             <ChevronUp className="w-3.5 h-3.5" />
                             <span>Replier</span>
@@ -843,7 +852,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                         {/* Nom complet (register only) */}
                         {mode === 'register' && (
                           <div>
-                            <label htmlFor="auth-name-input" className="text-xs font-semibold text-white/80 mb-1.5 block">
+                            <label htmlFor="auth-name-input" className="text-xs font-semibold text-white/85 mb-1.5 block">
                               Nom complet <span className="text-orange-400">*</span>
                             </label>
                             <input
@@ -866,7 +875,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                               {/* Email */}
                               <div>
                                 <div className="flex items-center justify-between gap-2 mb-1.5">
-                                  <label htmlFor="auth-email-input" className="text-xs font-semibold text-white/80">
+                                  <label htmlFor="auth-email-input" className="text-xs font-semibold text-white/85">
                                     Adresse email / Gmail <span className="text-orange-400">*</span>
                                   </label>
                                   {email.trim().length > 0 && isValidEmail(email) && (
@@ -885,12 +894,12 @@ export function AuthPage({ onBack }: AuthPageProps) {
                                     onBlur={() => setEmailTouched(true)}
                                     placeholder="exemple@gmail.com"
                                     required
-                                    className={`w-full h-11 pl-3.5 pr-9 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] outline-none transition-colors ${
+                                    className={`w-full h-11 pl-3.5 pr-9 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/40 bg-white/[0.08] outline-none transition-colors ${
                                       email.trim().length > 0 && !isValidEmail(email) && (email.includes('@') || emailTouched)
                                         ? 'border border-red-500/80 focus:ring-1 focus:ring-red-500/40'
                                         : email.trim().length > 0 && isValidEmail(email)
                                           ? 'border border-emerald-500/75 focus:ring-1 focus:ring-emerald-500/40'
-                                          : 'border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35'
+                                          : 'border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40'
                                     }`}
                                     autoComplete="email"
                                   />
@@ -910,7 +919,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
 
                               {/* Mot de passe */}
                               <div>
-                                <label htmlFor="auth-register-password-input" className="text-xs font-semibold text-white/80 mb-1.5 block">
+                                <label htmlFor="auth-register-password-input" className="text-xs font-semibold text-white/85 mb-1.5 block">
                                   Mot de passe <span className="text-orange-400">*</span>
                                 </label>
                                 <div className="relative">
@@ -921,7 +930,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                                     onChange={(e) => setPassword(e.target.value)}
                                     placeholder="••••••••"
                                     required
-                                    className="w-full h-11 pl-3.5 pr-10 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                                    className="w-full h-11 pl-3.5 pr-10 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/40 bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
                                     autoComplete="off"
                                     data-lpignore="true"
                                     data-1p-ignore="true"
@@ -930,7 +939,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                                   <button
                                     type="button"
                                     onClick={() => setShowPassword((v) => !v)}
-                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/80 transition-colors cursor-pointer"
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/50 hover:text-white transition-colors cursor-pointer"
                                     aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
                                   >
                                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -940,22 +949,22 @@ export function AuthPage({ onBack }: AuthPageProps) {
                             </div>
 
                             {/* Exigences de sécurité du mot de passe (pleine largeur alignée) */}
-                            <div className="px-3.5 py-2.5 rounded-[4px] bg-[#090E1A] border border-white/10 space-y-1.5">
-                              <p className="text-[11px] font-semibold text-white/60">Le mot de passe doit comporter :</p>
+                            <div className="px-3.5 py-2.5 rounded-[4px] bg-white/[0.05] border border-white/12 space-y-1.5">
+                              <p className="text-[11px] font-semibold text-white/65">Le mot de passe doit comporter :</p>
                               <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-3 gap-y-1 text-[11px]">
-                                <span className={`flex items-center gap-1.5 font-medium ${password.length >= 6 ? 'text-emerald-400' : 'text-white/45'}`}>
+                                <span className={`flex items-center gap-1.5 font-medium ${password.length >= 6 ? 'text-emerald-400' : 'text-white/50'}`}>
                                   <span>{password.length >= 6 ? '✓' : '—'}</span>
                                   <span>Min. 6 caractères</span>
                                 </span>
-                                <span className={`flex items-center gap-1.5 font-medium ${/[a-zA-Z]/.test(password) ? 'text-emerald-400' : 'text-white/45'}`}>
+                                <span className={`flex items-center gap-1.5 font-medium ${/[a-zA-Z]/.test(password) ? 'text-emerald-400' : 'text-white/50'}`}>
                                   <span>{/[a-zA-Z]/.test(password) ? '✓' : '—'}</span>
                                   <span>Des lettres (a-z)</span>
                                 </span>
-                                <span className={`flex items-center gap-1.5 font-medium ${/[0-9]/.test(password) ? 'text-emerald-400' : 'text-white/45'}`}>
+                                <span className={`flex items-center gap-1.5 font-medium ${/[0-9]/.test(password) ? 'text-emerald-400' : 'text-white/50'}`}>
                                   <span>{/[0-9]/.test(password) ? '✓' : '—'}</span>
                                   <span>Des chiffres (0-9)</span>
                                 </span>
-                                <span className={`flex items-center gap-1.5 font-medium ${/[^a-zA-Z0-9]/.test(password) ? 'text-emerald-400' : 'text-white/45'}`}>
+                                <span className={`flex items-center gap-1.5 font-medium ${/[^a-zA-Z0-9]/.test(password) ? 'text-emerald-400' : 'text-white/50'}`}>
                                   <span>{/[^a-zA-Z0-9]/.test(password) ? '✓' : '—'}</span>
                                   <span>Spécial (@, #, !)</span>
                                 </span>
@@ -967,7 +976,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                           <>
                             <div>
                               <div className="flex items-center justify-between mb-1.5">
-                                <label htmlFor="auth-email-input" className="text-xs font-semibold text-white/80">
+                                <label htmlFor="auth-email-input" className="text-xs font-semibold text-white/85">
                                   Adresse email / Gmail <span className="text-orange-400">*</span>
                                 </label>
                                 {email.trim().length > 0 && isValidEmail(email) && (
@@ -986,12 +995,12 @@ export function AuthPage({ onBack }: AuthPageProps) {
                                   onBlur={() => setEmailTouched(true)}
                                   placeholder="exemple@gmail.com"
                                   required
-                                  className={`w-full h-11 pl-3.5 pr-9 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] outline-none transition-colors ${
+                                  className={`w-full h-11 pl-3.5 pr-9 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/40 bg-white/[0.08] outline-none transition-colors ${
                                     email.trim().length > 0 && !isValidEmail(email) && (email.includes('@') || emailTouched)
                                       ? 'border border-red-500/80 focus:ring-1 focus:ring-red-500/40'
                                       : email.trim().length > 0 && isValidEmail(email)
                                         ? 'border border-emerald-500/75 focus:ring-1 focus:ring-emerald-500/40'
-                                        : 'border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35'
+                                        : 'border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40'
                                   }`}
                                   autoComplete="email"
                                 />
@@ -1011,7 +1020,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
 
                             <div>
                               <div className="flex justify-between items-center mb-1.5">
-                                <label htmlFor="auth-password-input" className="text-xs font-semibold text-white/80">
+                                <label htmlFor="auth-password-input" className="text-xs font-semibold text-white/85">
                                   Mot de passe <span className="text-orange-400">*</span>
                                 </label>
                                 <button
@@ -1033,7 +1042,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                                   onChange={(e) => setPassword(e.target.value)}
                                   placeholder="••••••••"
                                   required
-                                  className="w-full h-11 pl-3.5 pr-10 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                                  className="w-full h-11 pl-3.5 pr-10 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/40 bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
                                   autoComplete="off"
                                   data-lpignore="true"
                                   data-1p-ignore="true"
@@ -1042,7 +1051,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                                 <button
                                   type="button"
                                   onClick={() => setShowPassword((v) => !v)}
-                                  className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/80 transition-colors cursor-pointer"
+                                  className="absolute right-3 top-1/2 -translate-y-1/2 text-white/50 hover:text-white transition-colors cursor-pointer"
                                   aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
                                 >
                                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -1054,12 +1063,12 @@ export function AuthPage({ onBack }: AuthPageProps) {
 
                         {/* Questions de sécurité (register only — 2 colonnes symétriques carrées) */}
                         {mode === 'register' && (
-                          <div className="pt-4 border-t border-white/10 space-y-3">
+                          <div className="pt-4 border-t border-white/12 space-y-3">
                             <div>
-                              <p className="text-xs font-bold text-white uppercase tracking-wider">
+                              <p className="text-xs font-bold text-orange-400 uppercase tracking-wider">
                                 Récupération de compte
                               </p>
-                              <p className="text-[11px] text-white/50 mt-0.5 leading-relaxed">
+                              <p className="text-[11px] text-white/55 mt-0.5 leading-relaxed">
                                 Renseignez vos deux réponses secrètes pour récupérer votre mot de passe en cas d’oubli.
                               </p>
                             </div>
@@ -1068,22 +1077,22 @@ export function AuthPage({ onBack }: AuthPageProps) {
                               {/* Question 1 */}
                               <div className="space-y-2">
                                 <div className="flex items-center justify-between gap-2">
-                                  <label className="text-[11px] font-semibold text-white/80">
+                                  <label className="text-[11px] font-semibold text-white/85">
                                     Question secrète 1 <span className="text-orange-400">*</span>
                                   </label>
-                                  <span className={`text-[10px] font-mono font-semibold tabular-nums ${securityAnswer1.length >= 30 ? 'text-amber-400' : 'text-white/45'}`}>
+                                  <span className={`text-[10px] font-mono font-semibold tabular-nums ${securityAnswer1.length >= 30 ? 'text-amber-400' : 'text-white/50'}`}>
                                     {securityAnswer1.length}/30
                                   </span>
                                 </div>
                                 <select
                                   value={securityQuestion1}
                                   onChange={(e) => setSecurityQuestion1(e.target.value)}
-                                  className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none cursor-pointer transition-colors"
+                                  className="w-full h-10 px-3 rounded-[4px] text-base sm:text-xs font-medium text-white bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none cursor-pointer transition-colors"
                                 >
-                                  <option value="Quelle est votre ville de naissance ?" className="bg-[#0F172A] text-white">Quelle est votre ville de naissance ?</option>
-                                  <option value="Quel est le nom de votre premier animal de compagnie ?" className="bg-[#0F172A] text-white">Quel est le nom de votre premier animal de compagnie ?</option>
-                                  <option value="Quel est votre plat ivoirien préféré ?" className="bg-[#0F172A] text-white">Quel est votre plat ivoirien préféré ?</option>
-                                  <option value="Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?" className="bg-[#0F172A] text-white">Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?</option>
+                                  <option value="Quelle est votre ville de naissance ?" className="bg-[#1a1a3e] text-white">Quelle est votre ville de naissance ?</option>
+                                  <option value="Quel est le nom de votre premier animal de compagnie ?" className="bg-[#1a1a3e] text-white">Quel est le nom de votre premier animal de compagnie ?</option>
+                                  <option value="Quel est votre plat ivoirien préféré ?" className="bg-[#1a1a3e] text-white">Quel est votre plat ivoirien préféré ?</option>
+                                  <option value="Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?" className="bg-[#1a1a3e] text-white">Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?</option>
                                 </select>
                                 <input
                                   type="text"
@@ -1092,29 +1101,29 @@ export function AuthPage({ onBack }: AuthPageProps) {
                                   maxLength={30}
                                   placeholder="Votre réponse secrète (max 30 car.) *"
                                   required
-                                  className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                                  className="w-full h-10 px-3 rounded-[4px] text-base sm:text-xs font-medium text-white placeholder-white/40 bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
                                 />
                               </div>
 
                               {/* Question 2 */}
                               <div className="space-y-2">
                                 <div className="flex items-center justify-between gap-2">
-                                  <label className="text-[11px] font-semibold text-white/80">
+                                  <label className="text-[11px] font-semibold text-white/85">
                                     Question secrète 2 <span className="text-orange-400">*</span>
                                   </label>
-                                  <span className={`text-[10px] font-mono font-semibold tabular-nums ${securityAnswer2.length >= 30 ? 'text-amber-400' : 'text-white/45'}`}>
+                                  <span className={`text-[10px] font-mono font-semibold tabular-nums ${securityAnswer2.length >= 30 ? 'text-amber-400' : 'text-white/50'}`}>
                                     {securityAnswer2.length}/30
                                   </span>
                                 </div>
                                 <select
                                   value={securityQuestion2}
                                   onChange={(e) => setSecurityQuestion2(e.target.value)}
-                                  className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none cursor-pointer transition-colors"
+                                  className="w-full h-10 px-3 rounded-[4px] text-base sm:text-xs font-medium text-white bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none cursor-pointer transition-colors"
                                 >
-                                  <option value="Quel est le prénom de votre mère ?" className="bg-[#0F172A] text-white">Quel est le prénom de votre mère ?</option>
-                                  <option value="Quel était votre surnom à l'école ?" className="bg-[#0F172A] text-white">Quel était votre surnom à l'école ?</option>
-                                  <option value="Dans quelle commune avez-vous grandi ?" className="bg-[#0F172A] text-white">Dans quelle commune avez-vous grandi ?</option>
-                                  <option value="Quel est le nom de votre école primaire ?" className="bg-[#0F172A] text-white">Quel est le nom de votre école primaire ?</option>
+                                  <option value="Quel est le prénom de votre mère ?" className="bg-[#1a1a3e] text-white">Quel est le prénom de votre mère ?</option>
+                                  <option value="Quel était votre surnom à l'école ?" className="bg-[#1a1a3e] text-white">Quel était votre surnom à l'école ?</option>
+                                  <option value="Dans quelle commune avez-vous grandi ?" className="bg-[#1a1a3e] text-white">Dans quelle commune avez-vous grandi ?</option>
+                                  <option value="Quel est le nom de votre école primaire ?" className="bg-[#1a1a3e] text-white">Quel est le nom de votre école primaire ?</option>
                                 </select>
                                 <input
                                   type="text"
@@ -1123,7 +1132,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                                   maxLength={30}
                                   placeholder="Votre réponse secrète (max 30 car.) *"
                                   required
-                                  className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                                  className="w-full h-10 px-3 rounded-[4px] text-base sm:text-xs font-medium text-white placeholder-white/40 bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
                                 />
                               </div>
                             </div>
@@ -1132,7 +1141,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
 
                         {/* Error / Success */}
                         {error && (
-                          <div className="p-3 rounded-[4px] bg-red-500/12 border border-red-500/35 text-red-200 text-xs space-y-2">
+                          <div className="p-3 rounded-[4px] bg-red-500/15 border border-red-500/40 text-red-200 text-xs space-y-2">
                             <div className="flex items-start gap-2">
                               <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                               <p className="font-medium leading-relaxed">{error}</p>
@@ -1154,7 +1163,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                           </div>
                         )}
                         {success && (
-                          <div className="p-3 rounded-[4px] flex items-center gap-2 bg-emerald-500/12 border border-emerald-500/35">
+                          <div className="p-3 rounded-[4px] flex items-center gap-2 bg-emerald-500/15 border border-emerald-500/40">
                             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                             <p className="text-xs text-emerald-200 font-medium">{success}</p>
                           </div>
@@ -1162,7 +1171,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
 
                         {/* Case obligatoire d'acceptation des Conditions */}
                         {mode === 'register' && (
-                          <label className="flex items-start gap-3 p-3 rounded-[4px] bg-[#090E1A] border border-white/15 hover:border-white/25 transition-colors cursor-pointer select-none">
+                          <label className="flex items-start gap-3 p-3 rounded-[4px] bg-white/[0.05] border border-white/15 hover:border-white/30 transition-colors cursor-pointer select-none">
                             <input
                               id="auth-accept-terms"
                               type="checkbox"
@@ -1170,7 +1179,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                               onChange={(e) => setAcceptedTerms(e.target.checked)}
                               className="mt-0.5 w-4 h-4 rounded-[2px] accent-orange-500 cursor-pointer shrink-0"
                             />
-                            <span className="text-[11px] sm:text-xs text-white/75 leading-relaxed font-medium">
+                            <span className="text-[11px] sm:text-xs text-white/80 leading-relaxed font-medium">
                               J'ai lu et j'accepte les{' '}
                               <a
                                 href={getLegalPortalUrl('cgu')}
@@ -1217,18 +1226,18 @@ export function AuthPage({ onBack }: AuthPageProps) {
                         </button>
                       </form>
 
-                      {/* Option Google */}
+                      {/* Option Google bleu officiel */}
                       <div className="my-4 flex items-center gap-3">
-                        <div className="flex-1 h-px bg-white/10" />
-                        <span className="text-[11px] font-semibold text-white/40 uppercase tracking-wider">ou continuer avec</span>
-                        <div className="flex-1 h-px bg-white/10" />
+                        <div className="flex-1 h-px bg-white/15" />
+                        <span className="text-[11px] font-semibold text-white/45 uppercase tracking-wider">ou continuer avec</span>
+                        <div className="flex-1 h-px bg-white/15" />
                       </div>
 
                       <button
                         type="button"
                         disabled={isGoogleLoading}
                         onClick={() => handleGoogleSignIn(mode === 'register' ? 'register' : 'login')}
-                        className="w-full h-11 px-4 rounded-[4px] font-semibold text-sm text-white bg-[#162033] hover:bg-[#1E2B44] border border-white/20 hover:border-white/35 flex items-center justify-center gap-3 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                        className="w-full h-11 px-4 rounded-[4px] font-semibold text-sm text-white bg-[#1a73e8] hover:bg-[#1557b0] border border-white/20 flex items-center justify-center gap-3 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                       >
                         {isGoogleLoading ? (
                           <span className="flex items-center gap-2">
@@ -1252,7 +1261,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
 
                   {/* Bascule Connexion <-> Inscription */}
                   <div className="mt-5 text-center">
-                    <span className="text-xs sm:text-sm text-white/55 font-medium">
+                    <span className="text-xs sm:text-sm text-white/60 font-medium">
                       {mode === 'register' ? 'Vous avez déjà un compte ? ' : 'Pas encore de compte ? '}
                     </span>
                     <button
@@ -1265,8 +1274,8 @@ export function AuthPage({ onBack }: AuthPageProps) {
                   </div>
 
                   {/* Mentions légales */}
-                  <div className="mt-5 pt-4 border-t border-white/10 text-center space-y-1">
-                    <p className="text-[11px] text-white/45 leading-relaxed">
+                  <div className="mt-5 pt-4 border-t border-white/12 text-center space-y-1">
+                    <p className="text-[11px] text-white/50 leading-relaxed">
                       En continuant, vous acceptez les{' '}
                       <a
                         href={getLegalPortalUrl('cgu')}
@@ -1287,7 +1296,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                       </a>
                       .
                     </p>
-                    <p className="text-[10px] text-white/35">
+                    <p className="text-[10px] text-white/40">
                       Édité par DKD Technologies
                     </p>
                   </div>

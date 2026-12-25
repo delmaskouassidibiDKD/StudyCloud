@@ -138,15 +138,16 @@ export default function App() {
     try {
       const p = new URLSearchParams(window.location.search);
       if (p.get('code')) return 'Connexion sécurisée avec votre compte Google en cours...';
-      if (p.get('verify_token') || (p.get('verified') === '1' && p.get('token'))) return 'Validation de votre adresse email en cours...';
+      if (p.get('ev_ticket') || p.get('verify_token') || (p.get('verified') === '1' && p.get('token'))) return 'Validation de votre adresse email en cours...';
     } catch { }
     return null;
   });
 
-  // Gérer le callback Google OAuth et la confirmation email (verify_token ou redirect)
+  // Gérer le callback Google OAuth et la confirmation email (ev_ticket, verify_token ou redirect)
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
     const googleCode = urlParams.get('code');
+    const evTicket = urlParams.get('ev_ticket');
     const verifyToken = urlParams.get('verify_token');
     const verified = urlParams.get('verified');
     const authToken = urlParams.get('token');
@@ -203,6 +204,28 @@ export default function App() {
       localStorage.setItem('sc_verification_expired_notice', 'Votre lien de confirmation a expiré (validité 70 secondes). Veuillez réclamer un nouveau lien ci-dessous.');
       setIsProcessingAuth(null);
       window.dispatchEvent(new Event('studycloud_auth_redirect'));
+    } else if (evTicket) {
+      // Échange sécurisé du ticket à usage unique généré par /verify (fiable sur iPhone Safari, Apple Mail, Gmail iOS et Android)
+      window.history.replaceState({}, '', window.location.pathname);
+      StudyCloudAPI.exchangeVerifyTicket(evTicket)
+        .then((res: any) => {
+          if (res.success && res.token && res.user) {
+            localStorage.removeItem('sc_pending_verification_email');
+            localStorage.removeItem('sc_pending_verification_is_login');
+            loginWithToken(res.token, res.user);
+          } else {
+            localStorage.setItem('sc_verification_expired_notice', res.error || 'Ce lien de confirmation a déjà été utilisé ou a expiré.');
+            window.dispatchEvent(new Event('studycloud_auth_redirect'));
+          }
+        })
+        .catch((err: any) => {
+          console.error(err);
+          localStorage.setItem('sc_verification_expired_notice', err.message || 'Ce lien de confirmation a déjà été utilisé ou a expiré.');
+          window.dispatchEvent(new Event('studycloud_auth_redirect'));
+        })
+        .finally(() => {
+          setIsProcessingAuth(null);
+        });
     } else if (verifyToken) {
       // Confirmation directe par token dans l'URL (depuis le bouton de l'email)
       window.history.replaceState({}, '', window.location.pathname);
@@ -536,22 +559,16 @@ export default function App() {
     };
   }, [isAuthenticated, needsOnboarding, needsSecuritySetup]);
 
-  // Réafficher la bannière de téléchargement en haut de l'écran lors de la 1re entrée après création du compte
+  // Signaler l'entrée post-connexion à la bannière PWA (2e et dernière apparition en haut si non installée)
   useEffect(() => {
     if (!isAuthenticated || needsOnboarding || needsSecuritySetup || !user?.id) return;
     try {
-      const postSignupPending = localStorage.getItem('sc_pwa_post_signup_pending');
-      const firstEntryKey = `sc_pwa_first_entry_prompted_${user.id}`;
-      const alreadyPrompted = localStorage.getItem(firstEntryKey) === '1';
-      if (postSignupPending === '1' || postSignupPending === user.id || !alreadyPrompted) {
-        localStorage.removeItem('sc_pwa_post_signup_pending');
-        localStorage.setItem(firstEntryKey, '1');
-        // Ne réafficher en haut de force que si le compte vient d'être créé (ou 1re entrée sur cet appareil)
-        if (postSignupPending === '1' || postSignupPending === user.id) {
-          window.setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('studycloud_show_install_top'));
-          }, 550);
-        }
+      localStorage.removeItem('sc_pwa_post_signup_pending');
+      if (localStorage.getItem('sc_pwa_stage_post_login_done') !== '1') {
+        const t = window.setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('studycloud_show_install_top'));
+        }, 450);
+        return () => window.clearTimeout(t);
       }
     } catch {}
   }, [isAuthenticated, needsOnboarding, needsSecuritySetup, user?.id]);

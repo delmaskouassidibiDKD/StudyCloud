@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { DnaLogo } from '../DnaLogo';
-import { AUTH_CANVAS_STYLE } from './AuthBrandIcons';
+import { AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
 
 interface WelcomeOverlayProps {
   onConnect: () => void;
@@ -15,6 +15,7 @@ const features = [
 ];
 
 export function WelcomeOverlay({ onConnect }: WelcomeOverlayProps) {
+  useAuthViewportLock();
   const [isExiting, setIsExiting] = useState(false);
 
   const handleConnect = () => {
@@ -30,7 +31,7 @@ export function WelcomeOverlay({ onConnect }: WelcomeOverlayProps) {
       style={AUTH_CANVAS_STYLE}
     >
       {/* Panneau principal structuré et carré */}
-      <div className="relative z-10 w-full max-w-md bg-[#0F172A] border border-white/15 rounded-[4px] p-6 sm:p-8 shadow-2xl">
+      <div className="relative z-10 w-full max-w-md bg-[#12163b]/65 backdrop-blur-md border border-white/15 rounded-[4px] p-6 sm:p-8 shadow-2xl">
         {/* Identité StudyCloud officielle */}
         <div className="flex items-center gap-3 pb-5 mb-5 border-b border-white/10 notranslate select-none">
           <DnaLogo className="w-10 h-10 shrink-0" glow={false} />

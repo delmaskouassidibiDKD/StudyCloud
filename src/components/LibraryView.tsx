@@ -1549,11 +1549,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   return (
     <div
-      className="flex flex-col animate-fadeIn w-full min-h-dvh transition-colors space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19]"
+      className="flex flex-col animate-fadeIn w-full min-h-dvh transition-colors space-y-4 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] pt-[calc(104px+env(safe-area-inset-top,0px))] sm:pt-[calc(110px+env(safe-area-inset-top,0px))] md:pt-[76px] px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19]"
     >
       {/* Bande d'en-tête Bibliothèque fixe (Ressources & Liens publics) */}
       <div
-        className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 backdrop-blur-xl transition-all px-3 sm:px-5 md:px-8 py-2.5 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)]`}
+        className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 backdrop-blur-xl transition-all px-3 sm:px-5 md:px-8 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-2.5 md:py-2.5 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)]`}
       >
         <div
           className={`flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 w-full ${isSidebarHidden ? 'max-w-none' : 'max-w-7xl mx-auto'}`}
