@@ -77,7 +77,10 @@ export type AxioAiActionType =
   | 'SAVE_PAYROLL_VARIABLE'
   | 'CREATE_ANNOUNCEMENT'
   | 'DELETE_ANNOUNCEMENT'
-  | 'CREATE_CALENDAR_EVENT';
+  | 'CREATE_CALENDAR_EVENT'
+  | 'CREATE_FINANCE_ENTRY'
+  | 'CREATE_BUSINESS_CONTACT'
+  | 'CREATE_REMINDER';
 
 export interface SanitizedAxioAiAction {
   type: AxioAiActionType;
@@ -199,6 +202,9 @@ const VALID_AXIO_ACTIONS = new Set<AxioAiActionType>([
   'CREATE_ANNOUNCEMENT',
   'DELETE_ANNOUNCEMENT',
   'CREATE_CALENDAR_EVENT',
+  'CREATE_FINANCE_ENTRY',
+  'CREATE_BUSINESS_CONTACT',
+  'CREATE_REMINDER',
 ]);
 
 const DESTRUCTIVE_AXIO_ACTIONS = new Set<AxioAiActionType>([
@@ -367,6 +373,9 @@ function isActionAllowedForPermissions(
     case 'SAVE_PAYROLL_VARIABLE':
       return perms.canManagePayroll;
     case 'CREATE_CALENDAR_EVENT':
+    case 'CREATE_FINANCE_ENTRY':
+    case 'CREATE_BUSINESS_CONTACT':
+    case 'CREATE_REMINDER':
       return perms.canManageEmployees || perms.canManageOrg || perms.canApproveLeaves;
     default:
       return false;
@@ -620,11 +629,49 @@ export function sanitizeProposedAxioActions(
         safePayload.title = title;
         safePayload.eventDate = eventDate;
         const cat = cleanStr(p.category || 'meeting', 24);
-        safePayload.category = ['meeting', 'interview', 'todo', 'training', 'hr_deadline'].includes(cat) ? cat : 'meeting';
+        safePayload.category = ['meeting', 'visit', 'delivery', 'admin', 'interview', 'todo', 'training', 'hr_deadline'].includes(cat) ? cat : 'meeting';
         if (p.startTime) safePayload.startTime = cleanStr(p.startTime, 10);
         if (p.endTime) safePayload.endTime = cleanStr(p.endTime, 10);
         if (p.location) safePayload.location = cleanStr(p.location, 120);
         if (p.participants) safePayload.participants = cleanStr(p.participants, 240);
+        if (p.notes) safePayload.notes = cleanStr(p.notes, 400);
+        break;
+      }
+      case 'CREATE_FINANCE_ENTRY': {
+        const title = cleanStr(p.title, 180);
+        const amount = Math.max(0, Number(p.amount || 0) || 0);
+        if (!title || amount <= 0) continue;
+        safePayload.title = title;
+        safePayload.amount = amount;
+        safePayload.kind = p.kind === 'income' ? 'income' : 'expense';
+        safePayload.category = cleanStr(p.category || (safePayload.kind === 'income' ? 'Encaissement' : 'Autre'), 80);
+        if (p.entryDate && /^\d{4}-\d{2}-\d{2}$/.test(String(p.entryDate))) safePayload.entryDate = String(p.entryDate);
+        if (p.paymentMethod) safePayload.paymentMethod = cleanStr(p.paymentMethod, 60);
+        if (p.notes) safePayload.notes = cleanStr(p.notes, 400);
+        break;
+      }
+      case 'CREATE_BUSINESS_CONTACT': {
+        const name = cleanStr(p.name, 140);
+        if (!name) continue;
+        safePayload.name = name;
+        safePayload.kind = p.kind === 'supplier' ? 'supplier' : 'client';
+        if (p.companyName) safePayload.companyName = cleanStr(p.companyName, 140);
+        if (p.phone) safePayload.phone = cleanStr(p.phone, 40);
+        if (p.email) safePayload.email = cleanStr(p.email, 140);
+        if (p.address) safePayload.address = cleanStr(p.address, 220);
+        if (p.category) safePayload.category = cleanStr(p.category, 80);
+        if (p.notes) safePayload.notes = cleanStr(p.notes, 400);
+        break;
+      }
+      case 'CREATE_REMINDER': {
+        const title = cleanStr(p.title, 180);
+        if (!title) continue;
+        safePayload.title = title;
+        safePayload.kind = p.kind === 'checklist' ? 'checklist' : 'reminder';
+        if (p.category) safePayload.category = cleanStr(p.category, 80);
+        if (p.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(p.dueDate))) safePayload.dueDate = String(p.dueDate);
+        const prio = cleanStr(p.priority || 'medium', 16);
+        safePayload.priority = ['low', 'medium', 'high'].includes(prio) ? prio : 'medium';
         if (p.notes) safePayload.notes = cleanStr(p.notes, 400);
         break;
       }
@@ -645,14 +692,14 @@ export function sanitizeProposedAxioActions(
 
 const DEFAULT_FOLLOWUPS_BY_LANG: Record<string, string[]> = {
   fr: [
-    'Combien de personnes ont pointé aujourd’hui et qui est en retard ?',
-    'Peux-tu tracer un graphique de répartition des effectifs par section ?',
-    'Peux-tu me proposer un tableau récapitulatif complet de l’entreprise ?',
+    'Fais-moi un bilan de la caisse et des dépenses de ce mois.',
+    'Quelle est la masse salariale mensuelle par service ?',
+    'Quelles échéances ou factures arrivent bientôt à terme ?',
   ],
   en: [
-    'How many employees clocked in today and who is late?',
-    'Can you plot a chart of headcount by section?',
-    'Can you show me a detailed company summary table?',
+    'Give me a summary of this month cashflow and expenses.',
+    'What is our monthly payroll cost by department?',
+    'Which deadlines or invoices are due soon?',
   ],
   es: [
     '¿Cuántas personas ficharon hoy y quién llegó tarde?',
@@ -1371,6 +1418,10 @@ export async function buildAxioReadOnlyCompanySummary(ctx: AxioAiRouteContext) {
     annRes,
     calRes,
     docsRes,
+    finRes,
+    contactsRes,
+    dealsRes,
+    remindersRes,
   ] = await Promise.all([
     db.prepare(`SELECT id, parent_department_id, name, code, color FROM shr_departments WHERE tenant_id = ? ORDER BY name ASC LIMIT 120`).bind(tenantId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, matricule, first_name, last_name, email, phone, status, department_id, job_title, hire_date, work_mode, base_salary, salary_currency, user_id FROM shr_employees WHERE tenant_id = ? ORDER BY last_name ASC, first_name ASC LIMIT 250`).bind(tenantId).all().catch(() => ({ results: [] })),
@@ -1384,8 +1435,12 @@ export async function buildAxioReadOnlyCompanySummary(ctx: AxioAiRouteContext) {
       ? db.prepare(`SELECT employee_id, period_month, base_salary, bonus_amount, allowance_amount, overtime_amount, deduction_amount, net_estimate, status FROM shr_payroll_variables WHERE tenant_id = ? ORDER BY period_month DESC LIMIT 150`).bind(tenantId).all().catch(() => ({ results: [] }))
       : Promise.resolve({ results: [] }),
     db.prepare(`SELECT id, title, kind, target_scope, event_date, event_time, location, created_at FROM shr_announcements WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 30`).bind(tenantId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, title, category, event_date, start_time, end_time, location FROM shr_calendar_events WHERE tenant_id = ? ORDER BY event_date ASC LIMIT 40`).bind(tenantId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, title, category, event_date, start_time, end_time, location, status FROM shr_calendar_events WHERE tenant_id = ? ORDER BY event_date ASC LIMIT 40`).bind(tenantId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, title, category, file_name, employee_id, size_bytes, classification FROM shr_documents WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 60`).bind(tenantId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, kind, category, title, amount, currency, entry_date, payment_method FROM shr_finance_entries WHERE tenant_id = ? ORDER BY entry_date DESC LIMIT 120`).bind(tenantId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, kind, name, company_name, phone, email, category FROM shr_business_contacts WHERE tenant_id = ? ORDER BY name ASC LIMIT 80`).bind(tenantId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, contact_id, kind, reference, title, total_amount, paid_amount, due_date, status FROM shr_commercial_deals WHERE tenant_id = ? ORDER BY issue_date DESC LIMIT 80`).bind(tenantId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, kind, title, category, due_date, priority, status FROM shr_reminders_checklists WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 60`).bind(tenantId).all().catch(() => ({ results: [] })),
   ]);
 
   const depts = (deptsRes?.results || []) as any[];
@@ -1543,6 +1598,13 @@ export async function buildAxioReadOnlyCompanySummary(ctx: AxioAiRouteContext) {
       }
     : { autorise: false, message: 'Données salariales masquées pour ce rôle.' };
 
+  const finRows = (finRes?.results || []) as any[];
+  const totalIncome = finRows.filter((f) => f.kind === 'income').reduce((s, f) => s + Number(f.amount || 0), 0);
+  const totalExpense = finRows.filter((f) => f.kind === 'expense').reduce((s, f) => s + Number(f.amount || 0), 0);
+  const bContacts = (contactsRes?.results || []) as any[];
+  const bDeals = (dealsRes?.results || []) as any[];
+  const bReminders = (remindersRes?.results || []) as any[];
+
   const contextPayload = {
     dateLocale: todayStr,
     heureLocale: localNow.localTimeLabel,
@@ -1557,34 +1619,49 @@ export async function buildAxioReadOnlyCompanySummary(ctx: AxioAiRouteContext) {
       totalCollaborateursVisibles: scopedEmps.length,
       actifsEtStagiaires: activeEmps.length,
       stagiaires: scopedEmps.filter((e) => e.status === 'intern').length,
-      sections: depts.length,
-      pointagesAujourdhui: presentTodayList.length,
-      retardsAujourdhui: lateTodayList.length,
-      nonPointesAujourdhui: notClockedInToday.length,
-      congesEnAttente: visibleLeaves.filter((l) => l.statut === 'pending').length,
+      services: depts.length,
+      absencesEnregistrees: visibleLeaves.length,
       contratsActifs: visibleContracts.filter((c) => c.statut === 'active').length,
-      annonces: (annRes?.results || []).length,
-      fichiers: (docsRes?.results || []).length,
+      fichiersEtRecus: (docsRes?.results || []).length,
+      clients: bContacts.filter((c) => c.kind === 'client').length,
+      fournisseurs: bContacts.filter((c) => c.kind === 'supplier').length,
+      rappelsEnCours: bReminders.filter((r) => r.status !== 'done').length,
     },
-    reglesPointage: policyRow
-      ? {
-          plageArrivee: `${policyRow.clock_in_window_start}-${policyRow.clock_in_window_end}`,
-          debutTravail: policyRow.work_start_time,
-          plageDepart: `${policyRow.clock_out_window_start}-${policyRow.clock_out_window_end}`,
-          finTravail: policyRow.work_end_time,
-          toleranceRetardMin: Number(policyRow.tolerance_late_minutes || 10),
-          pauseMin: Number(policyRow.break_minutes || 60),
-          joursTravailles: policyRow.work_days,
-        }
-      : { plageArrivee: '07:00-10:30', debutTravail: '08:00', plageDepart: '16:00-20:00', finTravail: '17:00', toleranceRetardMin: 10 },
-    presencesAujourdhui: {
-      date: todayStr,
-      totalPresents: presentTodayList.length,
-      totalRetards: lateTodayList.length,
-      presents: presentTodayList.slice(0, 60),
-      nonPointes: notClockedInToday,
+    caisseEtDepenses: {
+      devise: org.currency || 'XOF',
+      totalEntrees: totalIncome,
+      totalSorties: totalExpense,
+      soldeCaisse: totalIncome - totalExpense,
+      dernieresEcritures: finRows.slice(0, 35).map((f) => ({
+        date: f.entry_date,
+        type: f.kind === 'income' ? 'Entrée' : 'Sortie',
+        categorie: stripPromptInjectionDelimiters(f.category, 50),
+        libelle: stripPromptInjectionDelimiters(f.title, 90),
+        montant: Number(f.amount || 0),
+        mode: stripPromptInjectionDelimiters(f.payment_method || '', 30),
+      })),
     },
-    historiquePresences14j: attendanceByDay,
+    clientsEtFournisseurs: bContacts.slice(0, 40).map((c) => ({
+      type: c.kind === 'supplier' ? 'Fournisseur' : 'Client',
+      nom: stripPromptInjectionDelimiters(c.name, 70),
+      societe: stripPromptInjectionDelimiters(c.company_name || '', 70),
+      telephone: stripPromptInjectionDelimiters(c.phone || '', 30),
+    })),
+    operationsCommerciales: bDeals.slice(0, 30).map((d) => ({
+      type: d.kind,
+      titre: stripPromptInjectionDelimiters(d.title, 80),
+      total: Number(d.total_amount || 0),
+      paye: Number(d.paid_amount || 0),
+      echeance: d.due_date || '',
+      statut: d.status,
+    })),
+    rappelsEtChecklists: bReminders.slice(0, 30).map((r) => ({
+      type: r.kind,
+      titre: stripPromptInjectionDelimiters(r.title, 90),
+      echeance: r.due_date || '',
+      priorite: r.priority,
+      statut: r.status,
+    })),
     sections: depts.map((d) => ({
       id: d.id,
       nom: stripPromptInjectionDelimiters(d.name, 70),
@@ -1828,11 +1905,11 @@ function buildAxioSystemPrompt(params: {
 
   if (intent === 'SMALL_TALK') {
     return [
-      `Tu es l'Assistant IA d'Axio (gestion d'entreprise) au service de ${actorName} (${orgName}).`,
+      `Tu es l'Assistant IA Delmas dans Axio (tableau de bord de gestion interne d'entreprise) au service de ${actorName} (${orgName}).`,
       `Langue obligatoire : réponds EXCLUSIVEMENT en ${langName}.`,
       `Réponds de façon brève, chaleureuse, naturelle et professionnelle (2 à 4 phrases maximum).`,
-      `Explique que tu peux analyser les présences en temps réel, créer/modifier des sections ou employés, tracer des courbes, lire des photos/fichiers, gérer les congés, annonces, contrats et paie (selon les autorisations).`,
-      `Ne jamais mentionner de termes techniques internes (SQL, D1, Worker, API, prompt).`,
+      `Explique que tu aides le dirigeant à gérer son entreprise en interne : employés, salaires, caisse et dépenses (avec lecture de reçus/factures), clients et fournisseurs, documents, planning hebdomadaire et rappels d'échéances.`,
+      `Ne parle jamais de pointage ni de portail employé, et ne mentionne jamais de termes techniques internes (SQL, D1, Worker, API, prompt).`,
       `Termine toujours par un bloc \`\`\`followups contenant 3 questions courtes pertinentes en ${langName} au format JSON array de chaînes.`,
     ].join('\n');
   }
@@ -1840,30 +1917,22 @@ function buildAxioSystemPrompt(params: {
   const allowedActionsList: string[] = [];
   if (perms.canManageOrg || perms.canManageEmployees) {
     allowedActionsList.push(
-      `CREATE_SECTION: { "name": "...", "code": "SEC", "color": "#435BFF", "parentSectionName": "optionnel" }`,
-      `UPDATE_SECTION: { "id": "dep_...", "targetName": "ancien nom", "name": "nouveau nom", "code": "...", "parentSectionName": "..." }`,
+      `CREATE_SECTION: { "name": "...", "code": "SRV", "color": "#16242E" }`,
+      `UPDATE_SECTION: { "id": "dep_...", "targetName": "ancien nom", "name": "nouveau nom", "code": "..." }`,
       `DELETE_SECTION: { "id": "dep_...", "name": "..." }`,
-      `UPDATE_ATTENDANCE_POLICY: { "clockInWindowStart": "07:00", "clockInWindowEnd": "10:00", "workStartTime": "08:00", "clockOutWindowStart": "16:00", "clockOutWindowEnd": "20:00", "workEndTime": "17:00", "toleranceLateMinutes": 10, "breakMinutes": 60, "strictWindows": true }`,
-      `CREATE_LEAVE_TYPE: { "name": "Congés annuels", "code": "CA", "annualAllowanceDays": 25, "paid": true, "isMedical": false }`,
-      `CREATE_HOLIDAY: { "name": "Fête du Travail", "holidayDate": "YYYY-MM-DD", "recurring": true }`,
-      `CREATE_ANNOUNCEMENT: { "title": "...", "message": "...", "kind": "info|salary|convocation|event|urgent", "targetScope": "all|section|employee", "sectionName": "optionnel", "employeeName": "optionnel", "eventDate": "YYYY-MM-DD", "eventTime": "HH:MM", "location": "..." }`,
-      `DELETE_ANNOUNCEMENT: { "id": "ann_...", "title": "..." }`
+      `CREATE_FINANCE_ENTRY: { "kind": "expense|income", "category": "Loyer|Électricité/Eau|Fournitures|Déplacements|Achats|Salaires|Encaissement|Autre", "title": "...", "amount": 0, "entryDate": "${todayStr}", "paymentMethod": "Espèces|Virement|Mobile Money|Carte", "notes": "..." }`,
+      `CREATE_BUSINESS_CONTACT: { "kind": "client|supplier", "name": "...", "companyName": "...", "phone": "...", "email": "...", "address": "...", "category": "...", "notes": "..." }`,
+      `CREATE_REMINDER: { "kind": "reminder|checklist", "title": "...", "category": "Fiscal|Contrat|Facture|Administratif|Général", "dueDate": "YYYY-MM-DD", "priority": "low|medium|high", "notes": "..." }`
     );
   }
   if (perms.canManageEmployees) {
     allowedActionsList.push(
-      `CREATE_EMPLOYEE: { "firstName": "...", "lastName": "...", "jobTitle": "...", "sectionName": "optionnel", "status": "active|intern|probation", "email": "...", "phone": "...", "hireDate": "YYYY-MM-DD", "baseSalary": 0, "generateAccessCode": true }`,
+      `CREATE_EMPLOYEE: { "firstName": "...", "lastName": "...", "jobTitle": "...", "sectionName": "optionnel", "status": "active|intern|probation", "email": "...", "phone": "...", "hireDate": "YYYY-MM-DD", "baseSalary": 0 }`,
       `UPDATE_EMPLOYEE: { "id": "emp_...", "employeeName": "Prénom Nom", "jobTitle": "...", "sectionName": "...", "status": "active|intern|suspended|...", "phone": "...", "email": "...", "baseSalary": 0, "changeReason": "..." }`,
       `DELETE_EMPLOYEE: { "id": "emp_...", "employeeName": "Prénom Nom" }`,
-      `CREATE_CONTRACT: { "employeeName": "Prénom Nom", "contractType": "CDI|CDD|stage|prestation", "title": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "workHoursPerWeek": 40, "salaryGross": 0 }`
+      `CREATE_CONTRACT: { "employeeName": "Prénom Nom", "contractType": "CDI|CDD|stage|prestation", "title": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "workHoursPerWeek": 40, "salaryGross": 0 }`,
+      `CREATE_LEAVE_REQUEST: { "employeeName": "Prénom Nom", "leaveTypeName": "Congé payé|Maladie|Permission", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "reason": "..." }`
     );
-  }
-  allowedActionsList.push(
-    `RECORD_ATTENDANCE: { "employeeName": "Prénom Nom", "eventType": "clock_in|clock_out|remote|mission", "workDate": "${todayStr}", "note": "...", "isHrBackup": true }`,
-    `CREATE_LEAVE_REQUEST: { "employeeName": "Prénom Nom", "leaveTypeName": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "reason": "..." }`
-  );
-  if (perms.canApproveLeaves) {
-    allowedActionsList.push(`DECIDE_LEAVE_REQUEST: { "id": "lvr_...", "decision": "approved|rejected|needs_info", "comment": "..." }`);
   }
   if (perms.canManagePayroll) {
     allowedActionsList.push(
@@ -1872,7 +1941,7 @@ function buildAxioSystemPrompt(params: {
   }
   if (perms.canManageEmployees || perms.canManageOrg || perms.canApproveLeaves) {
     allowedActionsList.push(
-      `CREATE_CALENDAR_EVENT: { "title": "...", "eventDate": "YYYY-MM-DD", "startTime": "09:00", "endTime": "10:00", "category": "meeting|training|todo|hr_deadline", "location": "...", "notes": "..." }`
+      `CREATE_CALENDAR_EVENT: { "title": "...", "eventDate": "YYYY-MM-DD", "startTime": "09:00", "endTime": "10:00", "category": "visit|meeting|delivery|admin|todo", "location": "...", "notes": "..." }`
     );
   }
 
@@ -2717,7 +2786,7 @@ export async function handleStudyHrAiRoutes(
         } else if (companySummary) {
           rawAnswer = buildDeterministicFallbackAnswer(companySummary, ctx.org.name || 'Entreprise');
         } else {
-          rawAnswer = `Bonjour ${ctx.actorName} ! Je suis **${selectedDisplayLabel}** dans Axio. Je peux analyser vos présences, créer vos sections et employés, tracer des courbes ou rédiger vos annonces. Que souhaitez-vous faire ?`;
+          rawAnswer = `Bonjour ${ctx.actorName} ! Je suis **${selectedDisplayLabel}** dans Axio. Je peux analyser votre caisse, vos dépenses, vos salariés, vos clients/fournisseurs, lire vos reçus et organiser votre planning. Que souhaitez-vous faire ?`;
         }
       }
 
@@ -2738,16 +2807,16 @@ export async function handleStudyHrAiRoutes(
         })
       ) {
         const axioSchemaHint = [
-          'CREATE_SECTION: { "name": "...", "code": "SEC" }',
-          'UPDATE_SECTION: { "targetName": "...", "name": "..." }',
+          'CREATE_SECTION: { "name": "...", "code": "SRV" }',
           'CREATE_EMPLOYEE: { "firstName": "...", "lastName": "...", "jobTitle": "...", "sectionName": "...", "status": "active|intern|probation", "email": "...", "phone": "...", "baseSalary": 0 }',
-          'UPDATE_EMPLOYEE: { "employeeName": "Prénom Nom", "jobTitle": "...", "sectionName": "...", "status": "..." }',
-          'RECORD_ATTENDANCE: { "employeeName": "Prénom Nom", "eventType": "clock_in|clock_out|remote|mission", "workDate": "YYYY-MM-DD", "note": "..." }',
+          'UPDATE_EMPLOYEE: { "employeeName": "Prénom Nom", "jobTitle": "...", "sectionName": "...", "status": "...", "baseSalary": 0 }',
           'CREATE_LEAVE_REQUEST: { "employeeName": "Prénom Nom", "leaveTypeName": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "reason": "..." }',
           'CREATE_CONTRACT: { "employeeName": "Prénom Nom", "contractType": "CDI|CDD|stage", "title": "...", "startDate": "YYYY-MM-DD", "salaryGross": 0 }',
           'SAVE_PAYROLL_VARIABLE: { "employeeName": "Prénom Nom", "periodMonth": "YYYY-MM", "baseSalary": 0, "bonusAmount": 0 }',
-          'CREATE_ANNOUNCEMENT: { "title": "...", "message": "...", "kind": "info|salary|convocation|event|urgent", "targetScope": "all|section|employee" }',
-          'CREATE_CALENDAR_EVENT: { "title": "...", "eventDate": "YYYY-MM-DD", "startTime": "09:00", "endTime": "10:00", "category": "meeting|training|todo|hr_deadline" }',
+          'CREATE_FINANCE_ENTRY: { "kind": "expense|income", "category": "...", "title": "...", "amount": 0, "entryDate": "YYYY-MM-DD", "paymentMethod": "Espèces" }',
+          'CREATE_BUSINESS_CONTACT: { "kind": "client|supplier", "name": "...", "companyName": "...", "phone": "...", "email": "..." }',
+          'CREATE_REMINDER: { "kind": "reminder|checklist", "title": "...", "dueDate": "YYYY-MM-DD", "priority": "low|medium|high" }',
+          'CREATE_CALENDAR_EVENT: { "title": "...", "eventDate": "YYYY-MM-DD", "startTime": "09:00", "endTime": "10:00", "category": "visit|meeting|delivery|admin|todo" }',
         ].join('\n');
 
         const recoveredRaw = await recoverActionsWithEdgeSdk({

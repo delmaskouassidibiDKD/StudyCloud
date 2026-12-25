@@ -68,7 +68,7 @@ import {
   prepareAssistantAttachmentFast,
 } from '../../utils/assistantMultimodalExtractor';
 
-interface ActionExecutionResult {
+export interface ActionExecutionResult {
   action: AxioAiProposedAction;
   ok: boolean;
   message: string;
@@ -101,20 +101,20 @@ const LANGUAGES: Array<{ code: string; short: string; label: string; speechLang:
 
 const QUICK_PROMPTS: Array<{ shortLabel: string; prompt: string }> = [
   {
-    shortLabel: 'Pointages & retards du jour',
-    prompt: 'Combien de personnes ont pointé aujourd’hui et qui est en retard ?',
+    shortLabel: 'Bilan caisse & dépenses',
+    prompt: 'Fais-moi un bilan complet de la caisse, des entrées et des dépenses de ce mois.',
   },
   {
-    shortLabel: 'Graphique des effectifs',
-    prompt: 'Trace un graphique des effectifs par section et un résumé complet de l’entreprise.',
+    shortLabel: 'Masse salariale',
+    prompt: 'Analyse notre masse salariale mensuelle et trace un graphique des effectifs par service.',
   },
   {
-    shortLabel: 'Créer des sections',
-    prompt: 'Crée les sections Maintenance (sous-sections Mécaniciens, Électriciens) et Stagiaires.',
+    shortLabel: 'Échéances & factures',
+    prompt: 'Quelles factures impayées, contrats ou documents arrivent bientôt à échéance ?',
   },
   {
-    shortLabel: 'Annonce salaires prêts',
-    prompt: 'Rédige une annonce officielle pour prévenir tout le personnel que les salaires sont prêts.',
+    shortLabel: 'Planifier la semaine',
+    prompt: 'Aide-moi à organiser mon planning de visites et rappels prioritaires pour cette semaine.',
   },
 ];
 

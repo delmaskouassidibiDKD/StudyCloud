@@ -1,204 +1,222 @@
-import React from 'react';
-import {
-  AlertCircle,
-  CheckCircle2,
-  Clock,
-  Info,
-  X,
-  XCircle,
-} from 'lucide-react';
+import React, { useState } from 'react';
+import { X } from 'lucide-react';
 
-export type BadgeTone = 'success' | 'warning' | 'error' | 'info' | 'neutral' | 'violet';
+export type BadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'violet';
 
-const TONE_CLASSES: Record<BadgeTone, string> = {
-  success: 'bg-[#27C58A]/12 text-[#27C58A] border-[#27C58A]/35',
-  warning: 'bg-[#F3B64B]/12 text-[#F3B64B] border-[#F3B64B]/35',
-  error: 'bg-[#F16B78]/12 text-[#F16B78] border-[#F16B78]/35',
-  info: 'bg-[#435BFF]/15 text-[#8DA0FF] border-[#435BFF]/40',
-  violet: 'bg-[#755BFF]/15 text-[#B4A5FF] border-[#755BFF]/40',
-  neutral: 'bg-[#151E38] text-[#A3AEC7] border-[#293451]',
+export const STATUS_DOT_STYLES: Record<BadgeTone, { dot: string; text: string }> = {
+  neutral: {
+    dot: 'bg-[#8B95A1] dark:bg-[#6E7F91]',
+    text: 'text-[#5A6572] dark:text-[#9AAAB9]',
+  },
+  info: {
+    dot: 'bg-[#2563EB] dark:bg-[#60A5FA]',
+    text: 'text-[#1D4ED8] dark:text-[#93C5FD]',
+  },
+  success: {
+    dot: 'bg-[#15803D] dark:bg-[#34D399]',
+    text: 'text-[#15803D] dark:text-[#6EE7B7]',
+  },
+  warning: {
+    dot: 'bg-[#B45309] dark:bg-[#F59E0B]',
+    text: 'text-[#B45309] dark:text-[#FCD34D]',
+  },
+  error: {
+    dot: 'bg-[#B91C1C] dark:bg-[#F87171]',
+    text: 'text-[#B91C1C] dark:text-[#FCA5A5]',
+  },
+  violet: {
+    dot: 'bg-[#6D28D9] dark:bg-[#A78BFA]',
+    text: 'text-[#6D28D9] dark:text-[#C4B5FD]',
+  },
 };
 
-const TONE_ICONS: Record<BadgeTone, React.ReactNode> = {
-  success: <CheckCircle2 className="w-3 h-3 shrink-0" />,
-  warning: <Clock className="w-3 h-3 shrink-0" />,
-  error: <XCircle className="w-3 h-3 shrink-0" />,
-  info: <Info className="w-3 h-3 shrink-0" />,
-  violet: <Info className="w-3 h-3 shrink-0" />,
-  neutral: <AlertCircle className="w-3 h-3 shrink-0" />,
-};
-
-/**
- * Badge d'état accessible : associe TOUJOURS icône + texte + bordure (jamais couleur seule).
- */
-export const StatusBadge: React.FC<{ label: string; tone?: BadgeTone; className?: string }> = ({
-  label,
-  tone = 'neutral',
-  className = '',
-}) => (
-  <span
-    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-medium border whitespace-nowrap ${TONE_CLASSES[tone]} ${className}`}
-  >
-    {TONE_ICONS[tone]}
-    <span>{label}</span>
-  </span>
-);
-
-const AVATAR_GRADIENTS = [
-  'from-[#435BFF] to-[#755BFF]',
-  'from-[#0EA5E9] to-[#435BFF]',
-  'from-[#27C58A] to-[#0D9488]',
-  'from-[#755BFF] to-[#EC4899]',
-  'from-[#F59E0B] to-[#EA580C]',
-];
-
-export const EmployeeAvatar: React.FC<{
-  name: string;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+export const StatusBadge: React.FC<{
+  label: string;
+  tone?: BadgeTone;
   className?: string;
-}> = ({ name, size = 'md', className = '' }) => {
-  const parts = (name || 'RH').trim().split(/\s+/);
-  const initials = ((parts[0]?.[0] || '') + (parts[1]?.[0] || parts[0]?.[1] || '')).toUpperCase() || 'RH';
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) % AVATAR_GRADIENTS.length;
-  const grad = AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
-  const dims =
-    size === 'xs'
-      ? 'w-6 h-6 text-[10px]'
-      : size === 'sm'
-      ? 'w-8 h-8 text-xs'
-      : size === 'lg'
-      ? 'w-12 h-12 text-base'
-      : 'w-9 h-9 text-xs';
-
+}> = ({ label, tone = 'neutral', className = '' }) => {
+  const s = STATUS_DOT_STYLES[tone] || STATUS_DOT_STYLES.neutral;
   return (
-    <div
-      className={`rounded-full bg-gradient-to-br ${grad} text-white font-semibold flex items-center justify-center shrink-0 ring-1 ring-[#293451] ${dims} ${className}`}
-      aria-hidden="true"
-    >
-      {initials}
-    </div>
+    <span className={`inline-flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap ${s.text} ${className}`}>
+      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${s.dot}`} />
+      <span>{label}</span>
+    </span>
   );
 };
 
-export const KpiCard: React.FC<{
-  value: string | number;
-  label: string;
-  sublabel?: string;
-  definition?: string;
-  icon: React.ReactNode;
-  accent?: string;
-  onClick?: () => void;
-}> = ({ value, label, sublabel, definition, icon, accent = '#435BFF', onClick }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    disabled={!onClick}
-    title={definition || label}
-    className={`text-left w-full rounded-xl bg-[#090E22] border border-[#293451] p-4 flex items-center justify-between gap-3 transition-colors ${
-      onClick ? 'hover:border-[#435BFF]/70 hover:bg-[#10172D] cursor-pointer' : 'cursor-default'
-    }`}
-  >
-    <div className="min-w-0">
-      <div className="text-2xl sm:text-[26px] font-semibold tracking-tight text-[#F4F6FF] tabular-nums leading-tight">
-        {value}
-      </div>
-      <div className="text-xs font-medium text-[#A3AEC7] mt-1 truncate">{label}</div>
-      {sublabel && <div className="text-[11px] text-[#6E7CA0] mt-0.5 truncate">{sublabel}</div>}
-    </div>
-    <div
-      className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border border-[#293451] bg-[#10172D]"
-      style={{ color: accent }}
-    >
-      {icon}
-    </div>
-  </button>
-);
-
 export const SectionHeader: React.FC<{
-  breadcrumb: string;
   title: string;
   subtitle?: string;
   actions?: React.ReactNode;
-}> = ({ breadcrumb, title, subtitle, actions }) => (
+}> = ({ title, subtitle, actions }) => (
   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
     <div className="min-w-0">
-      <div className="text-[11px] font-medium uppercase tracking-wider text-[#6E7CA0] mb-0.5">{breadcrumb}</div>
-      <h1 className="text-xl sm:text-2xl font-semibold text-[#F4F6FF] tracking-tight truncate">{title}</h1>
-      {subtitle && <p className="text-xs sm:text-sm text-[#A3AEC7] mt-0.5">{subtitle}</p>}
+      <h1 className="text-[20px] sm:text-[22px] font-bold tracking-[-0.02em] text-[#14181F] dark:text-[#F2F5F8] truncate">
+        {title}
+      </h1>
+      {subtitle && (
+        <p className="text-[13px] text-[#6E7781] dark:text-[#8B9BB0] mt-0.5 leading-snug">
+          {subtitle}
+        </p>
+      )}
     </div>
     {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
   </div>
 );
 
-export const ChartPanel: React.FC<{
-  title: string;
+export const KpiCard: React.FC<{
+  label: string;
+  value: string | number;
+  hint?: string;
+  icon?: React.ReactNode;
+  tone?: 'default' | 'success' | 'warning' | 'error' | 'gold';
+  onClick?: () => void;
+}> = ({ label, value, hint, icon, tone = 'default', onClick }) => {
+  const valueTone =
+    tone === 'success'
+      ? 'text-[#15803D] dark:text-[#34D399]'
+      : tone === 'warning'
+        ? 'text-[#B45309] dark:text-[#FBBF24]'
+        : tone === 'error'
+          ? 'text-[#B91C1C] dark:text-[#F87171]'
+          : tone === 'gold'
+            ? 'text-[#9A6F2A] dark:text-[#D6A75E]'
+            : 'text-[#14181F] dark:text-[#F2F5F8]';
+
+  const Tag = onClick ? 'button' : 'div';
+  return (
+    <Tag
+      type={onClick ? 'button' : undefined}
+      onClick={onClick}
+      className={`text-left w-full bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#223040] rounded-xl px-4 py-3.5 transition-colors ${
+        onClick ? 'cursor-pointer hover:border-[#C89B54]/60 dark:hover:border-[#D6A75E]/50' : ''
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6E7781] dark:text-[#8B9BB0] truncate">
+          {label}
+        </span>
+        {icon && (
+          <span className="text-[#8B95A1] dark:text-[#6E7F91] shrink-0">
+            {icon}
+          </span>
+        )}
+      </div>
+      <div className={`text-[22px] sm:text-[24px] font-bold tracking-[-0.025em] tabular-nums leading-tight ${valueTone}`}>
+        {value}
+      </div>
+      {hint && (
+        <div className="text-[12px] text-[#6E7781] dark:text-[#8B9BB0] mt-1.5 truncate">
+          {hint}
+        </div>
+      )}
+    </Tag>
+  );
+};
+
+export const Panel: React.FC<{
+  title?: string;
   subtitle?: string;
   right?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
-}> = ({ title, subtitle, right, children, className = '' }) => (
-  <div className={`rounded-xl bg-[#090E22] border border-[#293451] p-4 sm:p-5 ${className}`}>
-    <div className="flex flex-wrap items-start justify-between gap-2 mb-4">
-      <div>
-        <h2 className="text-sm sm:text-[15px] font-semibold text-[#F4F6FF]">{title}</h2>
-        {subtitle && <p className="text-[11px] text-[#6E7CA0] mt-0.5">{subtitle}</p>}
+  noPadding?: boolean;
+}> = ({ title, subtitle, right, children, className = '', noPadding = false }) => (
+  <div
+    className={`bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#223040] rounded-xl overflow-hidden ${className}`}
+  >
+    {(title || right) && (
+      <div className="px-4 sm:px-5 py-3.5 border-b border-[#EFECE4] dark:border-[#1E2B38] flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          {title && (
+            <h2 className="text-[14px] font-semibold text-[#14181F] dark:text-[#F2F5F8] truncate">
+              {title}
+            </h2>
+          )}
+          {subtitle && (
+            <p className="text-[12px] text-[#6E7781] dark:text-[#8B9BB0] mt-0.5 truncate">
+              {subtitle}
+            </p>
+          )}
+        </div>
+        {right && <div className="flex items-center gap-2 shrink-0">{right}</div>}
       </div>
-      {right}
-    </div>
-    {children}
+    )}
+    <div className={noPadding ? '' : 'p-4 sm:p-5'}>{children}</div>
   </div>
 );
 
 export const EmptyState: React.FC<{
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
   title: string;
-  description: string;
+  description?: string;
   action?: React.ReactNode;
 }> = ({ icon, title, description, action }) => (
-  <div className="rounded-xl bg-[#090E22] border border-dashed border-[#293451] p-8 text-center flex flex-col items-center justify-center">
-    <div className="w-12 h-12 rounded-xl bg-[#10172D] border border-[#293451] flex items-center justify-center text-[#8DA0FF] mb-3">
-      {icon}
-    </div>
-    <h3 className="text-sm font-semibold text-[#F4F6FF]">{title}</h3>
-    <p className="text-xs text-[#A3AEC7] mt-1 max-w-md">{description}</p>
+  <div className="py-12 px-6 text-center flex flex-col items-center justify-center">
+    {icon && (
+      <div className="w-11 h-11 rounded-xl bg-[#F4F3EE] dark:bg-[#192532] border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#6E7781] dark:text-[#8B9BB0] mb-3">
+        {icon}
+      </div>
+    )}
+    <h3 className="text-[14px] font-semibold text-[#14181F] dark:text-[#F2F5F8]">{title}</h3>
+    {description && (
+      <p className="text-[12.5px] text-[#6E7781] dark:text-[#8B9BB0] mt-1 max-w-md leading-relaxed">
+        {description}
+      </p>
+    )}
     {action && <div className="mt-4">{action}</div>}
   </div>
 );
 
 export const HrModal: React.FC<{
   open: boolean;
+  onClose: () => void;
   title: string;
   subtitle?: string;
-  onClose: () => void;
   children: React.ReactNode;
-  maxWidth?: string;
-}> = ({ open, title, subtitle, onClose, children, maxWidth = 'max-w-xl' }) => {
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+}> = ({ open, onClose, title, subtitle, children, size = 'md' }) => {
   if (!open) return null;
+  const maxW =
+    size === 'sm'
+      ? 'max-w-md'
+      : size === 'lg'
+        ? 'max-w-2xl'
+        : size === 'xl'
+          ? 'max-w-4xl'
+          : 'max-w-xl';
+
   return (
     <div
-      className="fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
-      role="dialog"
-      aria-modal="true"
+      className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
-        className={`w-full ${maxWidth} max-h-full flex flex-col rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl overflow-hidden`}
+        className={`w-full ${maxW} bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#243446] rounded-t-2xl sm:rounded-xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden`}
       >
-        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#293451] bg-[#10172D]">
+        <div className="px-5 py-4 border-b border-[#EFECE4] dark:border-[#1E2B38] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <h3 className="text-base font-semibold text-[#F4F6FF] truncate">{title}</h3>
-            {subtitle && <p className="text-xs text-[#A3AEC7] mt-0.5 truncate">{subtitle}</p>}
+            <h3 className="text-[15px] font-bold text-[#14181F] dark:text-[#F2F5F8] truncate">
+              {title}
+            </h3>
+            {subtitle && (
+              <p className="text-[12px] text-[#6E7781] dark:text-[#8B9BB0] mt-0.5 truncate">
+                {subtitle}
+              </p>
+            )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg border border-[#293451] bg-[#151E38] text-[#A3AEC7] hover:text-white flex items-center justify-center shrink-0"
             aria-label="Fermer"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#6E7781] dark:text-[#8B9BB0] hover:bg-[#F4F3EE] dark:hover:bg-[#1D2B3A] transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-5 overflow-y-auto studyhr-scroll">{children}</div>
+        <div className="p-5 overflow-y-auto flex-1">{children}</div>
       </div>
     </div>
   );
@@ -210,93 +228,206 @@ export const Field: React.FC<{
   hint?: string;
   children: React.ReactNode;
 }> = ({ label, required, hint, children }) => (
-  <label className="block space-y-1">
-    <span className="text-xs font-medium text-[#A3AEC7] flex items-center gap-1">
+  <label className="block">
+    <span className="block text-[11.5px] font-semibold text-[#4B5563] dark:text-[#9AAAB9] mb-1.5">
       {label}
-      {required && <span className="text-[#F16B78]">*</span>}
+      {required && <span className="text-[#C89B54] ml-0.5">*</span>}
     </span>
     {children}
-    {hint && <span className="block text-[11px] text-[#6E7CA0]">{hint}</span>}
+    {hint && <span className="block text-[11px] text-[#6E7781] dark:text-[#7B8B9C] mt-1">{hint}</span>}
   </label>
 );
 
-export const hrInputClass =
-  'w-full h-9 px-3 rounded-lg bg-[#050817] border border-[#293451] text-sm text-[#F4F6FF] placeholder-[#6E7CA0] focus:outline-none focus:border-[#435BFF] transition-colors';
+export const inputCls =
+  'w-full px-3 py-2 rounded-lg bg-[#FAF9F5] dark:bg-[#0F1720] border border-[#DFDCD2] dark:border-[#243446] text-[13px] text-[#14181F] dark:text-[#F2F5F8] placeholder-[#9CA3AF] dark:placeholder-[#5D6E80] focus:outline-none focus:border-[#16242E] dark:focus:border-[#D6A75E] transition-colors';
 
-export const hrTextareaClass =
-  'w-full p-3 rounded-lg bg-[#050817] border border-[#293451] text-sm text-[#F4F6FF] placeholder-[#6E7CA0] focus:outline-none focus:border-[#435BFF] transition-colors resize-y';
+export const btnPrimary =
+  'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#16242E] hover:bg-[#223544] dark:bg-[#D6A75E] dark:hover:bg-[#E0B56E] text-white dark:text-[#0B1116] text-[12.5px] font-semibold whitespace-nowrap shrink-0 transition-colors disabled:opacity-50';
 
-export const hrBtnPrimary =
-  'inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg bg-[#435BFF] hover:bg-[#5268FF] text-white text-xs sm:text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer';
+export const btnSecondary =
+  'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-[#192532] hover:bg-[#F4F3EE] dark:hover:bg-[#223244] border border-[#DFDCD2] dark:border-[#26384B] text-[#14181F] dark:text-[#E5ECF2] text-[12.5px] font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-50';
 
-export const hrBtnSecondary =
-  'inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#151E38] hover:bg-[#1D284A] border border-[#293451] text-[#F4F6FF] text-xs sm:text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer';
+export const btnDanger =
+  'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#FEF2F2] dark:bg-[#3A1619] hover:bg-[#FEE2E2] dark:hover:bg-[#4D1D22] border border-[#FECACA] dark:border-[#6B262C] text-[#B91C1C] dark:text-[#FCA5A5] text-[12.5px] font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-50';
 
-export const hrBtnDanger =
-  'inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#F16B78]/15 hover:bg-[#F16B78]/25 border border-[#F16B78]/40 text-[#F16B78] text-xs sm:text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer';
+const AVATAR_PALETTES = [
+  'bg-[#E7EEF5] text-[#16242E] dark:bg-[#1F3142] dark:text-[#D5E4F2]',
+  'bg-[#F3ECE0] text-[#7A561E] dark:bg-[#332717] dark:text-[#E8C589]',
+  'bg-[#E6F1EB] text-[#17593A] dark:bg-[#183326] dark:text-[#86DFB2]',
+  'bg-[#EFEBF6] text-[#4C2A85] dark:bg-[#28203B] dark:text-[#C8B5F5]',
+  'bg-[#F5EAE8] text-[#8A2C22] dark:bg-[#381F1D] dark:text-[#F2A79E]',
+];
 
-export function formatMoney(val: number | null | undefined, currency = 'XOF'): string {
-  if (val === null || val === undefined) return 'Confidentiel';
-  return `${Math.round(val).toLocaleString('fr-FR')} ${currency}`;
+function pickAvatarPalette(name: string): string {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return AVATAR_PALETTES[h % AVATAR_PALETTES.length];
 }
 
-export function formatDateFr(iso: string | number | null | undefined): string {
+export const EmployeeAvatar: React.FC<{
+  name: string;
+  avatarUrl?: string | null;
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  className?: string;
+}> = ({ name, avatarUrl, size = 'md', className = '' }) => {
+  const [imgBroken, setImgBroken] = useState(false);
+  const dim =
+    size === 'xs'
+      ? 'w-7 h-7 text-[10.5px]'
+      : size === 'sm'
+        ? 'w-8 h-8 text-[11px]'
+        : size === 'lg'
+          ? 'w-14 h-14 text-[17px]'
+          : size === 'xl'
+            ? 'w-20 h-20 text-[22px]'
+            : 'w-10 h-10 text-[12.5px]';
+
+  const hasValidImg = Boolean(avatarUrl && !imgBroken && (avatarUrl.startsWith('data:image/') || avatarUrl.startsWith('https://') || avatarUrl.startsWith('/api/')));
+
+  if (hasValidImg && avatarUrl) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={name}
+        onError={() => setImgBroken(true)}
+        className={`${dim} rounded-full object-cover border border-[#E4E1D8] dark:border-[#2A3B4E] shrink-0 bg-[#F4F3EE] dark:bg-[#192532] ${className}`}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`${dim} rounded-full flex items-center justify-center font-bold tracking-tight shrink-0 border border-black/5 dark:border-white/10 ${pickAvatarPalette(name || 'A')} ${className}`}
+      aria-label={name}
+    >
+      {getInitials(name)}
+    </div>
+  );
+};
+
+export function getInitials(name: string): string {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'AX';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+export function formatCurrency(amount: number | null | undefined, currency = 'XOF'): string {
+  if (amount == null || !Number.isFinite(Number(amount))) return '—';
+  return `${Math.round(Number(amount)).toLocaleString('fr-FR')} ${currency || 'XOF'}`;
+}
+
+export function formatDateFr(iso?: string | null): string {
   if (!iso) return '—';
-  const d = typeof iso === 'number' ? new Date(iso) : new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(iso);
+  return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
-export function approvalTone(status: string): { label: string; tone: BadgeTone } {
-  switch (status) {
-    case 'approved':
-      return { label: 'Approuvé', tone: 'success' };
-    case 'manager_approved':
-      return { label: 'Validé N1', tone: 'info' };
-    case 'rejected':
-      return { label: 'Refusé', tone: 'error' };
-    case 'cancelled':
-      return { label: 'Annulé', tone: 'neutral' };
-    case 'needs_info':
-      return { label: 'Complément requis', tone: 'warning' };
-    default:
-      return { label: 'En attente', tone: 'warning' };
-  }
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 o';
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} Mo`;
 }
 
-/**
- * Neutralise les formules tableur (CSV/XLSX) commençant par =, +, -, @, tabulation ou retour chariot.
- */
-export function sanitizeSpreadsheetCell(value: unknown): unknown {
-  if (typeof value !== 'string') return value;
-  const trimmed = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
-  if (/^[=+\-@\t\r]/.test(trimmed)) {
-    return `'${trimmed}`;
-  }
-  return trimmed;
-}
-
-export function sanitizeSpreadsheetRows<T extends Record<string, unknown>>(rows: T[]): T[] {
-  return rows.map((row) => {
-    const clean: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(row)) {
-      clean[k] = sanitizeSpreadsheetCell(v);
-    }
-    return clean as T;
-  });
-}
-
-/**
- * Vérifie qu'une URL de téléchargement utilise uniquement un schéma sûr (https, http ou chemin relatif).
- */
-export function isSafeDownloadUrl(url: string | null | undefined): boolean {
-  if (!url || typeof url !== 'string') return false;
-  const s = url.trim();
-  if (s.startsWith('/api/studyhr/')) return true;
+export function isSafeDownloadUrl(url?: string | null): boolean {
+  if (!url) return false;
+  if (url.startsWith('/api/studyhr/media?') || url.startsWith('/api/')) return true;
   try {
-    const parsed = new URL(s);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    const u = new URL(url);
+    return u.protocol === 'https:' || u.protocol === 'http:';
   } catch {
     return false;
   }
+}
+
+export async function compressImageToDataUrl(file: File, maxDim = 320, quality = 0.82): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Impossible de lire le fichier image.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Format d’image non pris en charge.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result || ''));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function fileToBase64DataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Erreur de lecture du fichier.'));
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function openPrintHtml(title: string, bodyHtml: string): void {
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (!doc) {
+    document.body.removeChild(iframe);
+    return;
+  }
+  doc.open();
+  doc.write(`<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<title>${title.replace(/</g, '&lt;')}</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #14181F; padding: 28px; margin: 0; font-size: 13px; line-height: 1.5; }
+  h1 { font-size: 20px; margin: 0 0 4px; color: #16242E; }
+  h2 { font-size: 14px; margin: 20px 0 8px; padding-bottom: 5px; border-bottom: 1px solid #E4E1D8; color: #16242E; text-transform: uppercase; letter-spacing: 0.04em; }
+  .meta { color: #6E7781; font-size: 12px; margin-bottom: 18px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; margin-bottom: 12px; }
+  .kv { border-bottom: 1px solid #F0EDE5; padding: 5px 0; }
+  .kv span { display: block; font-size: 10.5px; color: #6E7781; text-transform: uppercase; letter-spacing: 0.04em; }
+  .kv strong { font-size: 13px; color: #14181F; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+  th, td { border: 1px solid #E4E1D8; padding: 7px 9px; text-align: left; }
+  th { background: #F4F3EE; font-weight: 600; color: #16242E; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .total { font-weight: 700; background: #FAF9F5; }
+  .foot { margin-top: 28px; padding-top: 10px; border-top: 1px solid #E4E1D8; font-size: 11px; color: #6E7781; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>${bodyHtml}</body>
+</html>`);
+  doc.close();
+  setTimeout(() => {
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+    setTimeout(() => {
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+    }, 1500);
+  }, 150);
 }

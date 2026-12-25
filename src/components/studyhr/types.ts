@@ -21,6 +21,17 @@ export type StudyHrRole =
 
 export type StudyHrSection =
   | 'dashboard'
+  | 'employees'
+  | 'payroll'
+  | 'leaves'
+  | 'cashflow'
+  | 'contacts'
+  | 'documents'
+  | 'planning'
+  | 'reminders'
+  | 'ai_assistant'
+  | 'settings'
+  // Legacy keys kept for backward compatibility with existing deep-links/notifications
   | 'sections'
   | 'announcements'
   | 'my_space'
@@ -30,21 +41,16 @@ export type StudyHrSection =
   | 'teams'
   | 'org_chart'
   | 'positions'
-  | 'employees'
   | 'contracts'
-  | 'documents'
   | 'lifecycle'
   | 'attendance'
   | 'schedules'
   | 'overtime'
-  | 'leaves'
   | 'leave_balances'
   | 'recruitment'
   | 'performance'
   | 'skills_training'
-  | 'payroll'
   | 'reports'
-  | 'ai_assistant'
   | 'guide'
   | 'workflows'
   | 'users_roles'
@@ -525,7 +531,7 @@ export interface StudyHrPayrollVariable {
   netEstimate: number;
   currency: string;
   notes: string;
-  status: 'draft' | 'validated' | 'locked';
+  status: 'draft' | 'validated' | 'paid' | 'locked';
   validatedByName: string;
   createdAt: number;
 }
@@ -534,12 +540,81 @@ export interface StudyHrCalendarEvent {
   id: string;
   tenantId: string;
   title: string;
-  category: 'meeting' | 'interview' | 'todo' | 'training' | 'hr_deadline';
+  category: 'meeting' | 'visit' | 'delivery' | 'admin' | 'interview' | 'todo' | 'training' | 'hr_deadline';
   eventDate: string; // YYYY-MM-DD
   startTime: string;
   endTime: string;
   participants: string;
   location: string;
+  notes: string;
+  status?: 'todo' | 'done';
+  createdAt: number;
+}
+
+export interface AxioFinanceEntry {
+  id: string;
+  tenantId: string;
+  kind: 'income' | 'expense';
+  category: string;
+  title: string;
+  amount: number;
+  currency: string;
+  entryDate: string; // YYYY-MM-DD
+  paymentMethod: string;
+  contactId: string | null;
+  employeeId: string | null;
+  documentId: string | null;
+  notes: string;
+  createdAt: number;
+}
+
+export interface AxioBusinessContact {
+  id: string;
+  tenantId: string;
+  kind: 'client' | 'supplier';
+  name: string;
+  companyName: string;
+  phone: string;
+  email: string;
+  address: string;
+  category: string;
+  notes: string;
+  createdAt: number;
+}
+
+export interface AxioCommercialDeal {
+  id: string;
+  tenantId: string;
+  contactId: string;
+  kind: 'invoice' | 'quote' | 'order';
+  reference: string;
+  title: string;
+  totalAmount: number;
+  paidAmount: number;
+  currency: string;
+  issueDate: string;
+  dueDate: string;
+  status: 'pending' | 'partial' | 'paid' | 'overdue';
+  notes: string;
+  createdAt: number;
+}
+
+export interface AxioChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface AxioReminderChecklist {
+  id: string;
+  tenantId: string;
+  kind: 'reminder' | 'checklist';
+  title: string;
+  category: string;
+  dueDate: string;
+  priority: 'low' | 'medium' | 'high';
+  status: 'todo' | 'done';
+  items: AxioChecklistItem[];
   notes: string;
   createdAt: number;
 }
@@ -653,6 +728,10 @@ export interface StudyHrWorkspacePayload {
   notifications: StudyHrNotification[];
   announcements: StudyHrAnnouncement[];
   auditEvents: StudyHrAuditEvent[];
+  financeEntries?: AxioFinanceEntry[];
+  businessContacts?: AxioBusinessContact[];
+  commercialDeals?: AxioCommercialDeal[];
+  remindersChecklists?: AxioReminderChecklist[];
 }
 
 export const ROLE_LABELS_FR: Record<StudyHrRole, string> = {
@@ -700,7 +779,10 @@ export type AxioAiActionType =
   | 'SAVE_PAYROLL_VARIABLE'
   | 'CREATE_ANNOUNCEMENT'
   | 'DELETE_ANNOUNCEMENT'
-  | 'CREATE_CALENDAR_EVENT';
+  | 'CREATE_CALENDAR_EVENT'
+  | 'CREATE_FINANCE_ENTRY'
+  | 'CREATE_BUSINESS_CONTACT'
+  | 'CREATE_REMINDER';
 
 export interface AxioAiModelOption {
   id: string;

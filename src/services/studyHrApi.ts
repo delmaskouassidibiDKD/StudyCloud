@@ -220,6 +220,8 @@ export const studyHrApi = {
 
   createContract: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string; version: number }>('/api/studyhr/contracts', { method: 'POST', tenantId, body: payload }),
+  deleteContract: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/contracts/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
 
   uploadDocument: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string; sizeBytes: number }>('/api/studyhr/documents', { method: 'POST', tenantId, body: payload }),
@@ -285,6 +287,8 @@ export const studyHrApi = {
       `/api/studyhr/leave-requests/${encodeURIComponent(id)}/decision`,
       { method: 'POST', tenantId, body: { decision, comment } }
     ),
+  deleteLeaveRequest: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/leave-requests/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
 
   createJobPosting: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string }>('/api/studyhr/job-postings', { method: 'POST', tenantId, body: payload }),
@@ -318,11 +322,48 @@ export const studyHrApi = {
 
   upsertPayroll: (tenantId: string, payload: any) =>
     studyHrFetch<any>('/api/studyhr/payroll', { method: 'POST', tenantId, body: payload }),
+  deletePayroll: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/payroll/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
 
   createCalendarEvent: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string }>('/api/studyhr/calendar-events', { method: 'POST', tenantId, body: payload }),
+  updateCalendarEvent: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean; status?: string }>(`/api/studyhr/calendar-events/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      tenantId,
+      body: payload,
+    }),
   deleteCalendarEvent: (tenantId: string, id: string) =>
     studyHrFetch<{ ok: boolean }>(`/api/studyhr/calendar-events/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  // --- Nouveaux modules internes Entreprise (Caisse, Clients/Fournisseurs, Affaires, Rappels/Checklists) ---
+  createFinanceEntry: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/finance-entries', { method: 'POST', tenantId, body: payload }),
+  updateFinanceEntry: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/finance-entries/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+  deleteFinanceEntry: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/finance-entries/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createBusinessContact: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/business-contacts', { method: 'POST', tenantId, body: payload }),
+  updateBusinessContact: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/business-contacts/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+  deleteBusinessContact: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/business-contacts/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createCommercialDeal: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string; status: string }>('/api/studyhr/commercial-deals', { method: 'POST', tenantId, body: payload }),
+  updateCommercialDeal: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean; status: string }>(`/api/studyhr/commercial-deals/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+  deleteCommercialDeal: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/commercial-deals/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createReminderChecklist: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/reminders-checklists', { method: 'POST', tenantId, body: payload }),
+  updateReminderChecklist: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean; status: string }>(`/api/studyhr/reminders-checklists/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+  deleteReminderChecklist: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/reminders-checklists/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
 
   createWorkflow: (tenantId: string, payload: { name: string; domain: string; steps: string[]; slaHours?: number; requireDoubleApproval?: boolean }) =>
     studyHrFetch<{ id: string }>('/api/studyhr/workflows', { method: 'POST', tenantId, body: payload }),

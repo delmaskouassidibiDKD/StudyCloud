@@ -1,1683 +1,1049 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
   Building2,
   Calendar,
+  CalendarOff,
+  CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  Clock,
   FolderOpen,
-  HelpCircle,
-  Layers,
   LayoutDashboard,
-  LogOut,
-  Maximize2,
-  Megaphone,
+  Loader2,
   Menu,
-  Minimize2,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
   Plus,
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   Sun,
-  Trash2,
-  UserCheck,
-  UserCog,
   Users,
   Wallet,
-  WifiOff,
   X,
+  AlertCircle,
+  Briefcase,
 } from 'lucide-react';
-import {
-  ROLE_LABELS_FR,
-  type AxioAiProposedAction,
-  type StudyHrOrganization,
-  type StudyHrSection,
-  type StudyHrWorkspacePayload,
-} from './types';
-import { StudyHr3DIcon } from './StudyHr3DIcon';
-import {
-  Field,
-  hrBtnPrimary,
-  hrBtnSecondary,
-  hrInputClass,
-  HrModal,
-} from './StudyHrUi';
-import { StudyHrDashboardView } from './StudyHrDashboardView';
-import { StudyHrOrgAndPeopleView } from './StudyHrOrgAndPeopleView';
-import { StudyHrTimeAndLeavesView } from './StudyHrTimeAndLeavesView';
-import { StudyHrTalentsAndPayrollView } from './StudyHrTalentsAndPayrollView';
-import { StudyHrAnalyticsAdminView } from './StudyHrAnalyticsAdminView';
-import { StudyHrSectionsAndFilesView } from './StudyHrSectionsAndFilesView';
-import { StudyHrEntryView } from './StudyHrEntryView';
-import { StudyHrEmployeePortal } from './StudyHrEmployeePortal';
-import { StudyHrAiChatView } from './StudyHrAiChatView';
-import { StudyHrGuideView } from './StudyHrGuideView';
-import { DelmasRobot } from '../DelmasRobot';
-import { AiBreathingLoader } from '../AiBreathingLoader';
-import {
-  buildUserScopedAiKey,
-  getRunningTaskCount,
-  getSessionAppSection,
-  setSessionAppSection,
-  subscribeAiScope,
-} from '../../services/aiBackgroundSessionStore';
 import { studyHrApi } from '../../services/studyHrApi';
-import { useAuth } from '../../context/AuthContext';
-import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
+import { AxioOverviewView } from './AxioOverviewView';
+import { AxioEmployeesView } from './AxioEmployeesView';
+import { AxioLeavesView, AxioPayrollView } from './AxioPayrollAndLeavesView';
+import { AxioCashflowView, AxioContactsView } from './AxioFinanceAndContactsView';
 import {
-  resetViewerExpand,
-  setViewerExpandLevel,
-  useViewerExpandLevel,
-} from '../../utils/viewerExpandManager';
-import { getWorkerApiUrl } from '../../services/api';
-import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
-import proLogo from '../../assets/pro-logo.jpg';
+  AxioDocumentsVaultView,
+  AxioPlanningView,
+  AxioRemindersView,
+} from './AxioVaultAndPlanningView';
+import { AxioSettingsView } from './AxioSettingsView';
+import { StudyHrAiChatView, type ActionExecutionResult } from './StudyHrAiChatView';
+import { StudyHrDocumentPreviewModal } from './StudyHrDocumentPreviewModal';
+import { Field, btnPrimary, btnSecondary, inputCls } from './StudyHrUi';
+import type {
+  AxioAiProposedAction,
+  StudyHrDocument,
+  StudyHrOrganization,
+  StudyHrSection,
+  StudyHrWorkspacePayload,
+} from './types';
 
 interface StudyHrAppProps {
-  user?: { id?: string; email?: string; name?: string; avatar_url?: string } | null;
+  user: any;
   onBack: () => void;
   onOpenPricing?: (tab?: 'storage' | 'ai') => void;
 }
 
-interface NavGroup {
-  id: string;
+interface NavItem {
+  id: StudyHrSection;
   label: string;
-  items: Array<{
-    id: StudyHrSection;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-    hidden?: boolean;
-  }>;
+  icon: React.ComponentType<{ className?: string }>;
 }
 
-function normalizeLookup(val: string | undefined | null): string {
-  return String(val || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
+const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
+  {
+    title: 'Pilotage',
+    items: [
+      { id: 'dashboard', label: "Vue d'ensemble", icon: LayoutDashboard },
+      { id: 'ai_assistant', label: 'Assistant IA Delmas', icon: Sparkles },
+    ],
+  },
+  {
+    title: 'Équipe & Paie',
+    items: [
+      { id: 'employees', label: 'Employés', icon: Users },
+      { id: 'payroll', label: 'Salaires & Paie', icon: Wallet },
+      { id: 'leaves', label: 'Absences & Congés', icon: CalendarOff },
+    ],
+  },
+  {
+    title: 'Finances & Documents',
+    items: [
+      { id: 'cashflow', label: 'Caisse & Dépenses', icon: Briefcase },
+      { id: 'contacts', label: 'Clients & Fournisseurs', icon: Building2 },
+      { id: 'documents', label: 'Documents & Reçus', icon: FolderOpen },
+    ],
+  },
+  {
+    title: 'Organisation',
+    items: [
+      { id: 'planning', label: 'Planning & Visites', icon: Calendar },
+      { id: 'reminders', label: 'Échéances & Checklists', icon: Bell },
+      { id: 'settings', label: 'Paramètres société', icon: Settings },
+    ],
+  },
+];
+
+const ACTIVE_ORG_STORAGE_KEY = 'axio_active_org_id';
+
+function normalizeSection(section: StudyHrSection): StudyHrSection {
+  switch (section) {
+    case 'dashboard':
+    case 'employees':
+    case 'payroll':
+    case 'leaves':
+    case 'cashflow':
+    case 'contacts':
+    case 'documents':
+    case 'planning':
+    case 'reminders':
+    case 'ai_assistant':
+    case 'settings':
+      return section;
+    case 'sections':
+    case 'departments':
+    case 'contracts':
+      return 'employees';
+    case 'settings_audit':
+    case 'companies':
+      return 'settings';
+    default:
+      return 'dashboard';
+  }
 }
 
 export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPricing }) => {
-  const auth = useAuth();
-  const viewerExpandLevel = useViewerExpandLevel();
-  const { isDark, toggleDark } = useStudyCloudTheme();
-
-  // Plein écran automatique à l'entrée (comme MaintPro) + réinitialisation propre à la sortie
-  useEffect(() => {
-    setViewerExpandLevel(2);
-    return () => {
-      resetViewerExpand();
-    };
-  }, []);
-
-  const [orgs, setOrgs] = useState<StudyHrOrganization[]>([]);
-  const [activeOrgId, setActiveOrgId] = useState<string>('');
+  const [organizations, setOrganizations] = useState<StudyHrOrganization[]>([]);
+  const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<StudyHrWorkspacePayload | null>(null);
-  const [face, setFace] = useState<'loading' | 'entry' | 'company' | 'employee'>('loading');
-  const [entryMode, setEntryMode] = useState<'choose' | 'create' | 'join'>('choose');
-  const [loading, setLoading] = useState<boolean>(true);
-  const [errorMsg, setErrorMsg] = useState<string>('');
 
-  const axioSectionKey = buildUserScopedAiKey('axio', auth.user?.id);
-  const [section, setSection] = useState<StudyHrSection>(
-    () => (getSessionAppSection(axioSectionKey) as StudyHrSection) || 'dashboard'
-  );
-  const activeAxioOrgId = workspace?.organization.id || activeOrgId || '';
-  const axioAiScopeKey = activeAxioOrgId ? buildUserScopedAiKey(`axio:${activeAxioOrgId}`, auth.user?.id) : '';
-  const [axioAiRunningCount, setAxioAiRunningCount] = useState<number>(() =>
-    axioAiScopeKey ? getRunningTaskCount(axioAiScopeKey) : 0
-  );
-  useEffect(() => {
-    setSessionAppSection(axioSectionKey, section);
-  }, [axioSectionKey, section]);
-  useEffect(() => {
-    if (!axioAiScopeKey) {
-      setAxioAiRunningCount(0);
-      return;
-    }
-    setAxioAiRunningCount(getRunningTaskCount(axioAiScopeKey));
-    return subscribeAiScope(axioAiScopeKey, () => {
-      setAxioAiRunningCount(getRunningTaskCount(axioAiScopeKey));
-    });
-  }, [axioAiScopeKey]);
-  const [selectedSiteId, setSelectedSiteId] = useState<string>('all');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [loadingOrgs, setLoadingOrgs] = useState(true);
+  const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Recherche globale filtrée par permissions
+  const [section, setSection] = useState<StudyHrSection>('dashboard');
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<StudyHrDocument | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [orgMenuOpen, setOrgMenuOpen] = useState(false);
+
+  // Instant search
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<Array<{ type: string; id: string; title: string; subtitle: string; section: string }>>([]);
-  const [searchOpen, setSearchOpen] = useState(false);
-
-  // Notifications, Quick Add, Profil & Nouvelle Organisation
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [quickAddOpen, setQuickAddOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [avatarLoadError, setAvatarLoadError] = useState(false);
-  const [newOrgOpen, setNewOrgOpen] = useState(false);
-  const [newOrgBusy, setNewOrgBusy] = useState(false);
-  const [newOrgForm, setNewOrgForm] = useState({
-    name: '',
-    legalName: '',
-    country: "Côte d'Ivoire",
-    city: 'Abidjan',
-    currency: 'XOF',
-    timezone: 'Africa/Abidjan',
-    matriculePrefix: 'EMP',
-  });
-
-  const profileRef = useRef<HTMLDivElement>(null);
-  const notifRef = useRef<HTMLDivElement>(null);
-  const quickAddRef = useRef<HTMLDivElement>(null);
-
-  // Avatar StudyCloud cohérent avec MaintPro / Espace Cloud Pro
-  const displayName = user?.name || auth.user?.name || 'Utilisateur';
-  const accountEmail = user?.email || auth.user?.email || '';
-  const defaultProfileLogo = proLogo;
-
-  const resolvedAvatarUrl = useMemo(() => {
-    const raw = (auth.user?.avatar_url || user?.avatar_url || '').trim();
-    if (!raw || isWallpaperAvatarPollution(raw)) return '';
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
-    if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(raw)) return raw;
-    if (raw.startsWith('/')) return `${getWorkerApiUrl().replace(/\/+$/, '')}${raw}`;
-    return '';
-  }, [auth.user?.avatar_url, user?.avatar_url]);
-
-  useEffect(() => {
-    setAvatarLoadError(false);
-  }, [resolvedAvatarUrl]);
-
-  const effectiveAvatarSrc = !avatarLoadError && resolvedAvatarUrl ? resolvedAvatarUrl : defaultProfileLogo;
-
-  useEffect(() => {
-    const handleOutsideClick = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (profileOpen && profileRef.current && !profileRef.current.contains(target)) {
-        setProfileOpen(false);
-      }
-      if (notifOpen && notifRef.current && !notifRef.current.contains(target)) {
-        setNotifOpen(false);
-      }
-      if (quickAddOpen && quickAddRef.current && !quickAddRef.current.contains(target)) {
-        setQuickAddOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [profileOpen, notifOpen, quickAddOpen]);
+  const [searchFocused, setSearchFocused] = useState(false);
 
   // Toast
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'error' | 'info' } | null>(null);
-  const showToast = useCallback((msg: string, tone: 'success' | 'error' | 'info' = 'info') => {
+
+  // Theme (synced with document.documentElement .dark class)
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false;
+    return document.documentElement.classList.contains('dark');
+  });
+
+  // First-time company creation form (only shown if organizations.length === 0)
+  const [setupName, setSetupName] = useState('');
+  const [setupCountry, setSetupCountry] = useState("Côte d'Ivoire");
+  const [setupCurrency, setSetupCurrency] = useState('XOF');
+  const [creatingFirstOrg, setCreatingFirstOrg] = useState(false);
+
+  const notify = useCallback((msg: string, tone: 'success' | 'error' | 'info' = 'success') => {
     setToast({ msg, tone });
-    setTimeout(() => setToast((cur) => (cur?.msg === msg ? null : cur)), 4200);
   }, []);
 
-  const loadWorkspace = useCallback(async (tenantId: string, preferredFace?: 'company' | 'employee') => {
-    if (!tenantId) return;
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const ws = await studyHrApi.getWorkspace(tenantId);
-      setWorkspace(ws);
-      if (ws.myRole === 'employee') {
-        setFace('employee');
-      } else if (preferredFace) {
-        setFace(preferredFace);
-      } else {
-        setFace('company');
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const toggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.toggle('dark', next);
       }
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Pas de connexion internet ou service momentanément indisponible.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+      try {
+        localStorage.setItem('studycloud_theme', next ? 'dark' : 'light');
+      } catch {}
+      return next;
+    });
+  };
 
-  const bootstrap = useCallback(async (preferredOrgId?: string, preferredFace?: 'company' | 'employee') => {
-    setLoading(true);
-    setErrorMsg('');
+  const loadOrganizations = useCallback(async () => {
+    setLoadingOrgs(true);
+    setLoadError(null);
     try {
       const res = await studyHrApi.listOrganizations();
-      const list = res.organizations || [];
-      setOrgs(list);
-      if (list.length > 0) {
-        const stored = preferredOrgId || localStorage.getItem('studyhr_last_org_id');
-        const chosenOrg = list.find((o) => o.id === stored) || list[0];
-        setActiveOrgId(chosenOrg.id);
-        localStorage.setItem('studyhr_last_org_id', chosenOrg.id);
-        const initialFace = chosenOrg.myRole === 'employee' ? 'employee' : (preferredFace || 'company');
-        await loadWorkspace(chosenOrg.id, initialFace);
+      // Filter to manager-owned / admin organizations for internal company dashboard
+      const allOrgs = res.organizations || [];
+      setOrganizations(allOrgs);
+      if (allOrgs.length > 0) {
+        let savedId: string | null = null;
+        try {
+          savedId = localStorage.getItem(ACTIVE_ORG_STORAGE_KEY);
+        } catch {}
+        const preferred =
+          allOrgs.find((o) => o.id === activeOrgId) ||
+          allOrgs.find((o) => o.id === savedId) ||
+          allOrgs.find((o) => o.myRole === 'owner') ||
+          allOrgs[0];
+        setActiveOrgId(preferred.id);
+        try {
+          localStorage.setItem(ACTIVE_ORG_STORAGE_KEY, preferred.id);
+        } catch {}
       } else {
+        setActiveOrgId(null);
         setWorkspace(null);
-        setEntryMode('choose');
-        setFace('entry');
-        setLoading(false);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Pas de connexion internet ou service momentanément indisponible.');
-      setLoading(false);
-    }
-  }, [loadWorkspace]);
-
-  useEffect(() => {
-    bootstrap();
-  }, [bootstrap]);
-
-  // Recherche globale débouncée
-  useEffect(() => {
-    if (!activeOrgId || searchQuery.trim().length < 2) {
-      setSearchResults([]);
-      return;
-    }
-    const timer = setTimeout(async () => {
-      try {
-        const res = await studyHrApi.search(activeOrgId, searchQuery.trim());
-        setSearchResults(res.results || []);
-        setSearchOpen(true);
-      } catch {
-        setSearchResults([]);
-      }
-    }, 260);
-    return () => clearTimeout(timer);
-  }, [activeOrgId, searchQuery]);
-
-  const handleCreateOrg = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newOrgForm.name.trim()) return;
-    setNewOrgBusy(true);
-    try {
-      const created = await studyHrApi.createOrganization(newOrgForm);
-      localStorage.setItem('studyhr_last_org_id', created.id);
-      setNewOrgOpen(false);
-      setNewOrgForm({ name: '', legalName: '', country: "Côte d'Ivoire", city: 'Abidjan', currency: 'XOF', timezone: 'Africa/Abidjan', matriculePrefix: 'EMP' });
-      showToast(`Entreprise « ${created.name} » créée et prête.`, 'success');
-      await bootstrap();
-    } catch (err: any) {
-      showToast(err?.message || 'Création impossible.', 'error');
+      setLoadError(err?.message || 'Impossible de charger votre espace Axio.');
     } finally {
-      setNewOrgBusy(false);
+      setLoadingOrgs(false);
+    }
+  }, [activeOrgId]);
+
+  const loadWorkspace = useCallback(
+    async (orgId: string) => {
+      setLoadingWorkspace(true);
+      setLoadError(null);
+      try {
+        const data = await studyHrApi.getWorkspace(orgId);
+        setWorkspace(data);
+      } catch (err: any) {
+        setLoadError(err?.message || 'Erreur lors du chargement de la société.');
+      } finally {
+        setLoadingWorkspace(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    void loadOrganizations();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (activeOrgId) {
+      void loadWorkspace(activeOrgId);
+    }
+  }, [activeOrgId, loadWorkspace]);
+
+  const handleSelectOrganization = (orgId: string) => {
+    setActiveOrgId(orgId);
+    setSelectedEmployeeId(null);
+    setOrgMenuOpen(false);
+    try {
+      localStorage.setItem(ACTIVE_ORG_STORAGE_KEY, orgId);
+    } catch {}
+  };
+
+  const handleCreateFirstOrganization = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!setupName.trim()) return;
+    setCreatingFirstOrg(true);
+    try {
+      const created = await studyHrApi.createOrganization({
+        name: setupName.trim(),
+        country: setupCountry.trim() || "Côte d'Ivoire",
+        currency: setupCurrency,
+      });
+      await loadOrganizations();
+      handleSelectOrganization(created.id);
+      notify(`Bienvenue dans Axio · ${created.name}`);
+    } catch (err: any) {
+      notify(err?.message || 'Impossible de créer votre société.', 'error');
+    } finally {
+      setCreatingFirstOrg(false);
     }
   };
 
-  // ==================== EXÉCUTION CONFIRMÉE DES ACTIONS PROPOSÉES PAR L'ASSISTANT IA ====================
+  const handleRefresh = useCallback(async () => {
+    if (!activeOrgId) return;
+    await loadWorkspace(activeOrgId);
+  }, [activeOrgId, loadWorkspace]);
+
+  // Execute AI proposed actions for internal company management
   const handleExecuteAiActions = useCallback(
-    async (
-      actions: AxioAiProposedAction[]
-    ): Promise<Array<{ action: AxioAiProposedAction; ok: boolean; message: string; targetSection?: StudyHrSection }>> => {
-      if (!workspace) {
-        return actions.map((action) => ({
-          action,
-          ok: false,
-          message: 'Aucun espace entreprise actif.',
-        }));
-      }
-      const tenantId = workspace.organization.id;
-      const results: Array<{ action: AxioAiProposedAction; ok: boolean; message: string; targetSection?: StudyHrSection }> = [];
-
-      // Maps de résolution (workspace existant + éléments créés dans le même lot)
-      const sectionByName = new Map<string, string>();
-      const sectionById = new Set<string>();
-      for (const d of workspace.departments) {
-        sectionByName.set(normalizeLookup(d.name), d.id);
-        if (d.code) sectionByName.set(normalizeLookup(d.code), d.id);
-        sectionById.add(d.id);
-      }
-
-      const employeeByLookup = new Map<string, string>();
-      const employeeById = new Set<string>();
-      for (const e of workspace.employees) {
-        employeeById.add(e.id);
-        employeeByLookup.set(normalizeLookup(`${e.firstName} ${e.lastName}`), e.id);
-        employeeByLookup.set(normalizeLookup(`${e.lastName} ${e.firstName}`), e.id);
-        if (e.matricule) employeeByLookup.set(normalizeLookup(e.matricule), e.id);
-        if (e.email) employeeByLookup.set(normalizeLookup(e.email), e.id);
-      }
-
-      const leaveTypeByName = new Map<string, string>();
-      for (const lt of workspace.leaveTypes) {
-        leaveTypeByName.set(normalizeLookup(lt.name), lt.id);
-        if (lt.code) leaveTypeByName.set(normalizeLookup(lt.code), lt.id);
-      }
-
-      const resolveSectionId = (id?: string, name?: string): string | null => {
-        if (id && sectionById.has(id)) return id;
-        const key = normalizeLookup(name);
-        if (!key) return null;
-        if (sectionByName.has(key)) return sectionByName.get(key) || null;
-        for (const [k, v] of sectionByName.entries()) {
-          if (k.includes(key) || key.includes(k)) return v;
-        }
-        return null;
+    async (actions: AxioAiProposedAction[]): Promise<ActionExecutionResult[]> => {
+      if (!activeOrgId || !workspace) return [];
+      const results: ActionExecutionResult[] = [];
+      const findDeptByName = (name?: string) => {
+        if (!name) return null;
+        const norm = name.trim().toLowerCase();
+        return workspace.departments.find((d) => d.name.toLowerCase() === norm || d.name.toLowerCase().includes(norm)) || null;
       };
-
-      const resolveEmployeeId = (id?: string, name?: string, matricule?: string): string | null => {
-        if (id && employeeById.has(id)) return id;
-        const mKey = normalizeLookup(matricule);
-        if (mKey && employeeByLookup.has(mKey)) return employeeByLookup.get(mKey) || null;
-        const nKey = normalizeLookup(name);
-        if (!nKey) return null;
-        if (employeeByLookup.has(nKey)) return employeeByLookup.get(nKey) || null;
-        for (const [k, v] of employeeByLookup.entries()) {
-          if (k.includes(nKey) || nKey.includes(k)) return v;
-        }
-        return null;
+      const findEmpByName = (name?: string) => {
+        if (!name) return null;
+        const norm = name.trim().toLowerCase();
+        return (
+          workspace.employees.find((e) => `${e.firstName} ${e.lastName}`.toLowerCase() === norm) ||
+          workspace.employees.find((e) => `${e.firstName} ${e.lastName}`.toLowerCase().includes(norm)) ||
+          null
+        );
       };
-
-      const resolveLeaveTypeId = (id?: string, name?: string): string | null => {
-        if (id && workspace.leaveTypes.some((lt) => lt.id === id)) return id;
-        const key = normalizeLookup(name);
-        if (!key) return workspace.leaveTypes[0]?.id || null;
-        if (leaveTypeByName.has(key)) return leaveTypeByName.get(key) || null;
-        for (const [k, v] of leaveTypeByName.entries()) {
-          if (k.includes(key) || key.includes(k)) return v;
-        }
-        return workspace.leaveTypes[0]?.id || null;
-      };
-
-      let anySucceeded = false;
 
       for (const action of actions) {
         const p = action.payload || {};
         try {
           switch (action.type) {
             case 'CREATE_SECTION': {
-              const parentDepartmentId =
-                resolveSectionId(p.parentDepartmentId, p.parentSectionName) || null;
-              const created = await studyHrApi.createDepartment(tenantId, {
+              await studyHrApi.createDepartment(activeOrgId, {
                 name: p.name,
-                code: p.code,
-                color: p.color,
-                parentDepartmentId,
+                code: p.code || String(p.name || 'SRV').slice(0, 3).toUpperCase(),
+                color: p.color || '#16242E',
               });
-              sectionById.add(created.id);
-              sectionByName.set(normalizeLookup(p.name), created.id);
-              if (p.code) sectionByName.set(normalizeLookup(p.code), created.id);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Section « ${p.name} » créée.`,
-                targetSection: 'sections',
-              });
+              results.push({ action, ok: true, message: `Service « ${p.name} » créé.`, targetSection: 'employees' });
               break;
             }
             case 'UPDATE_SECTION': {
-              const targetId = resolveSectionId(p.id, p.targetName || p.name);
-              if (!targetId) throw new Error(`Section « ${p.targetName || p.id || ''} » introuvable.`);
-              const parentDepartmentId =
-                p.parentDepartmentId !== undefined || p.parentSectionName !== undefined
-                  ? resolveSectionId(p.parentDepartmentId, p.parentSectionName)
-                  : undefined;
-              await studyHrApi.updateDepartment(tenantId, targetId, {
-                ...(p.name ? { name: p.name } : {}),
-                ...(p.code !== undefined ? { code: p.code } : {}),
-                ...(p.color !== undefined ? { color: p.color } : {}),
-                ...(parentDepartmentId !== undefined ? { parentDepartmentId } : {}),
-              });
-              if (p.name) sectionByName.set(normalizeLookup(p.name), targetId);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Section « ${p.name || p.targetName} » mise à jour.`,
-                targetSection: 'sections',
-              });
+              const target = workspace.departments.find((d) => d.id === p.id) || findDeptByName(p.targetName);
+              if (!target) throw new Error('Service introuvable.');
+              await studyHrApi.updateDepartment(activeOrgId, target.id, { name: p.name || target.name, code: p.code || target.code });
+              results.push({ action, ok: true, message: `Service mis à jour.`, targetSection: 'employees' });
               break;
             }
             case 'DELETE_SECTION': {
-              const targetId = resolveSectionId(p.id, p.name);
-              if (!targetId) throw new Error(`Section « ${p.name || p.id || ''} » introuvable.`);
-              await studyHrApi.deleteDepartment(tenantId, targetId);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Section « ${p.name || targetId} » supprimée.`,
-                targetSection: 'sections',
-              });
+              const target = workspace.departments.find((d) => d.id === p.id) || findDeptByName(p.name);
+              if (!target) throw new Error('Service introuvable.');
+              await studyHrApi.deleteDepartment(activeOrgId, target.id);
+              results.push({ action, ok: true, message: `Service supprimé.`, targetSection: 'employees' });
               break;
             }
             case 'CREATE_EMPLOYEE': {
-              const departmentId = resolveSectionId(p.departmentId, p.sectionName);
-              const created = await studyHrApi.createEmployee(tenantId, {
+              const dept = findDeptByName(p.sectionName);
+              await studyHrApi.createEmployee(activeOrgId, {
                 firstName: p.firstName,
                 lastName: p.lastName,
-                jobTitle: p.jobTitle,
-                email: p.email,
-                phone: p.phone,
+                jobTitle: p.jobTitle || '',
+                departmentId: p.departmentId || dept?.id || null,
                 status: p.status || 'active',
-                hireDate: p.hireDate,
-                departmentId,
-                workMode: p.workMode || 'onsite',
-                baseSalary: p.baseSalary,
-                generateAccessCode: Boolean(p.generateAccessCode),
+                email: p.email || '',
+                phone: p.phone || '',
+                hireDate: p.hireDate || new Date().toISOString().slice(0, 10),
+                baseSalary: p.baseSalary ?? null,
               });
-              employeeById.add(created.id);
-              employeeByLookup.set(normalizeLookup(`${p.firstName} ${p.lastName}`), created.id);
-              if (created.matricule) employeeByLookup.set(normalizeLookup(created.matricule), created.id);
-              const codeInfo = created.initialAccessCode?.code
-                ? ` · Code d'accès : ${created.initialAccessCode.code}`
-                : '';
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `${p.firstName} ${p.lastName} enregistré (${created.matricule})${codeInfo}.`,
-                targetSection: 'employees',
-              });
+              results.push({ action, ok: true, message: `Employé ${p.firstName} ${p.lastName} créé.`, targetSection: 'employees' });
               break;
             }
             case 'UPDATE_EMPLOYEE': {
-              const empId = resolveEmployeeId(p.id, p.employeeName, p.matricule);
-              if (!empId) throw new Error(`Employé « ${p.employeeName || p.matricule || p.id || ''} » introuvable.`);
-              const departmentId =
-                p.departmentId || p.sectionName ? resolveSectionId(p.departmentId, p.sectionName) : undefined;
-              await studyHrApi.updateEmployee(tenantId, empId, {
-                ...(p.firstName ? { firstName: p.firstName } : {}),
-                ...(p.lastName ? { lastName: p.lastName } : {}),
-                ...(p.jobTitle ? { jobTitle: p.jobTitle } : {}),
-                ...(p.email ? { email: p.email } : {}),
-                ...(p.phone ? { phone: p.phone } : {}),
-                ...(p.status ? { status: p.status } : {}),
-                ...(departmentId !== undefined ? { departmentId } : {}),
-                ...(p.baseSalary !== undefined ? { baseSalary: p.baseSalary } : {}),
-                changeReason: p.changeReason || 'Mise à jour validée via Assistant Axio',
+              const emp = workspace.employees.find((e) => e.id === p.id) || findEmpByName(p.employeeName);
+              if (!emp) throw new Error('Employé introuvable.');
+              const dept = p.sectionName ? findDeptByName(p.sectionName) : null;
+              await studyHrApi.updateEmployee(activeOrgId, emp.id, {
+                jobTitle: p.jobTitle ?? emp.jobTitle,
+                departmentId: dept ? dept.id : emp.departmentId,
+                status: p.status ?? emp.status,
+                phone: p.phone ?? emp.phone,
+                email: p.email ?? emp.email,
+                baseSalary: p.baseSalary !== undefined ? p.baseSalary : emp.baseSalary,
               });
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Fiche de ${p.employeeName || empId} mise à jour.`,
-                targetSection: 'employees',
-              });
+              results.push({ action, ok: true, message: `Dossier de ${emp.firstName} ${emp.lastName} mis à jour.`, targetSection: 'employees' });
               break;
             }
             case 'DELETE_EMPLOYEE': {
-              const empId = resolveEmployeeId(p.id, p.employeeName, p.matricule);
-              if (!empId) throw new Error(`Employé « ${p.employeeName || p.matricule || p.id || ''} » introuvable.`);
-              await studyHrApi.deleteEmployee(tenantId, empId);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Fiche de ${p.employeeName || empId} supprimée.`,
-                targetSection: 'employees',
-              });
-              break;
-            }
-            case 'RECORD_ATTENDANCE': {
-              const empId =
-                resolveEmployeeId(p.employeeId, p.employeeName) || workspace.myEmployeeId || null;
-              if (!empId) throw new Error(`Employé « ${p.employeeName || ''} » introuvable pour le pointage.`);
-              const rec = await studyHrApi.recordAttendance(tenantId, {
-                employeeId: empId,
-                eventType: p.eventType,
-                workDate: p.workDate,
-                note: p.note,
-                isHrBackup: p.isHrBackup !== false,
-              });
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Pointage enregistré (${rec.localTime || rec.workDate}).`,
-                targetSection: 'attendance',
-              });
-              break;
-            }
-            case 'UPDATE_ATTENDANCE_POLICY': {
-              await studyHrApi.updateAttendancePolicy(tenantId, p);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: 'Horaires et plages de pointage mis à jour.',
-                targetSection: 'attendance',
-              });
-              break;
-            }
-            case 'CREATE_LEAVE_TYPE': {
-              const created = await studyHrApi.createLeaveType(tenantId, p);
-              leaveTypeByName.set(normalizeLookup(p.name), created.id);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Type de congé « ${p.name} » créé.`,
-                targetSection: 'leaves',
-              });
-              break;
-            }
-            case 'CREATE_LEAVE_REQUEST': {
-              const empId =
-                resolveEmployeeId(p.employeeId, p.employeeName) || workspace.myEmployeeId || null;
-              if (!empId) throw new Error(`Employé « ${p.employeeName || ''} » introuvable.`);
-              const leaveTypeId = resolveLeaveTypeId(p.leaveTypeId, p.leaveTypeName);
-              if (!leaveTypeId) throw new Error('Aucun type de congé configuré dans l’entreprise.');
-              const created = await studyHrApi.submitLeaveRequest(tenantId, {
-                employeeId: empId,
-                leaveTypeId,
-                startDate: p.startDate,
-                endDate: p.endDate,
-                reason: p.reason || 'Demande enregistrée via Assistant Axio',
-              });
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Demande de congé créée (${created.daysCount} jour(s)).`,
-                targetSection: 'leaves',
-              });
-              break;
-            }
-            case 'DECIDE_LEAVE_REQUEST': {
-              await studyHrApi.decideLeaveRequest(tenantId, p.id, p.decision, p.comment);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Décision enregistrée (${p.decision === 'approved' ? 'Approuvée' : p.decision === 'rejected' ? 'Refusée' : 'Complément demandé'}).`,
-                targetSection: 'leaves',
-              });
-              break;
-            }
-            case 'CREATE_HOLIDAY': {
-              await studyHrApi.createHoliday(tenantId, p);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Jour férié « ${p.name} » ajouté.`,
-                targetSection: 'leaves',
-              });
+              const emp = workspace.employees.find((e) => e.id === p.id) || findEmpByName(p.employeeName);
+              if (!emp) throw new Error('Employé introuvable.');
+              await studyHrApi.deleteEmployee(activeOrgId, emp.id);
+              results.push({ action, ok: true, message: `Employé supprimé.`, targetSection: 'employees' });
               break;
             }
             case 'CREATE_CONTRACT': {
-              const empId = resolveEmployeeId(p.employeeId, p.employeeName);
-              if (!empId) throw new Error(`Employé « ${p.employeeName || ''} » introuvable.`);
-              await studyHrApi.createContract(tenantId, {
-                employeeId: empId,
+              const emp = workspace.employees.find((e) => e.id === p.employeeId) || findEmpByName(p.employeeName);
+              if (!emp) throw new Error('Employé introuvable.');
+              await studyHrApi.createContract(activeOrgId, {
+                employeeId: emp.id,
                 contractType: p.contractType || 'CDI',
-                title: p.title,
-                startDate: p.startDate,
-                endDate: p.endDate,
+                title: p.title || `Contrat ${p.contractType || 'CDI'}`,
+                startDate: p.startDate || new Date().toISOString().slice(0, 10),
+                endDate: p.endDate || '',
                 workHoursPerWeek: p.workHoursPerWeek || 40,
-                workLocation: p.workLocation,
-                salaryGross: p.salaryGross,
+                salaryGross: p.salaryGross ?? emp.baseSalary,
+                status: 'active',
               });
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Contrat « ${p.title} » enregistré.`,
-                targetSection: 'documents',
+              results.push({ action, ok: true, message: `Contrat enregistré.`, targetSection: 'employees' });
+              break;
+            }
+            case 'CREATE_LEAVE_REQUEST': {
+              const emp = workspace.employees.find((e) => e.id === p.employeeId) || findEmpByName(p.employeeName);
+              if (!emp) throw new Error('Employé introuvable.');
+              let lt = workspace.leaveTypes[0];
+              if (p.leaveTypeName) {
+                const match = workspace.leaveTypes.find((x) => x.name.toLowerCase().includes(String(p.leaveTypeName).toLowerCase()));
+                if (match) lt = match;
+              }
+              let ltId = lt?.id;
+              if (!ltId) {
+                const created = await studyHrApi.createLeaveType(activeOrgId, { name: p.leaveTypeName || 'Congé', code: 'CG', annualAllowanceDays: 30, paid: true });
+                ltId = created.id;
+              }
+              await studyHrApi.submitLeaveRequest(activeOrgId, {
+                employeeId: emp.id,
+                leaveTypeId: ltId,
+                startDate: p.startDate,
+                endDate: p.endDate || p.startDate,
+                reason: p.reason || '',
+                autoApprove: true,
               });
+              results.push({ action, ok: true, message: `Absence enregistrée pour ${emp.firstName}.`, targetSection: 'leaves' });
               break;
             }
             case 'SAVE_PAYROLL_VARIABLE': {
-              const empId = resolveEmployeeId(p.employeeId, p.employeeName);
-              if (!empId) throw new Error(`Employé « ${p.employeeName || ''} » introuvable.`);
-              await studyHrApi.upsertPayroll(tenantId, {
-                employeeId: empId,
-                periodMonth: p.periodMonth,
-                baseSalary: p.baseSalary,
-                bonusAmount: p.bonusAmount,
-                allowanceAmount: p.allowanceAmount,
-                overtimeAmount: p.overtimeAmount,
-                deductionAmount: p.deductionAmount,
-                notes: p.notes,
+              const emp = workspace.employees.find((e) => e.id === p.employeeId) || findEmpByName(p.employeeName);
+              if (!emp) throw new Error('Employé introuvable.');
+              await studyHrApi.upsertPayroll(activeOrgId, {
+                employeeId: emp.id,
+                periodMonth: p.periodMonth || new Date().toISOString().slice(0, 7),
+                baseSalary: p.baseSalary ?? emp.baseSalary ?? 0,
+                bonusAmount: p.bonusAmount || 0,
+                allowanceAmount: p.allowanceAmount || 0,
+                overtimeAmount: p.overtimeAmount || 0,
+                deductionAmount: p.deductionAmount || 0,
+                notes: p.notes || '',
               });
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Paie ${p.periodMonth} enregistrée pour ${p.employeeName || empId}.`,
-                targetSection: 'payroll',
-              });
+              results.push({ action, ok: true, message: `Paie mise à jour pour ${emp.firstName}.`, targetSection: 'payroll' });
               break;
             }
-            case 'CREATE_ANNOUNCEMENT': {
-              const targetDepartmentId =
-                p.targetScope === 'section'
-                  ? resolveSectionId(p.targetDepartmentId, p.sectionName)
-                  : null;
-              const targetEmployeeId =
-                p.targetScope === 'employee'
-                  ? resolveEmployeeId(p.targetEmployeeId, p.employeeName)
-                  : null;
-              const created = await studyHrApi.createAnnouncement(tenantId, {
+            case 'CREATE_FINANCE_ENTRY': {
+              await studyHrApi.createFinanceEntry(activeOrgId, {
+                kind: p.kind === 'income' ? 'income' : 'expense',
+                category: p.category || 'Autre',
                 title: p.title,
-                message: p.message,
-                kind: p.kind || 'info',
-                targetScope: p.targetScope || 'all',
-                targetDepartmentId,
-                targetEmployeeId,
-                eventDate: p.eventDate,
-                eventTime: p.eventTime,
-                location: p.location,
+                amount: Number(p.amount || 0),
+                entryDate: p.entryDate || new Date().toISOString().slice(0, 10),
+                paymentMethod: p.paymentMethod || 'Espèces',
+                notes: p.notes || '',
               });
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Annonce « ${p.title} » publiée (${created.notifiedCount} notification(s)).`,
-                targetSection: 'announcements',
-              });
+              results.push({ action, ok: true, message: `Mouvement « ${p.title} » enregistré en caisse.`, targetSection: 'cashflow' });
               break;
             }
-            case 'DELETE_ANNOUNCEMENT': {
-              const ann =
-                workspace.announcements.find((a) => a.id === p.id) ||
-                workspace.announcements.find((a) => normalizeLookup(a.title) === normalizeLookup(p.title));
-              if (!ann) throw new Error(`Annonce « ${p.title || p.id || ''} » introuvable.`);
-              await studyHrApi.deleteAnnouncement(tenantId, ann.id);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Annonce « ${ann.title} » supprimée.`,
-                targetSection: 'announcements',
+            case 'CREATE_BUSINESS_CONTACT': {
+              await studyHrApi.createBusinessContact(activeOrgId, {
+                kind: p.kind === 'supplier' ? 'supplier' : 'client',
+                name: p.name,
+                companyName: p.companyName || '',
+                phone: p.phone || '',
+                email: p.email || '',
+                address: p.address || '',
+                category: p.category || '',
+                notes: p.notes || '',
               });
+              results.push({ action, ok: true, message: `Contact « ${p.name} » enregistré.`, targetSection: 'contacts' });
+              break;
+            }
+            case 'CREATE_REMINDER': {
+              await studyHrApi.createReminderChecklist(activeOrgId, {
+                kind: p.kind === 'checklist' ? 'checklist' : 'reminder',
+                title: p.title,
+                category: p.category || 'Général',
+                dueDate: p.dueDate || '',
+                priority: p.priority || 'medium',
+                notes: p.notes || '',
+              });
+              results.push({ action, ok: true, message: `Rappel « ${p.title} » créé.`, targetSection: 'reminders' });
               break;
             }
             case 'CREATE_CALENDAR_EVENT': {
-              await studyHrApi.createCalendarEvent(tenantId, p);
-              anySucceeded = true;
-              results.push({
-                action,
-                ok: true,
-                message: `Événement « ${p.title} » ajouté au calendrier.`,
-                targetSection: 'dashboard',
+              await studyHrApi.createCalendarEvent(activeOrgId, {
+                title: p.title,
+                eventDate: p.eventDate,
+                startTime: p.startTime || '09:00',
+                endTime: p.endTime || '10:00',
+                category: p.category || 'visit',
+                location: p.location || '',
+                notes: p.notes || '',
               });
+              results.push({ action, ok: true, message: `Activité « ${p.title} » planifiée.`, targetSection: 'planning' });
               break;
             }
             default:
-              results.push({
-                action,
-                ok: false,
-                message: 'Type d’action non reconnu.',
-              });
+              results.push({ action, ok: false, message: 'Action non prise en charge dans cet espace.' });
           }
         } catch (err: any) {
-          results.push({
-            action,
-            ok: false,
-            message: err?.message || 'Exécution impossible pour cette action.',
-          });
+          results.push({ action, ok: false, message: err?.message || 'Erreur.' });
         }
       }
 
-      if (anySucceeded) {
-        await loadWorkspace(tenantId);
-      }
-
+      await handleRefresh();
       return results;
     },
-    [workspace, loadWorkspace]
+    [activeOrgId, workspace, handleRefresh]
   );
 
-  const pendingLeavesCount = useMemo(
-    () => (workspace?.leaveRequests || []).filter((l) => l.status === 'pending').length,
-    [workspace]
-  );
-  const unreadNotifsCount = useMemo(
-    () => (workspace?.notifications || []).filter((n) => !n.isRead).length,
-    [workspace]
-  );
+  // Instant global search results across employees, contacts, documents, planning
+  const globalSearchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!workspace || q.length < 2) return [];
+    const hits: Array<{ id: string; title: string; subtitle: string; badge: string; onSelect: () => void }> = [];
 
-  const navGroups: NavGroup[] = useMemo(() => {
-    const perms = workspace?.permissions;
-    return [
-      {
-        id: 'gestion',
-        label: 'GESTION',
-        items: [
-          { id: 'dashboard', label: 'Tableau de bord', icon: <LayoutDashboard className="w-4 h-4" /> },
-          { id: 'sections', label: 'Sections & Catégories', icon: <Layers className="w-4 h-4" /> },
-          { id: 'employees', label: 'Employés & Stagiaires', icon: <Users className="w-4 h-4" /> },
-          {
-            id: 'announcements',
-            label: 'Annonces & Convocations',
-            icon: <Megaphone className="w-4 h-4" />,
-            badge: (workspace?.announcements?.length || 0) > 0 ? workspace?.announcements.length : undefined,
+    for (const e of workspace.employees) {
+      if (`${e.firstName} ${e.lastName} ${e.jobTitle} ${e.matricule} ${e.phone}`.toLowerCase().includes(q)) {
+        hits.push({
+          id: `emp_${e.id}`,
+          title: `${e.firstName} ${e.lastName}`,
+          subtitle: e.jobTitle || e.matricule,
+          badge: 'Employé',
+          onSelect: () => {
+            setSelectedEmployeeId(e.id);
+            setSection('employees');
           },
-        ],
-      },
-      {
-        id: 'quotidien',
-        label: 'SUIVI QUOTIDIEN',
-        items: [
-          { id: 'attendance', label: 'Présences & Horaires', icon: <Clock className="w-4 h-4" /> },
-          { id: 'leaves', label: 'Congés & Permissions', icon: <Calendar className="w-4 h-4" />, badge: pendingLeavesCount || undefined },
-          { id: 'payroll', label: 'Salaires & Paie', icon: <Wallet className="w-4 h-4" />, hidden: !perms?.canViewPayroll },
-        ],
-      },
-      {
-        id: 'fichiers',
-        label: 'FICHIERS & OUTILS',
-        items: [
-          { id: 'documents', label: 'Fichiers & Contrats', icon: <FolderOpen className="w-4 h-4" /> },
-          { id: 'ai_assistant', label: 'Assistant IA', icon: <DelmasRobot size={18} variant="blue" floating /> },
-          { id: 'guide', label: 'Guide d’utilisation', icon: <HelpCircle className="w-4 h-4" /> },
-        ],
-      },
-      {
-        id: 'admin',
-        label: 'ADMINISTRATION',
-        items: [
-          { id: 'users_roles', label: 'Responsables & Accès', icon: <UserCog className="w-4 h-4" /> },
-          { id: 'settings_audit', label: 'Paramètres & Journal', icon: <Settings className="w-4 h-4" /> },
-        ],
-      },
-    ];
-  }, [workspace, pendingLeavesCount]);
+        });
+      }
+      if (hits.length >= 10) break;
+    }
 
-  const handleSelectSection = (sec: StudyHrSection) => {
-    const redirectMap: Partial<Record<StudyHrSection, StudyHrSection>> = {
-      alerts: 'leaves',
-      departments: 'sections',
-      teams: 'sections',
-      org_chart: 'sections',
-      positions: 'sections',
-      companies: 'settings_audit',
-      contracts: 'documents',
-      lifecycle: 'employees',
-      schedules: 'attendance',
-      overtime: 'attendance',
-      leave_balances: 'leaves',
-      recruitment: 'employees',
-      performance: 'employees',
-      skills_training: 'employees',
-      reports: 'payroll',
-      workflows: 'settings_audit',
-      my_space: 'dashboard',
-    };
-    setSection(redirectMap[sec] || sec);
-    setMobileMenuOpen(false);
-    setSearchOpen(false);
-    setQuickAddOpen(false);
-  };
+    for (const c of workspace.businessContacts || []) {
+      if (`${c.name} ${c.companyName} ${c.phone}`.toLowerCase().includes(q)) {
+        hits.push({
+          id: `con_${c.id}`,
+          title: c.name,
+          subtitle: c.companyName || (c.kind === 'client' ? 'Client' : 'Fournisseur'),
+          badge: c.kind === 'client' ? 'Client' : 'Fournisseur',
+          onSelect: () => setSection('contacts'),
+        });
+      }
+      if (hits.length >= 10) break;
+    }
 
-  // ==================== CHARGEMENT INITIAL (ACCÈS DIRECT SANS ÉCRAN D'ENTRÉE POUR LES UTILISATEURS DÉJÀ LIÉS) ====================
-  if (face === 'loading') {
+    for (const d of workspace.documents) {
+      if (`${d.title} ${d.fileName} ${d.category}`.toLowerCase().includes(q)) {
+        hits.push({
+          id: `doc_${d.id}`,
+          title: d.title,
+          subtitle: `${d.category} · ${d.fileName}`,
+          badge: 'Document',
+          onSelect: () => setPreviewDoc(d),
+        });
+      }
+      if (hits.length >= 10) break;
+    }
+
+    return hits;
+  }, [workspace, searchQuery]);
+
+  const activeNavTitle = useMemo(() => {
+    for (const g of NAV_GROUPS) {
+      const item = g.items.find((i) => i.id === section);
+      if (item) return item.label;
+    }
+    return 'Axio';
+  }, [section]);
+
+  // 1. Loading screen
+  if (loadingOrgs) {
     return (
-      <div className="studyhr-shell w-full h-full flex flex-col overflow-hidden bg-[#050817]">
-        <header className="h-14 px-3.5 sm:px-6 border-b border-[#293451] bg-[#090E22] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                resetViewerExpand();
-                onBack();
-              }}
-              className={hrBtnSecondary}
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Retour</span>
+      <div className="min-h-[100dvh] bg-[#F4F3EE] dark:bg-[#0B1116] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-[#6E7781] dark:text-[#8B9BB0]">
+          <Loader2 className="w-7 h-7 animate-spin text-[#16242E] dark:text-[#D6A75E]" />
+          <p className="text-[13px] font-medium">Ouverture de votre tableau de bord Axio…</p>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Clean 1-step company creation if user has 0 organizations
+  if (!activeOrgId && organizations.length === 0) {
+    return (
+      <div className="min-h-[100dvh] bg-[#F4F3EE] dark:bg-[#0B1116] text-[#14181F] dark:text-[#F2F5F8] flex flex-col">
+        <header className="px-4 sm:px-6 h-14 border-b border-[#E4E1D8] dark:border-[#1E2B38] bg-white dark:bg-[#141E28] flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <button type="button" onClick={onBack} className={btnSecondary}>
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Retour
             </button>
-            <div className="flex items-center gap-2 min-w-0">
-              <StudyHr3DIcon size={28} />
-              <span className="text-base font-bold tracking-tight text-[#F4F6FF] whitespace-nowrap">
-                Ax<span className="text-[#435BFF]">io</span>
-              </span>
-            </div>
+            <span className="font-bold text-[15px] tracking-[-0.02em]">Axio</span>
+            <span className="text-[12px] text-[#6E7781] dark:text-[#8B9BB0] hidden sm:inline">
+              · Tableau de bord Entreprise
+            </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={toggleDark}
-              title={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
-              className="w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
-            >
-              {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewerExpandLevel(viewerExpandLevel >= 2 ? 1 : 2)}
-              title={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran (masquer la barre latérale StudyCloud)'}
-              aria-label={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran'}
-              className="hidden sm:inline-flex w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white items-center justify-center cursor-pointer"
-            >
-              {viewerExpandLevel >= 2 ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            </button>
-            <img
-              src={effectiveAvatarSrc}
-              alt={displayName}
-              onError={(e) => {
-                if (resolvedAvatarUrl && !avatarLoadError) {
-                  setAvatarLoadError(true);
-                } else if (e.currentTarget.src !== defaultProfileLogo) {
-                  e.currentTarget.src = defaultProfileLogo;
-                }
-              }}
-              className="w-7 h-7 rounded-md object-cover border border-[#293451] bg-white shrink-0"
-            />
-          </div>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="w-9 h-9 rounded-lg border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#6E7781] dark:text-[#8B9BB0] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
+            title="Changer de thème"
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
         </header>
-        <div className="flex-1 flex items-center justify-center p-6">
-          {loading ? (
-            <div className="text-center space-y-3">
-              <div className="w-12 h-12 mx-auto rounded-2xl bg-[#090E22] border border-[#293451] flex items-center justify-center">
-                <RefreshCw className="w-5 h-5 text-[#435BFF] animate-spin" />
+
+        <main className="flex-1 flex items-center justify-center p-5 pb-24">
+          <div className="w-full max-w-md bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#223040] rounded-2xl p-6 sm:p-7 shadow-sm space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-[#16242E] dark:bg-[#D6A75E] text-white dark:text-[#0B1116] flex items-center justify-center shrink-0">
+                <Building2 className="w-5 h-5" />
               </div>
-              <div className="text-sm font-medium text-[#F4F6FF]">Ouverture de votre espace Axio...</div>
-              <p className="text-xs text-[#6E7CA0]">Vérification de votre entreprise et de vos accès.</p>
-            </div>
-          ) : (
-            <div className="max-w-md w-full rounded-2xl bg-[#090E22] border border-[#293451] p-6 text-center space-y-4">
-              <div className="w-12 h-12 mx-auto rounded-xl bg-[#10172D] border border-[#293451] flex items-center justify-center text-[#8DA0FF]">
-                <WifiOff className="w-6 h-6" />
-              </div>
-              <div className="space-y-1">
-                <h2 className="text-base font-semibold text-[#F4F6FF]">Pas de connexion pour le moment</h2>
-                <p className="text-xs text-[#A3AEC7] leading-relaxed">
-                  {errorMsg || 'Connexion impossible. Vérifiez votre connexion internet puis réessayez.'}
+              <div>
+                <h1 className="text-[18px] font-bold tracking-[-0.02em]">Créer mon espace entreprise</h1>
+                <p className="text-[12.5px] text-[#6E7781] dark:text-[#8B9BB0]">
+                  Employés, salaires, caisse, reçus, clients et planning dans un seul endroit.
                 </p>
               </div>
-              <div className="flex items-center justify-center gap-2.5 pt-1">
-                <button type="button" onClick={onBack} className={hrBtnSecondary}>
-                  Retour
-                </button>
-                <button type="button" onClick={() => bootstrap()} className={hrBtnPrimary}>
-                  Réessayer
-                </button>
-              </div>
             </div>
-          )}
-        </div>
+
+            {loadError && (
+              <div className="p-3 rounded-lg bg-[#FEF2F2] dark:bg-[#3A1619] text-[#B91C1C] dark:text-[#FCA5A5] text-[12.5px]">
+                {loadError}
+              </div>
+            )}
+
+            <form onSubmit={handleCreateFirstOrganization} className="space-y-4">
+              <Field label="Nom de votre société" required>
+                <input
+                  value={setupName}
+                  onChange={(e) => setSetupName(e.target.value)}
+                  required
+                  placeholder="Ex: DKD Technologies, Atelier Horizon..."
+                  className={inputCls}
+                />
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Pays">
+                  <input value={setupCountry} onChange={(e) => setSetupCountry(e.target.value)} className={inputCls} />
+                </Field>
+                <Field label="Devise">
+                  <select value={setupCurrency} onChange={(e) => setSetupCurrency(e.target.value)} className={inputCls}>
+                    <option value="XOF">XOF (FCFA)</option>
+                    <option value="XAF">XAF (FCFA)</option>
+                    <option value="EUR">EUR (€)</option>
+                    <option value="USD">USD ($)</option>
+                    <option value="MAD">MAD</option>
+                    <option value="GNF">GNF</option>
+                  </select>
+                </Field>
+              </div>
+              <button type="submit" disabled={creatingFirstOrg} className={`${btnPrimary} w-full py-2.5`}>
+                {creatingFirstOrg ? 'Création en cours...' : 'Ouvrir mon tableau de bord Axio'}
+              </button>
+            </form>
+          </div>
+        </main>
       </div>
     );
   }
 
-  // ==================== FACE 0 : ÉCRAN D'ENTRÉE (UNIQUEMENT 1ère VISITE OU CHANGEMENT VOLONTAIRE) ====================
-  if (face === 'entry') {
-    return (
-      <StudyHrEntryView
-        user={user}
-        existingOrgs={orgs}
-        initialMode={entryMode}
-        errorMsg={errorMsg}
-        onRetry={() => bootstrap()}
-        onBack={() => {
-          if (workspace) {
-            setFace(workspace.myRole === 'employee' ? 'employee' : 'company');
-          } else {
-            onBack();
-          }
-        }}
-        onSelectExistingOrg={async (org, targetFace) => {
-          setActiveOrgId(org.id);
-          localStorage.setItem('studyhr_last_org_id', org.id);
-          setSelectedSiteId('all');
-          await loadWorkspace(org.id, org.myRole === 'employee' ? 'employee' : targetFace);
-        }}
-        onCreatedOrg={async (tenantId, name) => {
-          localStorage.setItem('studyhr_last_org_id', tenantId);
-          showToast(`Espace entreprise « ${name} » créé et prêt.`, 'success');
-          await bootstrap(tenantId, 'company');
-        }}
-        onJoinedCompany={async (tenantId, organizationName, employeeName) => {
-          localStorage.setItem('studyhr_last_org_id', tenantId);
-          showToast(`Bienvenue ${employeeName} ! Vous êtes connecté à ${organizationName}.`, 'success');
-          await bootstrap(tenantId, 'employee');
-        }}
-      />
-    );
-  }
-
-  // ==================== FACE 2 : PORTAIL EMPLOYÉ / STAGIAIRE ====================
-  if (workspace && (face === 'employee' || workspace.myRole === 'employee')) {
-    return (
-      <StudyHrEmployeePortal
-        user={user}
-        workspace={workspace}
-        orgs={orgs}
-        canSwitchToCompanyFace={workspace.myRole !== 'employee'}
-        loading={loading}
-        toast={toast}
-        onDismissToast={() => setToast(null)}
-        onBack={onBack}
-        onRefresh={() => loadWorkspace(workspace.organization.id, 'employee')}
-        onToast={showToast}
-        onSwitchToCompanyFace={() => setFace('company')}
-        onOpenSpaceSwitcher={() => {
-          setEntryMode('choose');
-          setFace('entry');
-        }}
-      />
-    );
-  }
-
-  // ==================== CONTENU SIDEBAR RÉUTILISABLE ====================
-  const renderSidebarNav = (isDrawer = false) => (
-    <div className="flex flex-col h-full">
-      <div className="h-14 px-3.5 border-b border-[#293451] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <StudyHr3DIcon size={30} />
-          {(!sidebarCollapsed || isDrawer) && (
+  // Sidebar content reused for desktop + mobile drawer
+  const renderSidebarContent = () => (
+    <div className="flex flex-col h-full bg-white dark:bg-[#101821] border-r border-[#E4E1D8] dark:border-[#1E2B38]">
+      {/* Brand + Company Switcher */}
+      <div className="p-4 border-b border-[#EFECE4] dark:border-[#1E2B38]">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#16242E] dark:bg-[#D6A75E] text-white dark:text-[#0B1116] flex items-center justify-center font-extrabold text-[13px] shrink-0">
+              AX
+            </div>
             <div className="min-w-0">
-              <div className="text-sm font-bold tracking-tight text-[#F4F6FF] leading-none">
-                Ax<span className="text-[#435BFF]">io</span>
+              <div className="text-[14.5px] font-bold tracking-[-0.02em] text-[#14181F] dark:text-[#F2F5F8] leading-none">
+                Axio
               </div>
-              <div className="text-[10px] text-[#6E7CA0] truncate mt-0.5">
-                {workspace?.organization.name || 'Gestion d’entreprise'}
+              <div className="text-[11px] text-[#6E7781] dark:text-[#8B9BB0] mt-0.5 truncate">
+                Gestion Entreprise
               </div>
             </div>
-          )}
-        </div>
-        {isDrawer ? (
-          <button type="button" onClick={() => setMobileMenuOpen(false)} className="w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] flex items-center justify-center">
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden p-1.5 rounded-lg text-[#6E7781] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
+            aria-label="Fermer le menu"
+          >
             <X className="w-4 h-4" />
           </button>
-        ) : (
+        </div>
+
+        {/* Company switcher dropdown */}
+        <div className="relative">
           <button
             type="button"
-            onClick={() => setSidebarCollapsed((c) => !c)}
-            className="w-7 h-7 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
-            title={sidebarCollapsed ? 'Déplier le menu' : 'Replier le menu'}
+            onClick={() => setOrgMenuOpen((v) => !v)}
+            className="w-full px-3 py-2 rounded-lg bg-[#F4F3EE] dark:bg-[#17222E] border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-between gap-2 text-left hover:border-[#C89B54]/60 transition-colors"
           >
-            {sidebarCollapsed ? <PanelLeftOpen className="w-3.5 h-3.5" /> : <PanelLeftClose className="w-3.5 h-3.5" />}
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-semibold text-[#14181F] dark:text-[#F2F5F8] truncate">
+                {workspace?.organization?.name || organizations.find((o) => o.id === activeOrgId)?.name || 'Ma société'}
+              </div>
+              <div className="text-[10.5px] text-[#6E7781] dark:text-[#8B9BB0] truncate">
+                {workspace?.organization?.currency || 'XOF'} · Direction interne
+              </div>
+            </div>
+            <ChevronDown className="w-3.5 h-3.5 text-[#6E7781] shrink-0" />
           </button>
-        )}
-      </div>
 
-      <nav className="flex-1 overflow-y-auto studyhr-scroll px-2.5 py-3 space-y-3" aria-label="Navigation Axio">
-        {navGroups.map((group) => {
-          const visibleItems = group.items.filter((i) => !i.hidden);
-          if (visibleItems.length === 0) return null;
-          const isGroupCollapsed = Boolean(collapsedGroups[group.id]) && !sidebarCollapsed;
-          return (
-            <div key={group.id} className="space-y-1">
-              {(!sidebarCollapsed || isDrawer) && (
+          {orgMenuOpen && (
+            <div className="absolute left-0 right-0 mt-1.5 z-40 bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#26384B] rounded-xl shadow-lg py-1.5">
+              {organizations.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => handleSelectOrganization(o.id)}
+                  className={`w-full text-left px-3 py-2 text-[12.5px] flex items-center justify-between hover:bg-[#F4F3EE] dark:hover:bg-[#1C2A38] ${
+                    o.id === activeOrgId ? 'font-bold text-[#14181F] dark:text-[#D6A75E]' : 'text-[#4B5563] dark:text-[#C4D0DC]'
+                  }`}
+                >
+                  <span className="truncate">{o.name}</span>
+                  {o.id === activeOrgId && <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] shrink-0" />}
+                </button>
+              ))}
+              <div className="border-t border-[#EFECE4] dark:border-[#1E2B38] mt-1 pt-1 px-2">
                 <button
                   type="button"
-                  onClick={() => setCollapsedGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
-                  className="w-full px-2 py-1 flex items-center justify-between text-[10px] font-semibold tracking-wider text-[#6E7CA0] hover:text-[#A3AEC7] cursor-pointer"
+                  onClick={() => {
+                    setOrgMenuOpen(false);
+                    setSection('settings');
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2 py-1.5 rounded-md text-[12px] font-semibold text-[#16242E] dark:text-[#D6A75E] hover:bg-[#F4F3EE] dark:hover:bg-[#1C2A38] flex items-center gap-1.5"
                 >
-                  <span>{group.label}</span>
-                  {isGroupCollapsed ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                  <Plus className="w-3.5 h-3.5" />
+                  Gérer / Créer une société
                 </button>
-              )}
-              {!isGroupCollapsed && (
-                <div className="space-y-0.5">
-                  {visibleItems.map((item) => {
-                    const active = section === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handleSelectSection(item.id)}
-                        title={sidebarCollapsed && !isDrawer ? item.label : undefined}
-                        className={`relative w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#435BFF] text-white shadow-sm'
-                            : 'text-[#A3AEC7] hover:bg-[#10172D] hover:text-[#F4F6FF]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="shrink-0">{item.icon}</span>
-                          {(!sidebarCollapsed || isDrawer) && <span className="truncate">{item.label}</span>}
-                        </div>
-                        {(!sidebarCollapsed || isDrawer) && item.id === 'ai_assistant' && axioAiRunningCount > 0 && (
-                          <span
-                            className="inline-flex items-center gap-1.5 shrink-0"
-                            title={`${axioAiRunningCount} tâche(s) IA en cours en arrière-plan`}
-                          >
-                            <AiBreathingLoader size="sm" tone={active ? 'white' : 'indigo'} />
-                            {axioAiRunningCount > 1 && (
-                              <span className={`text-[10px] font-bold tabular-nums ${active ? 'text-white' : 'text-[#8DA0FF]'}`}>
-                                {axioAiRunningCount}
-                              </span>
-                            )}
-                          </span>
-                        )}
-                        {sidebarCollapsed && !isDrawer && item.id === 'ai_assistant' && axioAiRunningCount > 0 && (
-                          <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-400 ai-breathe-core" />
-                        )}
-                        {(!sidebarCollapsed || isDrawer) && item.badge ? (
-                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${active ? 'bg-white/20 text-white' : 'bg-[#435BFF]/20 text-[#8DA0FF]'}`}>
-                            {item.badge}
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              </div>
             </div>
-          );
-        })}
+          )}
+        </div>
+      </div>
+
+      {/* Navigation groups */}
+      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.title}>
+            <div className="px-2.5 mb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[#8B95A1] dark:text-[#66788C]">
+              {group.title}
+            </div>
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setSection(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors ${
+                      active
+                        ? 'bg-[#16242E] text-white dark:bg-[#1E2E3E] dark:text-[#F2F5F8] font-semibold'
+                        : 'text-[#4B5563] dark:text-[#9AAAB9] hover:bg-[#F4F3EE] dark:hover:bg-[#16222E] hover:text-[#14181F] dark:hover:text-[#F2F5F8]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        active
+                          ? 'text-[#D6A75E]'
+                          : item.id === 'ai_assistant'
+                            ? 'text-[#C89B54]'
+                            : 'text-[#8B95A1] dark:text-[#6E7F91]'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </nav>
 
-      {/* Pied sidebar : Portail employé (si lié) + Changer d'espace + Retour */}
-      <div className="p-2.5 border-t border-[#293451] shrink-0 space-y-1.5">
-        {workspace?.myEmployeeId && (
-          <button
-            type="button"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              setFace('employee');
-            }}
-            className="w-full flex items-center justify-center gap-2 h-9 px-2.5 rounded-lg bg-[#435BFF]/15 hover:bg-[#435BFF]/25 border border-[#435BFF]/40 text-xs font-medium text-[#8DA0FF] hover:text-white transition-colors cursor-pointer"
-            title="Ouvrir mon portail personnel"
-          >
-            <UserCheck className="w-3.5 h-3.5 shrink-0" />
-            {(!sidebarCollapsed || isDrawer) && <span>Mon portail employé</span>}
-          </button>
-        )}
+      {/* Bottom Utility Footer (extra pb on mobile so nothing collides with bottom bar) */}
+      <div className="p-3 pb-20 lg:pb-3 border-t border-[#EFECE4] dark:border-[#1E2B38] space-y-1.5">
         <button
           type="button"
-          onClick={() => {
-            setMobileMenuOpen(false);
-            setEntryMode('choose');
-            setFace('entry');
-          }}
-          className="w-full flex items-center justify-center gap-2 h-8 px-2.5 rounded-lg bg-[#10172D] hover:bg-[#151E38] border border-[#293451] text-[11px] font-medium text-[#A3AEC7] hover:text-white transition-colors cursor-pointer"
-          title="Créer ou rejoindre une entreprise"
+          onClick={toggleTheme}
+          className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-[#4B5563] dark:text-[#9AAAB9] hover:bg-[#F4F3EE] dark:hover:bg-[#16222E]"
         >
-          <Building2 className="w-3.5 h-3.5 shrink-0" />
-          {(!sidebarCollapsed || isDrawer) && <span>Changer / Rejoindre</span>}
+          <span className="flex items-center gap-2">
+            {isDark ? <Sun className="w-4 h-4 text-[#D6A75E]" /> : <Moon className="w-4 h-4 text-[#6E7781]" />}
+            {isDark ? 'Mode clair' : 'Mode sombre'}
+          </span>
+          <span className="text-[11px] text-[#8B95A1]">{isDark ? 'Sombre' : 'Clair'}</span>
         </button>
         <button
           type="button"
-          onClick={() => {
-            resetViewerExpand();
-            onBack();
-          }}
-          className="w-full flex items-center justify-center gap-2 h-9 px-2.5 rounded-lg bg-[#10172D] hover:bg-[#151E38] border border-[#293451] text-xs font-medium text-[#A3AEC7] hover:text-white transition-colors cursor-pointer"
+          onClick={onBack}
+          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-[#4B5563] dark:text-[#9AAAB9] hover:bg-[#F4F3EE] dark:hover:bg-[#16222E]"
         >
-          <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-          {(!sidebarCollapsed || isDrawer) && <span>Retour au menu</span>}
+          <ArrowLeft className="w-4 h-4 text-[#8B95A1]" />
+          Retour à StudyCloud
         </button>
       </div>
     </div>
   );
 
-  const isAiSection = section === 'ai_assistant';
-
-  // ==================== SHELL PRINCIPAL DESKTOP + TABLETTE + MOBILE ====================
   return (
-    <div className="studyhr-shell w-full h-full flex overflow-hidden">
-      {/* Sidebar Desktop */}
-      <aside
-        className={`hidden lg:flex flex-col bg-[#090E22] border-r border-[#293451] shrink-0 h-full transition-all duration-200 ${
-          sidebarCollapsed ? 'w-[68px]' : 'w-[244px]'
-        }`}
-      >
-        {renderSidebarNav(false)}
-      </aside>
+    <div className="min-h-[100dvh] h-[100dvh] w-full flex bg-[#F4F3EE] dark:bg-[#0B1116] text-[#14181F] dark:text-[#F2F5F8] overflow-hidden">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:block w-[264px] shrink-0 h-full">{renderSidebarContent()}</aside>
 
-      {/* Drawer Mobile / Tablette */}
+      {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div
-          className={`fixed inset-x-0 top-0 ${
-            viewerExpandLevel >= 3
-              ? 'bottom-0'
-              : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'
-          } z-[110] lg:hidden flex`}
+          className="fixed inset-0 z-[110] lg:hidden bg-black/45 backdrop-blur-[1px] flex"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setMobileMenuOpen(false);
+          }}
         >
-          <div className="w-[265px] max-w-[85vw] bg-[#090E22] border-r border-[#293451] h-full shadow-2xl">
-            {renderSidebarNav(true)}
-          </div>
-          <button type="button" onClick={() => setMobileMenuOpen(false)} className="flex-1 bg-black/65" aria-label="Fermer le menu" />
+          <div className="w-[280px] max-w-[85vw] h-full shadow-2xl">{renderSidebarContent()}</div>
         </div>
       )}
 
-      {/* Colonne principale : Topbar + Contenu */}
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-[#050817]">
-        {/* Topbar compacte harmonisée MaintPro */}
-        <header className="h-14 px-2.5 sm:px-5 bg-[#090E22] border-b border-[#293451] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
+        {/* Top Utility Bar */}
+        <header className="h-14 px-3.5 sm:px-6 bg-white dark:bg-[#101821] border-b border-[#E4E1D8] dark:border-[#1E2B38] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#10172D] border border-[#293451] text-[#F4F6FF] flex items-center justify-center shrink-0 cursor-pointer"
-              aria-label="Ouvrir la navigation"
+              className="lg:hidden w-9 h-9 rounded-lg border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#14181F] dark:text-[#F2F5F8] shrink-0"
+              aria-label="Menu"
             >
               <Menu className="w-4 h-4" />
             </button>
-
-            {/* Sélecteur d'organisation + site */}
-            <div className="hidden sm:flex items-center gap-1.5">
-              <select
-                value={activeOrgId}
-                onChange={async (e) => {
-                  const val = e.target.value;
-                  if (val === '__new__') {
-                    setNewOrgOpen(true);
-                    return;
-                  }
-                  if (val === '__join__') {
-                    setEntryMode('join');
-                    setFace('entry');
-                    return;
-                  }
-                  const targetOrg = orgs.find((o) => o.id === val);
-                  setActiveOrgId(val);
-                  localStorage.setItem('studyhr_last_org_id', val);
-                  setSelectedSiteId('all');
-                  await loadWorkspace(val, targetOrg?.myRole === 'employee' ? 'employee' : 'company');
-                }}
-                aria-label="Organisation active"
-                className="h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-xs font-medium text-[#F4F6FF] max-w-[180px]"
-              >
-                {orgs.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.name}{o.myRole === 'employee' ? ' (Employé)' : ''}
-                  </option>
-                ))}
-                <option value="__new__">+ Nouvelle entreprise</option>
-                <option value="__join__">Rejoindre avec un code employé</option>
-              </select>
-
-              {workspace && workspace.sites.length > 1 && (
-                <select
-                  value={selectedSiteId}
-                  onChange={(e) => setSelectedSiteId(e.target.value)}
-                  aria-label="Filtrer par site"
-                  className="h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-xs text-[#A3AEC7] max-w-[135px]"
-                >
-                  <option value="all">Tous les sites</option>
-                  {workspace.sites.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
+            <span className="text-[14px] font-semibold text-[#14181F] dark:text-[#F2F5F8] truncate">
+              {activeNavTitle}
+            </span>
           </div>
 
-          {/* Barre de recherche globale */}
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-3.5 h-3.5 text-[#6E7CA0] absolute left-2.5 top-1/2 -translate-y-1/2" />
+          {/* Instant Global Search */}
+          <div className="relative flex-1 max-w-md hidden sm:block">
+            <Search className="w-3.5 h-3.5 text-[#8B95A1] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onFocus={() => searchResults.length > 0 && setSearchOpen(true)}
-              placeholder="Rechercher employé, matricule, section..."
-              className="w-full h-8 pl-8 pr-3 rounded-lg bg-[#050817] border border-[#293451] text-xs text-[#F4F6FF] placeholder-[#6E7CA0] focus:outline-none focus:border-[#435BFF]"
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+              placeholder="Rechercher un employé, client, document…"
+              className={`${inputCls} pl-8 py-1.5 text-[12.5px]`}
             />
-            {searchOpen && searchResults.length > 0 && (
-              <div className="absolute left-0 right-0 top-10 z-50 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-1.5 max-h-72 overflow-y-auto">
-                {searchResults.map((r) => (
+            {searchFocused && globalSearchResults.length > 0 && (
+              <div className="absolute left-0 right-0 mt-1.5 z-50 bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#26384B] rounded-xl shadow-xl divide-y divide-[#EFECE4] dark:divide-[#1E2B38] overflow-hidden">
+                {globalSearchResults.map((hit) => (
                   <button
-                    key={`${r.type}_${r.id}`}
+                    key={hit.id}
                     type="button"
-                    onClick={() => handleSelectSection(r.section as StudyHrSection)}
-                    className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] flex items-center justify-between gap-2 cursor-pointer"
+                    onMouseDown={() => {
+                      hit.onSelect();
+                      setSearchQuery('');
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-[#FAF9F5] dark:hover:bg-[#192532] flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#F4F6FF] truncate">{r.title}</div>
-                      <div className="text-[11px] text-[#6E7CA0] truncate">{r.subtitle}</div>
+                      <div className="text-[12.5px] font-semibold text-[#14181F] dark:text-[#F2F5F8] truncate">
+                        {hit.title}
+                      </div>
+                      <div className="text-[11px] text-[#6E7781] dark:text-[#8B9BB0] truncate">{hit.subtitle}</div>
                     </div>
-                    <span className="text-[10px] uppercase text-[#8DA0FF] shrink-0">{r.type}</span>
+                    <span className="text-[10.5px] font-semibold text-[#9A6F2A] dark:text-[#D6A75E] shrink-0">
+                      {hit.badge}
+                    </span>
                   </button>
                 ))}
               </div>
             )}
           </div>
 
-          {/* Actions droites Topbar */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            {/* Bouton Ajouter rapide */}
-            <div ref={quickAddRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setQuickAddOpen((v) => !v)}
-                className="h-8 px-2 sm:px-2.5 rounded-lg bg-[#435BFF] hover:bg-[#5268FF] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                title="Création rapide"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">Ajouter</span>
-              </button>
-              {quickAddOpen && (
-                <div className="absolute right-0 top-10 z-50 w-56 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-1.5 space-y-0.5 text-xs">
-                  <button type="button" onClick={() => handleSelectSection('sections')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Nouvelle section / catégorie</button>
-                  <button type="button" onClick={() => handleSelectSection('employees')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Nouvel employé / stagiaire</button>
-                  <button type="button" onClick={() => handleSelectSection('announcements')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Envoyer une annonce / convocation</button>
-                  <button type="button" onClick={() => handleSelectSection('documents')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Importer un fichier / contrat</button>
-                  <button type="button" onClick={() => handleSelectSection('leaves')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Enregistrer un congé</button>
-                </div>
-              )}
-            </div>
-
-            {/* Guide d'utilisation */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => handleSelectSection('guide')}
-              title="Guide d'utilisation Axio"
-              aria-label="Guide d'utilisation"
-              className={`inline-flex items-center gap-1 h-8 px-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                section === 'guide'
-                  ? 'bg-[#435BFF] border-[#435BFF] text-white'
-                  : 'bg-[#10172D] border-[#293451] text-[#A3AEC7] hover:text-white'
-              }`}
+              onClick={() => void handleRefresh()}
+              disabled={loadingWorkspace}
+              title="Actualiser les données"
+              className="w-9 h-9 rounded-lg border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#6E7781] dark:text-[#8B9BB0] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
             >
-              <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">Guide</span>
+              <RefreshCw className={`w-4 h-4 ${loadingWorkspace ? 'animate-spin' : ''}`} />
             </button>
-
-            {/* Bouton Sombre / Clair synchronisé avec StudyCloud */}
             <button
               type="button"
-              onClick={toggleDark}
-              title={isDark ? 'Passer en mode clair (synchronisé avec StudyCloud)' : 'Passer en mode sombre (synchronisé avec StudyCloud)'}
-              aria-label={isDark ? 'Mode clair' : 'Mode sombre'}
-              className="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white text-xs font-medium transition-colors cursor-pointer"
+              onClick={toggleTheme}
+              title={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
+              className="w-9 h-9 rounded-lg border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#6E7781] dark:text-[#8B9BB0] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
             >
-              {isDark ? (
-                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              ) : (
-                <Moon className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-              )}
-              <span className="hidden xl:inline">{isDark ? 'Clair' : 'Sombre'}</span>
+              {isDark ? <Sun className="w-4 h-4 text-[#D6A75E]" /> : <Moon className="w-4 h-4" />}
             </button>
-
-            {/* Rafraîchir */}
             <button
               type="button"
-              onClick={() => activeOrgId && loadWorkspace(activeOrgId)}
-              className="hidden sm:flex w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white items-center justify-center cursor-pointer"
-              title="Actualiser"
+              onClick={onBack}
+              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4E1D8] dark:border-[#243446] text-[12px] font-medium text-[#4B5563] dark:text-[#C4D0DC] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Quitter
             </button>
-
-            {/* Notifications */}
-            <div ref={notifRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setNotifOpen((v) => !v)}
-                className="relative w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
-                aria-label="Notifications"
-              >
-                <Bell className="w-3.5 h-3.5" />
-                {unreadNotifsCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#F16B78] text-white text-[10px] font-bold flex items-center justify-center">
-                    {unreadNotifsCount}
-                  </span>
-                )}
-              </button>
-              {notifOpen && workspace && (
-                <div className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-[60px] sm:top-10 z-50 sm:w-88 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#F4F6FF]">
-                      Notifications ({workspace.notifications.length})
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {unreadNotifsCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await studyHrApi.markNotificationsRead(workspace.organization.id);
-                            await loadWorkspace(workspace.organization.id);
-                          }}
-                          className="text-[11px] font-medium text-[#8DA0FF] hover:text-[#F4F6FF] cursor-pointer"
-                        >
-                          Tout lu
-                        </button>
-                      )}
-                      {workspace.notifications.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await studyHrApi.clearAllNotifications(workspace.organization.id);
-                            showToast('Toutes vos notifications ont été supprimées.', 'info');
-                            await loadWorkspace(workspace.organization.id);
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F16B78]/15 hover:bg-[#F16B78]/25 border border-[#F16B78]/35 text-[11px] font-semibold text-[#F16B78] cursor-pointer"
-                          title="Supprimer toutes vos notifications"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Tout effacer</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto studyhr-scroll space-y-1.5">
-                    {workspace.notifications.length === 0 ? (
-                      <p className="text-xs text-[#6E7CA0] py-4 text-center">Aucune notification.</p>
-                    ) : (
-                      workspace.notifications.map((n) => (
-                        <div
-                          key={n.id}
-                          className={`flex items-start gap-2 p-2.5 rounded-lg border text-xs ${
-                            n.isRead ? 'bg-[#050817] border-[#293451]/60' : 'bg-[#10172D] border-[#435BFF]/40'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setNotifOpen(false);
-                              handleSelectSection(n.linkSection);
-                            }}
-                            className="flex-1 min-w-0 text-left cursor-pointer"
-                          >
-                            <div className="font-semibold text-[#F4F6FF]">{n.title}</div>
-                            <div className="text-[11px] text-[#A3AEC7] mt-0.5">{n.body}</div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              await studyHrApi.deleteNotification(workspace.organization.id, n.id);
-                              await loadWorkspace(workspace.organization.id);
-                            }}
-                            title="Supprimer cette notification"
-                            aria-label="Supprimer cette notification"
-                            className="shrink-0 w-7 h-7 rounded-md bg-[#151E38] hover:bg-[#F16B78]/20 border border-[#293451] text-[#A3AEC7] hover:text-[#F16B78] flex items-center justify-center cursor-pointer transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Retour StudyCloud (harmonisé MaintPro) */}
-            <button
-              type="button"
-              onClick={() => {
-                resetViewerExpand();
-                onBack();
-              }}
-              title="Retour à StudyCloud"
-              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden xl:inline">StudyCloud</span>
-            </button>
-
-            {/* Bouton Zoom / Plein écran (masque ou réaffiche complètement la barre latérale StudyCloud comme MaintPro) */}
-            <button
-              type="button"
-              onClick={() => setViewerExpandLevel(viewerExpandLevel >= 2 ? 1 : 2)}
-              title={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran (masquer la barre latérale StudyCloud)'}
-              aria-label={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran'}
-              className="hidden sm:inline-flex w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white items-center justify-center transition-colors cursor-pointer shrink-0"
-            >
-              {viewerExpandLevel >= 2 ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            </button>
-
-            {/* Profil utilisateur StudyCloud (visible sur mobile & desktop avec photo de profil ou logo par défaut) */}
-            <div ref={profileRef} className="relative pl-1.5 border-l border-[#293451]">
-              <button
-                type="button"
-                onClick={() => setProfileOpen((v) => !v)}
-                className="flex items-center gap-1.5 py-0.5 px-1 rounded-lg hover:bg-[#10172D] transition-colors cursor-pointer"
-                aria-label="Menu du profil"
-              >
-                <img
-                  src={effectiveAvatarSrc}
-                  alt={displayName}
-                  onError={(e) => {
-                    if (resolvedAvatarUrl && !avatarLoadError) {
-                      setAvatarLoadError(true);
-                    } else if (e.currentTarget.src !== defaultProfileLogo) {
-                      e.currentTarget.src = defaultProfileLogo;
-                    }
-                  }}
-                  className="w-7 h-7 rounded-md object-cover border border-[#293451] dark:border-[#435BFF]/60 bg-white shrink-0"
-                />
-                <div className="hidden lg:block text-left leading-tight max-w-[110px]">
-                  <div className="text-[11.5px] font-semibold text-[#F4F6FF] truncate">{displayName}</div>
-                  <div className="text-[10px] text-[#8DA0FF] truncate">
-                    {workspace ? ROLE_LABELS_FR[workspace.myRole] : 'Axio'}
-                  </div>
-                </div>
-                <ChevronDown className="w-3.5 h-3.5 text-[#6E7CA0] hidden sm:block shrink-0" />
-              </button>
-
-              {profileOpen && (
-                <div className="absolute right-0 top-full mt-1.5 z-50 w-60 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl py-1.5 text-xs">
-                  <div className="px-3 py-2 border-b border-[#293451] flex items-center gap-2.5">
-                    <img
-                      src={effectiveAvatarSrc}
-                      alt={displayName}
-                      onError={(e) => {
-                        if (e.currentTarget.src !== defaultProfileLogo) {
-                          e.currentTarget.src = defaultProfileLogo;
-                        }
-                      }}
-                      className="w-8 h-8 rounded-md object-cover border border-[#293451] bg-white shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[#F4F6FF] truncate">{displayName}</div>
-                      {accountEmail && (
-                        <div className="text-[11px] text-[#A3AEC7] truncate">{accountEmail}</div>
-                      )}
-                      {workspace && (
-                        <div className="text-[10px] text-[#8DA0FF] truncate">{ROLE_LABELS_FR[workspace.myRole]}</div>
-                      )}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      handleSelectSection('settings_audit');
-                    }}
-                    className="w-full px-3 py-2 flex items-center gap-2 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
-                  >
-                    <Settings className="w-3.5 h-3.5 text-[#A3AEC7]" />
-                    <span>Paramètres entreprise</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      handleSelectSection('guide');
-                    }}
-                    className="w-full px-3 py-2 flex items-center gap-2 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
-                  >
-                    <HelpCircle className="w-3.5 h-3.5 text-[#A3AEC7]" />
-                    <span>Guide d’utilisation</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      toggleDark();
-                    }}
-                    className="w-full px-3 py-2 flex items-center gap-2 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
-                  >
-                    {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-500" />}
-                    <span>{isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      setEntryMode('choose');
-                      setFace('entry');
-                    }}
-                    className="w-full px-3 py-2 flex items-center gap-2 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
-                  >
-                    <Building2 className="w-3.5 h-3.5 text-[#A3AEC7]" />
-                    <span>Changer / Rejoindre entreprise</span>
-                  </button>
-
-                  {auth.logout && (
-                    <>
-                      <div className="my-1 border-t border-[#293451]" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileOpen(false);
-                          auth.logout();
-                        }}
-                        className="w-full px-3 py-2 flex items-center gap-2 text-[#F16B78] hover:bg-[#F16B78]/15 cursor-pointer"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>Déconnexion</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
           </div>
         </header>
 
-        {/* Bandeau Toast */}
-        {toast && (
-          <div
-            className={`mx-4 sm:mx-6 mt-3 px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 shrink-0 ${
-              toast.tone === 'error'
-                ? 'bg-[#F16B78]/15 border-[#F16B78]/40 text-[#F16B78]'
-                : toast.tone === 'success'
-                ? 'bg-[#27C58A]/15 border-[#27C58A]/40 text-[#27C58A]'
-                : 'bg-[#435BFF]/15 border-[#435BFF]/40 text-[#8DA0FF]'
-            }`}
-          >
-            <span>{toast.msg}</span>
-            <button type="button" onClick={() => setToast(null)} className="cursor-pointer"><X className="w-3.5 h-3.5" /></button>
-          </div>
-        )}
-
-        {/* Zone principale : plein cadre pour l'Assistant IA (lift clavier mobile), scrollable pour les autres vues */}
+        {/* Main Scrollable Content */}
         <main
-          className={
-            isAiSection
-              ? 'flex-1 min-h-0 overflow-hidden axio-native-theme'
-              : 'flex-1 overflow-y-auto overflow-x-hidden studyhr-scroll px-3.5 py-4 pb-8 sm:p-6'
-          }
+          className={`flex-1 min-h-0 ${
+            section === 'ai_assistant'
+              ? 'overflow-hidden p-2 sm:p-4 pb-20 lg:pb-4 flex flex-col'
+              : 'overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-24 lg:pb-8'
+          }`}
         >
-          {loading && !workspace ? (
-            <div className="h-64 flex items-center justify-center text-xs text-[#A3AEC7]">
-              Ouverture de votre espace entreprise...
+          {loadError ? (
+            <div className="max-w-lg mx-auto my-12 p-5 rounded-xl bg-white dark:bg-[#141E28] border border-[#FECACA] dark:border-[#6B262C] text-center space-y-3">
+              <AlertCircle className="w-7 h-7 text-[#B91C1C] mx-auto" />
+              <div className="text-[14px] font-semibold">{loadError}</div>
+              <button type="button" onClick={() => activeOrgId && void loadWorkspace(activeOrgId)} className={btnPrimary}>
+                Réessayer
+              </button>
             </div>
-          ) : errorMsg && !workspace ? (
-            <div className="max-w-md mx-auto mt-8 rounded-2xl bg-[#090E22] border border-[#293451] p-6 text-center space-y-3.5">
-              <div className="w-12 h-12 mx-auto rounded-xl bg-[#10172D] border border-[#293451] flex items-center justify-center text-[#8DA0FF]">
-                <WifiOff className="w-6 h-6" />
-              </div>
-              <div className="space-y-1">
-                <h2 className="text-base font-semibold text-[#F4F6FF]">Pas de connexion pour le moment</h2>
-                <p className="text-xs text-[#A3AEC7] leading-relaxed">{errorMsg}</p>
-              </div>
-              <button type="button" onClick={() => bootstrap()} className={hrBtnPrimary}>Réessayer</button>
+          ) : !workspace || !activeOrgId ? (
+            <div className="flex items-center justify-center py-20 text-[#6E7781] dark:text-[#8B9BB0] gap-2.5">
+              <Loader2 className="w-5 h-5 animate-spin text-[#16242E] dark:text-[#D6A75E]" />
+              <span className="text-[13px]">Chargement de votre espace société…</span>
             </div>
-          ) : workspace ? (
-            <>
+          ) : (
+            <div className={section === 'ai_assistant' ? 'flex-1 min-h-0 flex flex-col' : 'max-w-[1440px] mx-auto w-full'}>
               {section === 'dashboard' && (
-                <StudyHrDashboardView
+                <AxioOverviewView
                   workspace={workspace}
-                  userName={displayName}
-                  selectedSiteId={selectedSiteId}
-                  onNavigate={handleSelectSection}
-                  onRefresh={() => loadWorkspace(workspace.organization.id)}
-                  onToast={showToast}
+                  onNavigate={(s) => setSection(normalizeSection(s))}
+                  onSelectEmployee={(empId) => {
+                    setSelectedEmployeeId(empId);
+                    setSection('employees');
+                  }}
                 />
               )}
-
-              {(section === 'sections' || section === 'announcements' || section === 'documents') && (
-                <StudyHrSectionsAndFilesView
-                  section={section}
-                  workspace={workspace}
-                  onNavigate={handleSelectSection}
-                  onRefresh={() => loadWorkspace(workspace.organization.id)}
-                  onToast={showToast}
-                />
-              )}
-
               {section === 'employees' && (
-                <StudyHrOrgAndPeopleView
-                  section="employees"
+                <AxioEmployeesView
+                  tenantId={activeOrgId}
                   workspace={workspace}
-                  selectedSiteId={selectedSiteId}
-                  onRefresh={() => loadWorkspace(workspace.organization.id)}
-                  onToast={showToast}
+                  selectedEmployeeId={selectedEmployeeId}
+                  onSelectEmployee={setSelectedEmployeeId}
+                  onRefresh={handleRefresh}
+                  onPreviewDocument={setPreviewDoc}
+                  onNotify={notify}
                 />
               )}
-
-              {(section === 'attendance' || section === 'leaves') && (
-                <StudyHrTimeAndLeavesView
-                  section={section}
-                  workspace={workspace}
-                  onRefresh={() => loadWorkspace(workspace.organization.id)}
-                  onToast={showToast}
-                />
-              )}
-
               {section === 'payroll' && (
-                <StudyHrTalentsAndPayrollView
-                  section="payroll"
+                <AxioPayrollView
+                  tenantId={activeOrgId}
                   workspace={workspace}
-                  onRefresh={() => loadWorkspace(workspace.organization.id)}
-                  onToast={showToast}
+                  onRefresh={handleRefresh}
+                  onNotify={notify}
                 />
               )}
-
+              {section === 'leaves' && (
+                <AxioLeavesView
+                  tenantId={activeOrgId}
+                  workspace={workspace}
+                  onRefresh={handleRefresh}
+                  onNotify={notify}
+                />
+              )}
+              {section === 'cashflow' && (
+                <AxioCashflowView
+                  tenantId={activeOrgId}
+                  workspace={workspace}
+                  onRefresh={handleRefresh}
+                  onPreviewDocument={setPreviewDoc}
+                  onNotify={notify}
+                />
+              )}
+              {section === 'contacts' && (
+                <AxioContactsView
+                  tenantId={activeOrgId}
+                  workspace={workspace}
+                  onRefresh={handleRefresh}
+                  onNotify={notify}
+                />
+              )}
+              {section === 'documents' && (
+                <AxioDocumentsVaultView
+                  tenantId={activeOrgId}
+                  workspace={workspace}
+                  onRefresh={handleRefresh}
+                  onPreviewDocument={setPreviewDoc}
+                  onNotify={notify}
+                />
+              )}
+              {section === 'planning' && (
+                <AxioPlanningView
+                  tenantId={activeOrgId}
+                  workspace={workspace}
+                  onRefresh={handleRefresh}
+                  onNotify={notify}
+                />
+              )}
+              {section === 'reminders' && (
+                <AxioRemindersView
+                  tenantId={activeOrgId}
+                  workspace={workspace}
+                  onRefresh={handleRefresh}
+                  onNotify={notify}
+                />
+              )}
+              {section === 'settings' && (
+                <AxioSettingsView
+                  tenantId={activeOrgId}
+                  workspace={workspace}
+                  organizations={organizations}
+                  onSelectOrganization={handleSelectOrganization}
+                  onRefresh={handleRefresh}
+                  onReloadOrganizations={loadOrganizations}
+                  onNotify={notify}
+                />
+              )}
               {section === 'ai_assistant' && (
-                <StudyHrAiChatView
-                  tenantId={workspace.organization.id}
-                  workspace={workspace}
-                  onExecuteProposedActions={handleExecuteAiActions}
-                  onNavigate={handleSelectSection}
-                  onOpenPricing={onOpenPricing}
-                  onToast={showToast}
-                />
-              )}
-
-              {section === 'guide' && (
-                <div className="axio-native-theme">
-                  <StudyHrGuideView
-                    organizationName={workspace.organization.name}
-                    onNavigate={handleSelectSection}
+                <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#223040] rounded-xl overflow-hidden">
+                  <StudyHrAiChatView
+                    tenantId={activeOrgId}
+                    workspace={workspace}
+                    onExecuteProposedActions={handleExecuteAiActions}
+                    onNavigate={(s) => setSection(normalizeSection(s))}
+                    onOpenPricing={onOpenPricing}
+                    onToast={notify}
                   />
                 </div>
               )}
-
-              {(section === 'users_roles' || section === 'settings_audit') && (
-                <StudyHrAnalyticsAdminView
-                  section={section}
-                  workspace={workspace}
-                  userName={displayName}
-                  onRefresh={() => loadWorkspace(workspace.organization.id)}
-                  onToast={showToast}
-                />
-              )}
-            </>
-          ) : null}
+            </div>
+          )}
         </main>
       </div>
 
-      {/* Modale nouvelle organisation (multi-entreprises) */}
-      <HrModal open={newOrgOpen} onClose={() => setNewOrgOpen(false)} title="Créer une nouvelle entreprise">
-        <form onSubmit={handleCreateOrg} className="space-y-3">
-          <Field label="Nom de l'entreprise" required>
-            <input required value={newOrgForm.name} onChange={(e) => setNewOrgForm({ ...newOrgForm, name: e.target.value })} className={hrInputClass} />
-          </Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Pays"><input value={newOrgForm.country} onChange={(e) => setNewOrgForm({ ...newOrgForm, country: e.target.value })} className={hrInputClass} /></Field>
-            <Field label="Devise"><input value={newOrgForm.currency} onChange={(e) => setNewOrgForm({ ...newOrgForm, currency: e.target.value })} className={hrInputClass} /></Field>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setNewOrgOpen(false)} className={hrBtnSecondary}>Annuler</button>
-            <button type="submit" disabled={newOrgBusy} className={hrBtnPrimary}>Créer</button>
-          </div>
-        </form>
-      </HrModal>
+      {/* Document / Receipt Preview Modal */}
+      {previewDoc && (
+        <StudyHrDocumentPreviewModal
+          doc={previewDoc}
+          canManage
+          onClose={() => setPreviewDoc(null)}
+          onDelete={async (doc) => {
+            if (!activeOrgId) return;
+            await studyHrApi.deleteDocument(activeOrgId, doc.id);
+            setPreviewDoc(null);
+            await handleRefresh();
+            notify('Document supprimé.');
+          }}
+        />
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          className={`fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-[140] px-4 py-2.5 rounded-xl shadow-xl border text-[12.5px] font-medium flex items-center gap-2 max-w-sm ${
+            toast.tone === 'error'
+              ? 'bg-[#FEF2F2] dark:bg-[#3A1619] border-[#FECACA] dark:border-[#6B262C] text-[#B91C1C] dark:text-[#FCA5A5]'
+              : 'bg-[#16242E] dark:bg-[#D6A75E] border-transparent text-white dark:text-[#0B1116]'
+          }`}
+        >
+          {toast.tone === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
+          <span>{toast.msg}</span>
+        </div>
+      )}
     </div>
   );
 };
