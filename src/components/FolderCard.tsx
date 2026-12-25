@@ -526,11 +526,12 @@ export const FolderCard: React.FC<FolderCardProps> = ({
                   <p className="text-xs font-extrabold text-slate-900 dark:text-white">Publication en cours...</p>
                 </div>
               ) : publishingState === 'success' ? (
-                <div className="py-8 flex flex-col items-center justify-center space-y-3 animate-scaleUp">
-                  <div className="w-12 h-12 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 rounded-2xl flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+                <div className="py-8 flex flex-col items-center justify-center space-y-3 animate-scaleUp text-center">
+                  <div className="w-12 h-12 bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 rounded-2xl flex items-center justify-center text-amber-600 dark:text-amber-400">
                     <Check className="w-6 h-6 stroke-[3]" />
                   </div>
-                  <p className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">Publié avec succès</p>
+                  <p className="text-xs font-extrabold text-amber-700 dark:text-amber-300">Demande envoyée pour validation</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-xs">Votre lien apparaîtra dans <strong>Explorer → Liens publics</strong> dès validation par l’administration.</p>
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -548,7 +549,7 @@ export const FolderCard: React.FC<FolderCardProps> = ({
                     </button>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
-                    Tout le monde pourra découvrir ce lien dans <strong>Explorer → Liens publics</strong>.
+                    Votre lien sera vérifié par l’administration puis visible dans <strong>Explorer → Liens publics</strong> dès validation.
                   </p>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">

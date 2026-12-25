@@ -2025,8 +2025,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <p className="text-xs text-stone-500 dark:text-slate-400 mt-1 max-w-sm">Essayez de modifier vos filtres ou publiez un document depuis vos fichiers.</p>
               </div>
             ) : resourceViewMode === 'preview' ? (
-              /* MODE APERÇU (STYLE IMAGE 2 - ACTIVÉ PAR DÉFAUT) */
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5 w-full">
+              /* MODE APERÇU (COMPACT TYPE ESPACE CLOUD) */
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-2 sm:gap-2.5 w-full">
                 {publishedDocs.map((doc) => {
                   const docSizeStr = (() => {
                     const bytes = doc.file_size || 0;
@@ -2055,7 +2055,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <div
                         key={doc.id}
                         style={typeInfo.cardBgStyle}
-                        className={`aspect-[4/4.7] sm:aspect-[3/4] text-stone-100 ${typeInfo.cardBorderClass} rounded-2xl p-2.5 flex flex-col justify-between ${typeInfo.cardShadowClass} transition-all relative select-none overflow-hidden`}
+                        className={`aspect-[4/4.3] sm:aspect-[4/4.45] text-stone-100 ${typeInfo.cardBorderClass} rounded-xl p-1.5 sm:p-2 flex flex-col justify-between ${typeInfo.cardShadowClass} transition-all relative select-none overflow-hidden`}
                       >
                         {/* Header avec badge catégorie + badge type + bouton retour aperçu */}
                         <div className="flex items-center justify-between gap-1 border-b border-white/20 pb-1 mb-1">
@@ -2206,29 +2206,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <div
                       key={doc.id}
                       style={typeInfo.cardBgStyle}
-                      className={`aspect-[4/4.7] sm:aspect-[3/4] ${typeInfo.cardBorderClass} rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between ${typeInfo.cardShadowClass} transition-all relative group select-none overflow-hidden`}
+                      className={`aspect-[4/4.3] sm:aspect-[4/4.45] ${typeInfo.cardBorderClass} rounded-xl p-1.5 sm:p-2 flex flex-col justify-between ${typeInfo.cardShadowClass} transition-all relative group select-none overflow-hidden`}
                     >
                       {/* Header: Catégorie à gauche, Taille à droite */}
                       <div className="flex items-center justify-between gap-1 z-10">
-                        <span className="text-[7.5px] sm:text-[8.5px] font-black bg-white text-stone-800 border border-white px-1.5 py-0.5 rounded shadow-sm truncate max-w-[65px]">
+                        <span className="text-[7px] sm:text-[8px] font-black bg-white text-stone-800 border border-white px-1 sm:px-1.5 py-0.5 rounded shadow-sm truncate max-w-[54px] sm:max-w-[65px]">
                           {canonicalizeCategory(doc.category) || doc.category || "Pas d'informations"}
                         </span>
-                        <span className="text-[7.5px] sm:text-[8px] font-bold bg-black/40 text-white border border-black/20 px-1.5 py-0.5 rounded shadow-sm">
+                        <span className="text-[7px] sm:text-[7.5px] font-bold bg-black/40 text-white border border-black/20 px-1 sm:px-1.5 py-0.5 rounded shadow-sm shrink-0">
                           {docSizeStr}
                         </span>
                       </div>
 
                       {/* Zone centrale : Miniature du document cadrée de l'en-tête vers le bas (clic pour ouvrir sans redirection) */}
-                      <div className="flex-1 w-full my-1.5 overflow-hidden rounded-lg bg-black/40 flex items-center justify-center relative shadow-inner border border-white/5">
+                      <div className="flex-1 w-full my-1 overflow-hidden rounded-md sm:rounded-lg bg-black/40 flex items-center justify-center relative shadow-inner border border-white/5">
                         <DocumentCardThumbnail doc={doc} onClick={() => handleOpenDoc(doc)} />
                       </div>
 
                       {/* Titre du document (clic pour ouvrir) */}
-                      <div className="px-0.5 mb-1 flex flex-col gap-0.5">
+                      <div className="px-0.5 mb-0.5 flex flex-col">
                         {doc.file_name && (
                           <p
                             onClick={() => handleOpenDoc(doc)}
-                            className="text-[8.5px] sm:text-[9px] font-semibold text-white truncate cursor-pointer hover:text-white/80 transition-colors drop-shadow-sm"
+                            className="text-[8px] sm:text-[8.5px] font-semibold text-white truncate cursor-pointer hover:text-white/80 transition-colors drop-shadow-sm"
                             title={doc.file_name}
                           >
                             {doc.file_name}
@@ -2303,7 +2303,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             ) : (
               /* MODE COMPACT (Cartes Détaillées) */
-              <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-2.5 lg:gap-3 w-full">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 sm:gap-2.5 w-full">
                 {publishedDocs.map((doc) => {
                   const docSizeStr = (() => {
                     const bytes = doc.file_size || 0;
@@ -2327,7 +2327,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   return (
                     <div
                       key={doc.id}
-                      className="bg-[#FDFBF7] border-2 border-stone-800 rounded-xl p-2 sm:p-2.5 md:p-3 shadow-[2px_2px_0px_0px_#1c1917] hover:shadow-[3.5px_3.5px_0px_0px_#1c1917] transition-all flex flex-col justify-between group h-full relative"
+                      className="bg-[#FDFBF7] border-2 border-stone-800 rounded-xl p-2 sm:p-2.5 shadow-[2px_2px_0px_0px_#1c1917] hover:shadow-[3px_3px_0px_0px_#1c1917] transition-all flex flex-col justify-between group h-full relative"
                     >
                       <div>
                         {/* Header: icône + badge catégorie + badge type */}

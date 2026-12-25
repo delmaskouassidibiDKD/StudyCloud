@@ -4885,13 +4885,16 @@ function renderDashboardHtml(data) {
       <button 
         onclick="switchView('obs-resources')" 
         id="nav-btn-obs-resources"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
+        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
       >
-        <span class="text-base">📁</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white truncate">Observation Ressources</div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Lire, masquer ou supprimer</div>
-        </div>
+        <span class="flex items-center gap-3 min-w-0">
+          <span class="text-base group-hover:scale-110 transition-transform">📚</span>
+          <span class="min-w-0">
+            <span class="block text-xs font-bold text-white truncate">Publications (Ressources &amp; Liens)</span>
+            <span class="block text-[10px] text-slate-400 font-normal truncate">Valider, lire, modifier ou retirer</span>
+          </span>
+        </span>
+        <span id="sidebar-publications-pending-badge" class="hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9.5px] font-black shrink-0">0</span>
       </button>
 
       <button 
@@ -4903,18 +4906,6 @@ function renderDashboardHtml(data) {
         <div class="flex-1 overflow-hidden">
           <div class="text-xs font-bold text-white truncate">Observation Boutiques</div>
           <div class="text-[10px] text-slate-400 font-normal truncate">Produits, boutiques &amp; blocage</div>
-        </div>
-      </button>
-
-      <button 
-        onclick="switchView('obs-links')" 
-        id="nav-btn-obs-links"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="text-base">🔗</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white truncate">Observation Liens publics</div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Fichiers partagés &amp; blocage public</div>
         </div>
       </button>
 
@@ -5584,31 +5575,73 @@ function renderDashboardHtml(data) {
     <!-- ================================================================== -->
     <div id="view-obs-resources" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
       <div class="flex-1 overflow-y-auto p-2 sm:p-3 space-y-4 pb-20">
-        <div class="neo-card p-4 border-l-4 border-l-sky-500 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <!-- En-tête unifié Publications (Ressources & Liens publics) -->
+        <div class="neo-card p-4 border-l-4 border-l-amber-500 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div>
-            <h2 class="text-base font-black text-white flex items-center gap-2"><span>📁</span> <span>Observation Ressources (Bibliothèque)</span></h2>
-            <p class="text-[11px] text-slate-400 mt-0.5">Consultez tous les fichiers publiés dans Ressources, lisez leur contenu, contactez l'auteur, masquez ou supprimez définitivement.</p>
+            <h2 class="text-base font-black text-white flex items-center gap-2">
+              <span>📚</span>
+              <span>Centre de Validation — Ressources &amp; Liens Publics</span>
+            </h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">
+              Tout fichier envoyé vers Ressources ou lien demandé en public arrive ici avant mise en ligne. Lisez le contenu, vérifiez ou modifiez les informations, puis cochez pour publier en direct.
+            </p>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs">
-            <span class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-bold">Total : <strong id="obs-res-total">0</strong></span>
-            <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">Actifs : <strong id="obs-res-active">0</strong></span>
-            <span class="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold">Masqués : <strong id="obs-res-hidden">0</strong></span>
-            <button type="button" onclick="loadObsResources(1)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 cursor-pointer">🔄 Actualiser</button>
+            <span class="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/45 text-amber-300 font-black">⏳ En attente : <strong id="pub-hub-pending">0</strong></span>
+            <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">✅ En ligne : <strong id="pub-hub-active">0</strong></span>
+            <span class="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-bold">⏸️ Retirés / Bloqués : <strong id="pub-hub-hidden">0</strong></span>
+            <button type="button" onclick="loadUnifiedPublications(1)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 cursor-pointer">🔄 Actualiser</button>
           </div>
         </div>
 
-        <div class="neo-card p-3 flex flex-wrap items-center gap-2.5">
-          <input type="text" id="obs-res-search" data-no-autofill="1" autocomplete="off" oninput="loadObsResources(1)" placeholder="Rechercher par nom d'utilisateur, email, nom du fichier, titre, école..." class="flex-1 min-w-[230px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-sky-500" />
-          <select id="obs-res-status" onchange="loadObsResources(1)" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
-            <option value="all">Tous les statuts</option>
-            <option value="active">Actifs (visibles)</option>
-            <option value="hidden">Masqués</option>
-            <option value="quarantined">En quarantaine</option>
-          </select>
+        <!-- Onglets Type (Ressources / Liens publics) + Filtres statut & recherche -->
+        <div class="neo-card p-3 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" id="pub-tab-resources" onclick="switchPubHubTab('resources')" class="px-3.5 py-2 rounded-xl bg-sky-600 text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5 shadow-sm">
+                <span>📄 Fichiers Ressources</span>
+                <span id="pub-tab-res-pending" class="hidden px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">0</span>
+                <span id="pub-tab-res-total" class="px-1.5 py-0.5 rounded-full bg-black/25 text-white text-[10px] font-bold">0</span>
+              </button>
+              <button type="button" id="pub-tab-links" onclick="switchPubHubTab('links')" class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-extrabold cursor-pointer flex items-center gap-1.5">
+                <span>🔗 Liens Publics (Explorer)</span>
+                <span id="pub-tab-links-pending" class="hidden px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">0</span>
+                <span id="pub-tab-links-total" class="px-1.5 py-0.5 rounded-full bg-black/25 text-slate-200 text-[10px] font-bold">0</span>
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <button type="button" id="pub-filter-all" onclick="setPubHubStatusFilter('all')" class="px-2.5 py-1.5 rounded-lg bg-slate-700 text-white font-bold cursor-pointer">Tous</button>
+              <button type="button" id="pub-filter-pending" onclick="setPubHubStatusFilter('pending')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-amber-500/40 text-amber-300 hover:bg-amber-500/15 font-bold cursor-pointer">⏳ À valider</button>
+              <button type="button" id="pub-filter-active" onclick="setPubHubStatusFilter('active')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/15 font-bold cursor-pointer">✅ En ligne</button>
+              <button type="button" id="pub-filter-hidden" onclick="setPubHubStatusFilter('hidden')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-rose-500/35 text-rose-300 hover:bg-rose-500/15 font-bold cursor-pointer">⏸️ Retirés / Bloqués</button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="text" id="obs-res-search" data-no-autofill="1" autocomplete="off" oninput="loadUnifiedPublications(1)" placeholder="Rechercher par titre, nom de fichier, auteur, email, école, matière, code lien..." class="flex-1 min-w-[230px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-amber-500" />
+            <input type="hidden" id="obs-res-status" value="all" />
+          </div>
         </div>
 
-        <div id="obs-res-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
+        <!-- Grille principale -->
+        <div id="obs-res-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5"></div>
         <div id="obs-res-pagination" class="flex items-center justify-center gap-2"></div>
+      </div>
+    </div>
+
+    <!-- MODALE ÉDITION DES INFORMATIONS (RESSOURCE OU LIEN PUBLIC) -->
+    <div id="mod-edit-pub-modal" class="hidden fixed inset-0 z-[10000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" onclick="if(event.target===this) closePubEditModal()">
+      <div class="w-full max-w-2xl max-h-[90vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+          <h3 id="mod-edit-pub-title" class="text-sm font-black text-white truncate">✏️ Modifier les informations</h3>
+          <button type="button" onclick="closePubEditModal()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer">✕ Fermer</button>
+        </div>
+        <div id="mod-edit-pub-body" class="flex-1 overflow-y-auto p-4 space-y-3 text-xs text-slate-200"></div>
+        <div class="px-4 py-3 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-end gap-2">
+          <button type="button" onclick="closePubEditModal()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer">Annuler</button>
+          <button type="button" id="mod-edit-save-btn" onclick="submitPubEditForm(false)" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold cursor-pointer">💾 Enregistrer uniquement</button>
+          <button type="button" id="mod-edit-save-approve-btn" onclick="submitPubEditForm(true)" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer">✅ Enregistrer &amp; Publier en direct</button>
+        </div>
       </div>
     </div>
 
@@ -11537,11 +11570,17 @@ function formatBytes(bytes, decimals = 2) {
       } else if (viewName === 'signalements') {
         if (typeof loadAdminModerationReports === 'function') loadAdminModerationReports();
       } else if (viewName === 'obs-resources') {
-        if (typeof loadObsResources === 'function') loadObsResources(1);
+        if (typeof loadUnifiedPublications === 'function') loadUnifiedPublications(1);
       } else if (viewName === 'obs-shops') {
         if (typeof loadObsShops === 'function') loadObsShops(1);
       } else if (viewName === 'obs-links') {
-        if (typeof loadObsLinks === 'function') loadObsLinks(1);
+        if (typeof switchPubHubTab === 'function') {
+          var vRes = document.getElementById('view-obs-resources');
+          var vLnk = document.getElementById('view-obs-links');
+          if (vLnk) vLnk.classList.add('hidden');
+          if (vRes) vRes.classList.remove('hidden');
+          switchPubHubTab('links');
+        }
       } else if (viewName === 'profil-pro') {
         try {
           loadCompanyProfileClient();
@@ -25999,10 +26038,14 @@ function formatBytes(bytes, decimals = 2) {
       try {
         var results = await Promise.all([
           fetch('/api/admin/support/conversations?status=all').then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; }),
-          fetch('/api/admin/moderation/reports?status=all').then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; })
+          fetch('/api/admin/moderation/reports?status=all').then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; }),
+          fetch('/api/admin/moderation/observe/resources?status=pending&limit=1').then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; }),
+          fetch('/api/admin/moderation/observe/public-links?status=pending&limit=1').then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; })
         ]);
         var msgData = results[0];
         var repData = results[1];
+        var resPendingData = results[2];
+        var lnkPendingData = results[3];
 
         var msgBadge = document.getElementById('sidebar-messages-unread-badge');
         if (msgBadge && msgData && msgData.success) {
@@ -26034,6 +26077,19 @@ function formatBytes(bytes, decimals = 2) {
             repBadge.classList.remove('hidden');
           } else {
             repBadge.classList.add('hidden');
+          }
+        }
+
+        var pubBadge = document.getElementById('sidebar-publications-pending-badge');
+        if (pubBadge) {
+          var pendingRes = Number((resPendingData && resPendingData.stats && resPendingData.stats.pending) || 0);
+          var pendingLnk = Number((lnkPendingData && lnkPendingData.stats && lnkPendingData.stats.pending) || 0);
+          var totalPubPending = pendingRes + pendingLnk;
+          if (totalPubPending > 0) {
+            pubBadge.textContent = totalPubPending > 99 ? '99+' : String(totalPubPending);
+            pubBadge.classList.remove('hidden');
+          } else {
+            pubBadge.classList.add('hidden');
           }
         }
       } catch (e) {}
@@ -26104,6 +26160,25 @@ function formatBytes(bytes, decimals = 2) {
     }
     window.loadSmartPdfPreview = loadSmartPdfPreview;
 
+    async function loadSmartTextPreview(containerId, fileUrl, fileName) {
+      var box = document.getElementById(containerId);
+      if (!box) return;
+      try {
+        var resp = await fetch(fileUrl);
+        if (resp.ok) {
+          var txt = await resp.text();
+          box.innerHTML = '<div class="p-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">'
+            + '<span class="text-[11px] text-emerald-400 font-bold">✅ Aperçu texte chargé (' + escapeHtml(fileName || 'Fichier') + ')</span>'
+            + '<a href="' + escapeHtml(fileUrl) + '" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">⬇️ Télécharger</a>'
+            + '</div>'
+            + '<pre class="p-4 text-[11px] text-slate-200 whitespace-pre-wrap break-words max-h-[55vh] overflow-y-auto font-mono bg-slate-950">' + escapeHtml(txt.slice(0, 30000)) + '</pre>';
+          return;
+        }
+      } catch (e) {}
+      box.innerHTML = '<div class="p-6 text-center text-amber-300 text-xs">Impossible de lire l aperçu texte. <a href="' + escapeHtml(fileUrl) + '" target="_blank" rel="noopener" class="underline text-sky-400 font-bold">Télécharger</a></div>';
+    }
+    window.loadSmartTextPreview = loadSmartTextPreview;
+
     function buildInlineFilePreviewHtml(fileName, fileUrl, mimeType, thumbUrl) {
       var name = String(fileName || 'Fichier');
       var lower = name.toLowerCase();
@@ -26113,7 +26188,7 @@ function formatBytes(bytes, decimals = 2) {
       if (!fileUrl) {
         return '<div class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-slate-400 text-center">Aucun fichier rattaché ou fichier déjà supprimé du stockage.</div>';
       }
-      if (mime.indexOf('image/') === 0 || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png') || lower.endsWith('.webp') || lower.endsWith('.gif')) {
+      if (mime.indexOf('image/') === 0 || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png') || lower.endsWith('.webp') || lower.endsWith('.gif') || lower.endsWith('.bmp')) {
         return '<div class="rounded-xl bg-black/60 border border-slate-800 p-3 flex flex-col items-center gap-2">'
           + '<img src="' + safeUrl + '" alt="' + escapeHtml(name) + '" class="max-h-[60vh] max-w-full rounded-lg object-contain" />'
           + '<a href="' + safeUrl + '" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">🔗 Ouvrir l image en plein écran</a>'
@@ -26124,6 +26199,13 @@ function formatBytes(bytes, decimals = 2) {
         setTimeout(function() { loadSmartPdfPreview(boxId, fileUrl, thumbUrl || '', name); }, 30);
         return '<div id="' + boxId + '" class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">'
           + '<div class="p-10 text-center text-slate-400 text-xs">⏳ Chargement de l aperçu du document PDF...</div>'
+          + '</div>';
+      }
+      if (mime.indexOf('text/') === 0 || lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.csv') || lower.endsWith('.json')) {
+        var txtBoxId = 'mod-txt-box-' + Date.now() + '-' + Math.floor(Math.random() * 9999);
+        setTimeout(function() { loadSmartTextPreview(txtBoxId, fileUrl, name); }, 30);
+        return '<div id="' + txtBoxId + '" class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">'
+          + '<div class="p-8 text-center text-slate-400 text-xs">⏳ Chargement du fichier texte...</div>'
           + '</div>';
       }
       if (mime.indexOf('video/') === 0 || lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.mov')) {
@@ -26138,10 +26220,12 @@ function formatBytes(bytes, decimals = 2) {
           + '<a href="' + safeUrl + '" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">⬇️ Télécharger l audio</a>'
           + '</div>';
       }
+      var safeThumb = escapeHtml(thumbUrl || '');
       return '<div class="rounded-xl bg-slate-950 border border-slate-800 p-5 text-center space-y-3">'
+        + (safeThumb ? '<img src="' + safeThumb + '" alt="' + escapeHtml(name) + '" class="max-h-[42vh] mx-auto rounded-lg border border-slate-700 bg-white object-contain" onerror="this.style.display=\\'none\\'" />' : '')
         + '<div class="text-3xl">📎</div>'
         + '<div class="font-bold text-white">' + escapeHtml(name) + '</div>'
-        + '<p class="text-slate-400">Ce format de fichier ne peut pas être prévisualisé directement dans le navigateur. Vous pouvez l ouvrir ou le télécharger ci-dessous.</p>'
+        + '<p class="text-slate-400">Aperçu direct indisponible pour ce format bureautique. Vous pouvez le télécharger ou l ouvrir pour vérification complète.</p>'
         + '<a href="' + safeUrl + '" target="_blank" rel="noopener" class="inline-block px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold">⬇️ Ouvrir / Télécharger le fichier</a>'
         + '</div>';
     }
@@ -26169,19 +26253,36 @@ function formatBytes(bytes, decimals = 2) {
 
       if (type === 'resource') {
         titleEl.textContent = '📁 Lecture Ressource : ' + (d.title || d.file_name || 'Document');
-        var fileUrl = modResolveFileUrl(d.r2_key, d.file_url);
+        var fileUrl = d.preview_url || (d.r2_key ? ('/api/admin/moderation/file-preview?key=' + encodeURIComponent(d.r2_key)) : modResolveFileUrl(d.r2_key, d.file_url));
+        var thumbUrl = d.preview_thumb_url || (d.r2_key ? ('/api/admin/moderation/file-preview?key=' + encodeURIComponent(d.r2_key + '_thumb.png')) : (d.thumb_url || ''));
+        var mStatus = d.moderation_status || 'active';
+        var isLive = mStatus === 'active';
+        var resIdx = typeof m.itemIdx === 'number' ? m.itemIdx : -1;
+
         html += '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800">'
           + '<div><span class="text-slate-400">Titre :</span> <strong class="text-white">' + escapeHtml(d.title || '—') + '</strong></div>'
           + '<div><span class="text-slate-400">Fichier :</span> <strong class="text-sky-300">' + escapeHtml(d.file_name || '—') + '</strong> (' + modFmtSize(d.file_size) + ')</div>'
           + '<div><span class="text-slate-400">Auteur :</span> <strong class="text-white">' + escapeHtml(m.ownerName || d.user_real_name || d.author_name || '—') + '</strong></div>'
           + '<div><span class="text-slate-400">Email :</span> <strong class="text-amber-300">' + escapeHtml(m.ownerEmail || d.user_email || '—') + '</strong></div>'
-          + '<div><span class="text-slate-400">Catégorie / Matière :</span> ' + escapeHtml((d.category || '—') + (d.matiere_name ? ' · ' + d.matiere_name : '')) + '</div>'
-          + '<div><span class="text-slate-400">Établissement / Filière :</span> ' + escapeHtml((d.school || '—') + (d.filiere ? ' · ' + d.filiere : '')) + '</div>'
+          + '<div><span class="text-slate-400">Catégorie / Matière :</span> ' + escapeHtml((d.category || '—') + (d.matiere_name ? ' · ' + d.matiere_name : '') + (d.level ? ' · ' + d.level : '')) + '</div>'
+          + '<div><span class="text-slate-400">Établissement / Filière / Pays :</span> ' + escapeHtml((d.school || '—') + (d.filiere ? ' · ' + d.filiere : '') + (d.country ? ' · ' + d.country : '')) + '</div>'
+          + '<div><span class="text-slate-400">Statut :</span> ' + modStatusBadge(mStatus) + '</div>'
+          + '<div><span class="text-slate-400">Téléchargements :</span> <strong>' + Number(d.downloads_count || 0) + '</strong></div>'
           + '</div>';
         if (d.description) {
           html += '<div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800"><div class="text-[10px] uppercase font-bold text-slate-400 mb-1">Description</div><div class="whitespace-pre-wrap text-slate-200">' + escapeHtml(d.description) + '</div></div>';
         }
-        html += buildInlineFilePreviewHtml(d.file_name || d.title, fileUrl, d.file_type, d.thumb_url || (fileUrl ? fileUrl + '_thumb.png' : ''));
+        if (resIdx >= 0) {
+          html += '<div class="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-slate-950 border border-slate-800">'
+            + (isLive
+                ? '<button type="button" onclick="closeModPreviewModal(); obsResourceAction(' + resIdx + ', \\'hide\\')" class="px-3 py-1.5 rounded-lg bg-amber-600/30 hover:bg-amber-600/50 border border-amber-500/50 text-amber-200 font-extrabold cursor-pointer">⏸️ Désélectionner (Retirer du public)</button>'
+                : '<button type="button" onclick="closeModPreviewModal(); obsResourceAction(' + resIdx + ', \\'approve\\')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold cursor-pointer">✅ Accepter &amp; Publier en direct</button>')
+            + '<button type="button" onclick="closeModPreviewModal(); openPubEditModal(\\'resource\\', ' + resIdx + ')" class="px-3 py-1.5 rounded-lg bg-sky-600/30 hover:bg-sky-600/50 border border-sky-500/40 text-sky-200 font-bold cursor-pointer">✏️ Modifier infos</button>'
+            + '<button type="button" onclick="closeModPreviewModal(); obsResourceAction(' + resIdx + ', \\'message\\')" class="px-3 py-1.5 rounded-lg bg-blue-600/30 hover:bg-blue-600/50 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message</button>'
+            + '<button type="button" onclick="closeModPreviewModal(); obsResourceAction(' + resIdx + ', \\'delete\\')" class="px-3 py-1.5 rounded-lg bg-rose-600/30 hover:bg-rose-600/50 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
+            + '</div>';
+        }
+        html += buildInlineFilePreviewHtml(d.file_name || d.title, fileUrl, d.file_type, thumbUrl);
       } else if (type === 'product') {
         titleEl.textContent = '🛍️ Aperçu Produit : ' + (d.title || 'Produit');
         var imgs = Array.isArray(d.images) ? d.images : [];
@@ -26237,16 +26338,30 @@ function formatBytes(bytes, decimals = 2) {
       } else if (type === 'public_link') {
         titleEl.textContent = '🔗 Lien Public : ' + (d.title || 'Dossier partagé');
         var files = Array.isArray(d.files) ? d.files : [];
+        var lkModStatus = d.moderation_status || 'active';
+        var isLkLive = Boolean(d.is_public && !d.public_blocked && lkModStatus === 'active');
+        var lnkIdx = typeof m.itemIdx === 'number' ? m.itemIdx : -1;
+
         html += '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800">'
           + '<div><span class="text-slate-400">Titre :</span> <strong class="text-white">' + escapeHtml(d.title || '—') + '</strong></div>'
           + '<div><span class="text-slate-400">Code / Lien :</span> <strong class="text-purple-300">' + escapeHtml(d.share_code || '—') + '</strong></div>'
           + '<div><span class="text-slate-400">Auteur :</span> <strong class="text-white">' + escapeHtml(m.ownerName || d.user_real_name || d.author_name || '—') + '</strong></div>'
           + '<div><span class="text-slate-400">Email :</span> <strong class="text-amber-300">' + escapeHtml(m.ownerEmail || d.user_email || '—') + '</strong></div>'
-          + '<div><span class="text-slate-400">Visibilité :</span> ' + (d.public_blocked ? '<span class="text-rose-400 font-black">🚫 Bloqué contre le mode public</span>' : (d.is_public ? '<span class="text-emerald-400 font-black">🌍 Public</span>' : '<span class="text-slate-400 font-bold">🔒 Privé</span>')) + '</div>'
-          + '<div><span class="text-slate-400">Téléchargements :</span> <strong>' + Number(d.downloads_count || 0) + '</strong></div>'
+          + '<div><span class="text-slate-400">Catégorie / École / Pays :</span> ' + escapeHtml((d.category || '—') + (d.school ? ' · ' + d.school : '') + (d.country ? ' · ' + d.country : '')) + '</div>'
+          + '<div><span class="text-slate-400">Statut :</span> ' + (d.public_blocked ? '<span class="text-rose-400 font-black">🚫 Public bloqué</span>' : (lkModStatus === 'pending' ? '<span class="text-amber-300 font-black">⏳ En attente de validation</span>' : (isLkLive ? '<span class="text-emerald-400 font-black">🌍 En ligne (Explorer)</span>' : '<span class="text-slate-400 font-bold">🔒 Privé</span>'))) + '</div>'
           + '</div>';
         if (d.description) {
           html += '<div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800"><div class="text-[10px] uppercase font-bold text-slate-400 mb-1">Description</div><div class="whitespace-pre-wrap text-slate-200">' + escapeHtml(d.description) + '</div></div>';
+        }
+        if (lnkIdx >= 0) {
+          html += '<div class="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-slate-950 border border-slate-800">'
+            + (isLkLive
+                ? '<button type="button" onclick="closeModPreviewModal(); obsLinkAction(' + lnkIdx + ', \\'make_private\\')" class="px-3 py-1.5 rounded-lg bg-amber-600/30 hover:bg-amber-600/50 border border-amber-500/50 text-amber-200 font-extrabold cursor-pointer">🔒 Retirer du public</button>'
+                : '<button type="button" onclick="closeModPreviewModal(); obsLinkAction(' + lnkIdx + ', \\'approve\\')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold cursor-pointer">✅ Accepter &amp; Publier en direct</button>')
+            + '<button type="button" onclick="closeModPreviewModal(); openPubEditModal(\\'link\\', ' + lnkIdx + ')" class="px-3 py-1.5 rounded-lg bg-sky-600/30 hover:bg-sky-600/50 border border-sky-500/40 text-sky-200 font-bold cursor-pointer">✏️ Modifier infos</button>'
+            + '<button type="button" onclick="closeModPreviewModal(); obsLinkAction(' + lnkIdx + ', \\'message_owner\\')" class="px-3 py-1.5 rounded-lg bg-blue-600/30 hover:bg-blue-600/50 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message</button>'
+            + '<button type="button" onclick="closeModPreviewModal(); obsLinkAction(' + lnkIdx + ', \\'delete\\')" class="px-3 py-1.5 rounded-lg bg-rose-600/30 hover:bg-rose-600/50 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
+            + '</div>';
         }
         html += '<div class="font-bold text-slate-300">Fichiers inclus (' + files.length + ') — cliquez sur « Lire » pour inspecter :</div>';
         if (files.length === 0) {
@@ -26255,7 +26370,7 @@ function formatBytes(bytes, decimals = 2) {
           html += '<div id="mod-link-inline-viewer" class="hidden"></div><div class="space-y-1.5">';
           for (var k = 0; k < files.length; k++) {
             var lf = files[k];
-            var lUrl = modResolveFileUrl(lf.r2_key, lf.file_url);
+            var lUrl = lf.preview_url || (lf.r2_key ? ('/api/admin/moderation/file-preview?key=' + encodeURIComponent(lf.r2_key)) : modResolveFileUrl(lf.r2_key, lf.file_url));
             html += '<div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">'
               + '<div class="min-w-0 flex-1"><div class="font-bold text-white truncate">📄 ' + escapeHtml(lf.name || 'Fichier') + '</div><div class="text-[10px] text-slate-400">' + modFmtSize(lf.size) + (lf.type ? ' · ' + escapeHtml(lf.type) : '') + '</div></div>'
               + '<div class="flex items-center gap-1.5 shrink-0">'
@@ -27390,110 +27505,439 @@ function formatBytes(bytes, decimals = 2) {
       el.innerHTML = h;
     }
 
-    async function loadObsResources(page) {
+    var pubHubActiveTab = 'resources'; // 'resources' | 'links'
+    var pubHubStatusFilter = 'all'; // 'all' | 'pending' | 'active' | 'hidden'
+    var pubEditContext = null; // { kind: 'resource' | 'link', id: string }
+
+    function getAdminDocCardTheme(fileName, fileType) {
+      var name = String(fileName || '').toLowerCase();
+      var mime = String(fileType || '').toLowerCase();
+      if (mime.indexOf('pdf') !== -1 || name.endsWith('.pdf')) {
+        return { label: 'PDF', bg: 'linear-gradient(180deg, #DC2626 0%, #991B1B 100%)', border: 'border-red-500/80', badge: 'bg-white text-red-700' };
+      }
+      if (mime.indexOf('sheet') !== -1 || mime.indexOf('excel') !== -1 || name.endsWith('.xlsx') || name.endsWith('.xls') || name.endsWith('.csv')) {
+        return { label: 'EXCEL', bg: 'linear-gradient(180deg, #059669 0%, #047857 100%)', border: 'border-emerald-500/80', badge: 'bg-white text-emerald-700' };
+      }
+      if (mime.indexOf('word') !== -1 || name.endsWith('.docx') || name.endsWith('.doc')) {
+        return { label: 'WORD', bg: 'linear-gradient(180deg, #2563EB 0%, #1D4ED8 100%)', border: 'border-blue-500/80', badge: 'bg-white text-blue-700' };
+      }
+      if (mime.indexOf('presentation') !== -1 || mime.indexOf('powerpoint') !== -1 || name.endsWith('.pptx') || name.endsWith('.ppt')) {
+        return { label: 'PPT', bg: 'linear-gradient(180deg, #EA580C 0%, #C2410C 100%)', border: 'border-orange-500/80', badge: 'bg-white text-orange-700' };
+      }
+      if (mime.indexOf('image/') === 0 || name.endsWith('.jpg') || name.endsWith('.jpeg') || name.endsWith('.png') || name.endsWith('.webp') || name.endsWith('.gif')) {
+        return { label: 'IMAGE', bg: 'linear-gradient(180deg, #7C3AED 0%, #5B21B6 100%)', border: 'border-violet-500/80', badge: 'bg-white text-violet-700' };
+      }
+      return { label: 'DOC', bg: 'linear-gradient(180deg, #334155 0%, #1E293B 100%)', border: 'border-slate-600', badge: 'bg-white text-slate-900' };
+    }
+
+    function updatePubHubButtonsUI() {
+      var tabRes = document.getElementById('pub-tab-resources');
+      var tabLnk = document.getElementById('pub-tab-links');
+      if (tabRes && tabLnk) {
+        if (pubHubActiveTab === 'resources') {
+          tabRes.className = 'px-3.5 py-2 rounded-xl bg-sky-600 text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5 shadow-sm';
+          tabLnk.className = 'px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-extrabold cursor-pointer flex items-center gap-1.5';
+        } else {
+          tabLnk.className = 'px-3.5 py-2 rounded-xl bg-purple-600 text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5 shadow-sm';
+          tabRes.className = 'px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-extrabold cursor-pointer flex items-center gap-1.5';
+        }
+      }
+      var fMap = {
+        all: { el: document.getElementById('pub-filter-all'), activeCls: 'px-2.5 py-1.5 rounded-lg bg-slate-700 text-white font-black cursor-pointer', idleCls: 'px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:bg-slate-800 font-bold cursor-pointer' },
+        pending: { el: document.getElementById('pub-filter-pending'), activeCls: 'px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-black cursor-pointer', idleCls: 'px-2.5 py-1.5 rounded-lg bg-slate-900 border border-amber-500/40 text-amber-300 hover:bg-amber-500/15 font-bold cursor-pointer' },
+        active: { el: document.getElementById('pub-filter-active'), activeCls: 'px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-black cursor-pointer', idleCls: 'px-2.5 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/15 font-bold cursor-pointer' },
+        hidden: { el: document.getElementById('pub-filter-hidden'), activeCls: 'px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-black cursor-pointer', idleCls: 'px-2.5 py-1.5 rounded-lg bg-slate-900 border border-rose-500/35 text-rose-300 hover:bg-rose-500/15 font-bold cursor-pointer' }
+      };
+      for (var k in fMap) {
+        if (fMap[k].el) fMap[k].el.className = (pubHubStatusFilter === k ? fMap[k].activeCls : fMap[k].idleCls);
+      }
+    }
+
+    function switchPubHubTab(tab) {
+      pubHubActiveTab = tab === 'links' ? 'links' : 'resources';
+      updatePubHubButtonsUI();
+      loadUnifiedPublications(1);
+    }
+    window.switchPubHubTab = switchPubHubTab;
+
+    function setPubHubStatusFilter(status) {
+      pubHubStatusFilter = status || 'all';
+      var stInput = document.getElementById('obs-res-status');
+      if (stInput) stInput.value = pubHubStatusFilter;
+      updatePubHubButtonsUI();
+      loadUnifiedPublications(1);
+    }
+    window.setPubHubStatusFilter = setPubHubStatusFilter;
+
+    async function loadUnifiedPublications(page) {
+      updatePubHubButtonsUI();
       obsResCurrentPage = page || 1;
+      obsLinksCurrentPage = page || 1;
       var grid = document.getElementById('obs-res-grid');
       if (!grid) return;
       var q = String((document.getElementById('obs-res-search') || {}).value || '').trim();
-      var st = String((document.getElementById('obs-res-status') || {}).value || 'all');
-      grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-500 text-xs">Chargement des ressources publiées...</div>';
+      var st = pubHubStatusFilter || 'all';
+      grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-400 text-xs">⏳ Chargement des publications en cours...</div>';
 
       try {
-        var res = await modApiFetch('/api/admin/moderation/observe/resources?search=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st) + '&page=' + obsResCurrentPage);
-        var stats = res.stats || {};
-        obsResItemsCache = res.data || [];
+        var linkStatusParam = st === 'active' ? 'public' : (st === 'hidden' ? 'blocked' : st);
+        var results = await Promise.all([
+          modApiFetch('/api/admin/moderation/observe/resources?search=' + encodeURIComponent(pubHubActiveTab === 'resources' ? q : '') + '&status=' + encodeURIComponent(pubHubActiveTab === 'resources' ? st : 'all') + '&page=' + obsResCurrentPage),
+          modApiFetch('/api/admin/moderation/observe/public-links?search=' + encodeURIComponent(pubHubActiveTab === 'links' ? q : '') + '&status=' + encodeURIComponent(pubHubActiveTab === 'links' ? linkStatusParam : 'all') + '&page=' + obsLinksCurrentPage)
+        ]);
+        var resResp = results[0] || {};
+        var lnkResp = results[1] || {};
+        var rStats = resResp.stats || {};
+        var lStats = lnkResp.stats || {};
 
-        var tEl = document.getElementById('obs-res-total');
-        var aEl = document.getElementById('obs-res-active');
-        var hEl = document.getElementById('obs-res-hidden');
-        if (tEl) tEl.textContent = String(stats.total || 0);
-        if (aEl) aEl.textContent = String(stats.active || 0);
-        if (hEl) hEl.textContent = String(Number(stats.hidden || 0) + Number(stats.quarantined || 0));
+        obsResItemsCache = resResp.data || [];
+        obsLinksItemsCache = lnkResp.data || [];
 
-        if (obsResItemsCache.length === 0) {
-          grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-400 text-xs">Aucune ressource trouvée.</div>';
-          renderModPagination('obs-res-pagination', null, 'loadObsResources');
-          return;
+        var totalPending = Number(rStats.pending || 0) + Number(lStats.pending || 0);
+        var totalActive = Number(rStats.active || 0) + Number(lStats.public || 0);
+        var totalHidden = Number(rStats.hidden || 0) + Number(rStats.quarantined || 0) + Number(lStats.blocked || 0) + Number(lStats.hidden || 0);
+
+        var pEl = document.getElementById('pub-hub-pending');
+        var aEl = document.getElementById('pub-hub-active');
+        var hEl = document.getElementById('pub-hub-hidden');
+        if (pEl) pEl.textContent = String(totalPending);
+        if (aEl) aEl.textContent = String(totalActive);
+        if (hEl) hEl.textContent = String(totalHidden);
+
+        var rTotEl = document.getElementById('pub-tab-res-total');
+        var lTotEl = document.getElementById('pub-tab-links-total');
+        if (rTotEl) rTotEl.textContent = String(Number(rStats.total || 0));
+        if (lTotEl) lTotEl.textContent = String(Number(lStats.pending || 0) + Number(lStats.public || 0) + Number(lStats.blocked || 0));
+
+        var rPendBadge = document.getElementById('pub-tab-res-pending');
+        if (rPendBadge) {
+          if (Number(rStats.pending || 0) > 0) { rPendBadge.textContent = '⏳ ' + Number(rStats.pending); rPendBadge.classList.remove('hidden'); }
+          else { rPendBadge.classList.add('hidden'); }
+        }
+        var lPendBadge = document.getElementById('pub-tab-links-pending');
+        if (lPendBadge) {
+          if (Number(lStats.pending || 0) > 0) { lPendBadge.textContent = '⏳ ' + Number(lStats.pending); lPendBadge.classList.remove('hidden'); }
+          else { lPendBadge.classList.add('hidden'); }
         }
 
-        var html = '';
-        for (var i = 0; i < obsResItemsCache.length; i++) {
-          var d = obsResItemsCache[i];
-          var mStatus = d.moderation_status || 'active';
-          var isHidden = mStatus !== 'active';
-          html += '<div class="neo-card p-3.5 flex flex-col justify-between gap-3 border ' + (isHidden ? 'border-amber-500/40' : 'border-slate-800') + '">'
-            + '<div class="space-y-1.5">'
-            + '<div class="flex items-center justify-between gap-1.5 flex-wrap">'
-            + '<span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-black uppercase">' + escapeHtml(d.category || 'DOC') + '</span>'
-            + '<div class="flex items-center gap-1">'
-            + (Number(d.reports_count || 0) > 0 ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-black">🚩 ' + Number(d.reports_count) + '</span>' : '')
-            + modStatusBadge(mStatus)
-            + '</div></div>'
-            + '<h3 class="text-xs font-black text-white line-clamp-2">' + escapeHtml(d.title || d.file_name || 'Sans titre') + '</h3>'
-            + '<div class="text-[11px] text-sky-300 truncate">📄 ' + escapeHtml(d.file_name || '—') + ' · ' + modFmtSize(d.file_size) + '</div>'
-            + '<div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800/80 text-[10.5px] space-y-0.5">'
-            + '<div class="text-slate-200 font-bold">👤 ' + escapeHtml(d.user_real_name || d.author_name || 'Inconnu') + '</div>'
-            + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(d.user_email || 'Email non renseigné') + '</div>'
-            + '<div class="text-slate-400 truncate">' + escapeHtml((d.school || '—') + (d.filiere ? ' · ' + d.filiere : '') + (d.matiere_name ? ' · ' + d.matiere_name : '')) + '</div>'
-            + '</div></div>'
-            + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800 text-[11px]">'
-            + '<button type="button" onclick="previewObsResource(' + i + ')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer">👁️ Lire</button>'
-            + '<button type="button" onclick="obsResourceAction(' + i + ', \\'message\\')" class="px-2.5 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message</button>'
-            + (isHidden
-                ? '<button type="button" onclick="obsResourceAction(' + i + ', \\'show\\')" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">✅ Afficher</button>'
-                : '<button type="button" onclick="obsResourceAction(' + i + ', \\'hide\\')" class="px-2.5 py-1 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">⏸️ Masquer</button>')
-            + '<button type="button" onclick="obsResourceAction(' + i + ', \\'delete\\')" class="px-2.5 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
-            + '</div></div>';
+        var sideBadge = document.getElementById('sidebar-publications-pending-badge');
+        if (sideBadge) {
+          if (totalPending > 0) { sideBadge.textContent = totalPending > 99 ? '99+' : String(totalPending); sideBadge.classList.remove('hidden'); }
+          else { sideBadge.classList.add('hidden'); }
         }
-        grid.innerHTML = html;
-        renderModPagination('obs-res-pagination', res.pagination, 'loadObsResources');
+
+        if (pubHubActiveTab === 'resources') {
+          grid.className = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5';
+          if (obsResItemsCache.length === 0) {
+            grid.innerHTML = '<div class="col-span-full neo-card p-10 text-center text-slate-400 text-xs">Aucun fichier ressource trouvé pour ce filtre.</div>';
+            renderModPagination('obs-res-pagination', null, 'loadUnifiedPublications');
+            return;
+          }
+          var html = '';
+          for (var i = 0; i < obsResItemsCache.length; i++) {
+            var d = obsResItemsCache[i];
+            var mStatus = d.moderation_status || 'active';
+            var isLive = mStatus === 'active';
+            var isPending = mStatus === 'pending';
+            var theme = getAdminDocCardTheme(d.file_name || d.title, d.file_type);
+            var isImgFile = String(d.file_type || '').toLowerCase().indexOf('image/') === 0 || /\.(jpg|jpeg|png|webp|gif)$/i.test(String(d.file_name || ''));
+            var cardPreviewImg = isImgFile ? (d.preview_url || '') : (d.preview_thumb_url || '');
+
+            html += '<div class="rounded-2xl overflow-hidden flex flex-col justify-between shadow-lg border-2 ' + (isPending ? 'border-amber-400 ring-2 ring-amber-400/35' : theme.border) + ' bg-slate-950">'
+              /* Bandeau visuel coloré type menu Ressources (rouge PDF, vert Excel, bleu Word, etc.) */
+              + '<div style="background:' + theme.bg + '" class="p-2.5 flex flex-col gap-2">'
+              + '<div class="flex items-center justify-between gap-1.5">'
+              + '<span class="px-2 py-0.5 rounded bg-white text-slate-900 text-[10px] font-black truncate max-w-[130px]">' + escapeHtml(d.category || "Pas d'infos") + '</span>'
+              + '<div class="flex items-center gap-1 shrink-0">'
+              + '<span class="px-1.5 py-0.5 rounded text-[9.5px] font-black uppercase ' + theme.badge + '">' + theme.label + '</span>'
+              + '<span class="px-1.5 py-0.5 rounded bg-black/50 text-white text-[9.5px] font-bold">' + modFmtSize(d.file_size) + '</span>'
+              + '</div></div>'
+              /* Aperçu miniature cliquable pour lire directement */
+              + '<div onclick="previewObsResource(' + i + ')" class="relative h-36 w-full rounded-xl bg-black/40 border border-white/15 overflow-hidden flex items-center justify-center cursor-pointer group">'
+              + (cardPreviewImg
+                  ? '<img src="' + escapeHtml(cardPreviewImg) + '" alt="' + escapeHtml(d.title || 'Aperçu') + '" class="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-200" onerror="this.style.display=\\'none\\'; this.nextElementSibling.classList.remove(\\'hidden\\');" />'
+                    + '<div class="hidden flex flex-col items-center justify-center text-white/80 gap-1"><span class="text-3xl">📄</span><span class="text-[10px] font-bold">Cliquer pour lire</span></div>'
+                  : '<div class="flex flex-col items-center justify-center text-white/80 gap-1"><span class="text-3xl">📄</span><span class="text-[10px] font-bold">Cliquer pour lire</span></div>')
+              + '<div class="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-extrabold backdrop-blur-sm">👁️ Lire</div>'
+              + '<div class="absolute top-1.5 left-1.5">' + modStatusBadge(mStatus) + '</div>'
+              + '</div>'
+              + '<div class="min-w-0">'
+              + '<h3 onclick="previewObsResource(' + i + ')" class="text-xs font-black text-white truncate cursor-pointer hover:underline" title="' + escapeHtml(d.title || '') + '">' + escapeHtml(d.title || d.file_name || 'Sans titre') + '</h3>'
+              + '<div class="text-[10px] text-white/85 truncate">' + escapeHtml(d.file_name || '—') + '</div>'
+              + '</div></div>'
+              /* Corps informations vérifiables + case à cocher Publier / Retirer */
+              + '<div class="p-3 bg-slate-950 flex-1 flex flex-col justify-between gap-2.5">'
+              + '<div class="space-y-1 text-[10.5px]">'
+              + '<div class="text-slate-100 font-bold truncate">👤 ' + escapeHtml(d.user_real_name || d.author_name || 'Inconnu') + '</div>'
+              + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(d.user_email || 'Email non renseigné') + '</div>'
+              + '<div class="text-slate-300 truncate">🏫 ' + escapeHtml((d.school || 'École non précisée') + (d.filiere ? ' · ' + d.filiere : '')) + '</div>'
+              + '<div class="text-sky-300 truncate">📚 ' + escapeHtml((d.matiere_name || 'Matière non précisée') + (d.level ? ' · ' + d.level : '') + (d.country ? ' · ' + d.country : '')) + '</div>'
+              + (d.description ? '<div class="text-slate-400 line-clamp-2 italic">' + escapeHtml(d.description) + '</div>' : '')
+              + '</div>'
+              /* Case à cocher directe Accepter / Publier en ligne */
+              + '<div class="pt-2 border-t border-slate-800 space-y-2">'
+              + '<label class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border cursor-pointer transition ' + (isLive ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-200' : 'bg-amber-500/15 border-amber-500/45 text-amber-200') + '">'
+              + '<span class="text-[11px] font-black">' + (isLive ? '✅ Publié en direct (Coché)' : '☑️ Cocher pour accepter &amp; publier') + '</span>'
+              + '<input type="checkbox" ' + (isLive ? 'checked' : '') + ' onchange="togglePubResourceApproval(' + i + ', this.checked)" class="w-4 h-4 accent-emerald-500 cursor-pointer" />'
+              + '</label>'
+              + '<div class="flex flex-wrap items-center gap-1.5 text-[10.5px]">'
+              + '<button type="button" onclick="previewObsResource(' + i + ')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer">👁️ Lire</button>'
+              + '<button type="button" onclick="openPubEditModal(\\'resource\\', ' + i + ')" class="px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-indigo-200 font-bold cursor-pointer">✏️ Modifier</button>'
+              + '<button type="button" onclick="obsResourceAction(' + i + ', \\'message\\')" class="px-2 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩</button>'
+              + '<button type="button" onclick="obsResourceAction(' + i + ', \\'delete\\')" class="px-2 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️</button>'
+              + '</div></div></div></div>';
+          }
+          grid.innerHTML = html;
+          renderModPagination('obs-res-pagination', resResp.pagination, 'loadUnifiedPublications');
+        } else {
+          grid.className = 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5';
+          if (obsLinksItemsCache.length === 0) {
+            grid.innerHTML = '<div class="col-span-full neo-card p-10 text-center text-slate-400 text-xs">Aucun lien public soumis ou publié pour ce filtre. (Les liens privés et dossiers internes ne sont jamais affichés ici.)</div>';
+            renderModPagination('obs-res-pagination', null, 'loadUnifiedPublications');
+            return;
+          }
+          var lhtml = '';
+          for (var j = 0; j < obsLinksItemsCache.length; j++) {
+            var lk = obsLinksItemsCache[j];
+            var files = Array.isArray(lk.files) ? lk.files : [];
+            var lkStatus = lk.moderation_status || 'active';
+            var isLkLive = Boolean(lk.is_public && !lk.public_blocked && lkStatus === 'active');
+            var isLkPending = Boolean(lk.is_public && !lk.public_blocked && lkStatus === 'pending');
+
+            lhtml += '<div class="rounded-2xl overflow-hidden flex flex-col justify-between shadow-lg border-2 ' + (isLkPending ? 'border-amber-400 ring-2 ring-amber-400/35' : (lk.public_blocked ? 'border-rose-500/60' : 'border-purple-500/50')) + ' bg-slate-950">'
+              + '<div style="background:linear-gradient(135deg, #581C87 0%, #312E81 100%)" class="p-3 space-y-1.5">'
+              + '<div class="flex items-center justify-between gap-2">'
+              + '<span class="px-2 py-0.5 rounded bg-white text-purple-900 text-[10px] font-black uppercase">' + escapeHtml(lk.category || 'Lien public') + '</span>'
+              + (lk.public_blocked
+                  ? '<span class="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black">🚫 Public bloqué</span>'
+                  : (isLkPending
+                      ? '<span class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black">⏳ En attente</span>'
+                      : (isLkLive ? '<span class="px-2 py-0.5 rounded bg-emerald-500 text-slate-950 text-[10px] font-black">🌍 En ligne</span>' : '<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 text-[10px] font-bold">🔒 Privé</span>')))
+              + '</div>'
+              + '<h3 onclick="previewObsLink(' + j + ')" class="text-sm font-black text-white truncate cursor-pointer hover:underline">🔗 ' + escapeHtml(lk.title || 'Lien partagé') + '</h3>'
+              + '<div class="text-[10.5px] text-purple-200 font-bold">Code : ' + escapeHtml(lk.share_code || '—') + ' · ' + files.length + ' fichier(s) · ' + Number(lk.downloads_count || 0) + ' téléch.</div>'
+              + '</div>'
+              + '<div class="p-3 bg-slate-950 flex-1 flex flex-col justify-between gap-2.5">'
+              + '<div class="space-y-1.5 text-[10.5px]">'
+              + '<div class="text-slate-100 font-bold truncate">👤 ' + escapeHtml(lk.user_real_name || lk.author_name || 'Inconnu') + '</div>'
+              + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(lk.user_email || '—') + '</div>'
+              + (lk.school ? '<div class="text-slate-300 truncate">🏫 ' + escapeHtml(lk.school + (lk.country ? ' · ' + lk.country : '')) + '</div>' : '')
+              + (lk.description ? '<div class="text-slate-300 line-clamp-2 italic">' + escapeHtml(lk.description) + '</div>' : '')
+              + '<div class="pt-1 flex flex-wrap gap-1">'
+              + files.slice(0, 3).map(function(f) {
+                  var ft = getAdminDocCardTheme(f.name, f.type);
+                  return '<span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-slate-900 border border-slate-700 text-slate-200 truncate max-w-[160px]">' + ft.label + ' · ' + escapeHtml(f.name || 'Fichier') + '</span>';
+                }).join('')
+              + (files.length > 3 ? '<span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-slate-800 text-slate-300">+' + (files.length - 3) + ' autre(s)</span>' : '')
+              + '</div></div>'
+              + '<div class="pt-2 border-t border-slate-800 space-y-2">'
+              + '<label class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border cursor-pointer transition ' + (isLkLive ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-200' : 'bg-amber-500/15 border-amber-500/45 text-amber-200') + '">'
+              + '<span class="text-[11px] font-black">' + (isLkLive ? '✅ Visible dans Explorer (Coché)' : '☑️ Cocher pour accepter en public') + '</span>'
+              + '<input type="checkbox" ' + (isLkLive ? 'checked' : '') + ' onchange="togglePubLinkApproval(' + j + ', this.checked)" class="w-4 h-4 accent-emerald-500 cursor-pointer" />'
+              + '</label>'
+              + '<div class="flex flex-wrap items-center gap-1.5 text-[10.5px]">'
+              + '<button type="button" onclick="previewObsLink(' + j + ')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer">👁️ Lire (' + files.length + ')</button>'
+              + '<button type="button" onclick="openPubEditModal(\\'link\\', ' + j + ')" class="px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-indigo-200 font-bold cursor-pointer">✏️ Modifier</button>'
+              + '<button type="button" onclick="obsLinkAction(' + j + ', \\'message_owner\\')" class="px-2 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩</button>'
+              + (lk.public_blocked
+                  ? '<button type="button" onclick="obsLinkAction(' + j + ', \\'unblock_public\\')" class="px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">🔓</button>'
+                  : '<button type="button" onclick="obsLinkAction(' + j + ', \\'block_public\\')" class="px-2 py-1 rounded-lg bg-red-600/25 hover:bg-red-600/40 border border-red-500/45 text-red-200 font-bold cursor-pointer" title="Bloquer le mode public">🚫</button>')
+              + '<button type="button" onclick="obsLinkAction(' + j + ', \\'delete\\')" class="px-2 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️</button>'
+              + '</div></div></div></div>';
+          }
+          grid.innerHTML = lhtml;
+          renderModPagination('obs-res-pagination', lnkResp.pagination, 'loadUnifiedPublications');
+        }
       } catch (err) {
         grid.innerHTML = '<div class="col-span-full neo-card p-6 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
       }
     }
-    window.loadObsResources = loadObsResources;
+    window.loadUnifiedPublications = loadUnifiedPublications;
+    window.loadObsResources = loadUnifiedPublications;
+
+    async function togglePubResourceApproval(idx, shouldPublish) {
+      var d = obsResItemsCache[idx];
+      if (!d) return;
+      try {
+        var r = await modApiFetch('/api/admin/moderation/observe/resources/action', {
+          method: 'POST',
+          body: JSON.stringify({ id: d.id, action: shouldPublish ? 'approve' : 'hide', reason: shouldPublish ? '' : 'Retiré temporairement de l affichage public.' })
+        });
+        showToast('✅ ' + (r.message || (shouldPublish ? 'Ressource publiée en direct.' : 'Ressource retirée du public.')));
+        loadUnifiedPublications(obsResCurrentPage);
+      } catch (err) {
+        showToast('❌ ' + err.message);
+        loadUnifiedPublications(obsResCurrentPage);
+      }
+    }
+    window.togglePubResourceApproval = togglePubResourceApproval;
+
+    async function togglePubLinkApproval(idx, shouldPublish) {
+      var lk = obsLinksItemsCache[idx];
+      if (!lk) return;
+      try {
+        var r = await modApiFetch('/api/admin/moderation/observe/public-links/action', {
+          method: 'POST',
+          body: JSON.stringify({ id: lk.id, action: shouldPublish ? 'approve' : 'make_private', reason: shouldPublish ? '' : 'Retiré de la liste publique Explorer.' })
+        });
+        showToast('✅ ' + (r.message || (shouldPublish ? 'Lien publié dans Explorer.' : 'Lien retiré du public.')));
+        loadUnifiedPublications(obsLinksCurrentPage);
+      } catch (err) {
+        showToast('❌ ' + err.message);
+        loadUnifiedPublications(obsLinksCurrentPage);
+      }
+    }
+    window.togglePubLinkApproval = togglePubLinkApproval;
+
+    function openPubEditModal(kind, idx) {
+      var modal = document.getElementById('mod-edit-pub-modal');
+      var titleEl = document.getElementById('mod-edit-pub-title');
+      var bodyEl = document.getElementById('mod-edit-pub-body');
+      if (!modal || !titleEl || !bodyEl) return;
+
+      if (kind === 'resource') {
+        var d = obsResItemsCache[idx];
+        if (!d) return;
+        pubEditContext = { kind: 'resource', id: d.id };
+        titleEl.textContent = '✏️ Modifier la ressource : ' + (d.title || d.file_name || '');
+        var tagsStr = '';
+        try {
+          var parsedTags = typeof d.tags_json === 'string' ? JSON.parse(d.tags_json) : (Array.isArray(d.tags_json) ? d.tags_json : []);
+          if (Array.isArray(parsedTags)) tagsStr = parsedTags.join(', ');
+        } catch (e) {}
+        bodyEl.innerHTML = '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+          + '<div class="sm:col-span-2"><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Titre du document *</label><input id="pub-edit-title" type="text" value="' + escapeHtml(d.title || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Catégorie</label><input id="pub-edit-category" type="text" value="' + escapeHtml(d.category || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Matière</label><input id="pub-edit-matiere" type="text" value="' + escapeHtml(d.matiere_name || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Établissement / École</label><input id="pub-edit-school" type="text" value="' + escapeHtml(d.school || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Filière</label><input id="pub-edit-filiere" type="text" value="' + escapeHtml(d.filiere || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Niveau / Classe</label><input id="pub-edit-level" type="text" value="' + escapeHtml(d.level || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Pays</label><input id="pub-edit-country" type="text" value="' + escapeHtml(d.country || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Nom d auteur affiché</label><input id="pub-edit-author" type="text" value="' + escapeHtml(d.author_name || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Tags (séparés par virgules)</label><input id="pub-edit-tags" type="text" value="' + escapeHtml(tagsStr) + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500" /></div>'
+          + '<div class="sm:col-span-2"><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Description</label><textarea id="pub-edit-desc" rows="3" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-sky-500">' + escapeHtml(d.description || '') + '</textarea></div>'
+          + '</div>';
+      } else {
+        var lk = obsLinksItemsCache[idx];
+        if (!lk) return;
+        pubEditContext = { kind: 'link', id: lk.id };
+        titleEl.textContent = '✏️ Modifier le lien public : ' + (lk.title || '');
+        bodyEl.innerHTML = '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+          + '<div class="sm:col-span-2"><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Titre du lien *</label><input id="pub-edit-title" type="text" value="' + escapeHtml(lk.title || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-purple-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Catégorie</label><input id="pub-edit-category" type="text" value="' + escapeHtml(lk.category || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-purple-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Établissement / École</label><input id="pub-edit-school" type="text" value="' + escapeHtml(lk.school || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-purple-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Pays</label><input id="pub-edit-country" type="text" value="' + escapeHtml(lk.country || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-purple-500" /></div>'
+          + '<div><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Auteur affiché</label><input id="pub-edit-author" type="text" value="' + escapeHtml(lk.author_name || '') + '" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-purple-500" /></div>'
+          + '<div class="sm:col-span-2"><label class="block text-[10.5px] font-bold text-slate-400 mb-1">Description</label><textarea id="pub-edit-desc" rows="3" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-purple-500">' + escapeHtml(lk.description || '') + '</textarea></div>'
+          + '</div>';
+      }
+      modal.classList.remove('hidden');
+    }
+    window.openPubEditModal = openPubEditModal;
+
+    function closePubEditModal() {
+      var modal = document.getElementById('mod-edit-pub-modal');
+      if (modal) modal.classList.add('hidden');
+      pubEditContext = null;
+    }
+    window.closePubEditModal = closePubEditModal;
+
+    async function submitPubEditForm(shouldApprove) {
+      if (!pubEditContext) return;
+      var val = function(id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+      var title = val('pub-edit-title');
+      if (!title) { showToast('⚠️ Le titre est obligatoire.'); return; }
+      try {
+        if (pubEditContext.kind === 'resource') {
+          var r = await modApiFetch('/api/admin/moderation/observe/resources/action', {
+            method: 'POST',
+            body: JSON.stringify({
+              id: pubEditContext.id,
+              action: 'edit',
+              approve: Boolean(shouldApprove),
+              fields: {
+                title: title,
+                category: val('pub-edit-category'),
+                matiere_name: val('pub-edit-matiere'),
+                school: val('pub-edit-school'),
+                filiere: val('pub-edit-filiere'),
+                level: val('pub-edit-level'),
+                country: val('pub-edit-country'),
+                author_name: val('pub-edit-author'),
+                tags: val('pub-edit-tags'),
+                description: val('pub-edit-desc')
+              }
+            })
+          });
+          showToast('✅ ' + (r.message || 'Ressource mise à jour.'));
+        } else {
+          var r2 = await modApiFetch('/api/admin/moderation/observe/public-links/action', {
+            method: 'POST',
+            body: JSON.stringify({
+              id: pubEditContext.id,
+              action: 'edit',
+              approve: Boolean(shouldApprove),
+              fields: {
+                title: title,
+                category: val('pub-edit-category'),
+                school: val('pub-edit-school'),
+                country: val('pub-edit-country'),
+                author_name: val('pub-edit-author'),
+                description: val('pub-edit-desc')
+              }
+            })
+          });
+          showToast('✅ ' + (r2.message || 'Lien public mis à jour.'));
+        }
+        closePubEditModal();
+        loadUnifiedPublications(obsResCurrentPage);
+      } catch (err) {
+        showToast('❌ ' + err.message);
+      }
+    }
+    window.submitPubEditForm = submitPubEditForm;
 
     function previewObsResource(idx) {
       var d = obsResItemsCache[idx];
       if (!d) return;
-      openModPreviewModal('resource', d, { ownerName: d.user_real_name || d.author_name, ownerEmail: d.user_email });
+      openModPreviewModal('resource', d, { ownerName: d.user_real_name || d.author_name, ownerEmail: d.user_email, itemIdx: idx });
     }
     window.previewObsResource = previewObsResource;
 
     async function obsResourceAction(idx, action) {
       var d = obsResItemsCache[idx];
       if (!d) return;
-      if (action === 'show') {
+      if (action === 'show' || action === 'approve') {
         try {
           var r = await modApiFetch('/api/admin/moderation/observe/resources/action', {
             method: 'POST',
-            body: JSON.stringify({ id: d.id, action: 'show' })
+            body: JSON.stringify({ id: d.id, action: 'approve' })
           });
-          showToast('✅ ' + (r.message || 'Ressource remise en ligne.'));
-          loadObsResources(obsResCurrentPage);
+          showToast('✅ ' + (r.message || 'Ressource validée et publiée en direct.'));
+          loadUnifiedPublications(obsResCurrentPage);
         } catch (err) { showToast('❌ ' + err.message); }
         return;
       }
       var titleMap = {
-        hide: '⏸️ Masquer cette ressource de la Bibliothèque',
+        hide: '⏸️ Retirer cette ressource de la Bibliothèque',
         delete: '🗑️ Supprimer définitivement cette ressource',
         message: '📩 Envoyer un message à l auteur du fichier'
       };
       openModReasonModal({
         title: titleMap[action] || 'Action ressource',
         subtitle: (d.title || d.file_name || '') + ' · ' + (d.user_real_name || d.author_name || ''),
-        confirmText: action === 'delete' ? 'Supprimer définitivement' : (action === 'hide' ? 'Masquer' : 'Envoyer'),
+        confirmText: action === 'delete' ? 'Supprimer définitivement' : (action === 'hide' ? 'Retirer du public' : 'Envoyer'),
         confirmClass: action === 'delete' ? 'bg-rose-600 hover:bg-rose-500' : (action === 'hide' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-blue-600 hover:bg-blue-500'),
         presets: action === 'delete'
           ? ['Fichier non conforme aux règles de la Bibliothèque StudyCloud.', 'Contenu inapproprié ou hors sujet académique.', 'Doublon ou fichier corrompu / illisible.']
-          : (action === 'hide' ? ['Masqué temporairement pour vérification.'] : ['Bonjour, merci de vérifier votre fichier publié dans Ressources.']),
+          : (action === 'hide' ? ['Retiré temporairement pour vérification.'] : ['Bonjour, merci de vérifier votre fichier soumis dans Ressources.']),
         onConfirm: async function(reason, sendEmail) {
           var res = await modApiFetch('/api/admin/moderation/observe/resources/action', {
             method: 'POST',
             body: JSON.stringify({ id: d.id, action: action, reason: reason, sendEmail: sendEmail })
           });
           showToast('✅ ' + (res.message || 'Action exécutée.'));
-          loadObsResources(obsResCurrentPage);
+          loadUnifiedPublications(obsResCurrentPage);
         }
       });
     }
@@ -27757,94 +28201,36 @@ function formatBytes(bytes, decimals = 2) {
     // VUE 5D : OBSERVATION LIENS PUBLICS (#view-obs-links)
     // -------------------------------------------------------------------------
     async function loadObsLinks(page) {
-      obsLinksCurrentPage = page || 1;
-      var grid = document.getElementById('obs-links-grid');
-      if (!grid) return;
-      var q = String((document.getElementById('obs-links-search') || {}).value || '').trim();
-      var st = String((document.getElementById('obs-links-status') || {}).value || 'all');
-      grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-500 text-xs">Chargement des liens publics...</div>';
-
-      try {
-        var res = await modApiFetch('/api/admin/moderation/observe/public-links?search=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st) + '&page=' + obsLinksCurrentPage);
-        var stats = res.stats || {};
-        obsLinksItemsCache = res.data || [];
-
-        var pEl = document.getElementById('obs-links-public');
-        var bEl = document.getElementById('obs-links-blocked');
-        if (pEl) pEl.textContent = String(stats.public || 0);
-        if (bEl) bEl.textContent = String(stats.blocked || 0);
-
-        if (obsLinksItemsCache.length === 0) {
-          grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-400 text-xs">Aucun lien public trouvé.</div>';
-          renderModPagination('obs-links-pagination', null, 'loadObsLinks');
-          return;
-        }
-
-        var html = '';
-        for (var i = 0; i < obsLinksItemsCache.length; i++) {
-          var lk = obsLinksItemsCache[i];
-          var files = Array.isArray(lk.files) ? lk.files : [];
-          html += '<div class="neo-card p-4 flex flex-col justify-between gap-3 border ' + (lk.public_blocked ? 'border-rose-500/50 bg-rose-950/10' : 'border-slate-800') + '">'
-            + '<div class="space-y-2">'
-            + '<div class="flex items-start justify-between gap-2">'
-            + '<div class="min-w-0">'
-            + '<h3 class="text-sm font-black text-white truncate">🔗 ' + escapeHtml(lk.title || 'Lien partagé') + '</h3>'
-            + '<div class="text-[11px] text-purple-300 font-bold">Code : ' + escapeHtml(lk.share_code || '—') + ' · ' + files.length + ' fichier(s) · ' + Number(lk.downloads_count || 0) + ' téléch.</div>'
-            + '</div>'
-            + '<div class="flex items-center gap-1 shrink-0">'
-            + (Number(lk.reports_count || 0) > 0 ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-black">🚩 ' + Number(lk.reports_count) + '</span>' : '')
-            + (lk.public_blocked
-                ? '<span class="px-2 py-0.5 rounded bg-rose-600/30 text-rose-200 text-[10px] font-black">🚫 Public bloqué</span>'
-                : (lk.is_public ? '<span class="px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 text-[10px] font-black">🌍 Public</span>' : '<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-300 text-[10px] font-bold">🔒 Privé</span>'))
-            + '</div></div>'
-            + (lk.description ? '<div class="text-[11px] text-slate-300 line-clamp-2">' + escapeHtml(lk.description) + '</div>' : '')
-            + '<div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-[10.5px] space-y-0.5">'
-            + '<div class="text-slate-200 font-bold">👤 ' + escapeHtml(lk.user_real_name || lk.author_name || 'Inconnu') + '</div>'
-            + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(lk.user_email || '—') + '</div>'
-            + '</div></div>'
-            + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800 text-[11px]">'
-            + '<button type="button" onclick="previewObsLink(' + i + ')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer">👁️ Voir fichiers (' + files.length + ')</button>'
-            + '<button type="button" onclick="obsLinkAction(' + i + ', \\'message_owner\\')" class="px-2.5 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message</button>'
-            + (lk.is_public ? '<button type="button" onclick="obsLinkAction(' + i + ', \\'make_private\\')" class="px-2.5 py-1 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">🔒 Privé</button>' : '')
-            + (lk.public_blocked
-                ? '<button type="button" onclick="obsLinkAction(' + i + ', \\'unblock_public\\')" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">🔓 Débloquer public</button>'
-                : '<button type="button" onclick="obsLinkAction(' + i + ', \\'block_public\\')" class="px-2.5 py-1 rounded-lg bg-red-600/25 hover:bg-red-600/40 border border-red-500/45 text-red-200 font-extrabold cursor-pointer">🚫 Bloquer mode public</button>')
-            + '<button type="button" onclick="obsLinkAction(' + i + ', \\'delete\\')" class="px-2.5 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
-            + '</div></div>';
-        }
-        grid.innerHTML = html;
-        renderModPagination('obs-links-pagination', res.pagination, 'loadObsLinks');
-      } catch (err) {
-        grid.innerHTML = '<div class="col-span-full neo-card p-6 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
-      }
+      pubHubActiveTab = 'links';
+      return loadUnifiedPublications(page || 1);
     }
     window.loadObsLinks = loadObsLinks;
 
     function previewObsLink(idx) {
       var lk = obsLinksItemsCache[idx];
       if (!lk) return;
-      openModPreviewModal('public_link', lk, { ownerName: lk.user_real_name || lk.author_name, ownerEmail: lk.user_email });
+      openModPreviewModal('public_link', lk, { ownerName: lk.user_real_name || lk.author_name, ownerEmail: lk.user_email, itemIdx: idx });
     }
     window.previewObsLink = previewObsLink;
 
     async function obsLinkAction(idx, action) {
       var lk = obsLinksItemsCache[idx];
       if (!lk) return;
-      if (action === 'unblock_public') {
+      if (action === 'approve' || action === 'unblock_public') {
         try {
           var r = await modApiFetch('/api/admin/moderation/observe/public-links/action', {
             method: 'POST',
-            body: JSON.stringify({ id: lk.id, action: 'unblock_public' })
+            body: JSON.stringify({ id: lk.id, action: action })
           });
-          showToast('✅ ' + (r.message || 'Lien débloqué.'));
-          loadObsLinks(obsLinksCurrentPage);
+          showToast('✅ ' + (r.message || (action === 'approve' ? 'Lien validé et publié dans Explorer.' : 'Lien débloqué.')));
+          loadUnifiedPublications(obsLinksCurrentPage);
         } catch (err) { showToast('❌ ' + err.message); }
         return;
       }
       var map = {
         make_private: {
-          title: '🔒 Repasser ce lien en privé',
-          confirmText: 'Repasser en privé',
+          title: '🔒 Retirer ce lien du mode public',
+          confirmText: 'Retirer du public',
           confirmClass: 'bg-amber-600 hover:bg-amber-500',
           presets: ['Ce lien a été retiré de la Bibliothèque publique et repassé en privé.']
         },
@@ -27880,7 +28266,7 @@ function formatBytes(bytes, decimals = 2) {
             body: JSON.stringify({ id: lk.id, action: action, reason: reason, sendEmail: sendEmail })
           });
           showToast('✅ ' + (res.message || 'Action exécutée.'));
-          loadObsLinks(obsLinksCurrentPage);
+          loadUnifiedPublications(obsLinksCurrentPage);
         }
       });
     }
@@ -31803,6 +32189,11 @@ self.addEventListener('fetch', (event) => {
         const respHeaders = new Headers();
         respHeaders.set('Content-Type', upstreamResp.headers.get('Content-Type') || 'application/json');
         respHeaders.set('Cache-Control', 'no-store');
+        const disp = upstreamResp.headers.get('Content-Disposition');
+        if (disp) respHeaders.set('Content-Disposition', disp);
+        const len = upstreamResp.headers.get('Content-Length');
+        if (len) respHeaders.set('Content-Length', len);
+        respHeaders.set('X-Content-Type-Options', 'nosniff');
         return new Response(upstreamResp.body, {
           status: upstreamResp.status,
           headers: respHeaders,

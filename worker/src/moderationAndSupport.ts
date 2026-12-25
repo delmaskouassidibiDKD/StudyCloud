@@ -2650,7 +2650,86 @@ export async function handleModerationAndSupportRoutes(
     }
 
     // ------------------------------------------------------------------------
-    // 3.7 OBSERVATION 1 : RESSOURCES PUBLIÉES
+    // 3.6B LECTURE SÉCURISÉE R2 POUR L'ADMIN (FICHIERS EN ATTENTE, PUBLIÉS, LIENS)
+    // ------------------------------------------------------------------------
+    if (path === '/api/admin/moderation/file-preview' && (method === 'GET' || method === 'HEAD')) {
+      const rawKey = String(url.searchParams.get('key') || '').trim();
+      let key = rawKey;
+      try {
+        while (key.includes('%')) {
+          const next = decodeURIComponent(key);
+          if (next === key) break;
+          key = next;
+        }
+      } catch {}
+      if (
+        !key ||
+        key.includes('..') ||
+        key.includes('\\') ||
+        key.includes('\0') ||
+        key.startsWith('/') ||
+        key.includes('/secure/') ||
+        (!key.startsWith('published/files/') && !key.startsWith('shared-links/files/'))
+      ) {
+        return errorResponse('Clé de fichier non autorisée pour aperçu modération.', 400, origin);
+      }
+
+      const candidateBuckets = [
+        bucket,
+        rawEnv?.BUCKET,
+        rawEnv?.BUCKET_DOCUMENTS,
+        rawEnv?.BUCKET_MES_FICHIERS,
+        rawEnv?.BUCKET_IMAGES,
+        rawEnv?.BUCKET_VIDEOS,
+        rawEnv?.BUCKET_AUDIO,
+      ].filter(Boolean);
+      const seenBuckets = new Set<any>();
+      let obj: any = null;
+      for (const b of candidateBuckets) {
+        if (seenBuckets.has(b)) continue;
+        seenBuckets.add(b);
+        try {
+          obj = method === 'HEAD' ? await b.head(key) : await b.get(key);
+          if (obj) break;
+        } catch {}
+      }
+      if (!obj) {
+        return errorResponse('Fichier introuvable dans R2.', 404, origin);
+      }
+
+      const lowerKey = key.toLowerCase();
+      let contentType = String(obj.httpMetadata?.contentType || '').trim();
+      if (!contentType || contentType === 'application/octet-stream') {
+        if (lowerKey.endsWith('.pdf')) contentType = 'application/pdf';
+        else if (lowerKey.endsWith('.png')) contentType = 'image/png';
+        else if (lowerKey.endsWith('.jpg') || lowerKey.endsWith('.jpeg')) contentType = 'image/jpeg';
+        else if (lowerKey.endsWith('.webp')) contentType = 'image/webp';
+        else if (lowerKey.endsWith('.gif')) contentType = 'image/gif';
+        else if (lowerKey.endsWith('.mp4')) contentType = 'video/mp4';
+        else if (lowerKey.endsWith('.webm')) contentType = 'video/webm';
+        else if (lowerKey.endsWith('.mp3')) contentType = 'audio/mpeg';
+        else if (lowerKey.endsWith('.wav')) contentType = 'audio/wav';
+        else if (lowerKey.endsWith('.txt') || lowerKey.endsWith('.md') || lowerKey.endsWith('.csv')) contentType = 'text/plain; charset=utf-8';
+        else contentType = 'application/octet-stream';
+      }
+      // Sécurité XSS : ne jamais rendre du HTML/SVG brut exécutable inline
+      if (contentType.toLowerCase().includes('html') || contentType.toLowerCase().includes('svg') || contentType.toLowerCase().includes('javascript')) {
+        contentType = 'text/plain; charset=utf-8';
+      }
+
+      const headers = new Headers();
+      headers.set('Content-Type', contentType);
+      headers.set('Content-Disposition', 'inline');
+      headers.set('Cache-Control', 'private, no-store');
+      headers.set('X-Content-Type-Options', 'nosniff');
+      if (typeof obj.size === 'number' && obj.size >= 0) {
+        headers.set('Content-Length', String(obj.size));
+      }
+      return new Response(method === 'HEAD' ? null : obj.body, { status: 200, headers });
+    }
+
+    // ------------------------------------------------------------------------
+    // 3.7 OBSERVATION 1 : RESSOURCES PUBLIÉES & FILE DE VALIDATION
     // ------------------------------------------------------------------------
     if (path === '/api/admin/moderation/observe/resources' && method === 'GET') {
       const search = String(url.searchParams.get('search') || '').trim();
@@ -2673,10 +2752,12 @@ export async function handleModerationAndSupportRoutes(
           LOWER(COALESCE(u.name, '')) LIKE LOWER(?) OR
           LOWER(COALESCE(u.email, '')) LIKE LOWER(?) OR
           LOWER(COALESCE(d.school, '')) LIKE LOWER(?) OR
-          LOWER(COALESCE(d.matiere_name, '')) LIKE LOWER(?)
+          LOWER(COALESCE(d.filiere, '')) LIKE LOWER(?) OR
+          LOWER(COALESCE(d.matiere_name, '')) LIKE LOWER(?) OR
+          LOWER(COALESCE(d.category, '')) LIKE LOWER(?)
         )`;
         const s = `%${search}%`;
-        params.push(s, s, s, s, s, s, s);
+        params.push(s, s, s, s, s, s, s, s, s);
       }
 
       const countRow: any = await db
@@ -2694,7 +2775,7 @@ export async function handleModerationAndSupportRoutes(
            LEFT JOIN users u ON u.id = d.user_id
            LEFT JOIN user_moderation_restrictions r ON r.user_id = d.user_id
            ${where}
-           ORDER BY d.created_at DESC
+           ORDER BY CASE WHEN COALESCE(d.moderation_status, 'active') = 'pending' THEN 0 ELSE 1 END ASC, d.created_at DESC
            LIMIT ? OFFSET ?`
         )
         .bind(...params, limit, offset)
@@ -2705,33 +2786,40 @@ export async function handleModerationAndSupportRoutes(
         .prepare(
           `SELECT
              COUNT(*) as total,
+             SUM(CASE WHEN COALESCE(moderation_status, 'active') = 'pending' THEN 1 ELSE 0 END) as pending_cnt,
              SUM(CASE WHEN COALESCE(moderation_status, 'active') = 'active' THEN 1 ELSE 0 END) as active_cnt,
              SUM(CASE WHEN moderation_status = 'hidden' THEN 1 ELSE 0 END) as hidden_cnt,
              SUM(CASE WHEN moderation_status = 'quarantined' THEN 1 ELSE 0 END) as quarantined_cnt
            FROM published_documents`
         )
         .first()
-        .catch(() => ({ total: 0, active_cnt: 0, hidden_cnt: 0, quarantined_cnt: 0 }));
+        .catch(() => ({ total: 0, pending_cnt: 0, active_cnt: 0, hidden_cnt: 0, quarantined_cnt: 0 }));
 
       return jsonResponse(
         {
           success: true,
           stats: {
             total: Number(statsRow?.total || 0),
+            pending: Number(statsRow?.pending_cnt || 0),
             active: Number(statsRow?.active_cnt || 0),
             hidden: Number(statsRow?.hidden_cnt || 0),
             quarantined: Number(statsRow?.quarantined_cnt || 0),
           },
           pagination: { page, limit, total: Number(countRow?.cnt || 0), hasMore: offset + limit < Number(countRow?.cnt || 0) },
-          data: (rowsRes?.results || []).map((doc: any) => ({
-            ...doc,
-            file_url: doc.file_url || (doc.r2_key ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(doc.r2_key)}` : ''),
-            thumb_url: doc.file_url
-              ? `${doc.file_url}_thumb.png`
-              : doc.r2_key
-              ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(`${doc.r2_key}_thumb.png`)}`
-              : '',
-          })),
+          data: (rowsRes?.results || []).map((doc: any) => {
+            const key = String(doc.r2_key || '').trim();
+            return {
+              ...doc,
+              file_url: doc.file_url || (key ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(key)}` : ''),
+              thumb_url: key
+                ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(`${key}_thumb.png`)}`
+                : doc.file_url
+                ? `${doc.file_url}_thumb.png`
+                : '',
+              preview_url: key ? `/api/admin/moderation/file-preview?key=${encodeURIComponent(key)}` : '',
+              preview_thumb_url: key ? `/api/admin/moderation/file-preview?key=${encodeURIComponent(`${key}_thumb.png`)}` : '',
+            };
+          }),
         },
         200,
         origin
@@ -2741,7 +2829,7 @@ export async function handleModerationAndSupportRoutes(
     if (path === '/api/admin/moderation/observe/resources/action' && method === 'POST') {
       const body: any = await request.json().catch(() => ({}));
       const docId = String(body.id || '').trim();
-      const action = String(body.action || '').trim(); // 'hide' | 'show' | 'delete' | 'message'
+      const action = String(body.action || '').trim(); // 'approve' | 'edit' | 'hide' | 'show' | 'delete' | 'message'
       const reason = String(body.reason || body.message || '').trim();
       const sendEmail = body.sendEmail !== false;
       if (!docId || !action) return errorResponse('id et action requis.', 400, origin);
@@ -2749,8 +2837,97 @@ export async function handleModerationAndSupportRoutes(
       const live = await resolveTargetSnapshot(db, 'resource', docId);
       if (!live.found && action !== 'delete') return errorResponse('Ressource introuvable.', 404, origin);
 
+      if (action === 'edit') {
+        const fields = body.fields && typeof body.fields === 'object' ? body.fields : body;
+        const cleanTitle = String(fields.title ?? live.snapshot?.title ?? '').trim().slice(0, 220);
+        if (!cleanTitle) return errorResponse('Le titre est obligatoire.', 400, origin);
+        const cleanDesc = String(fields.description ?? live.snapshot?.description ?? '').trim().slice(0, 2000);
+        const cleanSchool = String(fields.school ?? live.snapshot?.school ?? '').trim().slice(0, 140);
+        const cleanFiliere = String(fields.filiere ?? live.snapshot?.filiere ?? '').trim().slice(0, 140);
+        const cleanMatiere = String(fields.matiere_name ?? fields.matiereName ?? live.snapshot?.matiere_name ?? '').trim().slice(0, 140);
+        const cleanLevel = String(fields.level ?? live.snapshot?.level ?? '').trim().slice(0, 80);
+        const cleanCategory = String(fields.category ?? live.snapshot?.category ?? "Pas d'informations").trim().slice(0, 80);
+        const cleanCountry = String(fields.country ?? live.snapshot?.country ?? "Côte d'Ivoire").trim().slice(0, 80);
+        const cleanAuthor = String(fields.author_name ?? fields.authorName ?? live.snapshot?.author_name ?? 'Étudiant').trim().slice(0, 120);
+        let cleanTagsJson = String(live.snapshot?.tags_json || '[]');
+        if (fields.tags !== undefined || fields.tags_json !== undefined) {
+          const rawTags = fields.tags !== undefined ? fields.tags : fields.tags_json;
+          if (Array.isArray(rawTags)) {
+            cleanTagsJson = JSON.stringify(rawTags.map((t: any) => String(t || '').trim().slice(0, 40)).filter(Boolean).slice(0, 12));
+          } else if (typeof rawTags === 'string') {
+            const trimmed = rawTags.trim();
+            if (trimmed.startsWith('[')) {
+              try {
+                const parsed = JSON.parse(trimmed);
+                if (Array.isArray(parsed)) {
+                  cleanTagsJson = JSON.stringify(parsed.map((t: any) => String(t || '').trim().slice(0, 40)).filter(Boolean).slice(0, 12));
+                }
+              } catch {
+                cleanTagsJson = JSON.stringify(trimmed.split(',').map((t) => t.trim().slice(0, 40)).filter(Boolean).slice(0, 12));
+              }
+            } else {
+              cleanTagsJson = JSON.stringify(trimmed.split(',').map((t) => t.trim().slice(0, 40)).filter(Boolean).slice(0, 12));
+            }
+          }
+        }
+        const shouldApprove = Boolean(body.approve);
+
+        await db
+          .prepare(
+            `UPDATE published_documents
+             SET title = ?, description = ?, school = ?, filiere = ?, matiere_name = ?, level = ?,
+                 category = ?, country = ?, author_name = ?, tags_json = ?,
+                 moderation_status = CASE WHEN ? = 1 THEN 'active' ELSE moderation_status END,
+                 is_public = CASE WHEN ? = 1 THEN 1 ELSE is_public END,
+                 moderation_reason = CASE WHEN ? = 1 THEN '' ELSE moderation_reason END,
+                 moderated_at = CURRENT_TIMESTAMP,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`
+          )
+          .bind(
+            cleanTitle,
+            cleanDesc,
+            cleanSchool,
+            cleanFiliere,
+            cleanMatiere,
+            cleanLevel,
+            cleanCategory,
+            cleanCountry,
+            cleanAuthor,
+            cleanTagsJson,
+            shouldApprove ? 1 : 0,
+            shouldApprove ? 1 : 0,
+            shouldApprove ? 1 : 0,
+            docId
+          )
+          .run();
+
+        if (shouldApprove && live.ownerId) {
+          await sendStudyCloudDirectEmail(db, rawEnv, {
+            userId: live.ownerId,
+            toEmail: live.ownerEmail,
+            userName: live.ownerName,
+            subject: `✅ Ressource validée et publiée — ${cleanTitle}`,
+            badgeText: 'Publication validée',
+            badgeBg: '#ecfdf5',
+            badgeColor: '#065f46',
+            title: `Votre fichier « ${cleanTitle} » est maintenant en ligne`,
+            messageBody: `Bonne nouvelle ! Votre document a été vérifié et validé par l'administration StudyCloud. Il est désormais visible et disponible pour toute la communauté dans le menu Ressources.`,
+            sendEmail: false,
+            notificationCategory: 'document',
+            itemRef: cleanTitle,
+            fetchFn,
+          });
+        }
+        return jsonResponse(
+          { success: true, message: shouldApprove ? 'Informations enregistrées et ressource publiée en direct.' : 'Informations de la ressource mises à jour.' },
+          200,
+          origin
+        );
+      }
+
       if (action === 'hide') {
-        const finalReason = reason || 'Masquée par un administrateur StudyCloud.';
+        const finalReason = reason || 'Retirée de l’affichage public par un administrateur StudyCloud.';
         await setTargetModerationStatus(db, 'resource', docId, 'hidden', finalReason);
         if (live.ownerId) {
           await appendModerationHistory(db, live.ownerId, { action: 'resource_hidden', targetType: 'resource', targetId: docId, targetTitle: live.title, reason: finalReason });
@@ -2772,17 +2949,38 @@ export async function handleModerationAndSupportRoutes(
             });
           }
         }
-        return jsonResponse({ success: true, message: 'Fichier masqué de Ressources.' }, 200, origin);
+        return jsonResponse({ success: true, message: 'Fichier retiré de Ressources.' }, 200, origin);
       }
 
-      if (action === 'show') {
-        await setTargetModerationStatus(db, 'resource', docId, 'active', '');
+      if (action === 'show' || action === 'approve') {
+        const wasPending = String(live.snapshot?.moderation_status || '').toLowerCase() === 'pending';
+        await db
+          .prepare("UPDATE published_documents SET moderation_status = 'active', is_public = 1, moderation_reason = '', moderated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .bind(docId)
+          .run();
         await db
           .prepare("UPDATE content_reports SET status = 'dismissed', admin_action = 'approved', resolved_at = CURRENT_TIMESTAMP WHERE target_type = 'resource' AND target_id = ? AND status IN ('pending','quarantined')")
           .bind(docId)
           .run()
           .catch(() => {});
-        return jsonResponse({ success: true, message: 'Fichier remis en ligne dans Ressources.' }, 200, origin);
+        if ((action === 'approve' || wasPending) && live.ownerId) {
+          await sendStudyCloudDirectEmail(db, rawEnv, {
+            userId: live.ownerId,
+            toEmail: live.ownerEmail,
+            userName: live.ownerName,
+            subject: `✅ Ressource validée et publiée — ${live.title}`,
+            badgeText: 'Publication validée',
+            badgeBg: '#ecfdf5',
+            badgeColor: '#065f46',
+            title: `Votre fichier « ${live.title} » est maintenant en ligne`,
+            messageBody: `Bonne nouvelle ! Votre document a été vérifié et validé par l'administration StudyCloud. Il est désormais visible et disponible pour tous dans le menu Ressources.`,
+            sendEmail: false,
+            notificationCategory: 'document',
+            itemRef: live.title,
+            fetchFn,
+          });
+        }
+        return jsonResponse({ success: true, message: 'Ressource validée et publiée en direct dans Ressources.' }, 200, origin);
       }
 
       if (action === 'delete') {
@@ -3153,23 +3351,26 @@ export async function handleModerationAndSupportRoutes(
     }
 
     // ------------------------------------------------------------------------
-    // 3.9 OBSERVATION 3 : LIENS PUBLICS
+    // 3.9 OBSERVATION 3 : LIENS PUBLICS (EXCLUSIVEMENT PUBLICS / EN ATTENTE — JAMAIS STAGING NI PRIVÉS)
     // ------------------------------------------------------------------------
     if (path === '/api/admin/moderation/observe/public-links' && method === 'GET') {
       const search = String(url.searchParams.get('search') || '').trim();
-      const status = String(url.searchParams.get('status') || 'all').trim(); // 'all' | 'public' | 'blocked' | 'quarantined'
+      const status = String(url.searchParams.get('status') || 'all').trim(); // 'all' | 'pending' | 'public' | 'blocked' | 'quarantined'
       const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
       const limit = Math.max(1, Math.min(80, parseInt(url.searchParams.get('limit') || '24', 10) || 24));
       const offset = (page - 1) * limit;
 
-      let where = 'WHERE (sf.is_public = 1 OR COALESCE(sf.public_blocked, 0) = 1 OR COALESCE(sf.moderation_status, \'active\') != \'active\')';
+      const basePrivacyClause = "sf.id NOT LIKE 'staging_%' AND COALESCE(sf.share_code, '') NOT LIKE 'staging_%'";
+      let where = `WHERE ${basePrivacyClause} AND (sf.is_public = 1 OR COALESCE(sf.public_blocked, 0) = 1 OR sf.moderation_status IN ('pending', 'hidden', 'quarantined'))`;
       const params: any[] = [];
-      if (status === 'public') {
-        where = "WHERE sf.is_public = 1 AND COALESCE(sf.public_blocked, 0) = 0 AND COALESCE(sf.moderation_status, 'active') = 'active'";
+      if (status === 'pending') {
+        where = `WHERE ${basePrivacyClause} AND sf.is_public = 1 AND COALESCE(sf.public_blocked, 0) = 0 AND sf.moderation_status = 'pending'`;
+      } else if (status === 'public' || status === 'active') {
+        where = `WHERE ${basePrivacyClause} AND sf.is_public = 1 AND COALESCE(sf.public_blocked, 0) = 0 AND COALESCE(sf.moderation_status, 'active') = 'active'`;
       } else if (status === 'blocked') {
-        where = 'WHERE COALESCE(sf.public_blocked, 0) = 1';
-      } else if (status === 'quarantined') {
-        where = "WHERE sf.moderation_status IN ('hidden', 'quarantined')";
+        where = `WHERE ${basePrivacyClause} AND COALESCE(sf.public_blocked, 0) = 1`;
+      } else if (status === 'quarantined' || status === 'hidden') {
+        where = `WHERE ${basePrivacyClause} AND sf.moderation_status IN ('hidden', 'quarantined')`;
       }
       if (search) {
         where += ` AND (
@@ -3199,7 +3400,7 @@ export async function handleModerationAndSupportRoutes(
            LEFT JOIN users u ON u.id = sf.user_id
            LEFT JOIN user_moderation_restrictions r ON r.user_id = sf.user_id
            ${where}
-           ORDER BY sf.created_at DESC
+           ORDER BY CASE WHEN sf.moderation_status = 'pending' THEN 0 ELSE 1 END ASC, sf.created_at DESC
            LIMIT ? OFFSET ?`
         )
         .bind(...params, limit, offset)
@@ -3218,32 +3419,39 @@ export async function handleModerationAndSupportRoutes(
           ...safeSf,
           is_public: Number(sf.is_public || 0) === 1,
           public_blocked: Number(sf.public_blocked || 0) === 1,
-          files: (fRes?.results || []).map((f: any) => ({
-            id: f.id,
-            name: f.name,
-            size: Number(f.size || 0),
-            type: f.type || '',
-            r2_key: f.r2_key || '',
-            file_url: f.file_url || (f.r2_key ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(f.r2_key)}` : ''),
-          })),
+          files: (fRes?.results || []).map((f: any) => {
+            const fKey = String(f.r2_key || '').trim();
+            return {
+              id: f.id,
+              name: f.name,
+              size: Number(f.size || 0),
+              type: f.type || '',
+              r2_key: fKey,
+              file_url: f.file_url || (fKey ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(fKey)}` : ''),
+              preview_url: fKey ? `/api/admin/moderation/file-preview?key=${encodeURIComponent(fKey)}` : '',
+            };
+          }),
         });
       }
 
       const statsRow: any = await db
         .prepare(
           `SELECT
+             SUM(CASE WHEN is_public = 1 AND COALESCE(public_blocked, 0) = 0 AND moderation_status = 'pending' THEN 1 ELSE 0 END) as pending_cnt,
              SUM(CASE WHEN is_public = 1 AND COALESCE(public_blocked, 0) = 0 AND COALESCE(moderation_status,'active') = 'active' THEN 1 ELSE 0 END) as public_cnt,
              SUM(CASE WHEN COALESCE(public_blocked, 0) = 1 THEN 1 ELSE 0 END) as blocked_cnt,
              SUM(CASE WHEN moderation_status IN ('hidden','quarantined') THEN 1 ELSE 0 END) as hidden_cnt
-           FROM shared_folders`
+           FROM shared_folders
+           WHERE id NOT LIKE 'staging_%' AND COALESCE(share_code, '') NOT LIKE 'staging_%'`
         )
         .first()
-        .catch(() => ({ public_cnt: 0, blocked_cnt: 0, hidden_cnt: 0 }));
+        .catch(() => ({ pending_cnt: 0, public_cnt: 0, blocked_cnt: 0, hidden_cnt: 0 }));
 
       return jsonResponse(
         {
           success: true,
           stats: {
+            pending: Number(statsRow?.pending_cnt || 0),
             public: Number(statsRow?.public_cnt || 0),
             blocked: Number(statsRow?.blocked_cnt || 0),
             hidden: Number(statsRow?.hidden_cnt || 0),
@@ -3262,9 +3470,111 @@ export async function handleModerationAndSupportRoutes(
       const action = String(body.action || '').trim();
       const reason = String(body.reason || body.message || '').trim();
       const sendEmail = body.sendEmail !== false;
-      if (!shareId || !action) return errorResponse('id et action requis.', 400, origin);
+      if (!shareId || !action || shareId.startsWith('staging_')) return errorResponse('id et action requis.', 400, origin);
 
       const live = await resolveTargetSnapshot(db, 'public_link', shareId);
+      if (!live.found && action !== 'delete') return errorResponse('Lien public introuvable.', 404, origin);
+
+      if (action === 'approve') {
+        await db
+          .prepare(
+            `UPDATE shared_folders
+             SET is_public = 1,
+                 public_blocked = 0,
+                 public_block_reason = '',
+                 moderation_status = 'active',
+                 moderated_at = CURRENT_TIMESTAMP,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND id NOT LIKE 'staging_%'`
+          )
+          .bind(shareId)
+          .run();
+        await db
+          .prepare("UPDATE content_reports SET status = 'dismissed', admin_action = 'approved', resolved_at = CURRENT_TIMESTAMP WHERE target_type = 'public_link' AND target_id = ? AND status IN ('pending','quarantined')")
+          .bind(shareId)
+          .run()
+          .catch(() => {});
+        if (live.ownerId) {
+          await sendStudyCloudDirectEmail(db, rawEnv, {
+            userId: live.ownerId,
+            toEmail: live.ownerEmail,
+            userName: live.ownerName,
+            subject: `✅ Lien public validé — ${live.title}`,
+            badgeText: 'Lien public validé',
+            badgeBg: '#ecfdf5',
+            badgeColor: '#065f46',
+            title: `Votre lien « ${live.title} » est maintenant en ligne`,
+            messageBody: `Bonne nouvelle ! Votre lien partagé a été vérifié et validé par l'administration StudyCloud. Il est désormais visible dans Explorer → Liens publics.`,
+            sendEmail: false,
+            notificationCategory: 'moderation',
+            itemRef: live.title,
+            fetchFn,
+          });
+        }
+        return jsonResponse({ success: true, message: 'Lien validé et publié en direct dans Explorer.' }, 200, origin);
+      }
+
+      if (action === 'edit') {
+        const fields = body.fields && typeof body.fields === 'object' ? body.fields : body;
+        const cleanTitle = String(fields.title ?? live.snapshot?.title ?? '').trim().slice(0, 180);
+        if (!cleanTitle) return errorResponse('Le titre du lien est obligatoire.', 400, origin);
+        const cleanDesc = String(fields.description ?? live.snapshot?.description ?? '').trim().slice(0, 1500);
+        const cleanCat = String(fields.category ?? live.snapshot?.category ?? 'Cours').trim().slice(0, 80);
+        const cleanSchool = String(fields.school ?? live.snapshot?.school ?? '').trim().slice(0, 120);
+        const cleanCountry = String(fields.country ?? live.snapshot?.country ?? "Côte d'Ivoire").trim().slice(0, 80);
+        const cleanAuthor = String(fields.author_name ?? fields.authorName ?? live.snapshot?.author_name ?? 'Étudiant').trim().slice(0, 100);
+        const shouldApprove = Boolean(body.approve);
+
+        await db
+          .prepare(
+            `UPDATE shared_folders
+             SET title = ?, description = ?, category = ?, school = ?, country = ?, author_name = ?,
+                 is_public = CASE WHEN ? = 1 THEN 1 ELSE is_public END,
+                 public_blocked = CASE WHEN ? = 1 THEN 0 ELSE public_blocked END,
+                 public_block_reason = CASE WHEN ? = 1 THEN '' ELSE public_block_reason END,
+                 moderation_status = CASE WHEN ? = 1 THEN 'active' ELSE moderation_status END,
+                 moderated_at = CURRENT_TIMESTAMP,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND id NOT LIKE 'staging_%'`
+          )
+          .bind(
+            cleanTitle,
+            cleanDesc,
+            cleanCat,
+            cleanSchool,
+            cleanCountry,
+            cleanAuthor,
+            shouldApprove ? 1 : 0,
+            shouldApprove ? 1 : 0,
+            shouldApprove ? 1 : 0,
+            shouldApprove ? 1 : 0,
+            shareId
+          )
+          .run();
+
+        if (shouldApprove && live.ownerId) {
+          await sendStudyCloudDirectEmail(db, rawEnv, {
+            userId: live.ownerId,
+            toEmail: live.ownerEmail,
+            userName: live.ownerName,
+            subject: `✅ Lien public validé — ${cleanTitle}`,
+            badgeText: 'Lien public validé',
+            badgeBg: '#ecfdf5',
+            badgeColor: '#065f46',
+            title: `Votre lien « ${cleanTitle} » est maintenant en ligne`,
+            messageBody: `Bonne nouvelle ! Votre lien partagé a été vérifié et validé par l'administration StudyCloud. Il est désormais visible dans Explorer → Liens publics.`,
+            sendEmail: false,
+            notificationCategory: 'moderation',
+            itemRef: cleanTitle,
+            fetchFn,
+          });
+        }
+        return jsonResponse(
+          { success: true, message: shouldApprove ? 'Informations enregistrées et lien publié en direct.' : 'Informations du lien mises à jour.' },
+          200,
+          origin
+        );
+      }
 
       if (action === 'make_private' || action === 'block_public') {
         const isBlock = action === 'block_public';
@@ -3273,12 +3583,13 @@ export async function handleModerationAndSupportRoutes(
           .prepare(
             `UPDATE shared_folders
              SET is_public = 0,
+                 moderation_status = CASE WHEN ? = 1 THEN 'hidden' ELSE 'active' END,
                  public_blocked = CASE WHEN ? = 1 THEN 1 ELSE public_blocked END,
                  public_block_reason = CASE WHEN ? = 1 THEN ? ELSE public_block_reason END,
                  moderated_at = CURRENT_TIMESTAMP
-             WHERE id = ?`
+             WHERE id = ? AND id NOT LIKE 'staging_%'`
           )
-          .bind(isBlock ? 1 : 0, isBlock ? 1 : 0, finalReason, shareId)
+          .bind(isBlock ? 1 : 0, isBlock ? 1 : 0, isBlock ? 1 : 0, finalReason, shareId)
           .run();
         if (live.ownerId) {
           await appendModerationHistory(db, live.ownerId, {
@@ -3306,12 +3617,12 @@ export async function handleModerationAndSupportRoutes(
             fetchFn,
           });
         }
-        return jsonResponse({ success: true, message: isBlock ? 'Lien repassé privé et bloqué.' : 'Lien repassé privé.' }, 200, origin);
+        return jsonResponse({ success: true, message: isBlock ? 'Lien repassé privé et bloqué.' : 'Lien retiré du public.' }, 200, origin);
       }
 
       if (action === 'unblock_public') {
         await db
-          .prepare("UPDATE shared_folders SET public_blocked = 0, public_block_reason = '', moderation_status = 'active', moderated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .prepare("UPDATE shared_folders SET public_blocked = 0, public_block_reason = '', moderation_status = 'active', moderated_at = CURRENT_TIMESTAMP WHERE id = ? AND id NOT LIKE 'staging_%'")
           .bind(shareId)
           .run();
         return jsonResponse({ success: true, message: 'Blocage levé : ce lien peut être remis en public.' }, 200, origin);

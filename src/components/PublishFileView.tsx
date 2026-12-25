@@ -1377,7 +1377,7 @@ export const PublishFileView: React.FC<PublishFileViewProps> = ({ onBack, onPubl
               <div className="flex-1 min-w-0">
                 <h4 className="text-sm font-black leading-tight">
                   {topNotification.publishedFiles.length > 0
-                    ? 'Publication réussie !'
+                    ? 'Envoyé pour validation !'
                     : (topNotification.forbiddenFiles && topNotification.forbiddenFiles.length > 0)
                     ? 'Fichier(s) non autorisé(s)'
                     : (topNotification.rejectedFiles && topNotification.rejectedFiles.length > 0)
@@ -1387,7 +1387,7 @@ export const PublishFileView: React.FC<PublishFileViewProps> = ({ onBack, onPubl
                 {topNotification.publishedFiles.length > 0 && (
                   <div className="mt-1.5 text-xs text-emerald-100 font-medium space-y-1">
                     <p>
-                      Les fichiers suivants ont été publiés avec succès :
+                      Les fichiers suivants ont bien été reçus. Ils apparaîtront dans Ressources dès validation par l’administration :
                     </p>
                     <div className="flex flex-wrap gap-1 mt-1">
                       {topNotification.publishedFiles.map((fn, idx) => (

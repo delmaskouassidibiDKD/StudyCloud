@@ -5488,13 +5488,13 @@ async function runScheduledR2D1Reconciliation(env: any, rawEnv: any): Promise<{ 
   if (!env?.DB) return { purgedPublished, purgedShareFiles, purgedShares };
 
   try {
-    const pubRes = await env.DB.prepare('SELECT * FROM published_documents LIMIT 250').all<any>().catch(() => ({ results: [] }));
+    const pubRes = await env.DB.prepare("SELECT * FROM published_documents WHERE COALESCE(moderation_status, 'active') != 'pending' LIMIT 250").all<any>().catch(() => ({ results: [] }));
     const pubCheck = await reconcileD1RowsWithR2(env, rawEnv, {
       table: 'published_documents',
       rows: pubRes?.results || [],
       category: 'documents',
       requireR2: true,
-      graceMs: 0,
+      graceMs: 24 * 60 * 60 * 1000,
     });
     purgedPublished = pubCheck.purgedCount;
 
@@ -12535,20 +12535,28 @@ a:hover{transform:translateY(-2px)}
         let downloadAllowedForRequest = true;
 
         // Sécurité C1 : pour published/files/*, vérifier qu'une entrée active existe réellement dans published_documents
-        // (ou que l'auteur authentifié consulte son propre upload en cours de publication) — jamais de scan privé !
+        // (ou que l'auteur authentifié / administrateur consulte une ressource en attente ou masquée) — jamais de scan privé !
         if (key.startsWith('published/files/') && env.DB) {
           const basePubKey = key.endsWith('_thumb.png') ? key.slice(0, -'_thumb.png'.length) : key;
+          const isAdminReq = verifyAdminApiAuth(request, rawEnv).ok;
           const pubCheck: any = await env.DB.prepare(
-            'SELECT id, user_id, public_blocked FROM published_documents WHERE r2_key = ? OR r2_key = ? LIMIT 1'
+            'SELECT id, user_id, moderation_status FROM published_documents WHERE r2_key = ? OR r2_key = ? LIMIT 1'
           ).bind(key, basePubKey).first().catch(() => null);
           if (pubCheck) {
-            if (Number(pubCheck.public_blocked || 0) === 1) {
+            const modStatus = String(pubCheck.moderation_status || 'active').toLowerCase();
+            if (modStatus !== 'active' && !isAdminReq) {
               const reqPubUid = await extractRequestUserId();
               if (!reqPubUid || String(pubCheck.user_id || '') !== reqPubUid) {
-                return errorResponse('Ressource désactivée par la modération', 403, origin);
+                return errorResponse(
+                  modStatus === 'pending'
+                    ? 'Ressource en attente de validation par la modération'
+                    : 'Ressource désactivée par la modération',
+                  403,
+                  origin
+                );
               }
             }
-          } else {
+          } else if (!isAdminReq) {
             const reqPubUid = await extractRequestUserId();
             const isOwnPendingPublish = Boolean(reqPubUid && key.startsWith(`published/files/${reqPubUid}/`));
             if (!isOwnPendingPublish) {
@@ -13018,7 +13026,7 @@ a:hover{transform:translateY(-2px)}
           foundRecord = await env.DB.prepare('SELECT id, user_id, r2_key, extension, name, file_url, "mes-fichiers" as category FROM files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
         }
         if (!foundRecord) {
-          foundRecord = await env.DB.prepare('SELECT id, user_id, r2_key, file_type as extension, title as name, file_url, "documents" as category, 1 as is_published_public FROM published_documents WHERE id = ? AND COALESCE(public_blocked, 0) = 0 LIMIT 1').bind(fileId).first().catch(() => null);
+          foundRecord = await env.DB.prepare("SELECT id, user_id, r2_key, file_type as extension, title as name, file_url, 'documents' as category, 1 as is_published_public FROM published_documents WHERE id = ? AND COALESCE(moderation_status, 'active') = 'active' LIMIT 1").bind(fileId).first().catch(() => null);
         }
         if (!foundRecord) {
           foundRecord = await env.DB.prepare('SELECT id, user_id, r2_key, extension, name, file_url, COALESCE(source_category, category, "audio") as category, 1 as is_private_record FROM trash_files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
@@ -19525,8 +19533,8 @@ a:hover{transform:translateY(-2px)}
             : crypto.randomUUID();
 
           await env.DB.prepare(`
-            INSERT OR IGNORE INTO shared_folders (id, user_id, share_code, share_url, title, author_name)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO shared_folders (id, user_id, share_code, share_url, title, author_name, is_public)
+            VALUES (?, ?, ?, ?, ?, ?, 0)
           `).bind(
             `staging_${userId}`,
             userId,
@@ -19786,7 +19794,7 @@ a:hover{transform:translateY(-2px)}
           // Sécurité anti-IDOR (C-6) : vérifier la propriété positive stricte si l'ID existe déjà
           const existingShareOwner: any = rawClientId
             ? await env.DB.prepare(
-                'SELECT user_id, password_hash, share_code FROM shared_folders WHERE id = ? LIMIT 1'
+                'SELECT user_id, password_hash, share_code, is_public, moderation_status FROM shared_folders WHERE id = ? LIMIT 1'
               ).bind(rawClientId).first().catch(() => null)
             : null;
           if (
@@ -19963,13 +19971,25 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
+          await ensureModerationAndSupportTables(env.DB);
+          const alreadyApprovedPublic = Boolean(
+            existingShareOwner &&
+            Number(existingShareOwner.is_public || 0) === 1 &&
+            String(existingShareOwner.moderation_status || '').toLowerCase() === 'active'
+          );
+          const finalShareModStatus = finalIsPublic === 1
+            ? (alreadyApprovedPublic ? 'active' : 'pending')
+            : (String(existingShareOwner?.moderation_status || 'active').toLowerCase() === 'pending'
+                ? 'active'
+                : String(existingShareOwner?.moderation_status || 'active'));
+
           await env.DB.prepare(`
             INSERT INTO shared_folders (
               id, user_id, share_code, share_url, qr_code_data, title, description, category,
-              author_name, school, country, is_public, is_password_protected, password_hash,
+              author_name, school, country, is_public, moderation_status, is_password_protected, password_hash,
               allow_download, expires_at, total_size, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
               share_code = COALESCE(shared_folders.share_code, excluded.share_code),
               share_url = COALESCE(excluded.share_url, shared_folders.share_url),
@@ -19981,6 +20001,7 @@ a:hover{transform:translateY(-2px)}
               school = excluded.school,
               country = excluded.country,
               is_public = excluded.is_public,
+              moderation_status = excluded.moderation_status,
               is_password_protected = excluded.is_password_protected,
               password_hash = excluded.password_hash,
               allow_download = excluded.allow_download,
@@ -20001,6 +20022,7 @@ a:hover{transform:translateY(-2px)}
             String(school || '').trim().slice(0, 120),
             finalCountry,
             finalIsPublic,
+            finalShareModStatus,
             isPasswordProtected ? 1 : 0,
             finalPasswordHash,
             finalAllowDownload,
@@ -20089,6 +20111,8 @@ a:hover{transform:translateY(-2px)}
             country: finalCountry,
             totalSize: computedTotalSize,
             isPublic: finalIsPublic === 1,
+            moderationStatus: finalShareModStatus,
+            pendingApproval: finalShareModStatus === 'pending',
             allowDownload: finalAllowDownload === 1,
             expiresAt: finalExpiresAt,
           }, 201, origin);
@@ -20113,7 +20137,8 @@ a:hover{transform:translateY(-2px)}
 
         const reqCodeUserId = await extractRequestUserId();
         const isOwner = Boolean(reqCodeUserId && folder.user_id && String(folder.user_id) === reqCodeUserId);
-        if (!isOwner && (Number(folder.public_blocked || 0) === 1 || (folder.moderation_status && String(folder.moderation_status).toLowerCase() !== 'active'))) {
+        const shareCodeModStatus = String(folder.moderation_status || 'active').toLowerCase();
+        if (!isOwner && (Number(folder.public_blocked || 0) === 1 || (shareCodeModStatus !== 'active' && shareCodeModStatus !== 'pending'))) {
           return errorResponse('Ce partage a été désactivé par la modération', 403, origin);
         }
         if (!isOwner && isShareFolderExpired(folder)) {
@@ -20154,7 +20179,8 @@ a:hover{transform:translateY(-2px)}
         if (!requestingUserId || requestingUserId === 'default-user') {
           return errorResponse('Authentification requise pour modifier un partage', 401, origin);
         }
-        const owner = await env.DB.prepare('SELECT user_id, allow_download FROM shared_folders WHERE id = ?').bind(shareId).first<any>();
+        await ensureModerationAndSupportTables(env.DB);
+        const owner = await env.DB.prepare('SELECT user_id, allow_download, is_public, moderation_status, title FROM shared_folders WHERE id = ?').bind(shareId).first<any>();
         if (!owner) return errorResponse('Partage introuvable', 404, origin);
         if (!owner.user_id || owner.user_id === 'default-user' || String(owner.user_id) !== requestingUserId) {
           return errorResponse('Non autorisé : vous ne pouvez modifier que vos propres partages', 403, origin);
@@ -20167,6 +20193,20 @@ a:hover{transform:translateY(-2px)}
         const description = body.description !== undefined ? String(body.description || '').trim().slice(0, 1500) : null;
 
         if (isPublic === 1) {
+          const userModRestr: any = await env.DB.prepare(
+            'SELECT public_link_blocked, public_link_block_reason FROM user_moderation_restrictions WHERE user_id = ? LIMIT 1'
+          ).bind(requestingUserId).first().catch(() => null);
+          if (Number(userModRestr?.public_link_blocked || 0) === 1) {
+            return jsonResponse(
+              {
+                success: false,
+                publicBlocked: true,
+                error: String(userModRestr?.public_link_block_reason || '').trim() || PUBLIC_LINK_BLOCKED_MESSAGE,
+              },
+              403,
+              origin
+            );
+          }
           const blockCheck = await isSharedFolderPublicBlocked(env.DB, shareId);
           if (blockCheck.blocked) {
             return jsonResponse(
@@ -20181,24 +20221,48 @@ a:hover{transform:translateY(-2px)}
           }
         }
 
+        const wasAlreadyApprovedPublic =
+          Number(owner.is_public || 0) === 1 &&
+          String(owner.moderation_status || '').toLowerCase() === 'active';
+        const nextModStatus = isPublic === 1
+          ? (wasAlreadyApprovedPublic ? 'active' : 'pending')
+          : (String(owner.moderation_status || 'active').toLowerCase() === 'pending'
+              ? 'active'
+              : String(owner.moderation_status || 'active'));
+
         if (description !== null) {
           await env.DB.prepare(`
             UPDATE shared_folders 
-            SET is_public = ?, allow_download = ?, description = ?, updated_at = CURRENT_TIMESTAMP 
+            SET is_public = ?, moderation_status = ?, allow_download = ?, description = ?, updated_at = CURRENT_TIMESTAMP 
             WHERE id = ? AND user_id = ?
-          `).bind(isPublic, allowDownload, description, shareId, requestingUserId).run();
+          `).bind(isPublic, nextModStatus, allowDownload, description, shareId, requestingUserId).run();
         } else {
           await env.DB.prepare(`
             UPDATE shared_folders 
-            SET is_public = ?, allow_download = ?, updated_at = CURRENT_TIMESTAMP 
+            SET is_public = ?, moderation_status = ?, allow_download = ?, updated_at = CURRENT_TIMESTAMP 
             WHERE id = ? AND user_id = ?
-          `).bind(isPublic, allowDownload, shareId, requestingUserId).run();
+          `).bind(isPublic, nextModStatus, allowDownload, shareId, requestingUserId).run();
+        }
+
+        if (isPublic === 1 && nextModStatus === 'pending') {
+          await createNotification(
+            env.DB,
+            requestingUserId,
+            'Lien soumis pour validation',
+            `Votre demande de mise en public pour le lien "${owner.title || 'Lien partagé'}" a bien été envoyée. Il apparaîtra dans Explorer dès validation par l'administration.`,
+            `Lien public • ${owner.title || 'Partage'}`,
+            'moderation'
+          ).catch(() => {});
         }
 
         return jsonResponse({
           success: true,
-          message: 'Visibilité mise à jour',
+          message: nextModStatus === 'pending'
+            ? "Demande envoyée ! Votre lien apparaîtra dans Explorer dès validation par l'administration."
+            : 'Visibilité mise à jour',
           isPublic: isPublic === 1,
+          moderationStatus: nextModStatus,
+          pendingApproval: nextModStatus === 'pending',
           allowDownload: allowDownload === 1
         }, 200, origin);
       }
@@ -26679,16 +26743,9 @@ a:hover{transform:translateY(-2px)}
 
           query += ' ORDER BY created_at DESC';
           const { results } = await env.DB.prepare(query).bind(...params).all();
-          // Réconciliation stricte en direct R2 -> D1 : exclure et purger immédiatement de D1
-          // toute ressource publiée dont le fichier physique n'existe pas dans R2
-          const { validRows: reconciledDocs } = await reconcileD1RowsWithR2(env, rawEnv, {
-            table: 'published_documents',
-            rows: results || [],
-            category: 'documents',
-            requireR2: true,
-            graceMs: 0,
-          });
-          let docsList: any[] = reconciledDocs;
+          // Ne jamais purger destructivement les documents publiés lors d'une simple lecture publique
+          // (l'intégrité R2 est déjà vérifiée à la publication et par le cron planifié avec délai de grâce 24h)
+          let docsList: any[] = results || [];
 
           // ALGORITHME DE RECOMMANDATION INTELLIGENT PERSONNALISÉ & ROTATION DYNAMIQUE
           // Si sort === 'recent', on conserve strictement le tri chronologique pur
@@ -26977,17 +27034,19 @@ a:hover{transform:translateY(-2px)}
             }, 400, origin);
           }
 
+          await ensureModerationAndSupportTables(env.DB);
           const docId = id || crypto.randomUUID();
           const finalCountry = country || "Côte d'Ivoire";
           const finalIsPublic = isPublic !== undefined ? (isPublic ? 1 : 0) : 1;
+          const initialModStatus = 'pending';
 
           await env.DB.prepare(`
             INSERT INTO published_documents (
               id, user_id, title, description, school, filiere, matiere_name, level, category,
               author_name, country, info_mode, file_name, file_size, file_type, r2_key, file_url,
-              is_public, tags_json, updated_at
+              is_public, moderation_status, tags_json, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
               title = excluded.title,
               description = excluded.description,
@@ -27005,6 +27064,7 @@ a:hover{transform:translateY(-2px)}
               r2_key = COALESCE(excluded.r2_key, published_documents.r2_key),
               file_url = COALESCE(excluded.file_url, published_documents.file_url),
               is_public = excluded.is_public,
+              moderation_status = excluded.moderation_status,
               tags_json = excluded.tags_json,
               updated_at = CURRENT_TIMESTAMP
             WHERE published_documents.user_id = excluded.user_id
@@ -27027,15 +27087,16 @@ a:hover{transform:translateY(-2px)}
             verifiedR2Key,
             stripMediaTokenFromUrl(fileUrl || '') || `${url.origin}/api/storage/file/${encodeURIComponent(verifiedR2Key)}`,
             finalIsPublic,
+            initialModStatus,
             tagsJson || '[]'
           ).run();
 
-          // Notification automatique dans l'application pour le dépôt de document
+          // Notification automatique dans l'application pour le dépôt en attente de validation
           await createNotification(
             env.DB,
             userId,
-            "Confirmation de dépôt de document",
-            `Votre document "${title}" a été partagé avec succès dans la communauté StudyCloud. Il est désormais indexé et disponible pour vos camarades.`,
+            "Document envoyé pour validation",
+            `Votre document "${title}" a bien été reçu. Il est en cours de vérification par l'administration et apparaîtra dans Ressources dès validation.`,
             `${matiereName || category || 'Ressource'} • ${title}`,
             "document"
           );
@@ -27043,6 +27104,8 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({
             success: true,
             id: docId,
+            pendingApproval: true,
+            moderationStatus: initialModStatus,
             title,
             country: finalCountry,
             isPublic: finalIsPublic === 1
