@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Bell,
@@ -645,16 +646,19 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
       <aside className="hidden lg:block w-[262px] shrink-0 h-full min-h-0">{renderSidebarContent()}</aside>
 
       {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-[110] lg:hidden bg-black/50 backdrop-blur-[1px] flex"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setMobileMenuOpen(false);
-          }}
-        >
-          <div className="w-[278px] max-w-[85vw] h-full shadow-2xl">{renderSidebarContent()}</div>
-        </div>
-      )}
+      {mobileMenuOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[99980] lg:hidden bg-black/55 backdrop-blur-[1px] flex"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setMobileMenuOpen(false);
+            }}
+          >
+            <div className="w-[278px] max-w-[85vw] h-full shadow-2xl">{renderSidebarContent()}</div>
+          </div>,
+          document.body
+        )}
 
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col h-full min-h-0 overflow-hidden">
@@ -921,22 +925,25 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
       )}
 
       {/* Toast Notification */}
-      {toast && (
-        <div
-          className={`fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-[140] px-4 py-2.5 rounded-xl shadow-xl border text-[12.5px] font-medium flex items-center gap-2 max-w-sm ${
-            toast.tone === 'error'
-              ? 'bg-[#FEF2F2] dark:bg-[#3A1619] border-[#FECACA] dark:border-[#6B262C] text-[#B91C1C] dark:text-[#FCA5A5]'
-              : 'bg-[#16242E] dark:bg-[#D6A75E] border-transparent text-white dark:text-[#0B1116]'
-          }`}
-        >
-          {toast.tone === 'error' ? (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          )}
-          <span>{toast.msg}</span>
-        </div>
-      )}
+      {toast &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-[100000] px-4 py-2.5 rounded-xl shadow-xl border text-[12.5px] font-medium flex items-center gap-2 max-w-sm ${
+              toast.tone === 'error'
+                ? 'bg-[#FEF2F2] dark:bg-[#3A1619] border-[#FECACA] dark:border-[#6B262C] text-[#B91C1C] dark:text-[#FCA5A5]'
+                : 'bg-[#16242E] dark:bg-[#D6A75E] border-transparent text-white dark:text-[#0B1116]'
+            }`}
+          >
+            {toast.tone === 'error' ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{toast.msg}</span>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -655,8 +656,8 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
       </div>
 
       {/* MODALE CARNET DE SANTÉ ÉQUIPEMENT */}
-      {historyAsset && (
-        <div className="fixed inset-0 z-[130] bg-slate-950/60 flex items-center justify-center p-4">
+      {historyAsset && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[99990] bg-slate-950/60 flex items-center justify-center p-4">
           <div className="w-full max-w-2xl max-h-[85vh] rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-[#293746] flex items-center justify-between gap-2">
               <div>
@@ -733,12 +734,13 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* MODALE QR CODE ÉTIQUETTE (fond blanc protégé mp-preserve-white) */}
-      {qrAsset && (
-        <div className="fixed inset-0 z-[130] bg-slate-950/60 flex items-center justify-center p-4">
+      {qrAsset && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[99990] bg-slate-950/60 flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] overflow-hidden shadow-2xl">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-[#293746] flex items-center justify-between">
               <span className="text-xs font-bold">Étiquette QR sécurisée · {qrAsset.code}</span>
@@ -787,7 +789,8 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

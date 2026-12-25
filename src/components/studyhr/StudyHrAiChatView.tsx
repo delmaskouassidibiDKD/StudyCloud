@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowRight,
@@ -1416,8 +1417,8 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       {/* Sidebar historique (desktop fixe + drawer mobile) */}
       <aside
         className={`${
-          historyOpen ? 'fixed inset-y-0 left-0 z-40 flex' : 'hidden lg:flex'
-        } w-[280px] shrink-0 flex-col border-r border-slate-200 bg-slate-50/80 dark:border-[#243240] dark:bg-[#101821]`}
+          historyOpen ? 'absolute inset-y-0 left-0 z-40 flex shadow-2xl' : 'hidden lg:flex'
+        } w-[280px] max-w-[85%] shrink-0 flex-col border-r border-slate-200 bg-slate-50/95 dark:border-[#243240] dark:bg-[#101821]`}
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-3 dark:border-[#243240]">
           <div className="flex items-center gap-2">
@@ -1589,7 +1590,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
       {historyOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+          className="absolute inset-0 z-30 bg-black/50 lg:hidden"
           onClick={() => setHistoryOpen(false)}
         />
       )}
@@ -2429,60 +2430,63 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       </div>
 
       {/* Alerte modèle réservé aux crédits IA payants */}
-      {paidCreditsAlert.open && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-          onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
-        >
+      {paidCreditsAlert.open &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="w-full max-w-md rounded-2xl border border-amber-300/60 dark:border-amber-500/30 bg-white dark:bg-[#0D142B] p-5 shadow-2xl space-y-4"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[99995] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+            onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
           >
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-300">
-                <Lock className="w-5 h-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Crédits IA payants requis
-                </h3>
-                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  {paidCreditsAlert.message ||
-                    `Le modèle « ${paidCreditsAlert.modelName} » nécessite des crédits IA achetés. Les crédits gratuits ne peuvent pas être utilisés sur ce modèle.`}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
-              >
-                Fermer
-              </button>
-              {onOpenPricing && (
+            <div
+              className="w-full max-w-md rounded-2xl border border-amber-300/60 dark:border-amber-500/30 bg-white dark:bg-[#0D142B] p-5 shadow-2xl space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-300">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Crédits IA payants requis
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    {paidCreditsAlert.message ||
+                      `Le modèle « ${paidCreditsAlert.modelName} » nécessite des crédits IA achetés. Les crédits gratuits ne peuvent pas être utilisés sur ce modèle.`}
+                  </p>
+                </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setPaidCreditsAlert({ open: false, modelName: '' });
-                    onOpenPricing('ai');
-                  }}
-                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm"
+                  onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-white"
                 >
-                  Acheter des crédits IA
+                  <X className="w-4 h-4" />
                 </button>
-              )}
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
+                >
+                  Fermer
+                </button>
+                {onOpenPricing && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaidCreditsAlert({ open: false, modelName: '' });
+                      onOpenPricing('ai');
+                    }}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm"
+                  >
+                    Acheter des crédits IA
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

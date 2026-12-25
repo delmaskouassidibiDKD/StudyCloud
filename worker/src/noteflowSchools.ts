@@ -24,6 +24,8 @@
  * ============================================================================
  */
 
+import { evaluateUserBillingGuard } from './billingEmailAndPolicy';
+
 export interface NoteFlowSchoolDeps {
   db: any;
   rawEnv: any;
@@ -716,47 +718,137 @@ async function formatSubmissionRow(row: any, jwtSecret: string): Promise<any> {
 export async function computeNoteFlowSchoolsStorageForOwner(
   db: any,
   ownerUserId: string
-): Promise<{ r2Bytes: number; d1Bytes: number; filesCount: number }> {
-  if (!db || !ownerUserId) return { r2Bytes: 0, d1Bytes: 0, filesCount: 0 };
+): Promise<{ r2Bytes: number; d1TextBytes: number; d1Bytes: number; d1RowsCount: number; filesCount: number }> {
+  if (!db || !ownerUserId) return { r2Bytes: 0, d1TextBytes: 0, d1Bytes: 0, d1RowsCount: 0, filesCount: 0 };
   try {
     await ensureNoteFlowSchoolTables(db);
-    const logoStats: any = await db
-      .prepare(`SELECT COUNT(logo_r2_key) AS cnt, COALESCE(SUM(logo_size_bytes), 0) AS bytes FROM nf_school_spaces WHERE owner_user_id = ?`)
-      .bind(ownerUserId)
-      .first()
-      .catch(() => null);
-    const subStats: any = await db
-      .prepare(
-        `SELECT
-           COUNT(*) AS subCnt,
-           COALESCE(SUM(pdf_size_bytes + word_size_bytes + excel_size_bytes + extra_size_bytes), 0) AS r2Bytes,
-           COALESCE(SUM(LENGTH(COALESCE(structured_data_json, '')) + 512), 0) AS d1Bytes
-         FROM nf_grade_submissions s
-         INNER JOIN nf_school_spaces sp ON sp.id = s.school_space_id
-         WHERE sp.owner_user_id = ?`
-      )
-      .bind(ownerUserId)
-      .first()
-      .catch(() => null);
-    const packStats: any = await db
-      .prepare(
-        `SELECT
-           COUNT(*) AS packCnt,
-           COALESCE(SUM(excel_size_bytes + pdf_size_bytes + word_size_bytes), 0) AS r2Bytes
-         FROM nf_official_export_packs p
-         INNER JOIN nf_school_spaces sp ON sp.id = p.school_space_id
-         WHERE sp.owner_user_id = ?`
-      )
-      .bind(ownerUserId)
-      .first()
-      .catch(() => null);
+    const [schoolStats, memberStats, structureStats, teacherStats, subStats, auditStats, packStats] = await Promise.all([
+      db
+        .prepare(
+          `SELECT
+             COUNT(*) AS cnt,
+             COUNT(logo_r2_key) AS logoCnt,
+             COALESCE(SUM(logo_size_bytes), 0) AS logoBytes,
+             COALESCE(SUM(LENGTH(COALESCE(name, '')) + LENGTH(COALESCE(short_name, '')) + LENGTH(COALESCE(motto, '')) + LENGTH(COALESCE(address, '')) + LENGTH(COALESCE(email, '')) + LENGTH(COALESCE(phone, '')) + LENGTH(COALESCE(logo_r2_key, ''))), 0) AS textBytes
+           FROM nf_school_spaces
+           WHERE owner_user_id = ?`
+        )
+        .bind(ownerUserId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          `SELECT
+             COUNT(*) AS cnt,
+             COALESCE(SUM(LENGTH(COALESCE(m.member_email, '')) + LENGTH(COALESCE(m.member_name, '')) + LENGTH(COALESCE(m.role, ''))), 0) AS textBytes
+           FROM nf_school_members m
+           INNER JOIN nf_school_spaces sp ON sp.id = m.school_space_id
+           WHERE sp.owner_user_id = ?`
+        )
+        .bind(ownerUserId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          `SELECT
+             COUNT(*) AS cnt,
+             COALESCE(SUM(LENGTH(COALESCE(st.name, '')) + LENGTH(COALESCE(st.code, '')) + LENGTH(COALESCE(st.academic_year, ''))), 0) AS textBytes
+           FROM nf_school_structure st
+           INNER JOIN nf_school_spaces sp ON sp.id = st.school_space_id
+           WHERE sp.owner_user_id = ?`
+        )
+        .bind(ownerUserId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          `SELECT
+             COUNT(*) AS cnt,
+             COALESCE(SUM(LENGTH(COALESCE(t.full_name, '')) + LENGTH(COALESCE(t.email, '')) + LENGTH(COALESCE(t.phone, '')) + LENGTH(COALESCE(t.speciality, '')) + LENGTH(COALESCE(t.assigned_classes_json, '')) + LENGTH(COALESCE(t.assigned_subjects_json, '')) + LENGTH(COALESCE(t.assignments_json, ''))), 0) AS textBytes
+           FROM nf_school_teachers t
+           INNER JOIN nf_school_spaces sp ON sp.id = t.school_space_id
+           WHERE sp.owner_user_id = ?`
+        )
+        .bind(ownerUserId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          `SELECT
+             COUNT(*) AS subCnt,
+             COALESCE(SUM(s.pdf_size_bytes + s.word_size_bytes + s.excel_size_bytes + s.extra_size_bytes), 0) AS r2Bytes,
+             COALESCE(SUM(
+               (CASE WHEN s.pdf_r2_key IS NOT NULL THEN 1 ELSE 0 END) +
+               (CASE WHEN s.word_r2_key IS NOT NULL THEN 1 ELSE 0 END) +
+               (CASE WHEN s.excel_r2_key IS NOT NULL THEN 1 ELSE 0 END) +
+               (CASE WHEN s.extra_r2_key IS NOT NULL THEN 1 ELSE 0 END)
+             ), 0) AS r2FilesCnt,
+             COALESCE(SUM(LENGTH(COALESCE(s.structured_data_json, '')) + LENGTH(COALESCE(s.teacher_note, '')) + LENGTH(COALESCE(s.review_comment, '')) + LENGTH(COALESCE(s.teacher_name, '')) + LENGTH(COALESCE(s.class_name, '')) + LENGTH(COALESCE(s.subject_name, ''))), 0) AS textBytes
+           FROM nf_grade_submissions s
+           INNER JOIN nf_school_spaces sp ON sp.id = s.school_space_id
+           WHERE sp.owner_user_id = ?`
+        )
+        .bind(ownerUserId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          `SELECT
+             COUNT(*) AS cnt,
+             COALESCE(SUM(LENGTH(COALESCE(a.action, '')) + LENGTH(COALESCE(a.actor_label, '')) + LENGTH(COALESCE(a.details_json, ''))), 0) AS textBytes
+           FROM nf_submission_audit_logs a
+           INNER JOIN nf_school_spaces sp ON sp.id = a.school_space_id
+           WHERE sp.owner_user_id = ?`
+        )
+        .bind(ownerUserId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          `SELECT
+             COUNT(*) AS packCnt,
+             COALESCE(SUM(p.excel_size_bytes + p.pdf_size_bytes + p.word_size_bytes), 0) AS r2Bytes,
+             COALESCE(SUM(
+               (CASE WHEN p.excel_r2_key IS NOT NULL THEN 1 ELSE 0 END) +
+               (CASE WHEN p.pdf_r2_key IS NOT NULL THEN 1 ELSE 0 END) +
+               (CASE WHEN p.word_r2_key IS NOT NULL THEN 1 ELSE 0 END)
+             ), 0) AS r2FilesCnt,
+             COALESCE(SUM(LENGTH(COALESCE(p.title, '')) + LENGTH(COALESCE(p.selected_classes_json, '')) + LENGTH(COALESCE(p.summary_json, ''))), 0) AS textBytes
+           FROM nf_official_export_packs p
+           INNER JOIN nf_school_spaces sp ON sp.id = p.school_space_id
+           WHERE sp.owner_user_id = ?`
+        )
+        .bind(ownerUserId)
+        .first()
+        .catch(() => null),
+    ]);
+
+    const d1RowsCount =
+      Number(schoolStats?.cnt || 0) +
+      Number(memberStats?.cnt || 0) +
+      Number(structureStats?.cnt || 0) +
+      Number(teacherStats?.cnt || 0) +
+      Number(subStats?.subCnt || 0) +
+      Number(auditStats?.cnt || 0) +
+      Number(packStats?.packCnt || 0);
+    const d1TextBytes =
+      Number(schoolStats?.textBytes || 0) +
+      Number(memberStats?.textBytes || 0) +
+      Number(structureStats?.textBytes || 0) +
+      Number(teacherStats?.textBytes || 0) +
+      Number(subStats?.textBytes || 0) +
+      Number(auditStats?.textBytes || 0) +
+      Number(packStats?.textBytes || 0);
+
     return {
-      r2Bytes: Number(logoStats?.bytes || 0) + Number(subStats?.r2Bytes || 0) + Number(packStats?.r2Bytes || 0),
-      d1Bytes: Number(subStats?.d1Bytes || 0),
-      filesCount: Number(logoStats?.cnt || 0) + Number(subStats?.subCnt || 0) + Number(packStats?.packCnt || 0),
+      r2Bytes: Number(schoolStats?.logoBytes || 0) + Number(subStats?.r2Bytes || 0) + Number(packStats?.r2Bytes || 0),
+      d1TextBytes,
+      d1Bytes: d1TextBytes + d1RowsCount * 160,
+      d1RowsCount,
+      filesCount: Number(schoolStats?.logoCnt || 0) + Number(subStats?.r2FilesCnt || 0) + Number(packStats?.r2FilesCnt || 0),
     };
   } catch {
-    return { r2Bytes: 0, d1Bytes: 0, filesCount: 0 };
+    return { r2Bytes: 0, d1TextBytes: 0, d1Bytes: 0, d1RowsCount: 0, filesCount: 0 };
   }
 }
 
@@ -908,7 +1000,23 @@ async function processGradeSubmission(params: {
   const totalIncomingBytes =
     uploads.reduce((acc, u) => acc + u.bytes.byteLength, 0) + new TextEncoder().encode(structuredJson).byteLength + 512;
 
-  // Vérification stricte du quota de stockage sur le compte propriétaire de l'Espace École
+  // Vérification stricte de la facturation & du quota de stockage sur le compte propriétaire de l'Espace École
+  if (school.owner_user_id) {
+    const ownerGuard = await evaluateUserBillingGuard(db, String(school.owner_user_id)).catch(() => null);
+    if (
+      ownerGuard &&
+      (ownerGuard.fullAccountBlocked ||
+        ownerGuard.readOnlyBlocked ||
+        ownerGuard.blockedSubscriptions.some((s) => s.productType === 'storage'))
+    ) {
+      return errorResponse(
+        "L'espace établissement est actuellement en lecture seule suite à la facturation. Contactez la direction de l'école.",
+        403,
+        origin,
+        { code: 'BILLING_STORAGE_READ_ONLY', billingBlocked: true }
+      );
+    }
+  }
   if (checkStorageQuota && school.owner_user_id) {
     const quota = await checkStorageQuota(String(school.owner_user_id), totalIncomingBytes);
     if (!quota.allowed) {
@@ -1818,6 +1926,26 @@ export async function handleNoteFlowSchoolRoutes(
     const gradingScale = Math.max(5, Math.min(100, Number(body.gradingScale || 20) || 20));
     const brandColor = /^#[0-9a-fA-F]{6}$/.test(String(body.brandColor || '')) ? String(body.brandColor) : '#00313d';
 
+    const creatorGuard = await evaluateUserBillingGuard(db, userId).catch(() => null);
+    if (
+      creatorGuard &&
+      (creatorGuard.fullAccountBlocked ||
+        creatorGuard.readOnlyBlocked ||
+        creatorGuard.blockedSubscriptions.some((s) => s.productType === 'storage'))
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          billingBlocked: true,
+          code: 'BILLING_STORAGE_READ_ONLY',
+          error:
+            'Création impossible : votre compte ou abonnement de stockage est actuellement en lecture seule suite à la facturation.',
+        },
+        403,
+        origin
+      );
+    }
+
     let logoR2Key: string | null = null;
     let logoSizeBytes = 0;
 
@@ -1828,9 +1956,9 @@ export async function handleNoteFlowSchoolRoutes(
         return errorResponse('Logo invalide (PNG, JPG ou WebP, 600 Ko maximum).', 400, origin);
       }
       if (checkStorageQuota) {
-        const quota = await checkStorageQuota(userId, bytes.byteLength);
+        const quota = await checkStorageQuota(userId, bytes.byteLength + 4096);
         if (!quota.allowed) {
-          return errorResponse(quota.error || 'Espace de stockage StudyCloud insuffisant pour ce logo.', 413, origin, {
+          return errorResponse(quota.error || 'Espace de stockage StudyCloud insuffisant pour créer cet établissement.', 413, origin, {
             code: 'STORAGE_QUOTA_EXCEEDED',
           });
         }
@@ -1841,6 +1969,13 @@ export async function handleNoteFlowSchoolRoutes(
         logoR2Key = `noteflow-schools/${schoolId}/logo.${ext}`;
         await bucket.put(logoR2Key, bytes, { httpMetadata: { contentType: mime } });
         logoSizeBytes = bytes.byteLength;
+      }
+    } else if (checkStorageQuota) {
+      const quota = await checkStorageQuota(userId, 4096);
+      if (!quota.allowed) {
+        return errorResponse(quota.error || 'Espace de stockage StudyCloud insuffisant pour créer cet établissement.', 413, origin, {
+          code: 'STORAGE_QUOTA_EXCEEDED',
+        });
       }
     }
 
@@ -1947,7 +2082,7 @@ export async function handleNoteFlowSchoolRoutes(
     }
 
     await logAudit(db, schoolId, userId, actorLabel, 'school_created', schoolId, { name, schoolCode });
-    if (recalculateUserStorage && logoSizeBytes > 0) recalculateUserStorage(userId).catch(() => {});
+    if (recalculateUserStorage) recalculateUserStorage(userId).catch(() => {});
 
     return jsonResponse(
       {
@@ -1984,6 +2119,62 @@ export async function handleNoteFlowSchoolRoutes(
     if (!school) {
       return errorResponse('Établissement introuvable.', 404, origin);
     }
+
+    const schoolOwnerId = String(school.owner_user_id || userId);
+    const isSchoolWrite = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+    const isReadOnlyLookupPost = subPath === 'teachers/verify-studycloud-user';
+    if (isSchoolWrite && !isReadOnlyLookupPost) {
+      const ownerGuard = await evaluateUserBillingGuard(db, schoolOwnerId).catch(() => null);
+      if (ownerGuard?.fullAccountBlocked) {
+        return jsonResponse(
+          {
+            success: false,
+            billingBlocked: true,
+            code: 'BILLING_OWNER_ACCOUNT_BLOCKED',
+            error:
+              'L’espace établissement est temporairement suspendu suite à la facturation du compte créateur.',
+          },
+          403,
+          origin
+        );
+      }
+      if (
+        method !== 'DELETE' &&
+        !subPath.endsWith('/bulk-delete') &&
+        ownerGuard &&
+        (ownerGuard.readOnlyBlocked || ownerGuard.blockedSubscriptions.some((s) => s.productType === 'storage'))
+      ) {
+        return jsonResponse(
+          {
+            success: false,
+            billingBlocked: true,
+            code: 'BILLING_STORAGE_READ_ONLY',
+            error:
+              'L’espace établissement est actuellement en lecture seule suite à la facturation du stockage sur le compte créateur.',
+          },
+          403,
+          origin
+        );
+      }
+      if (
+        method !== 'DELETE' &&
+        !subPath.endsWith('/bulk-delete') &&
+        subPath !== 'export-packs' &&
+        checkStorageQuota
+      ) {
+        const q = await checkStorageQuota(schoolOwnerId, 2048);
+        if (!q.allowed) {
+          return errorResponse(
+            q.error || 'Espace de stockage StudyCloud du créateur insuffisant pour enregistrer cette modification.',
+            413,
+            origin,
+            { code: 'STORAGE_QUOTA_EXCEEDED' }
+          );
+        }
+      }
+    }
+
+    const schoolResponse = await (async (): Promise<Response | null> => {
 
     // PUT /api/noteflow/schools/:id — Mettre à jour le profil de l'école (director / censor)
     if (!subPath && method === 'PUT') {
@@ -3337,6 +3528,15 @@ export async function handleNoteFlowSchoolRoutes(
       await logAudit(db, schoolId, userId, actorLabel, 'export_pack_revoked', packId, { title: existing.title });
       if (recalculateUserStorage) recalculateUserStorage(String(school.owner_user_id)).catch(() => {});
       return jsonResponse({ success: true }, 200, origin);
+    }
+    return null;
+    })();
+
+    if (schoolResponse) {
+      if (isSchoolWrite && !isReadOnlyLookupPost && schoolResponse.status >= 200 && schoolResponse.status < 400 && recalculateUserStorage) {
+        recalculateUserStorage(schoolOwnerId).catch(() => {});
+      }
+      return schoolResponse;
     }
   }
 

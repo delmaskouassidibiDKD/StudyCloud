@@ -2020,6 +2020,9 @@ export async function handleMaintProAiRoutes(
       items: safeItems,
     };
 
+    const quotaLogErr = await enforceQuota(Math.max(1024, replyContent.length * 2 + JSON.stringify(execPayload).length));
+    if (quotaLogErr) return quotaLogErr;
+
     const msgId = generateId('aimsg');
     const ts = Date.now();
     await db.batch([
@@ -2688,7 +2691,7 @@ export async function handleMaintProAiRoutes(
       );
     }
 
-    // 2a. Garde-fou abonnement / compte bloqué pour impayé (même garde-fou global StudyCloud)
+    // 2a. Garde-fou abonnement / compte bloqué pour impayé (IA + stockage StudyCloud)
     const aiGuard = await evaluateUserBillingGuard(db, userId).catch(() => null);
     if (aiGuard && (aiGuard.fullAccountBlocked || aiGuard.blockedSubscriptions.some((s) => s.productType === 'ai'))) {
       return jsonResponse(
@@ -2703,6 +2706,21 @@ export async function handleMaintProAiRoutes(
         origin
       );
     }
+    if (aiGuard && (aiGuard.readOnlyBlocked || aiGuard.blockedSubscriptions.some((s) => s.productType === 'storage'))) {
+      return jsonResponse(
+        {
+          success: false,
+          billingBlocked: true,
+          code: 'BILLING_STORAGE_READ_ONLY',
+          error:
+            'Votre espace de stockage est actuellement en lecture seule suite à la facturation. Régularisez dans « Mes abonnements ».',
+        },
+        403,
+        origin
+      );
+    }
+    const aiStorageErr = await enforceQuota(Math.max(4096, prompt.length * 4));
+    if (aiStorageErr) return aiStorageErr;
 
     // 2b. Vérification stricte du solde de crédits IA (et restriction crédits payants si coché dans le Tableau de Bord)
     const currentCredits = await ensureAndGetUserAiCredits(db, userId);

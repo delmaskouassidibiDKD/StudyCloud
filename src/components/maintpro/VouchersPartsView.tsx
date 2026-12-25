@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Camera,
   Check,
@@ -915,8 +916,8 @@ export const VouchersPartsView: React.FC<VouchersPartsViewProps> = ({
       )}
 
       {/* MODALE INSPECTION PHOTO & SIGNATURE DU BON */}
-      {inspectVoucher && (
-        <div className="fixed inset-0 z-[130] bg-slate-950/60 flex items-center justify-center p-4">
+      {inspectVoucher && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[99990] bg-slate-950/60 flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] overflow-hidden shadow-2xl">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-[#293746] flex items-center justify-between">
               <span className="text-xs font-bold">Justificatifs · {inspectVoucher.number}</span>
@@ -939,12 +940,13 @@ export const VouchersPartsView: React.FC<VouchersPartsViewProps> = ({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* MODALE SIGNATURE TACTILE (canvas protégé mp-preserve-white pour visibilité parfaite en mode sombre) */}
-      {signingVoucher && (
-        <div className="fixed inset-0 z-[130] bg-slate-950/60 flex items-center justify-center p-4">
+      {signingVoucher && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[99990] bg-slate-950/60 flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] overflow-hidden shadow-2xl">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-[#293746] flex items-center justify-between">
               <div>
@@ -984,7 +986,8 @@ export const VouchersPartsView: React.FC<VouchersPartsViewProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

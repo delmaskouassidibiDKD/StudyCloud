@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Building2, X } from 'lucide-react';
 
 export type BadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'violet';
@@ -186,15 +187,15 @@ export const HrModal: React.FC<{
           ? 'max-w-4xl'
           : 'max-w-xl';
 
-  return (
+  const modalNode = (
     <div
-      className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[99990] bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-6 overflow-y-auto"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`w-full ${maxW} bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#243446] rounded-t-2xl sm:rounded-xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden`}
+        className={`w-full ${maxW} bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#243446] rounded-t-2xl sm:rounded-xl shadow-2xl max-h-[88dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden`}
       >
         <div className="px-5 py-4 border-b border-[#EFECE4] dark:border-[#1E2B38] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
@@ -220,6 +221,8 @@ export const HrModal: React.FC<{
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 };
 
 export const Field: React.FC<{

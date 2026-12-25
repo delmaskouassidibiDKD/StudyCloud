@@ -1538,14 +1538,21 @@ async function createNotification(
 export async function computeStudyHrStorageForOwner(
   db: any,
   userId: string
-): Promise<{ r2Bytes: number; filesCount: number; d1Bytes: number; d1RowsCount: number }> {
+): Promise<{ r2Bytes: number; filesCount: number; d1TextBytes: number; d1Bytes: number; d1RowsCount: number }> {
   try {
     const orgs = await db
-      .prepare(`SELECT id FROM shr_organizations WHERE owner_user_id = ?`)
+      .prepare(
+        `SELECT id,
+                LENGTH(COALESCE(name, '')) + LENGTH(COALESCE(legal_name, '')) + LENGTH(COALESCE(country, '')) + LENGTH(COALESCE(logo_url, '')) AS textBytes
+         FROM shr_organizations
+         WHERE owner_user_id = ?`
+      )
       .bind(userId)
       .all()
       .catch(() => ({ results: [] }));
-    const orgIds: string[] = (orgs?.results || []).map((r: any) => String(r.id)).filter(Boolean);
+    const orgRows: any[] = orgs?.results || [];
+    const orgIds: string[] = orgRows.map((r: any) => String(r.id)).filter(Boolean);
+    const orgTextBytes = orgRows.reduce((acc: number, r: any) => acc + Number(r?.textBytes || 0), 0);
 
     if (orgIds.length === 0) {
       const [aiConvStats, aiMsgStats] = await Promise.all([
@@ -1555,7 +1562,7 @@ export async function computeStudyHrStorageForOwner(
           .first()
           .catch(() => null),
         db
-          .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(proposed_actions_json, '')) + LENGTH(COALESCE(sources_json, '')) + LENGTH(COALESCE(attachments_json, ''))), 0) AS textBytes FROM shr_ai_messages WHERE user_id = ?`)
+          .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(proposed_actions_json, '')) + LENGTH(COALESCE(sources_json, '')) + LENGTH(COALESCE(attachments_json, '')) + LENGTH(COALESCE(followups_json, ''))), 0) AS textBytes FROM shr_ai_messages WHERE user_id = ?`)
           .bind(userId)
           .first()
           .catch(() => null),
@@ -1565,6 +1572,7 @@ export async function computeStudyHrStorageForOwner(
       return {
         r2Bytes: 0,
         filesCount: 0,
+        d1TextBytes: aiTextBytes,
         d1Bytes: aiTextBytes + aiRows * 160,
         d1RowsCount: aiRows,
       };
@@ -1594,6 +1602,10 @@ export async function computeStudyHrStorageForOwner(
       auditStats,
       notifStats,
       memStats,
+      financeStats,
+      contactStats,
+      dealStats,
+      reminderStats,
       miscRowCounts,
     ] = await Promise.all([
       db
@@ -1607,15 +1619,18 @@ export async function computeStudyHrStorageForOwner(
         .first()
         .catch(() => ({ cnt: 0, textBytes: 0 })),
       db
-        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(proposed_actions_json, '')) + LENGTH(COALESCE(sources_json, '')) + LENGTH(COALESCE(attachments_json, ''))), 0) AS textBytes FROM shr_ai_messages WHERE tenant_id IN (${placeholders}) OR user_id = ?`)
+        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(proposed_actions_json, '')) + LENGTH(COALESCE(sources_json, '')) + LENGTH(COALESCE(attachments_json, '')) + LENGTH(COALESCE(followups_json, ''))), 0) AS textBytes FROM shr_ai_messages WHERE tenant_id IN (${placeholders}) OR user_id = ?`)
         .bind(...orgIds, userId)
         .first()
         .catch(() => ({ cnt: 0, textBytes: 0 })),
-      countTenantTable('shr_employees', `LENGTH(COALESCE(first_name,'')) + LENGTH(COALESCE(last_name,'')) + LENGTH(COALESCE(email,'')) + LENGTH(COALESCE(job_title,'')) + LENGTH(COALESCE(notes,'')) + LENGTH(COALESCE(confidential_notes,''))`),
+      countTenantTable(
+        'shr_employees',
+        `LENGTH(COALESCE(first_name,'')) + LENGTH(COALESCE(last_name,'')) + LENGTH(COALESCE(preferred_name,'')) + LENGTH(COALESCE(email,'')) + LENGTH(COALESCE(phone,'')) + LENGTH(COALESCE(job_title,'')) + LENGTH(COALESCE(address,'')) + LENGTH(COALESCE(national_id,'')) + LENGTH(COALESCE(emergency_contact_name,'')) + LENGTH(COALESCE(emergency_contact_phone,'')) + LENGTH(COALESCE(bank_iban,'')) + LENGTH(COALESCE(hr_confidential_notes,'')) + LENGTH(COALESCE(avatar_url,''))`
+      ),
       countTenantTable('shr_departments', `LENGTH(COALESCE(name,'')) + LENGTH(COALESCE(code,''))`),
       countTenantTable('shr_contracts', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(benefits,'')) + LENGTH(COALESCE(notes,''))`),
       countTenantTable('shr_attendance_events', `LENGTH(COALESCE(note,'')) + LENGTH(COALESCE(event_type,''))`),
-      countTenantTable('shr_leave_requests', `LENGTH(COALESCE(reason,'')) + LENGTH(COALESCE(decision_comment,''))`),
+      countTenantTable('shr_leave_requests', `LENGTH(COALESCE(reason,'')) + LENGTH(COALESCE(approver_comment,'')) + LENGTH(COALESCE(leave_type_name,''))`),
       countTenantTable('shr_payroll_variables', `LENGTH(COALESCE(notes,'')) + LENGTH(COALESCE(period_month,''))`),
       countTenantTable('shr_announcements', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(message,'')) + LENGTH(COALESCE(location,''))`),
       countTenantTable('shr_calendar_events', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(location,'')) + LENGTH(COALESCE(notes,''))`),
@@ -1623,6 +1638,10 @@ export async function computeStudyHrStorageForOwner(
       countTenantTable('shr_audit_events', `LENGTH(COALESCE(action,'')) + LENGTH(COALESCE(details_json,''))`),
       countTenantTable('shr_notifications', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(body,''))`),
       countTenantTable('shr_memberships', `LENGTH(COALESCE(email,'')) + LENGTH(COALESCE(full_name,''))`),
+      countTenantTable('shr_finance_entries', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(category,'')) + LENGTH(COALESCE(payment_method,'')) + LENGTH(COALESCE(notes,''))`),
+      countTenantTable('shr_business_contacts', `LENGTH(COALESCE(name,'')) + LENGTH(COALESCE(company_name,'')) + LENGTH(COALESCE(phone,'')) + LENGTH(COALESCE(email,'')) + LENGTH(COALESCE(address,'')) + LENGTH(COALESCE(category,'')) + LENGTH(COALESCE(notes,''))`),
+      countTenantTable('shr_commercial_deals', `LENGTH(COALESCE(reference,'')) + LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(notes,''))`),
+      countTenantTable('shr_reminders_checklists', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(category,'')) + LENGTH(COALESCE(items_json,'')) + LENGTH(COALESCE(notes,''))`),
       Promise.all(
         [
           'shr_companies',
@@ -1671,21 +1690,26 @@ export async function computeStudyHrStorageForOwner(
       auditStats,
       notifStats,
       memStats,
+      financeStats,
+      contactStats,
+      dealStats,
+      reminderStats,
     ];
     const totalRows = orgIds.length + miscRows + countedStats.reduce((acc, r: any) => acc + Number(r?.cnt || 0), 0);
     const totalTextBytes =
-      orgIds.length * 256 +
+      orgTextBytes +
       miscRows * 160 +
       countedStats.reduce((acc, r: any) => acc + Number(r?.textBytes || 0), 0);
 
     return {
       r2Bytes: Number(docStats?.bytes || 0),
       filesCount: Number(docStats?.cnt || 0),
+      d1TextBytes: totalTextBytes,
       d1Bytes: totalTextBytes + totalRows * 160,
       d1RowsCount: totalRows,
     };
   } catch {
-    return { r2Bytes: 0, filesCount: 0, d1Bytes: 0, d1RowsCount: 0 };
+    return { r2Bytes: 0, filesCount: 0, d1TextBytes: 0, d1Bytes: 0, d1RowsCount: 0 };
   }
 }
 
@@ -2357,6 +2381,7 @@ export async function handleStudyHrRoutes(
     }
 
     const b = await getBody();
+    const prevLogoLen = String(ctx.org.logo_url || '').length;
     let nextLogoUrl: string | null = sanitizeSafeImageUrl(ctx.org.logo_url) || null;
     if (b.logoUrl !== undefined) {
       if (b.logoUrl === null || b.logoUrl === '') {
@@ -2367,6 +2392,17 @@ export async function handleStudyHrRoutes(
           return errorResponse('Format de logo invalide. Utilisez une image PNG, JPG ou WebP compressée.', 400, origin);
         }
         nextLogoUrl = sanitizedLogo;
+      }
+    }
+    const logoDeltaBytes = Math.max(0, String(nextLogoUrl || '').length - prevLogoLen);
+    if (checkStorageQuota) {
+      const q = await checkStorageQuota(orgOwnerId, Math.max(2048, logoDeltaBytes));
+      if (!q.allowed) {
+        return errorResponse(
+          q.error || 'Espace de stockage du créateur de l’entreprise insuffisant pour enregistrer ces modifications.',
+          413,
+          origin
+        );
       }
     }
     await db
@@ -3301,6 +3337,16 @@ export async function handleStudyHrRoutes(
     const canSetSalary = ctx.perms.canViewPayroll || ctx.perms.canManagePayroll;
     const baseSalary = canSetSalary && b.baseSalary !== undefined && b.baseSalary !== '' && b.baseSalary !== null ? safeNum(b.baseSalary, 0) : null;
     const safeAvatarUrl = sanitizeSafeImageUrl(b.avatarUrl, 360000);
+    if (safeAvatarUrl && checkStorageQuota) {
+      const qAvatar = await checkStorageQuota(ownerUserId, safeAvatarUrl.length + 2048);
+      if (!qAvatar.allowed) {
+        return errorResponse(
+          qAvatar.error || 'Espace de stockage du créateur insuffisant pour enregistrer la photo de profil.',
+          413,
+          origin
+        );
+      }
+    }
 
     await db
       .prepare(
@@ -3384,6 +3430,16 @@ export async function handleStudyHrRoutes(
     const b = await getBody();
     const rows = Array.isArray(b.rows) ? b.rows.slice(0, 300) : [];
     if (rows.length === 0) return errorResponse('Aucune ligne à importer.', 400, origin);
+    if (checkStorageQuota) {
+      const qBulk = await checkStorageQuota(ownerUserId, Math.max(2048, rows.length * 640));
+      if (!qBulk.allowed) {
+        return errorResponse(
+          qBulk.error || 'Espace de stockage du créateur insuffisant pour cet import en masse.',
+          413,
+          origin
+        );
+      }
+    }
 
     const [existing, validDeptsRes, validSitesRes] = await Promise.all([
       db.prepare(`SELECT matricule, email FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
@@ -3568,6 +3624,7 @@ export async function handleStudyHrRoutes(
       return errorResponse('Référence organisationnelle invalide pour cette entreprise.', 400, origin);
     }
 
+    const prevAvatarLen = String(existing.avatar_url || '').length;
     let nextAvatarUrl: string | null = sanitizeSafeImageUrl(existing.avatar_url) || null;
     if (b.avatarUrl !== undefined) {
       if (b.avatarUrl === null || b.avatarUrl === '') {
@@ -3577,6 +3634,17 @@ export async function handleStudyHrRoutes(
         if (sanitizedAvatar) {
           nextAvatarUrl = sanitizedAvatar;
         }
+      }
+    }
+    const avatarDeltaBytes = Math.max(0, String(nextAvatarUrl || '').length - prevAvatarLen);
+    if (avatarDeltaBytes > 0 && checkStorageQuota) {
+      const qAvatarUpd = await checkStorageQuota(ownerUserId, avatarDeltaBytes + 1024);
+      if (!qAvatarUpd.allowed) {
+        return errorResponse(
+          qAvatarUpd.error || 'Espace de stockage du créateur insuffisant pour cette photo de profil.',
+          413,
+          origin
+        );
       }
     }
 

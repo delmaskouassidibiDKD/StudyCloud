@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronLeft,
@@ -597,8 +598,8 @@ export const StudyHrDocumentPreviewModal: React.FC<{
   const safeInlineUrl = doc.downloadUrl && isSafeDownloadUrl(doc.downloadUrl) ? doc.downloadUrl : '';
   const forceDownloadUrl = buildAxioForceDownloadUrl(doc.downloadUrl);
 
-  return (
-    <div className="fixed inset-0 z-[120] bg-black/85 flex flex-col">
+  const previewMarkup = (
+    <div className="fixed inset-0 z-[99995] bg-black/90 flex flex-col">
       {/* Barre supérieure du lecteur intégré Axio (style Espace Cloud Pro) */}
       <header className="h-14 px-2.5 sm:px-4 bg-[#10172D] border-b border-[#293451] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -945,4 +946,6 @@ export const StudyHrDocumentPreviewModal: React.FC<{
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(previewMarkup, document.body) : previewMarkup;
 };

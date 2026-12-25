@@ -7076,8 +7076,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(studyMarketStorage?.d1TextBytes || 0) +
                              Number(maintProStorage?.d1TextBytes || 0) +
                              Number(driveProStorage?.d1TextBytes || 0) +
-                             Number(noteFlowSchoolsStorage?.d1Bytes || 0) +
-                             Number(studyHrStorage?.d1Bytes || 0);
+                             Number(noteFlowSchoolsStorage?.d1TextBytes ?? noteFlowSchoolsStorage?.d1Bytes ?? 0) +
+                             Number(studyHrStorage?.d1TextBytes ?? studyHrStorage?.d1Bytes ?? 0);
 
     const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount - dpR2FilesCount - nfSchoolR2FilesCount - studyHrR2FilesCount) + Number(folderCount?.cnt || 0) +
                         Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) +
@@ -7099,6 +7099,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(studyMarketStorage?.d1RowsCount || 0) +
                         Number(maintProStorage?.d1RowsCount || 0) +
                         Number(driveProStorage?.d1RowsCount || 0) +
+                        Number(noteFlowSchoolsStorage?.d1RowsCount || 0) +
                         Number(studyHrStorage?.d1RowsCount || 0);
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
@@ -7230,6 +7231,12 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           trashedFilesCount: Number(driveProStorage?.trashedFilesCount || 0),
           versionsCount: Number(driveProStorage?.versionsCount || 0),
         },
+        noteflow_schools_files: {
+          count: nfSchoolR2FilesCount,
+          bytes: nfSchoolR2Bytes,
+          originalBytes: nfSchoolR2Bytes,
+          compressedBytes: nfSchoolR2Bytes,
+        },
         studyhr_documents: {
           count: studyHrR2FilesCount,
           bytes: studyHrR2Bytes,
@@ -7320,11 +7327,20 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           textBytes: Number(driveProStorage?.d1TextBytes || 0),
           totalBytes: Number(driveProStorage?.totalBytes || 0)
         },
+        noteflow_schools_all: {
+          count: Number(noteFlowSchoolsStorage?.d1RowsCount || 0),
+          r2FilesCount: nfSchoolR2FilesCount,
+          r2Bytes: nfSchoolR2Bytes,
+          bytes: Number(noteFlowSchoolsStorage?.d1Bytes || 0),
+          textBytes: Number(noteFlowSchoolsStorage?.d1TextBytes || 0),
+          totalBytes: nfSchoolR2Bytes + Number(noteFlowSchoolsStorage?.d1Bytes || 0)
+        },
         studyhr_all: {
           count: Number(studyHrStorage?.d1RowsCount || 0),
           r2FilesCount: studyHrR2FilesCount,
           r2Bytes: studyHrR2Bytes,
           bytes: Number(studyHrStorage?.d1Bytes || 0),
+          textBytes: Number(studyHrStorage?.d1TextBytes || 0),
           totalBytes: studyHrR2Bytes + Number(studyHrStorage?.d1Bytes || 0)
         }
       }

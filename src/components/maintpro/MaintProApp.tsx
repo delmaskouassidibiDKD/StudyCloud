@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -2439,8 +2440,8 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
       </div>
 
       {/* MODALE GLOBALE URGENCE PANNE */}
-      {isUrgencyOpen && (
-        <div className="fixed inset-0 z-[130] bg-slate-950/60 flex items-center justify-center p-4">
+      {isUrgencyOpen && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[99990] bg-slate-950/60 flex items-center justify-center p-4">
           <form
             onSubmit={handleSubmitUrgency}
             className="w-full max-w-md rounded-lg bg-white dark:bg-[#1B2632] border border-red-300 dark:border-red-800 overflow-hidden shadow-2xl"
@@ -2537,14 +2538,16 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Toast discret dégagé au-dessus de la barre mobile StudyCloud */}
-      {toastMessage && (
-        <div className="fixed bottom-[calc(76px+env(safe-area-inset-bottom,0px))] md:bottom-4 right-4 z-[140] px-3.5 py-2.5 rounded-md bg-slate-900 dark:bg-[#243442] text-white border border-slate-700 dark:border-[#354857] text-xs font-medium shadow-xl max-w-sm">
+      {toastMessage && typeof document !== 'undefined' && createPortal(
+        <div className="fixed bottom-[calc(76px+env(safe-area-inset-bottom,0px))] md:bottom-4 right-4 z-[100000] px-3.5 py-2.5 rounded-md bg-slate-900 dark:bg-[#243442] text-white border border-slate-700 dark:border-[#354857] text-xs font-medium shadow-xl max-w-sm">
           {toastMessage}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

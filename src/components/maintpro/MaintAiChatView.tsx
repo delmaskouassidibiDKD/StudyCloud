@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowRight,
@@ -2732,9 +2733,9 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         </div>
       </div>
 
-      {paidCreditsAlert.open && (
+      {paidCreditsAlert.open && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          className="fixed inset-0 z-[99995] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
           onClick={() => setPaidCreditsAlert({ open: false, modelName: '' })}
         >
           <div
@@ -2781,7 +2782,8 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

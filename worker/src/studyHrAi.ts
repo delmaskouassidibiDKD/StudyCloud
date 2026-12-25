@@ -2573,6 +2573,25 @@ export async function handleStudyHrAiRoutes(
     const bodyRes = await readJsonBodyLimited(request, 16_384);
     if (!bodyRes.ok) return errorResponse(bodyRes.error, bodyRes.status, origin);
     const body = bodyRes.data || {};
+    const ownerBilling = await evaluateUserBillingGuard(db, storageOwnerUserId).catch(() => null);
+    if (
+      ownerBilling &&
+      (ownerBilling.fullAccountBlocked ||
+        ownerBilling.readOnlyBlocked ||
+        ownerBilling.blockedSubscriptions.some((s) => s.productType === 'storage'))
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          billingBlocked: true,
+          code: 'BILLING_STORAGE_READ_ONLY',
+          error:
+            'Création impossible : le stockage du compte créateur est en lecture seule suite à la facturation.',
+        },
+        403,
+        origin
+      );
+    }
     if (checkStorageQuota) {
       const q = await checkStorageQuota(storageOwnerUserId, 2048);
       if (!q.allowed) return errorResponse(q.error || 'Espace de stockage insuffisant sur le compte créateur.', 413, origin);
@@ -2713,6 +2732,29 @@ export async function handleStudyHrAiRoutes(
     if (!existingConv) return errorResponse('Conversation introuvable.', 404, origin);
     const summaryText = cleanStr(bodyRes.data?.summary || '', 2400);
     if (!summaryText) return errorResponse('Résumé requis.', 400, origin);
+    const ownerBillingLog = await evaluateUserBillingGuard(db, storageOwnerUserId).catch(() => null);
+    if (
+      ownerBillingLog &&
+      (ownerBillingLog.fullAccountBlocked ||
+        ownerBillingLog.readOnlyBlocked ||
+        ownerBillingLog.blockedSubscriptions.some((s) => s.productType === 'storage'))
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          billingBlocked: true,
+          code: 'BILLING_STORAGE_READ_ONLY',
+          error:
+            'Enregistrement impossible : le stockage du compte créateur est actuellement en lecture seule.',
+        },
+        403,
+        origin
+      );
+    }
+    if (checkStorageQuota) {
+      const qLog = await checkStorageQuota(storageOwnerUserId, Math.max(1024, summaryText.length * 2));
+      if (!qLog.allowed) return errorResponse(qLog.error || 'Espace de stockage insuffisant sur le compte créateur.', 413, origin);
+    }
     const nowLog = Date.now();
     const logMsgId = randomId('axm');
     const previewLog = cleanStr(summaryText.replace(/[#*_`]/g, ''), 110);
@@ -2948,10 +2990,11 @@ export async function handleStudyHrAiRoutes(
     }
 
     // Vérification facturation StudyCloud (acteur + propriétaire/créateur de l'espace entreprise)
-    const [actorGuard, ownerGuard] = await Promise.all([
+    const [actorGuard, separateOwnerGuard] = await Promise.all([
       evaluateUserBillingGuard(db, actorUserId).catch(() => null),
       storageOwnerUserId !== actorUserId ? evaluateUserBillingGuard(db, storageOwnerUserId).catch(() => null) : Promise.resolve(null),
     ]);
+    const effectiveOwnerGuard = storageOwnerUserId === actorUserId ? actorGuard : separateOwnerGuard;
     if (actorGuard && (actorGuard.fullAccountBlocked || actorGuard.blockedSubscriptions.some((s) => s.productType === 'ai'))) {
       return jsonResponse(
         {
@@ -2966,17 +3009,17 @@ export async function handleStudyHrAiRoutes(
       );
     }
     if (
-      ownerGuard &&
-      (ownerGuard.fullAccountBlocked ||
-        ownerGuard.readOnlyBlocked ||
-        ownerGuard.blockedSubscriptions.some((s) => s.productType === 'storage'))
+      effectiveOwnerGuard &&
+      (effectiveOwnerGuard.fullAccountBlocked ||
+        effectiveOwnerGuard.readOnlyBlocked ||
+        effectiveOwnerGuard.blockedSubscriptions.some((s) => s.productType === 'storage'))
     ) {
       return jsonResponse(
         {
           success: false,
           billingBlocked: true,
           error:
-            'L’espace entreprise est temporairement en lecture seule suite à la facturation du compte créateur. Contactez le propriétaire de l’espace.',
+            'L’espace entreprise est temporairement en lecture seule suite à la facturation du stockage sur le compte créateur. Régularisez dans « Mes abonnements ».',
           code: 'BILLING_OWNER_ACCOUNT_BLOCKED',
         },
         403,
