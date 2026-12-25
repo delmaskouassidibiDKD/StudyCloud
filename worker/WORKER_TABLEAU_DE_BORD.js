@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-25-v80';
+const DASHBOARD_BUILD_VERSION = '2026-12-25-v81';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -4585,162 +4585,320 @@ function renderDashboardHtml(data) {
 
     /* ===================================================================== */
     /* ADAPTATION HARMONISÉE DU MODE CLAIR SUR TOUTES LES 22 VUES & MODALES  */
-    /* Préserve strictement le contraste blanc sur les boutons & badges colorés */
+    /* Sélecteurs exacts ([class~=] & bornés par espace) : 0 faux positifs   */
     /* ===================================================================== */
-    html:not(.dark) main .bg-slate-950,
-    html:not(.dark) main .bg-slate-950\/95,
-    html:not(.dark) main .bg-slate-950\/90,
-    html:not(.dark) main .bg-slate-950\/80,
-    html:not(.dark) main .bg-slate-950\/70,
-    html:not(.dark) main .bg-slate-950\/60,
-    html:not(.dark) main .bg-slate-950\/50,
-    html:not(.dark) main .bg-slate-950\/40,
-    html:not(.dark) [id^="modal-"] .bg-slate-950,
-    html:not(.dark) [id^="mod-"] .bg-slate-950 {
+
+    /* 1. Surfaces sombres neutres (slate/gray/zinc/neutral & hex foncés) */
+    html:not(.dark) main [class~="bg-slate-950"],
+    html:not(.dark) main [class^="bg-slate-950/"],
+    html:not(.dark) main [class*=" bg-slate-950/"],
+    html:not(.dark) .fixed.inset-0 > div[class~="bg-slate-950"],
+    html:not(.dark) .fixed.inset-0 > div [class~="bg-slate-950"],
+    html:not(.dark) .fixed.inset-0 > div [class^="bg-slate-950/"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-slate-950/"],
+    html:not(.dark) main [class~="bg-slate-800"],
+    html:not(.dark) main [class^="bg-slate-800/"],
+    html:not(.dark) main [class*=" bg-slate-800/"],
+    html:not(.dark) .fixed.inset-0 > div[class~="bg-slate-800"],
+    html:not(.dark) .fixed.inset-0 > div [class~="bg-slate-800"],
+    html:not(.dark) .fixed.inset-0 > div [class^="bg-slate-800/"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-slate-800/"],
+    html:not(.dark) main [class^="bg-gray-9"],
+    html:not(.dark) main [class*=" bg-gray-9"],
+    html:not(.dark) main [class^="bg-gray-8"],
+    html:not(.dark) main [class*=" bg-gray-8"],
+    html:not(.dark) main [class^="bg-zinc-9"],
+    html:not(.dark) main [class*=" bg-zinc-9"] {
       background-color: var(--sc-surface-2) !important;
     }
 
-    html:not(.dark) main .bg-slate-900,
-    html:not(.dark) main .bg-slate-900\/95,
-    html:not(.dark) main .bg-slate-900\/90,
-    html:not(.dark) main .bg-slate-900\/85,
-    html:not(.dark) main .bg-slate-900\/80,
-    html:not(.dark) main .bg-slate-900\/70,
-    html:not(.dark) main .bg-slate-900\/60,
-    html:not(.dark) main .bg-slate-900\/50,
-    html:not(.dark) [id^="modal-"] .bg-slate-900,
-    html:not(.dark) [id^="mod-"] .bg-slate-900,
-    html:not(.dark) .bg-\[\#0d1424\],
-    html:not(.dark) .bg-\[\#0e1628\],
-    html:not(.dark) .bg-\[\#0b1120\],
-    html:not(.dark) .bg-\[\#090e1a\],
-    html:not(.dark) .bg-\[\#0c1220\],
-    html:not(.dark) .bg-\[\#0f172a\],
-    html:not(.dark) .bg-\[\#111827\],
-    html:not(.dark) .bg-\[\#0a101f\],
-    html:not(.dark) .bg-\[\#070b14\] {
+    html:not(.dark) main [class~="bg-slate-900"],
+    html:not(.dark) main [class^="bg-slate-900/"],
+    html:not(.dark) main [class*=" bg-slate-900/"],
+    html:not(.dark) .fixed.inset-0 > div[class~="bg-slate-900"],
+    html:not(.dark) .fixed.inset-0 > div[class^="bg-slate-900/"],
+    html:not(.dark) .fixed.inset-0 > div[class*=" bg-slate-900/"],
+    html:not(.dark) .fixed.inset-0 > div [class~="bg-slate-900"],
+    html:not(.dark) .fixed.inset-0 > div [class^="bg-slate-900/"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-slate-900/"],
+    html:not(.dark) main [class^="bg-[#0"]:not([class~="bg-[#005c4b]"]):not(.sc-keep-dark),
+    html:not(.dark) main [class*=" bg-[#0"]:not([class~="bg-[#005c4b]"]):not(.sc-keep-dark),
+    html:not(.dark) main [class^="bg-[#1"]:not(.sc-keep-dark),
+    html:not(.dark) main [class*=" bg-[#1"]:not(.sc-keep-dark),
+    html:not(.dark) main [class^="bg-[#2"]:not(.sc-keep-dark),
+    html:not(.dark) main [class*=" bg-[#2"]:not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div[class^="bg-[#0"]:not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div[class*=" bg-[#0"]:not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div[class^="bg-[#1"]:not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div[class*=" bg-[#1"]:not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div [class^="bg-[#0"]:not([class~="bg-[#005c4b]"]):not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-[#0"]:not([class~="bg-[#005c4b]"]):not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div [class^="bg-[#1"]:not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-[#1"]:not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div [class^="bg-[#2"]:not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-[#2"]:not(.sc-keep-dark) {
       background-color: var(--sc-surface) !important;
     }
 
-    html:not(.dark) main .bg-slate-800,
-    html:not(.dark) main .bg-slate-800\/90,
-    html:not(.dark) main .bg-slate-800\/80,
-    html:not(.dark) main .bg-slate-800\/70,
-    html:not(.dark) main .bg-slate-800\/60,
-    html:not(.dark) main .bg-slate-800\/50,
-    html:not(.dark) main .bg-slate-800\/40,
-    html:not(.dark) main .bg-slate-800\/30,
-    html:not(.dark) [id^="modal-"] .bg-slate-800,
-    html:not(.dark) [id^="mod-"] .bg-slate-800 {
+    html:not(.dark) main [class~="bg-slate-700"],
+    html:not(.dark) main [class^="bg-slate-700/"],
+    html:not(.dark) main [class*=" bg-slate-700/"],
+    html:not(.dark) .fixed.inset-0 > div [class~="bg-slate-700"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-slate-700/"] {
+      background-color: var(--sc-surface-3) !important;
+    }
+
+    /* Fonds bg-black/* à l'intérieur des cartes et modales (jamais le voile .fixed.inset-0) */
+    html:not(.dark) main [class^="bg-black/"]:not(.fixed):not(.sc-keep-dark),
+    html:not(.dark) main [class*=" bg-black/"]:not(.fixed):not(.sc-keep-dark),
+    html:not(.dark) main [class~="bg-black"]:not(.fixed):not(.sc-keep-dark),
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-black/"]:not(.sc-keep-dark) {
       background-color: var(--sc-surface-2) !important;
     }
 
-    html:not(.dark) main .bg-slate-700,
-    html:not(.dark) main .bg-slate-700\/80,
-    html:not(.dark) [id^="modal-"] .bg-slate-700,
-    html:not(.dark) [id^="mod-"] .bg-slate-700 {
+    /* Messagerie Support en mode clair (canvas pierre chaud + bulles lisibles) */
+    html:not(.dark) main [class~="bg-[#0b141a]"] {
+      background-color: var(--sc-canvas) !important;
+    }
+    html:not(.dark) main [class~="bg-[#111b21]"],
+    html:not(.dark) main [class~="bg-[#1f2c34]"],
+    html:not(.dark) main [class~="bg-[#2a3942]"] {
+      background-color: var(--sc-surface-2) !important;
+    }
+    html:not(.dark) main [class~="bg-[#202c33]"] {
+      background-color: #FFFFFF !important;
+      border: 1px solid var(--sc-border) !important;
+    }
+    html:not(.dark) main [class~="bg-[#005c4b]"],
+    html:not(.dark) main [class~="bg-[#005c4b]"] * {
+      background-color: #047857 !important;
+      color: #FFFFFF !important;
+    }
+
+    /* 2. Surfaces colorées très sombres (-950 / -900) converties en teintes pastel claires */
+    html:not(.dark) main [class~="bg-indigo-950"],
+    html:not(.dark) main [class^="bg-indigo-950/"], html:not(.dark) main [class*=" bg-indigo-950/"],
+    html:not(.dark) main [class^="bg-indigo-900/"], html:not(.dark) main [class*=" bg-indigo-900/"],
+    html:not(.dark) .fixed.inset-0 > div [class~="bg-indigo-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-indigo-950/"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-indigo-900/"] {
+      background-color: #EEF2FF !important;
+    }
+    html:not(.dark) main [class^="bg-blue-950"], html:not(.dark) main [class*=" bg-blue-950"],
+    html:not(.dark) main [class^="bg-sky-950"], html:not(.dark) main [class*=" bg-sky-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-blue-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-sky-950"] {
+      background-color: #EFF6FF !important;
+    }
+    html:not(.dark) main [class^="bg-cyan-950"], html:not(.dark) main [class*=" bg-cyan-950"],
+    html:not(.dark) main [class^="bg-teal-950"], html:not(.dark) main [class*=" bg-teal-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-cyan-950"] {
+      background-color: #ECFEFF !important;
+    }
+    html:not(.dark) main [class^="bg-emerald-950"], html:not(.dark) main [class*=" bg-emerald-950"],
+    html:not(.dark) main [class^="bg-emerald-900/"], html:not(.dark) main [class*=" bg-emerald-900/"],
+    html:not(.dark) main [class^="bg-green-950"], html:not(.dark) main [class*=" bg-green-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-emerald-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-emerald-900/"] {
+      background-color: #ECFDF5 !important;
+    }
+    html:not(.dark) main [class^="bg-amber-950"], html:not(.dark) main [class*=" bg-amber-950"],
+    html:not(.dark) main [class^="bg-yellow-950"], html:not(.dark) main [class*=" bg-yellow-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-amber-950"] {
+      background-color: #FFFBEB !important;
+    }
+    html:not(.dark) main [class^="bg-orange-950"], html:not(.dark) main [class*=" bg-orange-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-orange-950"] {
+      background-color: #FFF7ED !important;
+    }
+    html:not(.dark) main [class^="bg-red-950"], html:not(.dark) main [class*=" bg-red-950"],
+    html:not(.dark) main [class^="bg-rose-950"], html:not(.dark) main [class*=" bg-rose-950"],
+    html:not(.dark) main [class^="bg-rose-900/"], html:not(.dark) main [class*=" bg-rose-900/"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-red-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-rose-950"] {
+      background-color: #FFF1F2 !important;
+    }
+    html:not(.dark) main [class^="bg-purple-950"], html:not(.dark) main [class*=" bg-purple-950"],
+    html:not(.dark) main [class^="bg-violet-950"], html:not(.dark) main [class*=" bg-violet-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-purple-950"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" bg-violet-950"] {
+      background-color: #F5F3FF !important;
+    }
+
+    /* 3. Dégradés sombres (from-slate-9*, via-[#0/#1], from-*-950, to-slate-9*) */
+    html:not(.dark) main [class*=" from-slate-9"], html:not(.dark) main [class^="from-slate-9"],
+    html:not(.dark) main [class*=" from-slate-8"], html:not(.dark) main [class^="from-slate-8"],
+    html:not(.dark) main [class*=" via-slate-9"],
+    html:not(.dark) main [class*=" to-slate-9"],
+    html:not(.dark) main [class*=" from-[#0"], html:not(.dark) main [class*=" from-[#1"],
+    html:not(.dark) main [class*=" via-[#0"], html:not(.dark) main [class*=" via-[#1"],
+    html:not(.dark) main [class*=" to-[#0"], html:not(.dark) main [class*=" to-[#1"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" from-slate-9"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" via-[#0"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" via-[#1"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" to-slate-9"] {
+      background-image: none !important;
+      background-color: var(--sc-surface) !important;
+    }
+    html:not(.dark) main [class*=" from-amber-950"],
+    html:not(.dark) main [class*=" from-orange-950"] {
+      background-image: none !important;
+      background-color: #FFF7ED !important;
+    }
+    html:not(.dark) main [class*=" from-emerald-950"],
+    html:not(.dark) main [class*=" to-emerald-950"] {
+      background-image: none !important;
+      background-color: #ECFDF5 !important;
+    }
+    html:not(.dark) main [class*=" from-blue-950"],
+    html:not(.dark) main [class*=" to-blue-950"] {
+      background-image: none !important;
+      background-color: #EFF6FF !important;
+    }
+    html:not(.dark) main [class*=" from-rose-950"] {
+      background-image: none !important;
+      background-color: #FFF1F2 !important;
+    }
+
+    /* 4. Boutons neutres & états survol (hover) propres en mode clair */
+    html:not(.dark) main button[class~="bg-slate-800"],
+    html:not(.dark) main button[class*=" bg-slate-800/"],
+    html:not(.dark) main button[class~="bg-slate-900"],
+    html:not(.dark) main button[class*=" bg-slate-900/"],
+    html:not(.dark) main button[class~="bg-slate-700"],
+    html:not(.dark) main button[class~="bg-slate-950"],
+    html:not(.dark) .fixed.inset-0 > div button[class~="bg-slate-800"],
+    html:not(.dark) .fixed.inset-0 > div button[class~="bg-slate-900"],
+    html:not(.dark) .fixed.inset-0 > div button[class~="bg-slate-700"] {
+      background-color: var(--sc-surface-2) !important;
+      color: var(--sc-ink) !important;
+      border-color: var(--sc-border-strong) !important;
+    }
+    html:not(.dark) main [class*="hover:bg-slate-8"]:hover,
+    html:not(.dark) main [class*="hover:bg-slate-7"]:hover,
+    html:not(.dark) main [class*="hover:bg-slate-9"]:hover,
+    html:not(.dark) .fixed.inset-0 > div [class*="hover:bg-slate-8"]:hover,
+    html:not(.dark) .fixed.inset-0 > div [class*="hover:bg-slate-7"]:hover,
+    html:not(.dark) .fixed.inset-0 > div [class*="hover:bg-slate-9"]:hover {
       background-color: var(--sc-surface-3) !important;
     }
+    html:not(.dark) main [class*="hover:bg-amber-900"]:hover { background-color: #FEF3C7 !important; }
+    html:not(.dark) main [class*="hover:bg-orange-900"]:hover { background-color: #FFEDD5 !important; }
+    html:not(.dark) main [class*="hover:bg-emerald-900"]:hover { background-color: #D1FAE5 !important; }
+    html:not(.dark) main [class*="hover:bg-cyan-900"]:hover { background-color: #CFFAFE !important; }
+    html:not(.dark) main [class*="hover:bg-red-900"]:hover,
+    html:not(.dark) main [class*="hover:bg-rose-900"]:hover,
+    html:not(.dark) main [class*="hover:bg-rose-800"]:hover { background-color: #FFE4E6 !important; }
 
-    html:not(.dark) main .hover\:bg-slate-800:hover,
-    html:not(.dark) main .hover\:bg-slate-800\/80:hover,
-    html:not(.dark) main .hover\:bg-slate-800\/60:hover,
-    html:not(.dark) main .hover\:bg-slate-800\/50:hover,
-    html:not(.dark) main .hover\:bg-slate-800\/40:hover,
-    html:not(.dark) main .hover\:bg-slate-800\/30:hover,
-    html:not(.dark) main .hover\:bg-slate-700:hover,
-    html:not(.dark) [id^="modal-"] .hover\:bg-slate-700:hover,
-    html:not(.dark) [id^="mod-"] .hover\:bg-slate-700:hover {
-      background-color: var(--sc-surface-3) !important;
-    }
-
-    /* Bordures et séparateurs subtils en mode clair */
-    html:not(.dark) .border-slate-900,
-    html:not(.dark) .border-slate-800,
-    html:not(.dark) .border-slate-800\/90,
-    html:not(.dark) .border-slate-800\/80,
-    html:not(.dark) .border-slate-800\/60,
-    html:not(.dark) .border-slate-700,
-    html:not(.dark) .border-slate-700\/80,
-    html:not(.dark) .border-slate-700\/70,
-    html:not(.dark) .border-slate-600 {
+    /* 5. Bordures et séparateurs subtils en mode clair */
+    html:not(.dark) main [class^="border-slate-9"], html:not(.dark) main [class*=" border-slate-9"],
+    html:not(.dark) main [class^="border-slate-8"], html:not(.dark) main [class*=" border-slate-8"],
+    html:not(.dark) main [class^="border-slate-7"], html:not(.dark) main [class*=" border-slate-7"],
+    html:not(.dark) main [class^="border-slate-6"], html:not(.dark) main [class*=" border-slate-6"],
+    html:not(.dark) .fixed.inset-0 > div[class*=" border-slate-"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" border-slate-9"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" border-slate-8"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" border-slate-7"],
+    html:not(.dark) .fixed.inset-0 > div [class*=" border-slate-6"] {
       border-color: var(--sc-border) !important;
     }
-    html:not(.dark) .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
-    html:not(.dark) .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]),
-    html:not(.dark) .divide-slate-800\/60 > :not([hidden]) ~ :not([hidden]),
-    html:not(.dark) .divide-slate-700 > :not([hidden]) ~ :not([hidden]) {
+    html:not(.dark) main [class*="divide-slate-8"] > :not([hidden]) ~ :not([hidden]),
+    html:not(.dark) main [class*="divide-slate-7"] > :not([hidden]) ~ :not([hidden]),
+    html:not(.dark) .fixed.inset-0 > div [class*="divide-slate-8"] > :not([hidden]) ~ :not([hidden]) {
       border-color: var(--sc-border) !important;
     }
+    html:not(.dark) main [class*=" border-amber-900"],
+    html:not(.dark) main [class*=" border-yellow-900"] { border-color: #FDE68A !important; }
+    html:not(.dark) main [class*=" border-orange-900"] { border-color: #FED7AA !important; }
+    html:not(.dark) main [class*=" border-cyan-800"] { border-color: #A5F3FC !important; }
+    html:not(.dark) main [class*=" border-red-800"],
+    html:not(.dark) main [class*=" border-rose-800"],
+    html:not(.dark) main [class*=" border-rose-900"] { border-color: #FECDD3 !important; }
 
-    /* Hiérarchie typographique lisible en mode clair (strictement exclue des boutons/fonds colorés) */
+    /* 6. Hiérarchie typographique lisible en mode clair */
     html:not(.dark) main .text-slate-100,
     html:not(.dark) main .text-slate-200,
-    html:not(.dark) [id^="modal-"] .text-slate-100,
-    html:not(.dark) [id^="modal-"] .text-slate-200,
-    html:not(.dark) [id^="mod-"] .text-slate-100,
-    html:not(.dark) [id^="mod-"] .text-slate-200 {
+    html:not(.dark) .fixed.inset-0 > div .text-slate-100,
+    html:not(.dark) .fixed.inset-0 > div .text-slate-200 {
       color: var(--sc-ink) !important;
     }
     html:not(.dark) main .text-slate-300,
-    html:not(.dark) [id^="modal-"] .text-slate-300,
-    html:not(.dark) [id^="mod-"] .text-slate-300 {
+    html:not(.dark) .fixed.inset-0 > div .text-slate-300 {
       color: var(--sc-ink-2) !important;
     }
     html:not(.dark) main .text-slate-400,
     html:not(.dark) main .text-slate-500,
-    html:not(.dark) [id^="modal-"] .text-slate-400,
-    html:not(.dark) [id^="mod-"] .text-slate-400 {
+    html:not(.dark) .fixed.inset-0 > div .text-slate-400,
+    html:not(.dark) .fixed.inset-0 > div .text-slate-500 {
       color: var(--sc-ink-muted) !important;
     }
 
-    /* .text-white -> encre foncée UNIQUEMENT sur éléments neutres (jamais sur boutons/badges pleins colorés ou gradients) */
-    html:not(.dark) main .text-white:not([class*="bg-orange-600"]):not([class*="bg-orange-500"]):not([class*="bg-amber-600"]):not([class*="bg-emerald-600"]):not([class*="bg-emerald-500"]):not([class*="bg-green-600"]):not([class*="bg-teal-600"]):not([class*="bg-blue-600"]):not([class*="bg-blue-500"]):not([class*="bg-sky-600"]):not([class*="bg-cyan-600"]):not([class*="bg-indigo-600"]):not([class*="bg-violet-600"]):not([class*="bg-purple-600"]):not([class*="bg-red-600"]):not([class*="bg-red-500"]):not([class*="bg-rose-600"]):not([class*="bg-pink-600"]):not([class*="bg-gradient-"]):not([class*="bg-black"]):not(.sc-keep-white),
-    html:not(.dark) main .text-white[class*="/10"],
-    html:not(.dark) main .text-white[class*="/15"],
-    html:not(.dark) main .text-white[class*="/20"],
-    html:not(.dark) main .text-white[class*="/25"],
-    html:not(.dark) main .text-white[class*="/30"],
-    html:not(.dark) [id^="modal-"] .text-white:not([class*="bg-orange-600"]):not([class*="bg-orange-500"]):not([class*="bg-emerald-600"]):not([class*="bg-blue-600"]):not([class*="bg-indigo-600"]):not([class*="bg-red-600"]):not([class*="bg-rose-600"]):not([class*="bg-gradient-"]):not([class*="bg-black"]):not(.sc-keep-white),
-    html:not(.dark) [id^="mod-"] .text-white:not([class*="bg-orange-600"]):not([class*="bg-orange-500"]):not([class*="bg-emerald-600"]):not([class*="bg-blue-600"]):not([class*="bg-indigo-600"]):not([class*="bg-red-600"]):not([class*="bg-rose-600"]):not([class*="bg-gradient-"]):not([class*="bg-black"]):not(.sc-keep-white) {
+    /* .text-white -> encre foncée sur éléments neutres (jamais sur boutons/badges pleins colorés) */
+    html:not(.dark) main .text-white:not([class~="bg-orange-600"]):not([class~="bg-orange-500"]):not([class~="bg-amber-600"]):not([class~="bg-emerald-700"]):not([class~="bg-emerald-600"]):not([class~="bg-emerald-500"]):not([class~="bg-green-700"]):not([class~="bg-green-600"]):not([class~="bg-teal-600"]):not([class~="bg-blue-700"]):not([class~="bg-blue-600"]):not([class~="bg-blue-500"]):not([class~="bg-sky-600"]):not([class~="bg-cyan-600"]):not([class~="bg-indigo-700"]):not([class~="bg-indigo-600"]):not([class~="bg-violet-600"]):not([class~="bg-purple-600"]):not([class~="bg-red-700"]):not([class~="bg-red-600"]):not([class~="bg-red-500"]):not([class~="bg-rose-700"]):not([class~="bg-rose-600"]):not([class~="bg-pink-600"]):not([class~="bg-[#005c4b]"]):not(.sc-keep-white),
+    html:not(.dark) .fixed.inset-0 > div .text-white:not([class~="bg-orange-600"]):not([class~="bg-orange-500"]):not([class~="bg-emerald-700"]):not([class~="bg-emerald-600"]):not([class~="bg-blue-600"]):not([class~="bg-indigo-600"]):not([class~="bg-violet-600"]):not([class~="bg-purple-600"]):not([class~="bg-red-600"]):not([class~="bg-rose-600"]):not([class~="bg-teal-600"]):not([class~="bg-sky-600"]):not(.sc-keep-white) {
       color: var(--sc-ink) !important;
     }
-    /* Garantit que tout texte dans un bouton/badge PLEIN coloré (jamais les teintes /10 /15 /20) reste blanc éclatant */
-    html:not(.dark) [class*="bg-orange-600"]:not([class*="bg-orange-600/"]), html:not(.dark) [class*="bg-orange-600"]:not([class*="bg-orange-600/"]) *,
-    html:not(.dark) [class*="bg-orange-500"]:not([class*="bg-orange-500/"]), html:not(.dark) [class*="bg-orange-500"]:not([class*="bg-orange-500/"]) *,
-    html:not(.dark) [class*="bg-emerald-600"]:not([class*="bg-emerald-600/"]), html:not(.dark) [class*="bg-emerald-600"]:not([class*="bg-emerald-600/"]) *,
-    html:not(.dark) [class*="bg-green-600"]:not([class*="bg-green-600/"]), html:not(.dark) [class*="bg-green-600"]:not([class*="bg-green-600/"]) *,
-    html:not(.dark) [class*="bg-blue-600"]:not([class*="bg-blue-600/"]), html:not(.dark) [class*="bg-blue-600"]:not([class*="bg-blue-600/"]) *,
-    html:not(.dark) [class*="bg-indigo-600"]:not([class*="bg-indigo-600/"]), html:not(.dark) [class*="bg-indigo-600"]:not([class*="bg-indigo-600/"]) *,
-    html:not(.dark) [class*="bg-violet-600"]:not([class*="bg-violet-600/"]), html:not(.dark) [class*="bg-violet-600"]:not([class*="bg-violet-600/"]) *,
-    html:not(.dark) [class*="bg-purple-600"]:not([class*="bg-purple-600/"]), html:not(.dark) [class*="bg-purple-600"]:not([class*="bg-purple-600/"]) *,
-    html:not(.dark) [class*="bg-red-600"]:not([class*="bg-red-600/"]), html:not(.dark) [class*="bg-red-600"]:not([class*="bg-red-600/"]) *,
-    html:not(.dark) [class*="bg-rose-600"]:not([class*="bg-rose-600/"]), html:not(.dark) [class*="bg-rose-600"]:not([class*="bg-rose-600/"]) *,
-    html:not(.dark) [class*="bg-sky-600"]:not([class*="bg-sky-600/"]), html:not(.dark) [class*="bg-sky-600"]:not([class*="bg-sky-600/"]) *,
-    html:not(.dark) [class*="bg-teal-600"]:not([class*="bg-teal-600/"]), html:not(.dark) [class*="bg-teal-600"]:not([class*="bg-teal-600/"]) *,
-    html:not(.dark) [class*="bg-gradient-to-"][class*="text-white"],
-    html:not(.dark) [class*="bg-gradient-to-"][class*="text-white"] *,
+
+    /* Couleurs d'accent lisibles (contraste AA >= 4.5:1) sur fond clair */
+    html:not(.dark) main .text-amber-200, html:not(.dark) main .text-amber-300, html:not(.dark) main .text-amber-400,
+    html:not(.dark) .fixed.inset-0 > div .text-amber-200, html:not(.dark) .fixed.inset-0 > div .text-amber-300, html:not(.dark) .fixed.inset-0 > div .text-amber-400 { color: #B45309 !important; }
+    html:not(.dark) main .text-yellow-200, html:not(.dark) main .text-yellow-300, html:not(.dark) main .text-yellow-400 { color: #A16207 !important; }
+    html:not(.dark) main .text-orange-200, html:not(.dark) main .text-orange-300, html:not(.dark) main .text-orange-400,
+    html:not(.dark) .fixed.inset-0 > div .text-orange-300, html:not(.dark) .fixed.inset-0 > div .text-orange-400 { color: #C2410C !important; }
+    html:not(.dark) main .text-emerald-200, html:not(.dark) main .text-emerald-300, html:not(.dark) main .text-emerald-400,
+    html:not(.dark) .fixed.inset-0 > div .text-emerald-300, html:not(.dark) .fixed.inset-0 > div .text-emerald-400 { color: #047857 !important; }
+    html:not(.dark) main .text-green-200, html:not(.dark) main .text-green-300, html:not(.dark) main .text-green-400 { color: #15803D !important; }
+    html:not(.dark) main .text-teal-200, html:not(.dark) main .text-teal-300, html:not(.dark) main .text-teal-400 { color: #0F766E !important; }
+    html:not(.dark) main .text-cyan-200, html:not(.dark) main .text-cyan-300, html:not(.dark) main .text-cyan-400,
+    html:not(.dark) .fixed.inset-0 > div .text-cyan-300, html:not(.dark) .fixed.inset-0 > div .text-cyan-400 { color: #0E7490 !important; }
+    html:not(.dark) main .text-sky-200, html:not(.dark) main .text-sky-300, html:not(.dark) main .text-sky-400,
+    html:not(.dark) .fixed.inset-0 > div .text-sky-300, html:not(.dark) .fixed.inset-0 > div .text-sky-400 { color: #0369A1 !important; }
+    html:not(.dark) main .text-blue-200, html:not(.dark) main .text-blue-300, html:not(.dark) main .text-blue-400,
+    html:not(.dark) .fixed.inset-0 > div .text-blue-300, html:not(.dark) .fixed.inset-0 > div .text-blue-400 { color: #1D4ED8 !important; }
+    html:not(.dark) main .text-indigo-200, html:not(.dark) main .text-indigo-300, html:not(.dark) main .text-indigo-400,
+    html:not(.dark) .fixed.inset-0 > div .text-indigo-300, html:not(.dark) .fixed.inset-0 > div .text-indigo-400 { color: #4338CA !important; }
+    html:not(.dark) main .text-violet-200, html:not(.dark) main .text-violet-300, html:not(.dark) main .text-violet-400,
+    html:not(.dark) .fixed.inset-0 > div .text-violet-300, html:not(.dark) .fixed.inset-0 > div .text-violet-400 { color: #6D28D9 !important; }
+    html:not(.dark) main .text-purple-200, html:not(.dark) main .text-purple-300, html:not(.dark) main .text-purple-400,
+    html:not(.dark) .fixed.inset-0 > div .text-purple-300, html:not(.dark) .fixed.inset-0 > div .text-purple-400 { color: #7E22CE !important; }
+    html:not(.dark) main .text-pink-200, html:not(.dark) main .text-pink-300, html:not(.dark) main .text-pink-400 { color: #BE185D !important; }
+    html:not(.dark) main .text-rose-200, html:not(.dark) main .text-rose-300, html:not(.dark) main .text-rose-400,
+    html:not(.dark) main .text-red-200, html:not(.dark) main .text-red-300, html:not(.dark) main .text-red-400,
+    html:not(.dark) .fixed.inset-0 > div .text-rose-300, html:not(.dark) .fixed.inset-0 > div .text-rose-400,
+    html:not(.dark) .fixed.inset-0 > div .text-red-300, html:not(.dark) .fixed.inset-0 > div .text-red-400 { color: #BE123C !important; }
+
+    /* Garantit que tout texte dans un bouton/badge PLEIN coloré ou dégradé vif reste blanc éclatant */
+    html:not(.dark) [class~="bg-orange-600"], html:not(.dark) [class~="bg-orange-600"] *,
+    html:not(.dark) [class~="bg-orange-500"], html:not(.dark) [class~="bg-orange-500"] *,
+    html:not(.dark) [class~="bg-amber-600"], html:not(.dark) [class~="bg-amber-600"] *,
+    html:not(.dark) [class~="bg-emerald-700"], html:not(.dark) [class~="bg-emerald-700"] *,
+    html:not(.dark) [class~="bg-emerald-600"], html:not(.dark) [class~="bg-emerald-600"] *,
+    html:not(.dark) [class~="bg-emerald-500"], html:not(.dark) [class~="bg-emerald-500"] *,
+    html:not(.dark) [class~="bg-green-700"], html:not(.dark) [class~="bg-green-700"] *,
+    html:not(.dark) [class~="bg-green-600"], html:not(.dark) [class~="bg-green-600"] *,
+    html:not(.dark) [class~="bg-blue-700"], html:not(.dark) [class~="bg-blue-700"] *,
+    html:not(.dark) [class~="bg-blue-600"], html:not(.dark) [class~="bg-blue-600"] *,
+    html:not(.dark) [class~="bg-blue-500"], html:not(.dark) [class~="bg-blue-500"] *,
+    html:not(.dark) [class~="bg-indigo-700"], html:not(.dark) [class~="bg-indigo-700"] *,
+    html:not(.dark) [class~="bg-indigo-600"], html:not(.dark) [class~="bg-indigo-600"] *,
+    html:not(.dark) [class~="bg-violet-600"], html:not(.dark) [class~="bg-violet-600"] *,
+    html:not(.dark) [class~="bg-purple-600"], html:not(.dark) [class~="bg-purple-600"] *,
+    html:not(.dark) [class~="bg-red-700"], html:not(.dark) [class~="bg-red-700"] *,
+    html:not(.dark) [class~="bg-red-600"], html:not(.dark) [class~="bg-red-600"] *,
+    html:not(.dark) [class~="bg-rose-700"], html:not(.dark) [class~="bg-rose-700"] *,
+    html:not(.dark) [class~="bg-rose-600"], html:not(.dark) [class~="bg-rose-600"] *,
+    html:not(.dark) [class~="bg-sky-600"], html:not(.dark) [class~="bg-sky-600"] *,
+    html:not(.dark) [class~="bg-cyan-600"], html:not(.dark) [class~="bg-cyan-600"] *,
+    html:not(.dark) [class~="bg-teal-600"], html:not(.dark) [class~="bg-teal-600"] *,
+    html:not(.dark) [class*="bg-gradient-to-"][class~="text-white"]:not([class*=" from-slate-9"]):not([class*=" from-slate-8"]):not([class*=" via-[#0"]):not([class*=" via-[#1"]):not([class*="950"]),
+    html:not(.dark) [class*="bg-gradient-to-"][class~="text-white"]:not([class*=" from-slate-9"]):not([class*=" from-slate-8"]):not([class*=" via-[#0"]):not([class*=" via-[#1"]):not([class*="950"]) *,
     html:not(.dark) .sc-keep-white, html:not(.dark) .sc-keep-white * {
       color: #FFFFFF !important;
     }
-    /* Exceptions boutons/badges fond clair à l'intérieur d'un gradient ou badge */
     html:not(.dark) .bg-amber-500.text-slate-950,
     html:not(.dark) .bg-amber-400.text-slate-950 {
       color: #14181F !important;
     }
-
-    /* Couleurs d'accent lisibles (contraste AA >= 4.5:1) sur fond blanc en mode clair */
-    html:not(.dark) main .text-amber-300, html:not(.dark) main .text-amber-400, html:not(.dark) [id^="mod-"] .text-amber-300 { color: #B45309 !important; }
-    html:not(.dark) main .text-orange-300, html:not(.dark) main .text-orange-400 { color: #C2410C !important; }
-    html:not(.dark) main .text-emerald-300, html:not(.dark) main .text-emerald-400 { color: #047857 !important; }
-    html:not(.dark) main .text-green-300, html:not(.dark) main .text-green-400 { color: #15803D !important; }
-    html:not(.dark) main .text-blue-300, html:not(.dark) main .text-blue-400 { color: #1D4ED8 !important; }
-    html:not(.dark) main .text-sky-300, html:not(.dark) main .text-sky-400 { color: #0369A1 !important; }
-    html:not(.dark) main .text-cyan-300, html:not(.dark) main .text-cyan-400 { color: #0E7490 !important; }
-    html:not(.dark) main .text-indigo-300, html:not(.dark) main .text-indigo-400 { color: #4338CA !important; }
-    html:not(.dark) main .text-violet-300, html:not(.dark) main .text-violet-400 { color: #6D28D9 !important; }
-    html:not(.dark) main .text-purple-300, html:not(.dark) main .text-purple-400 { color: #7E22CE !important; }
-    html:not(.dark) main .text-rose-300, html:not(.dark) main .text-rose-400, html:not(.dark) main .text-red-400 { color: #BE123C !important; }
 
     /* Champs de formulaire nets dans les deux thèmes */
     html:not(.dark) input:not([type="checkbox"]):not([type="radio"]),
@@ -5313,9 +5471,9 @@ function renderDashboardHtml(data) {
         <button
           type="button"
           onclick="switchView('users')"
-          class="hidden md:flex h-9 px-3.5 rounded-xl bg-[#16242E] hover:bg-[#223544] dark:bg-[#F4F3EE] dark:hover:bg-white text-white dark:text-[#121820] text-xs font-bold transition-all items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-xs sc-keep-white dark:!text-[#121820]"
+          class="hidden md:flex h-9 px-3.5 rounded-xl bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink)] border border-[var(--sc-border-strong)] text-xs font-bold transition-all items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
         >
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+          <svg class="w-3.5 h-3.5 text-[#C89B54]" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
           <span>Utilisateurs</span>
         </button>
 
@@ -12252,6 +12410,50 @@ function formatBytes(bytes, decimals = 2) {
     }
 
     // ========================================================================
+    // AVATARS UTILISATEURS FIABLES (PHOTO PERSO -> AVATAR OFFICIEL -> INITIALE)
+    // ========================================================================
+    function getDefaultUserAvatarUrl(u) {
+      const lvl = String((u && (u.level || u.school || u.role)) || '').toLowerCase();
+      const raw = String((u && u.avatar_url) || '').toLowerCase();
+      if (raw.includes('pro-logo') || raw.includes('pro-avatar') || lvl.includes('pro') || lvl.includes('technicien') || lvl.includes('entreprise')) {
+        return '/default-avatar/pro.jpg';
+      }
+      return '/default-avatar/student.jpg';
+    }
+
+    function resolveDashboardUserAvatarUrl(u) {
+      const fallback = getDefaultUserAvatarUrl(u);
+      const raw = String((u && u.avatar_url) || '').trim();
+      if (!raw || raw === 'null' || raw === 'undefined') return fallback;
+      if (/pro-logo|pro-avatar/i.test(raw)) return '/default-avatar/pro.jpg';
+      if (/student-logo|student-avatar/i.test(raw)) return '/default-avatar/student.jpg';
+      if (raw.startsWith('/api/')) return 'https://api-worker.dkd-technologies.com' + raw;
+      if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('data:image/') || raw.startsWith('/default-avatar/')) {
+        return raw;
+      }
+      return fallback;
+    }
+
+    function renderDashboardUserAvatar(u, radiusClass) {
+      const rc = radiusClass || 'rounded-full';
+      const name = String((u && u.name) || '?').trim();
+      const initial = (name.charAt(0) || '?').toUpperCase();
+      const palette = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#DB2777', '#0891B2', '#DC2626', '#4F46E5'];
+      let hash = 0;
+      for (let i = 0; i < name.length; i++) hash = ((hash << 5) - hash) + name.charCodeAt(i);
+      const bgColor = palette[Math.abs(hash) % palette.length];
+      const src = resolveDashboardUserAvatarUrl(u);
+      const fallback = getDefaultUserAvatarUrl(u);
+      const safeSrc = src.replace(/"/g, '&quot;');
+      const safeFallback = fallback.replace(/"/g, '&quot;');
+      const safeInitial = initial.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return '<span class="relative block w-full h-full ' + rc + ' overflow-hidden bg-white">'
+        + '<span class="absolute inset-0 flex items-center justify-center font-black select-none sc-keep-white" style="background:' + bgColor + ';color:#ffffff;">' + safeInitial + '</span>'
+        + '<img src="' + safeSrc + '" data-fallback="' + safeFallback + '" alt="" loading="lazy" class="relative z-[1] w-full h-full object-cover bg-white ' + rc + '" onerror="if(!this.dataset.scFb){this.dataset.scFb=1;this.src=this.dataset.fallback;}else{this.hidden=true;}" />'
+        + '</span>';
+    }
+
+    // ========================================================================
     // VUE 2 : TOUT LES UTILISATEURS (DIVISÉE EN 2)
     // ========================================================================
     function renderUsersLeftList(filterText = '') {
@@ -12285,9 +12487,9 @@ function formatBytes(bytes, decimals = 2) {
             class="px-3 py-2.5 cursor-pointer transition-colors flex items-center justify-between gap-2 \${isSelected ? 'bg-[var(--sc-surface-3)] dark:bg-[#1E2D3D] ring-1 ring-inset ring-[var(--sc-border-strong)]' : 'hover:bg-[var(--sc-surface-hover)]'}"
           >
             <div class="flex items-center gap-2.5 overflow-hidden">
-              <div class="relative w-9 h-9 rounded-full bg-[var(--sc-surface-3)] text-[var(--sc-ink)] font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
-                \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-full object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
-                <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+              <div class="relative w-9 h-9 rounded-full bg-white text-[var(--sc-ink)] font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
+                \${renderDashboardUserAvatar(u, 'rounded-full')}
+                <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
               </div>
               <div class="truncate">
                 <div class="font-bold text-white truncate text-xs flex items-center gap-1 flex-wrap">
@@ -12609,9 +12811,9 @@ function formatBytes(bytes, decimals = 2) {
         <!-- En-tête profil complet listé verticalement ligne par ligne -->
         <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
           <div class="flex items-start gap-3.5">
-            <div class="relative w-12 h-12 rounded-xl bg-orange-500/20 text-orange-400 font-black flex items-center justify-center border border-orange-500/30 text-lg shrink-0 mt-0.5">
-              \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-xl object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
-              <span class="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 border-slate-950 \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+            <div class="relative w-12 h-12 rounded-xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
+              \${renderDashboardUserAvatar(u, 'rounded-xl')}
+              <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
             </div>
             <div class="space-y-1.5 text-xs">
               <!-- Ligne 1 : Nom et ID -->
@@ -12956,9 +13158,9 @@ function formatBytes(bytes, decimals = 2) {
             class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
           >
             <div class="flex items-center gap-2 overflow-hidden">
-              <div class="relative w-8 h-8 rounded-lg bg-slate-800 text-orange-400 font-bold flex items-center justify-center text-xs shrink-0 border border-slate-700">
-                \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-lg object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
-                <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-950 \${u.isOnline ? 'bg-emerald-500' : 'bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+              <div class="relative w-8 h-8 rounded-lg bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
+                \${renderDashboardUserAvatar(u, 'rounded-lg')}
+                <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
               </div>
               <div class="truncate">
                 <div class="font-bold text-white truncate text-xs flex items-center gap-1 flex-wrap">
@@ -13003,9 +13205,9 @@ function formatBytes(bytes, decimals = 2) {
         <!-- En-tête profil complet listé verticalement ligne par ligne -->
         <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
           <div class="flex items-start gap-3.5">
-            <div class="relative w-12 h-12 rounded-xl bg-orange-500/20 text-orange-400 font-black flex items-center justify-center border border-orange-500/30 text-lg shrink-0 mt-0.5">
-              \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-xl object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
-              <span class="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 border-slate-950 \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+            <div class="relative w-12 h-12 rounded-xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
+              \${renderDashboardUserAvatar(u, 'rounded-xl')}
+              <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
             </div>
             <div class="space-y-1.5 text-xs">
               <!-- Ligne 1 : Nom et ID -->
@@ -13560,9 +13762,9 @@ function formatBytes(bytes, decimals = 2) {
               class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
             >
               <div class="flex items-center gap-2.5 overflow-hidden">
-                <div class="relative w-9 h-9 rounded-xl bg-slate-800 text-orange-400 font-bold flex items-center justify-center text-xs shrink-0 border border-slate-700">
-                  \${item.userAvatar ? '<img src="' + item.userAvatar + '" class="w-full h-full rounded-xl object-cover" onerror="this.remove()">' : item.userName.charAt(0).toUpperCase()}
-                  <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-950 \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+                <div class="relative w-9 h-9 rounded-xl bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
+                  \${renderDashboardUserAvatar({ name: item.userName, avatar_url: item.userAvatar, level: item.userLevel }, 'rounded-xl')}
+                  <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
                 </div>
                 <div class="truncate">
                   <div class="font-bold text-white truncate text-xs flex items-center gap-1.5">
@@ -13610,9 +13812,9 @@ function formatBytes(bytes, decimals = 2) {
             class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
           >
             <div class="flex items-center gap-2.5 overflow-hidden">
-              <div class="relative w-9 h-9 rounded-xl bg-slate-800 text-orange-400 font-bold flex items-center justify-center text-xs shrink-0 border border-slate-700">
-                \${item.userAvatar ? '<img src="' + item.userAvatar + '" class="w-full h-full rounded-xl object-cover" onerror="this.remove()">' : item.userName.charAt(0).toUpperCase()}
-                <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-950 \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+              <div class="relative w-9 h-9 rounded-xl bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
+                \${renderDashboardUserAvatar({ name: item.userName, avatar_url: item.userAvatar, level: item.userLevel }, 'rounded-xl')}
+                <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
               </div>
               <div class="truncate">
                 <div class="font-bold text-white truncate text-xs flex items-center gap-1.5">
@@ -13757,9 +13959,9 @@ function formatBytes(bytes, decimals = 2) {
             <!-- EN-TÊTE PROFIL ÉTUDIANT & BOUTON 3 TRAITS OPTIONS -->
             <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
               <div class="flex items-start gap-3.5">
-                <div class="relative w-12 h-12 rounded-2xl bg-orange-500/20 text-orange-400 font-black flex items-center justify-center border border-orange-500/30 text-lg shrink-0 mt-0.5">
-                  \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-2xl object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
-                  <span class="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 border-slate-950 \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+                <div class="relative w-12 h-12 rounded-2xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
+                  \${renderDashboardUserAvatar(u, 'rounded-2xl')}
+                  <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
                 </div>
                 <div class="space-y-1 text-xs">
                   <div class="flex items-center gap-2 flex-wrap">
@@ -14120,9 +14322,9 @@ function formatBytes(bytes, decimals = 2) {
             <!-- EN-TÊTE PROFIL ÉTUDIANT & BOUTON 3 TRAITS OPTIONS -->
             <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
               <div class="flex items-start gap-3.5">
-                <div class="relative w-12 h-12 rounded-2xl bg-orange-500/20 text-orange-400 font-black flex items-center justify-center border border-orange-500/30 text-lg shrink-0 mt-0.5">
-                  \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-2xl object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
-                  <span class="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 border-slate-950 \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+                <div class="relative w-12 h-12 rounded-2xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
+                  \${renderDashboardUserAvatar(u, 'rounded-2xl')}
+                  <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
                 </div>
                 <div class="space-y-1 text-xs">
                   <div class="flex items-center gap-2 flex-wrap">
@@ -14665,9 +14867,9 @@ function formatBytes(bytes, decimals = 2) {
           <!-- EN-TÊTE PROFIL ÉTUDIANT & BOUTON 3 TRAITS OPTIONS -->
           <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
             <div class="flex items-start gap-3.5">
-              <div class="relative w-12 h-12 rounded-2xl bg-orange-500/20 text-orange-400 font-black flex items-center justify-center border border-orange-500/30 text-lg shrink-0 mt-0.5">
-                \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-2xl object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
-                <span class="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 border-slate-950 \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+              <div class="relative w-12 h-12 rounded-2xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
+                \${renderDashboardUserAvatar(u, 'rounded-2xl')}
+                <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
               </div>
               <div class="space-y-1 text-xs">
                 <div class="flex items-center gap-2 flex-wrap">
@@ -15558,9 +15760,9 @@ function formatBytes(bytes, decimals = 2) {
               class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
             >
               <div class="flex items-center gap-2.5 overflow-hidden">
-                <div class="relative w-9 h-9 rounded-xl bg-slate-800 text-orange-400 font-bold flex items-center justify-center text-xs shrink-0 border border-slate-700">
-                  \${item.userAvatar ? '<img src="' + item.userAvatar + '" class="w-full h-full rounded-xl object-cover" onerror="this.remove()">' : item.userName.charAt(0).toUpperCase()}
-                  <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-950 \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+                <div class="relative w-9 h-9 rounded-xl bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
+                  \${renderDashboardUserAvatar({ name: item.userName, avatar_url: item.userAvatar, level: item.userLevel }, 'rounded-xl')}
+                  <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
                 </div>
                 <div class="truncate">
                   <div class="font-bold text-white truncate text-xs flex items-center gap-1.5">
@@ -15603,9 +15805,9 @@ function formatBytes(bytes, decimals = 2) {
             class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
           >
             <div class="flex items-center gap-2.5 overflow-hidden">
-              <div class="relative w-9 h-9 rounded-xl bg-slate-800 text-orange-400 font-bold flex items-center justify-center text-xs shrink-0 border border-slate-700">
-                \${item.userAvatar ? '<img src="' + item.userAvatar + '" class="w-full h-full rounded-xl object-cover" onerror="this.remove()">' : item.userName.charAt(0).toUpperCase()}
-                <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-950 \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+              <div class="relative w-9 h-9 rounded-xl bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
+                \${renderDashboardUserAvatar({ name: item.userName, avatar_url: item.userAvatar, level: item.userLevel }, 'rounded-xl')}
+                <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
               </div>
               <div class="truncate">
                 <div class="font-bold text-white truncate text-xs flex items-center gap-1.5">
@@ -15713,9 +15915,9 @@ function formatBytes(bytes, decimals = 2) {
           <!-- EN-TÊTE PROFIL ÉTUDIANT & HISTORIQUE -->
           <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
             <div class="flex items-start gap-3.5">
-              <div class="relative w-12 h-12 rounded-2xl bg-orange-500/20 text-orange-400 font-black flex items-center justify-center border border-orange-500/30 text-lg shrink-0 mt-0.5">
-                \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-2xl object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
-                <span class="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 border-slate-950 \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+              <div class="relative w-12 h-12 rounded-2xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
+                \${renderDashboardUserAvatar(u, 'rounded-2xl')}
+                <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
               </div>
               <div class="space-y-1 text-xs">
                 <div class="flex items-center gap-2 flex-wrap">
@@ -28530,7 +28732,7 @@ function formatBytes(bytes, decimals = 2) {
               + '<div class="flex items-start justify-between gap-2">'
               + '<div class="flex items-center gap-2.5 min-w-0">'
               + (s.shop_avatar_url
-                  ? '<img src="' + escapeHtml(modResolveFileUrl('', s.shop_avatar_url)) + '" class="w-11 h-11 rounded-xl object-cover border border-slate-700 shrink-0" />'
+                  ? '<div class="relative w-11 h-11 rounded-xl bg-orange-500/20 border border-orange-500/35 flex items-center justify-center text-lg shrink-0 overflow-hidden"><span>🏪</span><img src="' + escapeHtml(modResolveFileUrl('', s.shop_avatar_url)) + '" class="absolute inset-0 w-full h-full object-cover bg-white" onerror="this.hidden=true" /></div>'
                   : '<div class="w-11 h-11 rounded-xl bg-orange-500/20 border border-orange-500/35 flex items-center justify-center text-lg shrink-0">🏪</div>')
               + '<div class="min-w-0">'
               + '<div class="font-black text-white text-sm truncate">' + escapeHtml(s.shop_name || 'Boutique') + '</div>'
@@ -29669,8 +29871,9 @@ function formatBytes(bytes, decimals = 2) {
             (active ? 'bg-orange-500/15 border-orange-500/60' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700') + '">' +
             '<div class="flex items-center justify-between gap-2">' +
               '<div class="flex items-center gap-2 min-w-0">' +
-                '<div class="w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
-                  (safeGbImg(r.shop_avatar_url) ? '<img src="' + safeGbImg(r.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(r.shop_name || 'BT').slice(0, 2).toUpperCase())) +
+                '<div class="relative w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
+                  '<span>' + escapeHtml(String(r.shop_name || 'BT').slice(0, 2).toUpperCase()) + '</span>' +
+                  (safeGbImg(r.shop_avatar_url) ? '<img src="' + safeGbImg(r.shop_avatar_url) + '" class="absolute inset-0 w-full h-full object-cover bg-white" onerror="this.hidden=true" />' : '') +
                 '</div>' +
                 '<div class="min-w-0">' +
                   '<div class="text-xs font-black text-white truncate">' + escapeHtml(r.shop_name || 'Boutique') + '</div>' +
@@ -29713,8 +29916,9 @@ function formatBytes(bytes, decimals = 2) {
           (active ? 'bg-orange-500/15 border-orange-500/60' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700') + '">' +
           '<div class="flex items-center justify-between gap-2">' +
             '<div class="flex items-center gap-2 min-w-0">' +
-              '<div class="w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
-                (safeGbImg(s.shop_avatar_url) ? '<img src="' + safeGbImg(s.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(s.shop_name || 'BT').slice(0, 2).toUpperCase())) +
+              '<div class="relative w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
+                '<span>' + escapeHtml(String(s.shop_name || 'BT').slice(0, 2).toUpperCase()) + '</span>' +
+                (safeGbImg(s.shop_avatar_url) ? '<img src="' + safeGbImg(s.shop_avatar_url) + '" class="absolute inset-0 w-full h-full object-cover bg-white" onerror="this.hidden=true" />' : '') +
               '</div>' +
               '<div class="min-w-0">' +
                 '<div class="text-xs font-black text-white truncate">' + escapeHtml(s.shop_name || 'Boutique') + (Number(s.is_blocked || 0) === 1 ? ' 🚫' : '') + '</div>' +
@@ -29790,8 +29994,9 @@ function formatBytes(bytes, decimals = 2) {
       }
       html += '<div class="p-4 flex flex-wrap items-start justify-between gap-3">' +
         '<div class="flex items-start gap-3 min-w-0">' +
-          '<div class="w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center text-lg font-black text-orange-400 shrink-0">' +
-            (safeGbImg(shop.shop_avatar_url) ? '<img src="' + safeGbImg(shop.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(shop.shop_name || 'BT').slice(0, 2).toUpperCase())) +
+          '<div class="relative w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center text-lg font-black text-orange-400 shrink-0">' +
+            '<span>' + escapeHtml(String(shop.shop_name || 'BT').slice(0, 2).toUpperCase()) + '</span>' +
+            (safeGbImg(shop.shop_avatar_url) ? '<img src="' + safeGbImg(shop.shop_avatar_url) + '" class="absolute inset-0 w-full h-full object-cover bg-white" onerror="this.hidden=true" />' : '') +
           '</div>' +
           '<div class="min-w-0 space-y-1">' +
             '<div class="flex flex-wrap items-center gap-2">' +
@@ -32717,6 +32922,26 @@ self.addEventListener('fetch', (event) => {
       return new Response(fallbackSvg, {
         status: 200,
         headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=3600' }
+      });
+    }
+
+    // Avatars officiels par défaut StudyCloud (Étudiant & Professionnel)
+    if (request.method === 'GET' && (
+      path === '/default-avatar/pro.jpg' ||
+      path === '/default-avatar/student.jpg' ||
+      /^\/assets\/(pro|student)-(logo|avatar)/i.test(path)
+    )) {
+      const isPro = /pro/i.test(path);
+      const b64 = isPro ? "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCALgAuADASIAAhEBAxEB/8QAHgABAAIBBQEBAAAAAAAAAAAAAAgJBwIDBQYKBAH/xABmEAABAwMCAgQHCAwICgYGCwAAAgMEAQUGBwgREgkTIjIUITFCUmJyIzNBUWGBgqEVNENEU3FzkZKiscEWJFRjZIOywhcYJTV0k5Sz0fAmNleV4fEnOHV2tNIZVVZlhIWWo6TT1P/EABcBAQEBAQAAAAAAAAAAAAAAAAACAwH/xAAbEQEBAQEAAwEAAAAAAAAAAAAAAhIBETJCMf/aAAwDAQACEQMRAD8AtTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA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" : "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAIAAgADASIAAhEBAxEB/8QAHQABAQEAAwEBAQEAAAAAAAAAAAkIBgcKBQQDAv/EAFIQAAECBAMEAwsKAgYGCwAAAAABAgMEBQYHCBEJEiExQVFhExQZIjJSU3GBldIVOEJidoKRoaKycrEWIzOSwfAkRGSDwuEoNDVDdISUo6TD0f/EABQBAQAAAAAAAAAAAAAAAAAAAAD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCqYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAzNj7tA8tuACRqfWbxh1+vwtW/IlAc2amGv04b7tdyFw611Js49bWXH7FBY9Hw0dDw7orlTRZCIsWpP0/2jhp27qJ6wK0YzZn8Csv0l31iviHTqPHe3ehyCPdHnYv8MvD3n+3TQwBiztp3bz6fgjhW3TyUqNyxfzSXgL/AMRL6rVepV6oxqpWqjNT07NP35iYmo7osWM/znPdxU+cBqe8tpTnHviKjn4vTFEgpwSFRpWBJoqdqom9+Z1XUszWYmsRd+qY/YizT/r3RO/EdWADtOm5msxNHi79Lx+xFlX/AFLonfiO1LN2lOcex4quZi9MVuCvBYVZlYE4iJ2Kqb35mWABVTCnbUxkcym444WN0XxVqVsxF19ay8wv/Eb6wUzRYE5g5BkzhfiLT6jNbm8+nvidwnYKfXgP8b8lQ82J9CmVOo0WfgVWkT0aRnZV7YkvMwIjocWG9v0mubyA9TAIdYB7V7MJhY6WpOIzoGIlFYq6rUoqsn2fwzXHX7yKUny/7QvLZj8kCn067Utm4YuiJRq85stFVVTlBf5EX2Lr2AaeAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADit/4k2DhZQoly4h3dSbcpjF3e+alNsl2uf1N3vKdy4IByo/BU6nTqLT5iq1ablpOTlmujTEzMREhwoTE+k5zuCE38etsjZVvpHo+X+1Y1xTqo1razVkfLyaL07sDg5fyJy42ZpsdMwc66YxSxAqNTllfvQqdCiLLyEFfqy7OHt5gVpx62r2XzDBkzScO4kbEWtsRqJ8mxUh05ir501xRfuopNfH7aF5kcfe702pXb/Rm34qKi0e33PlYWiryjP8uL7V07DL4AAAAAAAAAAAAAAAAA0zl/2gOZLL66BTqJeDq/QISbvyLXXOmpZG68UYuqRIXsUpTgJtZcv+JjZej4l91w8rL95F78ekanP06phETT2onrIegD1M0mr0yuU6Xq9FqUpPSM0zukvMS0dsWFGZ5zXt4L7D955s8FMzmN2Xyod+YU4gVGkwFd3SLI698SUx1b0CJw9vMozgJtkLPrTYFFzA2jEt2ZRFb8tUVr48mq9G9A4uT2KugFMwcUw/xNsDFWgNuXDm86VcVMcu73xTptkZEXzXaeQ7sXQ5WAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMzY+7QPLbgAkan1m8Ydfr8LVvyJQHNmphr9OG+7XchcOtdQNMnU2M+Z7BLL7Tu/cVr9p1Ji7m9Cp6P7vPzH8EvD1cvr00JM49bWXH7FBY9Hw0dDw7orlTRZCIsWpP0/2jhp27qJ6zE9Wq9Sr1RjVStVGanp2afvzExNR3RYsZ/nOe7ioFJcetsfd9YWNRcv1nw7fgIqMWs1lrI82qdO5L8Wp7ddCe+IGJuIWK1eW58R7wqtx1NybvfNQm3xXMZ9XXyG9iHEQAAAAAAAAAAAAAAAAAAAAAAAAAAAHKrBxIvvCyvMubDm76tbtTZ4vfNOm3wXaea7dXx2lAMBdsjfFCbCo2YG1YdxyOitWrUhqS84nVvM1Ri+tNFJqgD0mYJ5pMCcwskyZwuxAp9TmNzei0+NE7hOwU+tLu0d+Wh24eWemVOo0WfgVWkT0aRnZV7YkvMwIjocWG9v0mubyNp4B7V7MJhY6WpOIzoGIlFYq6rUoqsn2fwzXHX7yKBcUGYcv+0Ly2Y/JAp9Ou1LZuGLoiUavObLRVVU5QX+RF9i69hp4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4rf+JNg4WUKJcuId3Um3KYxd3vmpTbJdrn9Td7yncuCE+setsjZVvpHo+X+1Y1xTqo1razVkfLyaL07sDg5fyApBU6nTqLT5iq1ablpOTlmujTEzMREhwoTE+k5zuCGLsetq9l8wwZM0nDuJGxFrbEaifJsVIdOYq+dNcUX7qKSWxszTY6Zg510xiliBUanLK/ehU6FEWXkIK/Vl2cPbzOoANQY/bQvMjj73em1K7f6M2/FRUWj2+58rC0VeUZ/lxfaunYZfAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABpnL/ALQHMll9dAp1EvB1foEJN35FrrnTUsjdeKMXVIkL2KZmAFwsBNrLl/xMbL0fEvuuHlZfvIvfj0jU5+nVMIiae1E9Ztek1emVynS9XotSlJ6Rmmd0l5iWjtiwozPOa9vBfYeWY7cwUzOY3ZfKh35hTiBUaTAV3dIsjr3xJTHVvQInD28wPSYCZmAm2Qs+tNgUXMDaMS3ZlEVvy1RWvjyar0b0Di5PYq6FCMP8TbAxVoDblw5vOlXFTHLu98U6bZGRF812nkO7F0A5WAAAAAAAAAAAAAAAAAAAAAAAAAAAB+Ooz0pSpCZqM7E3JeUhPmIr1+i1vjL/ACA64xpzGYO5daEy4MWb2lqQyMi97Sq6xZqb059xgM4r69NCcGPW2Pu+sLGouX6z4dvwEVGLWay1kebVOncl+LU9uuhhTMDjZdWYPFOuYo3dMx3R6rGd3tLvdqyUldV7jAh6/Rah1oBy7EDE3ELFavLc+I94VW46m5N3vmoTb4rmM+rr5DexDiIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA5VYOJF94WV5lzYc3fVrdqbPF75p02+C7TzXbq+O04qAKVYC7ZG+KE2FRswNqw7jkdFatWpDUl5xOreZqjF9aaKUswQzG4PZi6C6vYTXjLVZIKJ31Kf2U1Jb3JI0By6p6+R5qTsrADG26sv2KlDxOs+ajQ5mlx2d8QGxNxk5K6p3WBE+q5EA9LwPx02dlapT5WoycXfgTcNkeE/zmuTeQ/YAAAAAAAAAAAAAAAAAAAAAAD8k/Iy1WkZimzrEfLzUKJAis85jk3V/I/WAPNDj/gldWX7FSuYY3hKxoczS47+947oe4ycldV7lHh/VciHWp6WMbMuWDmYihMt7FeyZarsl9e9prjBmpTXpgxmaOb6tdOsm7j7sb7xojo9by/XfDuKBqjlo1XcyBNonTuTHBq+3QCZIOXYgYZYhYU15bYxHs+q25U2pvd7VCUfCc9n1dfLb2ocRAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAdl4AYJ3XmDxToeF1oy0d0eqxm98TDG6slJXVO7R4n1WodaFs9jzbdAkcss1dcKjSUOq1G4p2XmZ9E/rosOE1m6irz0TVeCf4Abpp0lKUmny1MkoaMl5WEyBCZ5rW6NQ/YAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFr/wAN7CxTt+JbWIto0m4qZF8ZZapSjIzWr5zd5PEd2popP/HnY1WPWkmK1l7u2Jbk4u6rKNV3vmJNevdj8YzPbvFKQB5tsbMrOOmXyddL4pYf1GmSyP3YVRhQ1mJCMv1ZhnD2czqA9TNUpdNrUjHpdXkYE9JzTFhRpaYhtiQntXoc13BUMYY+7KHL3ilDj1jDqHFw7rURE0+TYKPkH6edKroia/VVPUBDUGoMf9nrmTwB7vU6taK3Nb8JFetZoTXzULRF5xmeXC9qadpl8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGmsAtn9mTzAdwqNGs91v2/GTe+Wq610rAVuvFWJp3SL7EAzKf07m/wAXh5fklvcBNk3gDhi2BVsS2xMQ64zVV78YkGnNVfNl0VdfaqmGtrVS6bQ80cKjUWQlpCQk7Vp0OWlpaEyHDYxFdw0T/PBAMRgAAXH2PytblIcvVctRVf0EOC4+x+VrcpDl6rlqKr+gDcIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGacftn5lsx/75qVYs5lvXBFVXfLdDRJWZc/T6bUTci8OtDSwAiDj3smsfsL3TNYw2bCxEosLTRJFFZUm/8Al+O991VMTVakVKg1GNS61TpqRnZV+5MS81AdCiwX+a5juKHqXOp8assWCOYWnLJYrWBTqpFSHuQp9G9xnpf+COzxk9WugHmvBTbH3Y33jRHR63l+u+HcUDVHLRqu5kCbROncmODV9uhO++8O72wvuKPaeIFrVGg1eXTWLKT8F0N+nQvagHGQAAAAAAAAAAAAAAAAAAAAAAAAAAByWxrBvTEq4IFq4f2xUa9V5nVYUjT4Doj3InNewoTgLsbL5rjoNbzAXbDtuTVVctHpL2TM8vVvTHGGz2bwE4aZTKjWp+BSqRIxp6dmnthy8tAhuiRYj3fRa1vM2ngHsoMwWKLoFXxGZCw7oj1XhUoKvqD9PNleGn3lQrRgtlZwKy9SSQMLLAp1LmEh7kapRYfd5+N/FHiau9nI7dAzBgDs9ctmASQKjTLRbc1fgaKlar7GTURFROcFn9nC9ia9pp8AAQ72wPzt3fZinfueXEId7YH527vsxTv3PAw2AABcfY/K1uUhy9Vy1FV/QQ4Lj7H5WtykOXquWoqv6ANwgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEO9sD87d32Yp37nlxCHe2B+du77MU79zwMNgAAAAAAAAAAAAAAAAAAAAAAAAADcmx++du37MVH9zC4hDvY/fO3b9mKj+5hcQAAAAAAEO9sD87d32Yp37nlxCHe2B+du77MU79zwMNgAAXH2PytblIcvVctRVf0EOC4+x+VrcpDl6rlqKr+gDcIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABDvbA/O3d9mKd+55cQh3tgfnbu+zFO/c8DDYAAAAAAAAAAAAAAAAAAAAAAAAAA3Jsfvnbt+zFR/cwuIQ72P3zt2/Zio/uYXEAAAAAABDvbA/O3d9mKd+55cQh3tgfnbu+zFO/c8DDYAAFx9j8rW5SHL1XLUVX9BDguPsfla3KQ5eq5aiq/oA3CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ+2wqImbRV67ZkP3PLgkWNtDTHSeZ63qki6tqFkSfDqcydm0/loBP4AAAAAAAAAAAAAAAAAAAAAAAAAAbn2Pnzt2/ZiofuYXBIr7F+mvmcztx1Rddyn2TNovrfOSn/MtQAAAAAACHe2B+du77MU79zy4hDvbA/O3d9mKd+54GGwAALj7H5WtykOXquWoqv6CHBcfY/K1uUhy9Vy1FV/QBuEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlZtvLO3nYYX81dG6VCjxVT/dxWa/qKpmP9qlhkuIeUSv1CUgNiTloT0tcUPXnuw9YUXT/dxnfgBBcAAAAAAAAAAAAAAAAAAAAAAAAAAVV2I1oP0xPxAVeC/JtGgov+8jRdP0lUzH+y1wxTDvKJb81OQGtnrzm5m4phOndiqkKD/wCzBYvtNgAAAAAAAh3tgfnbu+zFO/c8uIQ72wPzt3fZinfueBhsAAC4+x+VrcpDl6rlqKr+ghwXH2PytblIcvVctRVf0AbhAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPkXLb1Gu226tbFelmTVOrMlMU+chefAisWHFb7UVT64A8yOM+GNZwZxSujC6uRHOm7bqUeSWInKMxF8SL95mi+04KVW2xuXHxqPmWtyV9HRbh3f/AI8fRPa38NSVIAAAAAAAAAAAAAAAAAAAAAAOd4L4Y1jGbFK18LKG97Zu5KnAku6Lygscv9bFX+Fmq8eo4IVU2OeXN29V8ylxS/pKHbuqf+ojafp4/WAp5blvUi07fpls0OVbKU2kyUCnScJi/wBnLwmJDhM9iaH2AAAAAAAAQ+2xLP8Apdwl67UkP3xy4JMvbE5eKxc1At/MHbci6ZbbcB1LrzWqiqyTc/egx+3RzlRereQCRYAAFy9kC3TKFCd51y1L+cMiRQaFV7nrcjblv06NUapUo7JWTlIDN98aM9261jT0XZTMF0y/YA2fhfGWEtRpcnv1J8NdUfOxnd2j/munsA7mAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHG8QLFtvEqzKzYN207v2jV6Tiyc7D10VYb06O3p9iHnXzM4AXPlqxYq2GNxNfGhwHrM02fTyJ+ReqpCjpp6tF6lRT0mGac7uT+h5r8M3UqVdAkLxoKPjUCou5I5U8aBFX0cTp6l0XrA89oPv3hZ9y2DclRs676RM0utUiO6WnpKZZuvgvafAAAAAAAAAAAAAAAAAAAHILPs+5L/uSnWdaNImapWqvHbLSMlLM8eM9wHO8s+ANz5k8WqPhhbjXwmTT0j1Ce08SRkWKiRY/H8E7VRD0VWFZNvYbWbRrAtSRSTo9Bk4clIwNeTGJ/lfadGZH8olEypYZpSo6wZ68a2jI1wVOH0v8AoQIa+ZD/AJ6rxNLAAAAAAAAAD8FSpslWZKYpFXkoM3ITcN0GYl4zGvhRoTm6OY5q9B+8ATKzFbHS37mrExcmXu75a3u+HLEdQapCe6Ubqn/cxm6ub6lReXM6HpOxnzRTc8kKr3Rh9T5NNVWN8pTEZfYiS+pa0AZIym7PHCrK/HbdcxNOuu9nNVErE5ARjJPhxbKwE13fXqq+rTQ1uAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAZFzyZDrXzTUJ9z2ykvRsRabB3JOe4JCnmJygTPDlxXR3NO1FIcX7h9eGFt0z1mX5QJmk1ymxN2YlJlnLt7UPUCdH5lspGFOae3Pk2/6YstVpRitpdbk03ZyS1XXhrwVNU8leAHnHBpbM/kSxxyvT0Sdr9IWuWoi/1FxUuA98qmq8O7p/q7ufPhw4KpmkAAAAAAAAAAAABpXLDkWxvzRz0Kct+juodqap3xcNUgvZL8+PcU/1h3Llw4800A6RsLD68cUrpkrNsGgzdWrlSibsvKSzOfb2J2lxcjuRG2srFCS57nWXq+IdUg7k5PJosKRYvOXleHLrXmvYh2Pljyj4T5WLXWjWNS+/KvNsRKnXpyGx07Pcl0VU8mHrr4idfSd6gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB+WbkpaoS0WSnpdkeVjtcyLBisa5j2r1oYpzB7KDAPFiLMVzDlrsO64/TRKfLsdTn+uWTTTt3VT1G4ABBHGXZlZrsJYkxMSNhuvWksdqyethe+nqnTrLad8fkqdples0Sr2/UYtKr1KmqbOy6/wBdLzUB8KKz+Jjj1LHGrww7w+xAkUp+IFjW9cctpp3Kr02DNw09kVrkA8vgPQfdOzkyX3ZEc6dwKpco9eO/TZ2bkfygxGtOATuyMydx3o+FRbql1X6MKuL/AIoBC8F0ZPZHZPZd+/Gol2TK+bHrir/JEOf2xs4cl1qREjyOBFMm4vnVWem59P7keK9n5Aef+lUqrV2fhUqi06an52Ou5Cl5WG6LEev1Wt4mqcGtmVmrxbWFNzNh/wBC6TEdqs7c696O0/8AD8ZhP7pcuz8OsPsPpL5OsKxaBbctp/ZUmmwpRn4Q2tQ5IBh3ADZRYBYVJL1nEdjsQ69DRyr8oQUZTWOXzZXjrx003lU2xKSstIS8OUkoDIEvBY1kKFDajWsb2H6gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOmccc2uAOXmUe3E6/JKWqCtRYdIlXJMz8VF6oDeKc+a6J2gdzHHruvizsP6HEuO+brpNv0yF5c3U5xktBZ9+JohJHHPbE4nXQyNSMDLVl7OkF0atRqDmzdRf6kXxW9i6KvaYRv3Em/cUa2648RbvrVxVNE0WZqU4+Ye1PNbvL4jexALK4s7XPLbYu9IWFBqt/z7VRusmzvWTTXkqx4ya/g1THd9bZDMlXZlFse3rUtOWbwVO9Xz8ZU+s+Kun6TAYA3lY+2JzP0CfSNd1PtW6JPksKJTu84nsfBXT8ii2VLPzg3miay3pJ8a2rwZBSJEoNSjNV0ZOOrpeLyjt6+S8uB59z6tCrtYtesSdfoFSmadU6dHbNSc5Kv7lFgRWeMx7Xt6QPUmDFOQHPzS8xtFhYdYiTEGQxJpsDVURNIdZgMTjHg9G95zfbxNrAAAAAAAAAAAAAMVZ+8/VKy4UiJh1h3My0/iPUIPDk+FRoTtNI0btXoT2gcyzWZ+cHcrixKBUIkS47yiQu6Q6FTozU3EXREdMRePcOnTmvYTtvbbEZoa5OLFtOQtO2JRE0SBDpzpyJ7Xxl0/IxDXa3WLoq83cFwVGZqVSqMd01OTkzEdEix4r/Ge97nc1PlAb8sPbI5kaBNOdfFv2ndkuvBG96ukYyJ9V8JdPxabDwj2u2W2+lhyWIECrWFPr4us2zvqTXTpSNBRV/FpEAAeoezb8szEChsuGxbso1wU2J5M3S52HNQderfhqqHITzAWLiTfmGFaS4MPrwq9u1FqKnfFMm3wH6L16czeOBe2JxRtVYVHxwtuBeVMRFYtQp+7KVBOpVRFRjvXoi9oFjgdM4E5t8AsxUoiYZ3vJzFRRqujUec0lqhDTXRVdAcuq+tNUO5gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAda41Zg8JMvVt/0mxXvKVo8s/XvaX8uZm1ROLYMFvjvX/8Mg5wNqfZmE/fdh4BLIXVdfFkerb2/Tac/wBn/WInDki6cOa8iRmIeJl9YsXNMXfiNdVQr1YmURIk1ORN5yInJjU5Mb6gNt5mtrTiziK6btjBOXi2HQFVW9/o5H1aOzh0pwl/Zx06TA9VqlRrc9M1WsT0aenZqI6NMTMd7okWM930nOdzPngAAAAAAAAD6tu3FW7UrcjcduVWZptUpsdk1JzkrE7lFgRWeQ9r+guHkFz8UjMhRoWHuIczL0/EemwfGb5EKsQk5zEBOvrb7U5kJz7Ft3FW7Rrkhc9sVeZpVXpMdk1Iz0rEcyLAjMdvNexzeS6gepAGNMg2fWj5laHDsO/5iXp2I9Mg6xIaaMhVaEnOYgJ/Nvt6TZYAAAAAAAMZZ+M+FGy00KJZFjTMtUcSKpB/0eBwcykwVThMRk7eOia8dOhE1A/ln4z7UfLbR4uH2HseWqGJFQgcE034VIhO5R4ydK9Se0h9cVxVu663PXHcdVmalVKlHfNTk5NRO6xY8V/lvc/pP9XDcdcu+tz90XRV5mq1eqR3TU5OTT3PjR4rvKe53SfIAAAAAAAAA/dIT89SZ+DUqXOxZSdlXtfBmIERzXw3N+k1zTfOWTa0YrYcxJS2sb4Ua/beTRqz6uRlVl2rrx1XhMfe46dJPgAemDBXMHhJmEtdLswpu2Vq8uxESYl/ImZRy8mxoS+MxfWh2QeYTD3Eq+MJ7olrww8uefoVYk9UhTcnE0XTpY7oe31lc8ne1Ps/Fh0jh9j2sja11vVsKXrCLuU2ov6uPCXf6104pxQChAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfEu67rdsK16leV4VeWplGpEu+anpuMukOBDbzVQP63JclBs2gz10XVV5alUimQHTE7PTcVsOFAhN5ve5eSEa8820quXGmJPYa4LTk3QrFTWBMzvFk7WeaLrx8WBw5c16ehDr/PNntujNJX4ltW5FmKRh1TY+shILqj596cpiY4+vROSa9arpkEAAAAAAAAAAAAAAAAD7Ns3PcNm3BIXTa9XmqTWKVHbNSM/KxHMjQIrfJe13QXHyGZ8qHmboLLKvWZlqbiTTIH+kQETchVOEnOYgJ+GrejnxRSD59u1bquOyrjp12WnWZqlVelR2zMjPSr92LAit+m0D1Ggwbk/2n2HmMNJlbRxoq9PtG9oTUY2ZmVSDT6iq6pqxyroxexV/57rgRoc1DbHgRGPhvbvMex+817V6QP7g/hHjQ5SE6YjxGQ4bG7z3vdutY1DCWcHafYd4PUqbtLBaqSF3XxFarO+JZyRqdTF897k4RXdidfFegDlmfLPhRMslvvsyyYstUsRqrB1l5ddHMpcJU4TEwn46J09iJqQ3ue569eFenrouiqzVTq9TjumZycmX70WPFd9Nx/u6rquK+LiqN2XZWZqq1eqzDpqenpp+9FjxV+m4+IAAAAAAAAAAAAAAAABv7IvtK7nwUiSeG2NE5O12w9Egy07xizlG5InT40Djy5p0dRZK2rot+8qBI3PatYlapSKpBbHkp6Wid0hR4buSoqHlvNe5G8990ZWbgh21ccaYq+HVTjaz9O4ufIPXnMSvH1at5Lp1oiqF6wfEtC8Ldvy3Kdd1o1eVq1Fq0u2Zk56VfvworF5Kh9sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD80xMQZOC+ZmYjIMGC1z3ve/daxqfSUh9tFM8c3mEuaLhnh5U3w8OaFHTxmr/ANszTV/t3cOSaronrXp46j2sOb11oUF2WuwKkjaxXJdYlzTLOctIOau7KcvKjIvHs6U1I/AAAAAAAAAAAAAAAAAAAAAAA53Z2N+M2H0BZKwcWbytqXdw7hSK7NSsP+5DfocEAHO7xxvxmxBgJJX9izeVyy7eHcKvXZqah/3Ij9DggAAAAAAAAAAAAAAAAAAAAAABuHZ1Z5Z3L5dELDPEOpufh1XY6pvOXhRppy/27eGu6uiIqepejhb+DHgzMJseBGY+C9rXMex/BUPK+WD2Tmb51428mWm/qnv1ihSyRLamHc5mRa3xpbl5UHo7OldAKSgAAAAAAAAAAAAAAAAAAAAAAAAAAAAB1xmBxjoOAeE9x4q3EqLLUOSdGhQVXRZmad4sCAn8T1RDsckvtlsdIk9cltZfKLMqkClw0r9Y0TnHiatl2dqIiqvZvIBOS/b3uHEm8qxft3TrpusV2biT87Fdw33v/wA6HGgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAByWwL4uDDW86Pf1ozrpSs0KdhzsjF04I9n+dPacaAHpjwDxkoGP2EltYrW4qMlq3JsiRpfXV0tNJ4seA7+B6Kns1OxSTGxmx2fIXJcuXyszS9wqcL5co7VTyY0PhMs7EVNF+6pWcAAAAAAAAAAAAAAAAAAAAAAAAAAAP4RY8OXY6JFejIbG77nv8VrWnmszFYpTONGOF74mxnxFh3BWJiZlkXjuSmu7Ls+7BRE9he7OXe64eZWsT7rl4ncplluTcrLxNNdyNMM7gz8HPap5wwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADs7LnipNYKY4WRifDfFbDoFYl5ibRPpyjl3Zhv3oKuQ9KkGMyOxkSE9IjHt32vZ5Ljyuno/wAnF8RcRcrWGF1TERsSYmbblJeYf58aXb3CKq/ehKB3SAAAAAAAAAAAAAAAAAAAAAAAAAAMb7WSr/JuTC5ZRnl1aqUqRd6kmmRf/rIPl0Nr3BWJk8nHJyh3FTHO9W89CF4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALwbKKsLU8l9qSr+PyTUqtJM7UWbiRv+Mg+XQ2Q8F0LJ1Ju8+4am5v8AeYn+AG2AAAAAAAAAAAAAAAAAAAAAAAAAABnzPxYcxiPlAxOt2UajpiXpHys1EXTV0lEZNafhBPO0ep+alpecl4spMw2RIMZrmRWOZvI9qnnJzbYFTuXPHq5cM48u/vCBMunKRE117tIRVV0D8OSp1ooHSwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAeibIRYUfDjKDhlbs0xGzEzSPlaOirro6diPmv5RkIhZScDJ3MVjvbWGcNr/k+PHScrEbXRYMhCVHR/wAeSdqoejaVloEnLtlpeGyFAgtaxjGs3Wsa0D9IAAAAAAAAAAAAAAAAAAAAAAAAAAGPtork9bmaw2h3BZsmi35aMKJEpaNTjPwF17pJ8+leKdvrNggDyzVGQqFHn5il1SRjSk9KRHQY0vGY5r4L2+K5jmu5KfgLe579nDQMwb5jEzCpspQsQfLm2OTclqwmi8X8OEbRPK6eGvWsbsQcM76wpuaYs/EO1qhQaxLJrFlZyHuu0Xk9vQ9vq1A4mAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfvp8jUatPS9Pp8lFm5uaiNgy8vCY5z4j3cGta1Oan28P8N75xVueWs3Dy1p+u1icTWFKycPedonFXrw8RvapY7Ips46Bl8fKYmYopK1zEHypVrfHlaNy8nzo3HyujXhz1QOXbOvJ6mWXDWJXLvl4aX5djIUSqbycZGXTRWSfPo5r2+o2EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADgOK+COFOONu/0dxVsSlV+Uai9wdNQf62XXTyoUXTfhL6lTtOfACbeKWxew7q0Z89hDibU7bXXVkhVpZKhLtX16td/Mz1WtjFmdk4zvke8MPalDXrnpqAv4Ol/8S1IAh54H3Nt6Oy/fLvgHgfc23o7L98u+AuGAIeeB9zbejsv3y74B4H3Nt6Oy/fLvgLhgCHngfc23o7L98u+AeB9zbejsv3y74C4YAh54H3Nt6Oy/fLvgHgfc23o7L98u+AuGAIeeB9zbejsv3y74B4H3Nt6Oy/fLvgLhgCHngfc23o7L98u+AeB9zbejsv3y74C4YAh54H3Nt6Oy/fLvgHgfc23o7L98u+AuGAIeeB9zbejsv3y74B4H3Nt6Oy/fLvgLhgCHngfc23o7L98u+AeB9zbejsv3y74C4YAh54H3Nt6Oy/fLvgHgfc23o7L98u+AuGAIeeB9zbejsv3y74B4H3Nt6Oy/fLvgLhgCHngfc23o7L98u+AeB9zbejsv3y74C4YAh54H3Nt6Oy/fLvgHgfc23o7L98u+AuGAIeeB9zbejsv3y74B4H3Nt6Oy/fLvgLhgCHngfc23o7L98u+AeB9zbejsv3y74C4YAh54H3Nt6Oy/fLvgHgfc23o7L98u+AuGAIr0fYx5np2Inyxd+HlNhp1T01GX8Gy5oHDLYvYe0mKybxdxQqdwqq6vkqTKpIS7vvaq5PyKTgDgGFGCOFWCFA/o1hVZFMt6TXRY3esJO6zC6eVGiu8d/tVTn4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf/2Q==";
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/jpeg',
+          'Cache-Control': 'public, max-age=604800'
+        }
       });
     }
 
