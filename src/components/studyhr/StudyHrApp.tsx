@@ -10,13 +10,14 @@ import {
   FolderOpen,
   LayoutDashboard,
   Loader2,
+  Maximize2,
   Menu,
+  Minimize2,
   Moon,
   Plus,
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
   Sun,
   Users,
   Wallet,
@@ -25,19 +26,27 @@ import {
   Briefcase,
 } from 'lucide-react';
 import { studyHrApi } from '../../services/studyHrApi';
+import { DelmasRobot } from '../DelmasRobot';
+import { ViewerSuperExpandButton } from '../ViewerSuperExpandButton';
+import {
+  resetViewerExpand,
+  setViewerExpandLevel,
+  useViewerExpandLevel,
+} from '../../utils/viewerExpandManager';
+import { StudyHr3DIcon } from './StudyHr3DIcon';
 import { AxioOverviewView } from './AxioOverviewView';
 import { AxioEmployeesView } from './AxioEmployeesView';
 import { AxioLeavesView, AxioPayrollView } from './AxioPayrollAndLeavesView';
-import { AxioCashflowView, AxioContactsView } from './AxioFinanceAndContactsView';
 import {
   AxioDocumentsVaultView,
   AxioPlanningView,
   AxioRemindersView,
 } from './AxioVaultAndPlanningView';
+import { AxioCashflowView, AxioContactsView } from './AxioFinanceAndContactsView';
 import { AxioSettingsView } from './AxioSettingsView';
 import { StudyHrAiChatView, type ActionExecutionResult } from './StudyHrAiChatView';
 import { StudyHrDocumentPreviewModal } from './StudyHrDocumentPreviewModal';
-import { Field, btnPrimary, btnSecondary, inputCls } from './StudyHrUi';
+import { CompanyLogo, Field, btnPrimary, btnSecondary, inputCls } from './StudyHrUi';
 import type {
   AxioAiProposedAction,
   StudyHrDocument,
@@ -55,7 +64,8 @@ interface StudyHrAppProps {
 interface NavItem {
   id: StudyHrSection;
   label: string;
-  icon: React.ComponentType<{ className?: string }>;
+  icon?: React.ComponentType<{ className?: string }>;
+  isRobot?: boolean;
 }
 
 const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
@@ -63,7 +73,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     title: 'Pilotage',
     items: [
       { id: 'dashboard', label: "Vue d'ensemble", icon: LayoutDashboard },
-      { id: 'ai_assistant', label: 'Assistant IA Delmas', icon: Sparkles },
+      { id: 'ai_assistant', label: 'Assistant IA Delmas', isRobot: true },
     ],
   },
   {
@@ -138,6 +148,20 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
   // Instant search
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
+
+  // StudyCloud native fullscreen / zoom level (0 = normal, 1 = sans en-tête, 2 = plein écran desktop, 3 = plein écran mobile)
+  const viewerExpandLevel = useViewerExpandLevel();
+
+  useEffect(() => {
+    return () => {
+      resetViewerExpand();
+    };
+  }, []);
+
+  const handleExitApp = useCallback(() => {
+    resetViewerExpand();
+    onBack();
+  }, [onBack]);
 
   // Toast
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'error' | 'info' } | null>(null);
@@ -537,13 +561,16 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
     return 'Axio';
   }, [section]);
 
-  // 1. Loading screen
+  // 1. Loading screen (strictly fits parent host height)
   if (loadingOrgs) {
     return (
-      <div className="min-h-[100dvh] bg-[#F4F3EE] dark:bg-[#0B1116] flex items-center justify-center p-6">
+      <div className="h-full w-full flex-1 min-h-0 bg-[#F4F3EE] dark:bg-[#0B1116] flex items-center justify-center p-6">
         <div className="flex flex-col items-center gap-3 text-[#6E7781] dark:text-[#8B9BB0]">
-          <Loader2 className="w-7 h-7 animate-spin text-[#16242E] dark:text-[#D6A75E]" />
-          <p className="text-[13px] font-medium">Ouverture de votre tableau de bord Axio…</p>
+          <StudyHr3DIcon size={46} />
+          <div className="flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-[#16242E] dark:text-[#D6A75E]" />
+            <p className="text-[13px] font-medium">Ouverture de votre tableau de bord Axio…</p>
+          </div>
         </div>
       </div>
     );
@@ -552,13 +579,14 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
   // 2. Clean 1-step company creation if user has 0 organizations
   if (!activeOrgId && organizations.length === 0) {
     return (
-      <div className="min-h-[100dvh] bg-[#F4F3EE] dark:bg-[#0B1116] text-[#14181F] dark:text-[#F2F5F8] flex flex-col">
-        <header className="px-4 sm:px-6 h-14 border-b border-[#E4E1D8] dark:border-[#1E2B38] bg-white dark:bg-[#141E28] flex items-center justify-between">
+      <div className="h-full w-full flex-1 min-h-0 bg-[#F4F3EE] dark:bg-[#0B1116] text-[#14181F] dark:text-[#F2F5F8] flex flex-col overflow-hidden">
+        <header className="px-4 sm:px-6 h-14 border-b border-[#E4E1D8] dark:border-[#1E2B38] bg-white dark:bg-[#141E28] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <button type="button" onClick={onBack} className={btnSecondary}>
+            <button type="button" onClick={handleExitApp} className={btnSecondary}>
               <ArrowLeft className="w-3.5 h-3.5" />
               Retour
             </button>
+            <StudyHr3DIcon size={28} />
             <span className="font-bold text-[15px] tracking-[-0.02em]">Axio</span>
             <span className="text-[12px] text-[#6E7781] dark:text-[#8B9BB0] hidden sm:inline">
               · Tableau de bord Entreprise
@@ -574,12 +602,10 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
           </button>
         </header>
 
-        <main className="flex-1 flex items-center justify-center p-5 pb-24">
+        <main className="flex-1 min-h-0 overflow-y-auto flex items-center justify-center p-5">
           <div className="w-full max-w-md bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#223040] rounded-2xl p-6 sm:p-7 shadow-sm space-y-5">
             <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-[#16242E] dark:bg-[#D6A75E] text-white dark:text-[#0B1116] flex items-center justify-center shrink-0">
-                <Building2 className="w-5 h-5" />
-              </div>
+              <StudyHr3DIcon size={44} className="shrink-0" />
               <div>
                 <h1 className="text-[18px] font-bold tracking-[-0.02em]">Créer mon espace entreprise</h1>
                 <p className="text-[12.5px] text-[#6E7781] dark:text-[#8B9BB0]">
@@ -629,21 +655,21 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
     );
   }
 
-  // Sidebar content reused for desktop + mobile drawer
+  const currentOrgSummary = workspace?.organization || organizations.find((o) => o.id === activeOrgId) || null;
+
+  // Sidebar content reused for desktop + mobile drawer (modern executive navy palette, zero bottom clipping)
   const renderSidebarContent = () => (
-    <div className="flex flex-col h-full bg-white dark:bg-[#101821] border-r border-[#E4E1D8] dark:border-[#1E2B38]">
+    <div className="flex flex-col h-full min-h-0 bg-gradient-to-b from-[#0E1A2B] via-[#122238] to-[#0B1524] border-r border-[#1F3552] text-[#EDF3FA]">
       {/* Brand + Company Switcher */}
-      <div className="p-4 border-b border-[#EFECE4] dark:border-[#1E2B38]">
+      <div className="px-3.5 pt-3.5 pb-3 border-b border-[#1E334E] shrink-0">
         <div className="flex items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#16242E] dark:bg-[#D6A75E] text-white dark:text-[#0B1116] flex items-center justify-center font-extrabold text-[13px] shrink-0">
-              AX
-            </div>
+            <StudyHr3DIcon size={34} className="shrink-0" />
             <div className="min-w-0">
-              <div className="text-[14.5px] font-bold tracking-[-0.02em] text-[#14181F] dark:text-[#F2F5F8] leading-none">
+              <div className="text-[15px] font-extrabold tracking-[-0.02em] text-white leading-none">
                 Axio
               </div>
-              <div className="text-[11px] text-[#6E7781] dark:text-[#8B9BB0] mt-0.5 truncate">
+              <div className="text-[11px] text-[#8EA7C4] mt-0.5 truncate">
                 Gestion Entreprise
               </div>
             </div>
@@ -651,47 +677,58 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden p-1.5 rounded-lg text-[#6E7781] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
+            className="lg:hidden p-1.5 rounded-lg text-[#9CB3CC] hover:bg-white/10 hover:text-white"
             aria-label="Fermer le menu"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Company switcher dropdown */}
+        {/* Company switcher dropdown with Company Logo */}
         <div className="relative">
           <button
             type="button"
             onClick={() => setOrgMenuOpen((v) => !v)}
-            className="w-full px-3 py-2 rounded-lg bg-[#F4F3EE] dark:bg-[#17222E] border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-between gap-2 text-left hover:border-[#C89B54]/60 transition-colors"
+            className="w-full px-2.5 py-2 rounded-xl bg-[#182B42]/90 hover:bg-[#1E3552] border border-[#2B4668] flex items-center justify-between gap-2 text-left transition-colors"
           >
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-semibold text-[#14181F] dark:text-[#F2F5F8] truncate">
-                {workspace?.organization?.name || organizations.find((o) => o.id === activeOrgId)?.name || 'Ma société'}
-              </div>
-              <div className="text-[10.5px] text-[#6E7781] dark:text-[#8B9BB0] truncate">
-                {workspace?.organization?.currency || 'XOF'} · Direction interne
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CompanyLogo
+                name={currentOrgSummary?.name || 'Ma société'}
+                logoUrl={currentOrgSummary?.logoUrl}
+                size="xs"
+                darkSurface
+              />
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-semibold text-white truncate">
+                  {currentOrgSummary?.name || 'Ma société'}
+                </div>
+                <div className="text-[10.5px] text-[#8EA7C4] truncate">
+                  {currentOrgSummary?.currency || 'XOF'} · Direction interne
+                </div>
               </div>
             </div>
-            <ChevronDown className="w-3.5 h-3.5 text-[#6E7781] shrink-0" />
+            <ChevronDown className="w-3.5 h-3.5 text-[#8EA7C4] shrink-0" />
           </button>
 
           {orgMenuOpen && (
-            <div className="absolute left-0 right-0 mt-1.5 z-40 bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#26384B] rounded-xl shadow-lg py-1.5">
+            <div className="absolute left-0 right-0 mt-1.5 z-40 bg-[#13243B] border border-[#2B4668] rounded-xl shadow-2xl py-1.5">
               {organizations.map((o) => (
                 <button
                   key={o.id}
                   type="button"
                   onClick={() => handleSelectOrganization(o.id)}
-                  className={`w-full text-left px-3 py-2 text-[12.5px] flex items-center justify-between hover:bg-[#F4F3EE] dark:hover:bg-[#1C2A38] ${
-                    o.id === activeOrgId ? 'font-bold text-[#14181F] dark:text-[#D6A75E]' : 'text-[#4B5563] dark:text-[#C4D0DC]'
+                  className={`w-full text-left px-3 py-2 text-[12.5px] flex items-center justify-between gap-2 hover:bg-white/10 ${
+                    o.id === activeOrgId ? 'font-bold text-[#F3CA7A]' : 'text-[#D6E2F0]'
                   }`}
                 >
-                  <span className="truncate">{o.name}</span>
-                  {o.id === activeOrgId && <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] shrink-0" />}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CompanyLogo name={o.name} logoUrl={o.logoUrl} size="xs" darkSurface />
+                    <span className="truncate">{o.name}</span>
+                  </div>
+                  {o.id === activeOrgId && <span className="w-1.5 h-1.5 rounded-full bg-[#34D399] shrink-0" />}
                 </button>
               ))}
-              <div className="border-t border-[#EFECE4] dark:border-[#1E2B38] mt-1 pt-1 px-2">
+              <div className="border-t border-[#223957] mt-1 pt-1 px-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -699,10 +736,10 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
                     setSection('settings');
                     setMobileMenuOpen(false);
                   }}
-                  className="w-full text-left px-2 py-1.5 rounded-md text-[12px] font-semibold text-[#16242E] dark:text-[#D6A75E] hover:bg-[#F4F3EE] dark:hover:bg-[#1C2A38] flex items-center gap-1.5"
+                  className="w-full text-left px-2 py-1.5 rounded-md text-[12px] font-semibold text-[#F3CA7A] hover:bg-white/10 flex items-center gap-1.5"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Gérer / Créer une société
+                  Logo & Paramètres / Nouvelle société
                 </button>
               </div>
             </div>
@@ -711,10 +748,10 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
       </div>
 
       {/* Navigation groups */}
-      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+      <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-3.5">
         {NAV_GROUPS.map((group) => (
           <div key={group.title}>
-            <div className="px-2.5 mb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[#8B95A1] dark:text-[#66788C]">
+            <div className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#7292B5]">
               {group.title}
             </div>
             <div className="space-y-0.5">
@@ -729,21 +766,25 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
                       setSection(item.id);
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors ${
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] transition-all ${
                       active
-                        ? 'bg-[#16242E] text-white dark:bg-[#1E2E3E] dark:text-[#F2F5F8] font-semibold'
-                        : 'text-[#4B5563] dark:text-[#9AAAB9] hover:bg-[#F4F3EE] dark:hover:bg-[#16222E] hover:text-[#14181F] dark:hover:text-[#F2F5F8]'
+                        ? 'bg-gradient-to-r from-[#233F61] to-[#1B3350] text-white font-semibold border border-[#E2B86B]/40 shadow-sm'
+                        : 'text-[#C6D6E8] font-medium border border-transparent hover:bg-white/[0.07] hover:text-white'
                     }`}
                   >
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        active
-                          ? 'text-[#D6A75E]'
-                          : item.id === 'ai_assistant'
-                            ? 'text-[#C89B54]'
-                            : 'text-[#8B95A1] dark:text-[#6E7F91]'
-                      }`}
-                    />
+                    {item.isRobot ? (
+                      <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                        <DelmasRobot size={20} variant="blue" floating />
+                      </span>
+                    ) : (
+                      Icon && (
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            active ? 'text-[#E2B86B]' : 'text-[#84A2C2]'
+                          }`}
+                        />
+                      )
+                    )}
                     <span className="truncate">{item.label}</span>
                   </button>
                 );
@@ -753,25 +794,25 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
         ))}
       </nav>
 
-      {/* Bottom Utility Footer (extra pb on mobile so nothing collides with bottom bar) */}
-      <div className="p-3 pb-20 lg:pb-3 border-t border-[#EFECE4] dark:border-[#1E2B38] space-y-1.5">
+      {/* Bottom Utility Footer (compact & 100% visible inside host viewport) */}
+      <div className="px-3 py-2.5 border-t border-[#1E334E] bg-[#0A1320]/60 space-y-1 shrink-0">
         <button
           type="button"
           onClick={toggleTheme}
-          className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-[#4B5563] dark:text-[#9AAAB9] hover:bg-[#F4F3EE] dark:hover:bg-[#16222E]"
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[#C6D6E8] hover:bg-white/[0.08] hover:text-white transition-colors"
         >
           <span className="flex items-center gap-2">
-            {isDark ? <Sun className="w-4 h-4 text-[#D6A75E]" /> : <Moon className="w-4 h-4 text-[#6E7781]" />}
+            {isDark ? <Sun className="w-3.5 h-3.5 text-[#E2B86B]" /> : <Moon className="w-3.5 h-3.5 text-[#93B4D8]" />}
             {isDark ? 'Mode clair' : 'Mode sombre'}
           </span>
-          <span className="text-[11px] text-[#8B95A1]">{isDark ? 'Sombre' : 'Clair'}</span>
+          <span className="text-[10.5px] text-[#7C9BBF]">{isDark ? 'Sombre' : 'Clair'}</span>
         </button>
         <button
           type="button"
-          onClick={onBack}
-          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-[#4B5563] dark:text-[#9AAAB9] hover:bg-[#F4F3EE] dark:hover:bg-[#16222E]"
+          onClick={handleExitApp}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[#C6D6E8] hover:bg-white/[0.08] hover:text-white transition-colors"
         >
-          <ArrowLeft className="w-4 h-4 text-[#8B95A1]" />
+          <ArrowLeft className="w-3.5 h-3.5 text-[#84A2C2]" />
           Retour à StudyCloud
         </button>
       </div>
@@ -779,36 +820,39 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
   );
 
   return (
-    <div className="min-h-[100dvh] h-[100dvh] w-full flex bg-[#F4F3EE] dark:bg-[#0B1116] text-[#14181F] dark:text-[#F2F5F8] overflow-hidden">
+    <div className="h-full w-full flex-1 min-h-0 flex bg-[#F4F3EE] dark:bg-[#0B1116] text-[#14181F] dark:text-[#F2F5F8] overflow-hidden">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-[264px] shrink-0 h-full">{renderSidebarContent()}</aside>
+      <aside className="hidden lg:block w-[262px] shrink-0 h-full min-h-0">{renderSidebarContent()}</aside>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-[110] lg:hidden bg-black/45 backdrop-blur-[1px] flex"
+          className="fixed inset-0 z-[110] lg:hidden bg-black/50 backdrop-blur-[1px] flex"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setMobileMenuOpen(false);
           }}
         >
-          <div className="w-[280px] max-w-[85vw] h-full shadow-2xl">{renderSidebarContent()}</div>
+          <div className="w-[278px] max-w-[85vw] h-full shadow-2xl">{renderSidebarContent()}</div>
         </div>
       )}
 
       {/* Main Column */}
-      <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col h-full min-h-0 overflow-hidden">
         {/* Top Utility Bar */}
-        <header className="h-14 px-3.5 sm:px-6 bg-white dark:bg-[#101821] border-b border-[#E4E1D8] dark:border-[#1E2B38] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="h-12 sm:h-14 px-3 sm:px-5 bg-white dark:bg-[#101821] border-b border-[#E4E1D8] dark:border-[#1E2B38] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden w-9 h-9 rounded-lg border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#14181F] dark:text-[#F2F5F8] shrink-0"
+              className="lg:hidden w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#0F1E32] text-white flex items-center justify-center shrink-0 hover:bg-[#192F4B]"
               aria-label="Menu"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <span className="text-[14px] font-semibold text-[#14181F] dark:text-[#F2F5F8] truncate">
+            <span className="lg:hidden shrink-0 flex items-center">
+              <StudyHr3DIcon size={24} />
+            </span>
+            <span className="text-[13.5px] sm:text-[14px] font-semibold text-[#14181F] dark:text-[#F2F5F8] truncate">
               {activeNavTitle}
             </span>
           </div>
@@ -853,26 +897,55 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Desktop Fullscreen / Zoom button (StudyCloud native) */}
+            <ViewerSuperExpandButton
+              expandLevel={viewerExpandLevel}
+              onExpandChange={(lvl) => {
+                if (viewerExpandLevel >= 2) {
+                  resetViewerExpand();
+                } else {
+                  setViewerExpandLevel(lvl);
+                }
+              }}
+            />
+
+            {/* Mobile Fullscreen / Zoom button */}
+            <button
+              type="button"
+              onClick={() => {
+                if (viewerExpandLevel >= 1) resetViewerExpand();
+                else setViewerExpandLevel(3);
+              }}
+              title={viewerExpandLevel >= 1 ? 'Réduire' : 'Plein écran'}
+              className={`md:hidden w-8 h-8 rounded-lg border flex items-center justify-center transition-colors ${
+                viewerExpandLevel >= 1
+                  ? 'bg-[#16242E] text-[#E2B86B] border-[#16242E] dark:bg-[#D6A75E] dark:text-[#0B1116] dark:border-[#D6A75E]'
+                  : 'border-[#E4E1D8] dark:border-[#243446] text-[#6E7781] dark:text-[#8B9BB0] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]'
+              }`}
+            >
+              {viewerExpandLevel >= 1 ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+
             <button
               type="button"
               onClick={() => void handleRefresh()}
               disabled={loadingWorkspace}
               title="Actualiser les données"
-              className="w-9 h-9 rounded-lg border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#6E7781] dark:text-[#8B9BB0] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#6E7781] dark:text-[#8B9BB0] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
             >
-              <RefreshCw className={`w-4 h-4 ${loadingWorkspace ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${loadingWorkspace ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
               onClick={toggleTheme}
               title={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
-              className="w-9 h-9 rounded-lg border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#6E7781] dark:text-[#8B9BB0] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[#E4E1D8] dark:border-[#243446] flex items-center justify-center text-[#6E7781] dark:text-[#8B9BB0] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
             >
-              {isDark ? <Sun className="w-4 h-4 text-[#D6A75E]" /> : <Moon className="w-4 h-4" />}
+              {isDark ? <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#D6A75E]" /> : <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
             </button>
             <button
               type="button"
-              onClick={onBack}
+              onClick={handleExitApp}
               className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4E1D8] dark:border-[#243446] text-[12px] font-medium text-[#4B5563] dark:text-[#C4D0DC] hover:bg-[#F4F3EE] dark:hover:bg-[#192532]"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -881,12 +954,12 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
           </div>
         </header>
 
-        {/* Main Scrollable Content */}
+        {/* Main Scrollable Content (AI chat is full-bleed with zero bottom clipping so mobile keyboard lifts cleanly) */}
         <main
           className={`flex-1 min-h-0 ${
             section === 'ai_assistant'
-              ? 'overflow-hidden p-2 sm:p-4 pb-20 lg:pb-4 flex flex-col'
-              : 'overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-24 lg:pb-8'
+              ? 'overflow-hidden p-0 flex flex-col'
+              : 'overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-8'
           }`}
         >
           {loadError ? (
@@ -903,7 +976,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
               <span className="text-[13px]">Chargement de votre espace société…</span>
             </div>
           ) : (
-            <div className={section === 'ai_assistant' ? 'flex-1 min-h-0 flex flex-col' : 'max-w-[1440px] mx-auto w-full'}>
+            <div className={section === 'ai_assistant' ? 'flex-1 min-h-0 h-full w-full flex flex-col overflow-hidden' : 'max-w-[1440px] mx-auto w-full'}>
               {section === 'dashboard' && (
                 <AxioOverviewView
                   workspace={workspace}
@@ -995,7 +1068,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
                 />
               )}
               {section === 'ai_assistant' && (
-                <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-[#141E28] border border-[#E4E1D8] dark:border-[#223040] rounded-xl overflow-hidden">
+                <div className="flex-1 min-h-0 h-full w-full flex flex-col bg-white dark:bg-[#090E22] overflow-hidden">
                   <StudyHrAiChatView
                     tenantId={activeOrgId}
                     workspace={workspace}

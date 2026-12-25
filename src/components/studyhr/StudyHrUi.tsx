@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Building2, X } from 'lucide-react';
 
 export type BadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'violet';
 
@@ -264,6 +264,88 @@ function pickAvatarPalette(name: string): string {
   return AVATAR_PALETTES[h % AVATAR_PALETTES.length];
 }
 
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+
+export function isSafeRasterImageUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const val = url.trim();
+  if (!val || val.length > 360000) return false;
+  if (SAFE_RASTER_DATA_URL_RE.test(val)) return true;
+  if (val.startsWith('/api/studyhr/media?') || val.startsWith('/api/')) {
+    return !/[\s"'<>]/.test(val);
+  }
+  if (val.startsWith('https://') && !/[\s"'<>]/.test(val)) {
+    try {
+      return new URL(val).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export const CompanyLogo: React.FC<{
+  name: string;
+  logoUrl?: string | null;
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  className?: string;
+  darkSurface?: boolean;
+}> = ({ name, logoUrl, size = 'md', className = '', darkSurface = false }) => {
+  const [imgBroken, setImgBroken] = useState(false);
+
+  useEffect(() => {
+    setImgBroken(false);
+  }, [logoUrl]);
+
+  const dim =
+    size === 'xs'
+      ? 'w-7 h-7 rounded-md'
+      : size === 'sm'
+        ? 'w-8 h-8 rounded-lg'
+        : size === 'lg'
+          ? 'w-14 h-14 rounded-xl'
+          : 'w-10 h-10 rounded-lg';
+
+  const iconDim = size === 'xs' ? 'w-3.5 h-3.5' : size === 'sm' ? 'w-4 h-4' : size === 'lg' ? 'w-6 h-6' : 'w-4 h-4';
+
+  const hasValidImg = Boolean(logoUrl && !imgBroken && isSafeRasterImageUrl(logoUrl));
+
+  if (hasValidImg && logoUrl) {
+    return (
+      <img
+        src={logoUrl}
+        alt={`Logo ${name}`}
+        onError={() => setImgBroken(true)}
+        className={`${dim} object-cover border shrink-0 bg-white ${
+          darkSurface ? 'border-white/15' : 'border-[#E4E1D8] dark:border-[#2A3B4E]'
+        } ${className}`}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`${dim} flex items-center justify-center shrink-0 border ${
+        darkSurface
+          ? 'bg-white/10 border-white/15 text-[#D6A75E]'
+          : 'bg-[#F4F3EE] dark:bg-[#192532] border-[#E4E1D8] dark:border-[#26384B] text-[#16242E] dark:text-[#D6A75E]'
+      } ${className}`}
+      aria-label={name}
+    >
+      <Building2 className={iconDim} />
+    </div>
+  );
+};
+
 export const EmployeeAvatar: React.FC<{
   name: string;
   avatarUrl?: string | null;
@@ -271,6 +353,11 @@ export const EmployeeAvatar: React.FC<{
   className?: string;
 }> = ({ name, avatarUrl, size = 'md', className = '' }) => {
   const [imgBroken, setImgBroken] = useState(false);
+
+  useEffect(() => {
+    setImgBroken(false);
+  }, [avatarUrl]);
+
   const dim =
     size === 'xs'
       ? 'w-7 h-7 text-[10.5px]'
@@ -282,7 +369,7 @@ export const EmployeeAvatar: React.FC<{
             ? 'w-20 h-20 text-[22px]'
             : 'w-10 h-10 text-[12.5px]';
 
-  const hasValidImg = Boolean(avatarUrl && !imgBroken && (avatarUrl.startsWith('data:image/') || avatarUrl.startsWith('https://') || avatarUrl.startsWith('/api/')));
+  const hasValidImg = Boolean(avatarUrl && !imgBroken && isSafeRasterImageUrl(avatarUrl));
 
   if (hasValidImg && avatarUrl) {
     return (
@@ -382,6 +469,23 @@ export async function fileToBase64DataUrl(file: File): Promise<string> {
   });
 }
 
+export function buildPrintHeaderHtml(
+  org: { name: string; logoUrl?: string | null },
+  heading: string,
+  metaLine: string
+): string {
+  const safeLogo = org.logoUrl && isSafeRasterImageUrl(org.logoUrl) ? escapeHtml(org.logoUrl) : '';
+  return `
+    <div class="doc-head">
+      ${safeLogo ? `<img src="${safeLogo}" alt="" class="doc-logo" />` : ''}
+      <div>
+        <h1>${escapeHtml(heading)}</h1>
+        <div class="meta">${escapeHtml(metaLine)}</div>
+      </div>
+    </div>
+  `;
+}
+
 export function openPrintHtml(title: string, bodyHtml: string): void {
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
@@ -401,13 +505,16 @@ export function openPrintHtml(title: string, bodyHtml: string): void {
 <html lang="fr">
 <head>
 <meta charset="utf-8" />
-<title>${title.replace(/</g, '&lt;')}</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https:;" />
+<title>${escapeHtml(title)}</title>
 <style>
   * { box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #14181F; padding: 28px; margin: 0; font-size: 13px; line-height: 1.5; }
-  h1 { font-size: 20px; margin: 0 0 4px; color: #16242E; }
-  h2 { font-size: 14px; margin: 20px 0 8px; padding-bottom: 5px; border-bottom: 1px solid #E4E1D8; color: #16242E; text-transform: uppercase; letter-spacing: 0.04em; }
-  .meta { color: #6E7781; font-size: 12px; margin-bottom: 18px; }
+  .doc-head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; padding-bottom: 12px; border-bottom: 2px solid #16242E; }
+  .doc-logo { width: 48px; height: 48px; border-radius: 10px; object-fit: cover; border: 1px solid #E4E1D8; flex-shrink: 0; }
+  h1 { font-size: 19px; margin: 0 0 3px; color: #16242E; }
+  h2 { font-size: 13.5px; margin: 20px 0 8px; padding-bottom: 5px; border-bottom: 1px solid #E4E1D8; color: #16242E; text-transform: uppercase; letter-spacing: 0.04em; }
+  .meta { color: #6E7781; font-size: 12px; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; margin-bottom: 12px; }
   .kv { border-bottom: 1px solid #F0EDE5; padding: 5px 0; }
   .kv span { display: block; font-size: 10.5px; color: #6E7781; text-transform: uppercase; letter-spacing: 0.04em; }

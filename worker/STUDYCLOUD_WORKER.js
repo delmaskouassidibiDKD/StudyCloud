@@ -140685,6 +140685,25 @@ function canAssignRole(params) {
   }
   return { ok: true };
 }
+var SAFE_RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+function sanitizeSafeImageUrl(raw2, maxLen = 36e4) {
+  if (typeof raw2 !== "string") return null;
+  const val = raw2.trim();
+  if (!val || val.length > maxLen) return null;
+  if (SAFE_RASTER_DATA_URL_RE.test(val)) return val;
+  if (val.startsWith("/api/studyhr/media?") || val.startsWith("/api/")) {
+    return /[\s"'<>]/.test(val) ? null : val;
+  }
+  if (val.startsWith("https://") && !/[\s"'<>]/.test(val)) {
+    try {
+      const parsed = new URL(val);
+      return parsed.protocol === "https:" ? val : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 async function entityExistsInTenant(db, table, id, tenantId) {
   const cleanId = cleanStr3(id, 80);
   if (!cleanId) return true;
@@ -140710,6 +140729,12 @@ async function entityExistsInTenant(db, table, id, tenantId) {
       break;
     case "shr_job_postings":
       sql = `SELECT 1 FROM shr_job_postings WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case "shr_business_contacts":
+      sql = `SELECT 1 FROM shr_business_contacts WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case "shr_documents":
+      sql = `SELECT 1 FROM shr_documents WHERE id = ? AND tenant_id = ? LIMIT 1`;
       break;
     default:
       return false;
@@ -140974,6 +140999,7 @@ async function ensureStudyHrSchema(db) {
       require_primary_manager INTEGER NOT NULL DEFAULT 0,
       double_salary_approval INTEGER NOT NULL DEFAULT 1,
       cv_retention_months INTEGER NOT NULL DEFAULT 24,
+      logo_url TEXT DEFAULT NULL,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     )`,
@@ -141572,6 +141598,10 @@ async function ensureStudyHrSchema(db) {
     await db.prepare(`ALTER TABLE shr_calendar_events ADD COLUMN status TEXT DEFAULT 'todo'`).run();
   } catch {
   }
+  try {
+    await db.prepare(`ALTER TABLE shr_organizations ADD COLUMN logo_url TEXT DEFAULT NULL`).run();
+  } catch {
+  }
   await ensureStudyHrAiSchema(db);
   initializedStudyHrDbs.add(db);
 }
@@ -141982,6 +142012,7 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
       requirePrimaryManager: Boolean(o2.require_primary_manager),
       doubleSalaryApproval: Boolean(o2.double_salary_approval),
       cvRetentionMonths: Number(o2.cv_retention_months || 24),
+      logoUrl: sanitizeSafeImageUrl(o2.logo_url) || null,
       myRole: o2.my_role || "employee",
       myEmployeeId: o2.my_employee_id || null,
       createdAt: Number(o2.created_at || 0),
@@ -142176,10 +142207,22 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
       );
     }
     const b2 = await getBody();
+    let nextLogoUrl = sanitizeSafeImageUrl(ctx2.org.logo_url) || null;
+    if (b2.logoUrl !== void 0) {
+      if (b2.logoUrl === null || b2.logoUrl === "") {
+        nextLogoUrl = null;
+      } else {
+        const sanitizedLogo = sanitizeSafeImageUrl(b2.logoUrl, 36e4);
+        if (!sanitizedLogo) {
+          return errorResponse2("Format de logo invalide. Utilisez une image PNG, JPG ou WebP compress\xE9e.", 400, origin);
+        }
+        nextLogoUrl = sanitizedLogo;
+      }
+    }
     await db.prepare(
       `UPDATE shr_organizations
          SET name = ?, legal_name = ?, country = ?, currency = ?, timezone = ?, matricule_prefix = ?,
-             require_primary_manager = ?, double_salary_approval = ?, cv_retention_months = ?, updated_at = ?
+             require_primary_manager = ?, double_salary_approval = ?, cv_retention_months = ?, logo_url = ?, updated_at = ?
          WHERE id = ?`
     ).bind(
       cleanStr3(b2.name || ctx2.org.name, 140),
@@ -142191,6 +142234,7 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
       b2.requirePrimaryManager ? 1 : 0,
       b2.doubleSalaryApproval ? 1 : 0,
       Math.max(1, Math.min(120, safeNum(b2.cvRetentionMonths, 24))),
+      nextLogoUrl,
       Date.now(),
       targetOrgId
     ).run();
@@ -142494,6 +142538,7 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
             requirePrimaryManager: Boolean(ctx.org.require_primary_manager),
             doubleSalaryApproval: Boolean(ctx.org.double_salary_approval),
             cvRetentionMonths: Number(ctx.org.cv_retention_months || 24),
+            logoUrl: sanitizeSafeImageUrl(ctx.org.logo_url) || null,
             myRole: ctx.role,
             createdAt: Number(ctx.org.created_at || 0),
             updatedAt: Number(ctx.org.updated_at || 0)
@@ -143169,8 +143214,7 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
       }
       const canSetSalary = ctx.perms.canViewPayroll || ctx.perms.canManagePayroll;
       const baseSalary = canSetSalary && b2.baseSalary !== void 0 && b2.baseSalary !== "" && b2.baseSalary !== null ? safeNum(b2.baseSalary, 0) : null;
-      const rawAvatar = typeof b2.avatarUrl === "string" ? b2.avatarUrl.trim() : "";
-      const safeAvatarUrl = rawAvatar && (rawAvatar.startsWith("data:image/") || rawAvatar.startsWith("https://") || rawAvatar.startsWith("/api/")) && rawAvatar.length <= 36e4 ? rawAvatar : null;
+      const safeAvatarUrl = sanitizeSafeImageUrl(b2.avatarUrl, 36e4);
       await db.prepare(
         `INSERT INTO shr_employees (
           id, tenant_id, user_id, matricule, first_name, last_name, preferred_name, email, phone, avatar_url,
@@ -143411,14 +143455,14 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
       if (!okCmpU || !okSiteU || !okDeptU || !okTeamU || !okPosU || !okMgrU) {
         return errorResponse2("R\xE9f\xE9rence organisationnelle invalide pour cette entreprise.", 400, origin);
       }
-      let nextAvatarUrl = existing.avatar_url || null;
+      let nextAvatarUrl = sanitizeSafeImageUrl(existing.avatar_url) || null;
       if (b2.avatarUrl !== void 0) {
         if (b2.avatarUrl === null || b2.avatarUrl === "") {
           nextAvatarUrl = null;
-        } else if (typeof b2.avatarUrl === "string") {
-          const av = b2.avatarUrl.trim();
-          if ((av.startsWith("data:image/") || av.startsWith("https://") || av.startsWith("/api/")) && av.length <= 36e4) {
-            nextAvatarUrl = av;
+        } else {
+          const sanitizedAvatar = sanitizeSafeImageUrl(b2.avatarUrl, 36e4);
+          if (sanitizedAvatar) {
+            nextAvatarUrl = sanitizedAvatar;
           }
         }
       }
@@ -144920,6 +144964,17 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
       if (!title || amount <= 0) return errorResponse2("Libell\xE9 et montant positif obligatoires.", 400, origin);
       const kind = b2.kind === "income" ? "income" : "expense";
       const entryDate = cleanStr3(b2.entryDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), 20);
+      const contactId = cleanStr3(b2.contactId, 80) || null;
+      const employeeId = cleanStr3(b2.employeeId, 80) || null;
+      const documentId = cleanStr3(b2.documentId, 80) || null;
+      const [okContact, okEmp, okDoc] = await Promise.all([
+        entityExistsInTenant(db, "shr_business_contacts", contactId, ctx.tenantId),
+        entityExistsInTenant(db, "shr_employees", employeeId, ctx.tenantId),
+        entityExistsInTenant(db, "shr_documents", documentId, ctx.tenantId)
+      ]);
+      if (!okContact || !okEmp || !okDoc) {
+        return errorResponse2("R\xE9f\xE9rence li\xE9e invalide pour cette soci\xE9t\xE9.", 400, origin);
+      }
       const id = randomId2("fin");
       await db.prepare(
         `INSERT INTO shr_finance_entries (id, tenant_id, kind, category, title, amount, currency, entry_date, payment_method, contact_id, employee_id, document_id, notes, created_at)
@@ -144934,9 +144989,9 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
         cleanStr3(b2.currency || ctx.org.currency, 12),
         entryDate,
         cleanStr3(b2.paymentMethod || "Esp\xE8ces", 60),
-        b2.contactId || null,
-        b2.employeeId || null,
-        b2.documentId || null,
+        contactId,
+        employeeId,
+        documentId,
         cleanStr3(b2.notes, 500),
         Date.now()
       ).run();
@@ -144952,6 +145007,17 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
       if (!existing) return errorResponse2("\xC9criture introuvable.", 404, origin);
       const b2 = await getBody();
       const kind = b2.kind === "income" ? "income" : b2.kind === "expense" ? "expense" : existing.kind;
+      const nextContactId = b2.contactId !== void 0 ? cleanStr3(b2.contactId, 80) || null : existing.contact_id;
+      const nextEmployeeId = b2.employeeId !== void 0 ? cleanStr3(b2.employeeId, 80) || null : existing.employee_id;
+      const nextDocumentId = b2.documentId !== void 0 ? cleanStr3(b2.documentId, 80) || null : existing.document_id;
+      const [okContactU, okEmpU, okDocU] = await Promise.all([
+        entityExistsInTenant(db, "shr_business_contacts", nextContactId, ctx.tenantId),
+        entityExistsInTenant(db, "shr_employees", nextEmployeeId, ctx.tenantId),
+        entityExistsInTenant(db, "shr_documents", nextDocumentId, ctx.tenantId)
+      ]);
+      if (!okContactU || !okEmpU || !okDocU) {
+        return errorResponse2("R\xE9f\xE9rence li\xE9e invalide pour cette soci\xE9t\xE9.", 400, origin);
+      }
       await db.prepare(
         `UPDATE shr_finance_entries SET kind = ?, category = ?, title = ?, amount = ?, entry_date = ?, payment_method = ?, contact_id = ?, employee_id = ?, document_id = ?, notes = ?
          WHERE id = ? AND tenant_id = ?`
@@ -144962,9 +145028,9 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
         Math.max(0, safeNum(b2.amount ?? existing.amount, 0)),
         cleanStr3(b2.entryDate ?? existing.entry_date, 20),
         cleanStr3(b2.paymentMethod ?? existing.payment_method, 60),
-        b2.contactId !== void 0 ? b2.contactId || null : existing.contact_id,
-        b2.employeeId !== void 0 ? b2.employeeId || null : existing.employee_id,
-        b2.documentId !== void 0 ? b2.documentId || null : existing.document_id,
+        nextContactId,
+        nextEmployeeId,
+        nextDocumentId,
         cleanStr3(b2.notes ?? existing.notes, 500),
         finItem[1],
         ctx.tenantId
@@ -145038,6 +145104,9 @@ async function handleStudyHrRoutes(request, url3, path, method, deps) {
       const contactId = cleanStr3(b2.contactId, 80);
       const title = cleanStr3(b2.title, 180);
       if (!contactId || !title) return errorResponse2("Contact et intitul\xE9 obligatoires.", 400, origin);
+      if (!await entityExistsInTenant(db, "shr_business_contacts", contactId, ctx.tenantId)) {
+        return errorResponse2("Contact introuvable dans cette soci\xE9t\xE9.", 400, origin);
+      }
       const totalAmount = Math.max(0, safeNum(b2.totalAmount, 0));
       const paidAmount = Math.max(0, Math.min(totalAmount, safeNum(b2.paidAmount, 0)));
       const status = paidAmount >= totalAmount && totalAmount > 0 ? "paid" : paidAmount > 0 ? "partial" : ["pending", "partial", "paid", "overdue"].includes(String(b2.status || "")) ? String(b2.status) : "pending";

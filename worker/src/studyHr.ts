@@ -383,7 +383,30 @@ type TenantOwnedTable =
   | 'shr_teams'
   | 'shr_positions'
   | 'shr_employees'
-  | 'shr_job_postings';
+  | 'shr_job_postings'
+  | 'shr_business_contacts'
+  | 'shr_documents';
+
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+
+function sanitizeSafeImageUrl(raw: unknown, maxLen = 360000): string | null {
+  if (typeof raw !== 'string') return null;
+  const val = raw.trim();
+  if (!val || val.length > maxLen) return null;
+  if (SAFE_RASTER_DATA_URL_RE.test(val)) return val;
+  if (val.startsWith('/api/studyhr/media?') || val.startsWith('/api/')) {
+    return /[\s"'<>]/.test(val) ? null : val;
+  }
+  if (val.startsWith('https://') && !/[\s"'<>]/.test(val)) {
+    try {
+      const parsed = new URL(val);
+      return parsed.protocol === 'https:' ? val : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 async function entityExistsInTenant(
   db: any,
@@ -415,6 +438,12 @@ async function entityExistsInTenant(
       break;
     case 'shr_job_postings':
       sql = `SELECT 1 FROM shr_job_postings WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case 'shr_business_contacts':
+      sql = `SELECT 1 FROM shr_business_contacts WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case 'shr_documents':
+      sql = `SELECT 1 FROM shr_documents WHERE id = ? AND tenant_id = ? LIMIT 1`;
       break;
     default:
       return false;
@@ -746,6 +775,7 @@ export async function ensureStudyHrSchema(db: any): Promise<void> {
       require_primary_manager INTEGER NOT NULL DEFAULT 0,
       double_salary_approval INTEGER NOT NULL DEFAULT 1,
       cv_retention_months INTEGER NOT NULL DEFAULT 24,
+      logo_url TEXT DEFAULT NULL,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     )`,
@@ -1381,6 +1411,11 @@ export async function ensureStudyHrSchema(db: any): Promise<void> {
   }
   try {
     await db.prepare(`ALTER TABLE shr_calendar_events ADD COLUMN status TEXT DEFAULT 'todo'`).run();
+  } catch {
+    // Colonne déjà existante
+  }
+  try {
+    await db.prepare(`ALTER TABLE shr_organizations ADD COLUMN logo_url TEXT DEFAULT NULL`).run();
   } catch {
     // Colonne déjà existante
   }
@@ -2041,6 +2076,7 @@ export async function handleStudyHrRoutes(
       requirePrimaryManager: Boolean(o.require_primary_manager),
       doubleSalaryApproval: Boolean(o.double_salary_approval),
       cvRetentionMonths: Number(o.cv_retention_months || 24),
+      logoUrl: sanitizeSafeImageUrl(o.logo_url) || null,
       myRole: o.my_role || 'employee',
       myEmployeeId: o.my_employee_id || null,
       createdAt: Number(o.created_at || 0),
@@ -2321,11 +2357,23 @@ export async function handleStudyHrRoutes(
     }
 
     const b = await getBody();
+    let nextLogoUrl: string | null = sanitizeSafeImageUrl(ctx.org.logo_url) || null;
+    if (b.logoUrl !== undefined) {
+      if (b.logoUrl === null || b.logoUrl === '') {
+        nextLogoUrl = null;
+      } else {
+        const sanitizedLogo = sanitizeSafeImageUrl(b.logoUrl, 360000);
+        if (!sanitizedLogo) {
+          return errorResponse('Format de logo invalide. Utilisez une image PNG, JPG ou WebP compressée.', 400, origin);
+        }
+        nextLogoUrl = sanitizedLogo;
+      }
+    }
     await db
       .prepare(
         `UPDATE shr_organizations
          SET name = ?, legal_name = ?, country = ?, currency = ?, timezone = ?, matricule_prefix = ?,
-             require_primary_manager = ?, double_salary_approval = ?, cv_retention_months = ?, updated_at = ?
+             require_primary_manager = ?, double_salary_approval = ?, cv_retention_months = ?, logo_url = ?, updated_at = ?
          WHERE id = ?`
       )
       .bind(
@@ -2338,6 +2386,7 @@ export async function handleStudyHrRoutes(
         b.requirePrimaryManager ? 1 : 0,
         b.doubleSalaryApproval ? 1 : 0,
         Math.max(1, Math.min(120, safeNum(b.cvRetentionMonths, 24))),
+        nextLogoUrl,
         Date.now(),
         targetOrgId
       )
@@ -2709,6 +2758,7 @@ export async function handleStudyHrRoutes(
           requirePrimaryManager: Boolean(ctx.org.require_primary_manager),
           doubleSalaryApproval: Boolean(ctx.org.double_salary_approval),
           cvRetentionMonths: Number(ctx.org.cv_retention_months || 24),
+          logoUrl: sanitizeSafeImageUrl(ctx.org.logo_url) || null,
           myRole: ctx.role,
           createdAt: Number(ctx.org.created_at || 0),
           updatedAt: Number(ctx.org.updated_at || 0),
@@ -3250,10 +3300,7 @@ export async function handleStudyHrRoutes(
 
     const canSetSalary = ctx.perms.canViewPayroll || ctx.perms.canManagePayroll;
     const baseSalary = canSetSalary && b.baseSalary !== undefined && b.baseSalary !== '' && b.baseSalary !== null ? safeNum(b.baseSalary, 0) : null;
-    const rawAvatar = typeof b.avatarUrl === 'string' ? b.avatarUrl.trim() : '';
-    const safeAvatarUrl = rawAvatar && (rawAvatar.startsWith('data:image/') || rawAvatar.startsWith('https://') || rawAvatar.startsWith('/api/')) && rawAvatar.length <= 360000
-      ? rawAvatar
-      : null;
+    const safeAvatarUrl = sanitizeSafeImageUrl(b.avatarUrl, 360000);
 
     await db
       .prepare(
@@ -3521,14 +3568,14 @@ export async function handleStudyHrRoutes(
       return errorResponse('Référence organisationnelle invalide pour cette entreprise.', 400, origin);
     }
 
-    let nextAvatarUrl: string | null = existing.avatar_url || null;
+    let nextAvatarUrl: string | null = sanitizeSafeImageUrl(existing.avatar_url) || null;
     if (b.avatarUrl !== undefined) {
       if (b.avatarUrl === null || b.avatarUrl === '') {
         nextAvatarUrl = null;
-      } else if (typeof b.avatarUrl === 'string') {
-        const av = b.avatarUrl.trim();
-        if ((av.startsWith('data:image/') || av.startsWith('https://') || av.startsWith('/api/')) && av.length <= 360000) {
-          nextAvatarUrl = av;
+      } else {
+        const sanitizedAvatar = sanitizeSafeImageUrl(b.avatarUrl, 360000);
+        if (sanitizedAvatar) {
+          nextAvatarUrl = sanitizedAvatar;
         }
       }
     }
@@ -5381,6 +5428,17 @@ export async function handleStudyHrRoutes(
     if (!title || amount <= 0) return errorResponse('Libellé et montant positif obligatoires.', 400, origin);
     const kind = b.kind === 'income' ? 'income' : 'expense';
     const entryDate = cleanStr(b.entryDate || new Date().toISOString().slice(0, 10), 20);
+    const contactId = cleanStr(b.contactId, 80) || null;
+    const employeeId = cleanStr(b.employeeId, 80) || null;
+    const documentId = cleanStr(b.documentId, 80) || null;
+    const [okContact, okEmp, okDoc] = await Promise.all([
+      entityExistsInTenant(db, 'shr_business_contacts', contactId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_employees', employeeId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_documents', documentId, ctx.tenantId),
+    ]);
+    if (!okContact || !okEmp || !okDoc) {
+      return errorResponse('Référence liée invalide pour cette société.', 400, origin);
+    }
     const id = randomId('fin');
     await db
       .prepare(
@@ -5390,7 +5448,7 @@ export async function handleStudyHrRoutes(
       .bind(
         id, ctx.tenantId, kind, cleanStr(b.category || (kind === 'income' ? 'Encaissement' : 'Autre'), 80),
         title, amount, cleanStr(b.currency || ctx.org.currency, 12), entryDate,
-        cleanStr(b.paymentMethod || 'Espèces', 60), b.contactId || null, b.employeeId || null, b.documentId || null,
+        cleanStr(b.paymentMethod || 'Espèces', 60), contactId, employeeId, documentId,
         cleanStr(b.notes, 500), Date.now()
       )
       .run();
@@ -5407,6 +5465,17 @@ export async function handleStudyHrRoutes(
     if (!existing) return errorResponse('Écriture introuvable.', 404, origin);
     const b = await getBody();
     const kind = b.kind === 'income' ? 'income' : b.kind === 'expense' ? 'expense' : existing.kind;
+    const nextContactId = b.contactId !== undefined ? cleanStr(b.contactId, 80) || null : existing.contact_id;
+    const nextEmployeeId = b.employeeId !== undefined ? cleanStr(b.employeeId, 80) || null : existing.employee_id;
+    const nextDocumentId = b.documentId !== undefined ? cleanStr(b.documentId, 80) || null : existing.document_id;
+    const [okContactU, okEmpU, okDocU] = await Promise.all([
+      entityExistsInTenant(db, 'shr_business_contacts', nextContactId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_employees', nextEmployeeId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_documents', nextDocumentId, ctx.tenantId),
+    ]);
+    if (!okContactU || !okEmpU || !okDocU) {
+      return errorResponse('Référence liée invalide pour cette société.', 400, origin);
+    }
     await db
       .prepare(
         `UPDATE shr_finance_entries SET kind = ?, category = ?, title = ?, amount = ?, entry_date = ?, payment_method = ?, contact_id = ?, employee_id = ?, document_id = ?, notes = ?
@@ -5419,9 +5488,9 @@ export async function handleStudyHrRoutes(
         Math.max(0, safeNum(b.amount ?? existing.amount, 0)),
         cleanStr(b.entryDate ?? existing.entry_date, 20),
         cleanStr(b.paymentMethod ?? existing.payment_method, 60),
-        b.contactId !== undefined ? b.contactId || null : existing.contact_id,
-        b.employeeId !== undefined ? b.employeeId || null : existing.employee_id,
-        b.documentId !== undefined ? b.documentId || null : existing.document_id,
+        nextContactId,
+        nextEmployeeId,
+        nextDocumentId,
         cleanStr(b.notes ?? existing.notes, 500),
         finItem[1],
         ctx.tenantId
@@ -5501,6 +5570,9 @@ export async function handleStudyHrRoutes(
     const contactId = cleanStr(b.contactId, 80);
     const title = cleanStr(b.title, 180);
     if (!contactId || !title) return errorResponse('Contact et intitulé obligatoires.', 400, origin);
+    if (!(await entityExistsInTenant(db, 'shr_business_contacts', contactId, ctx.tenantId))) {
+      return errorResponse('Contact introuvable dans cette société.', 400, origin);
+    }
     const totalAmount = Math.max(0, safeNum(b.totalAmount, 0));
     const paidAmount = Math.max(0, Math.min(totalAmount, safeNum(b.paidAmount, 0)));
     const status = paidAmount >= totalAmount && totalAmount > 0 ? 'paid' : paidAmount > 0 ? 'partial' : (['pending', 'partial', 'paid', 'overdue'].includes(String(b.status || '')) ? String(b.status) : 'pending');

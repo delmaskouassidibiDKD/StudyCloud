@@ -274,7 +274,7 @@ export const AppAccessGate: React.FC<AppAccessGateProps> = ({
             )}
           </div>
         )}
-        <div className="flex-1 min-h-0 w-full">{children}</div>
+        <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">{children}</div>
       </div>
     );
   }

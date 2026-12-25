@@ -25,6 +25,8 @@ import {
   formatCurrency,
   formatDateFr,
   inputCls,
+  buildPrintHeaderHtml,
+  escapeHtml,
   openPrintHtml,
 } from './StudyHrUi';
 import type { StudyHrEmployee, StudyHrPayrollVariable, StudyHrWorkspacePayload } from './types';
@@ -165,23 +167,26 @@ export const AxioPayrollView: React.FC<AxioPayrollViewProps> = ({
     const emp = empById.get(row.employeeId);
     const empName = emp ? `${emp.firstName} ${emp.lastName}` : 'Collaborateur';
     const html = `
-      <h1>Reçu / Bulletin de Salaire — ${row.periodMonth}</h1>
-      <div class="meta">${workspace.organization.name} · Émis le ${formatDateFr(new Date().toISOString().slice(0, 10))}</div>
+      ${buildPrintHeaderHtml(
+        workspace.organization,
+        `Reçu / Bulletin de Salaire — ${row.periodMonth}`,
+        `${workspace.organization.name} · Émis le ${formatDateFr(new Date().toISOString().slice(0, 10))}`
+      )}
       <div class="grid">
-        <div class="kv"><span>Employé</span><strong>${empName}</strong></div>
-        <div class="kv"><span>Matricule & Poste</span><strong>${emp?.matricule || '—'} · ${emp?.jobTitle || '—'}</strong></div>
+        <div class="kv"><span>Employé</span><strong>${escapeHtml(empName)}</strong></div>
+        <div class="kv"><span>Matricule & Poste</span><strong>${escapeHtml(emp?.matricule || '—')} · ${escapeHtml(emp?.jobTitle || '—')}</strong></div>
       </div>
       <table>
         <thead><tr><th>Rubrique</th><th class="num">Montant</th></tr></thead>
         <tbody>
-          <tr><td>Salaire de base</td><td class="num">${formatCurrency(row.baseSalary, row.currency || currency)}</td></tr>
-          <tr><td>Primes</td><td class="num">+ ${formatCurrency(row.bonusAmount, row.currency || currency)}</td></tr>
-          <tr><td>Indemnités / Transport</td><td class="num">+ ${formatCurrency(row.allowanceAmount + row.overtimeAmount, row.currency || currency)}</td></tr>
-          <tr><td>Avances / Retenues</td><td class="num">- ${formatCurrency(row.deductionAmount, row.currency || currency)}</td></tr>
-          <tr class="total"><td>NET À PAYER</td><td class="num">${formatCurrency(row.netEstimate, row.currency || currency)}</td></tr>
+          <tr><td>Salaire de base</td><td class="num">${escapeHtml(formatCurrency(row.baseSalary, row.currency || currency))}</td></tr>
+          <tr><td>Primes</td><td class="num">+ ${escapeHtml(formatCurrency(row.bonusAmount, row.currency || currency))}</td></tr>
+          <tr><td>Indemnités / Transport</td><td class="num">+ ${escapeHtml(formatCurrency(row.allowanceAmount + row.overtimeAmount, row.currency || currency))}</td></tr>
+          <tr><td>Avances / Retenues</td><td class="num">- ${escapeHtml(formatCurrency(row.deductionAmount, row.currency || currency))}</td></tr>
+          <tr class="total"><td>NET À PAYER</td><td class="num">${escapeHtml(formatCurrency(row.netEstimate, row.currency || currency))}</td></tr>
         </tbody>
       </table>
-      ${row.notes ? `<p style="margin-top:14px"><strong>Notes :</strong> ${row.notes}</p>` : ''}
+      ${row.notes ? `<p style="margin-top:14px"><strong>Notes :</strong> ${escapeHtml(row.notes)}</p>` : ''}
       <div class="foot"><span>Signature Direction</span><span>Signature Employé</span></div>
     `;
     openPrintHtml(`Salaire_${empName}_${row.periodMonth}`, html);
@@ -189,8 +194,11 @@ export const AxioPayrollView: React.FC<AxioPayrollViewProps> = ({
 
   const printMonthlyRegister = () => {
     const html = `
-      <h1>État mensuel des salaires — ${periodMonth}</h1>
-      <div class="meta">${workspace.organization.name} · ${monthRows.length} collaborateur(s)</div>
+      ${buildPrintHeaderHtml(
+        workspace.organization,
+        `État mensuel des salaires — ${periodMonth}`,
+        `${workspace.organization.name} · ${monthRows.length} collaborateur(s)`
+      )}
       <table>
         <thead><tr><th>Employé</th><th class="num">Base</th><th class="num">Primes</th><th class="num">Retenues</th><th class="num">Net</th><th>Statut</th></tr></thead>
         <tbody>
@@ -198,10 +206,10 @@ export const AxioPayrollView: React.FC<AxioPayrollViewProps> = ({
             .map((r) => {
               const emp = empById.get(r.employeeId);
               const isPaid = r.status === 'paid' || r.status === 'validated' || r.status === 'locked';
-              return `<tr><td>${emp ? `${emp.firstName} ${emp.lastName}` : r.employeeId}</td><td class="num">${formatCurrency(r.baseSalary, currency)}</td><td class="num">${formatCurrency(r.bonusAmount + r.allowanceAmount, currency)}</td><td class="num">${formatCurrency(r.deductionAmount, currency)}</td><td class="num"><strong>${formatCurrency(r.netEstimate, currency)}</strong></td><td>${isPaid ? 'Payé' : 'À payer'}</td></tr>`;
+              return `<tr><td>${escapeHtml(emp ? `${emp.firstName} ${emp.lastName}` : r.employeeId)}</td><td class="num">${escapeHtml(formatCurrency(r.baseSalary, currency))}</td><td class="num">${escapeHtml(formatCurrency(r.bonusAmount + r.allowanceAmount, currency))}</td><td class="num">${escapeHtml(formatCurrency(r.deductionAmount, currency))}</td><td class="num"><strong>${escapeHtml(formatCurrency(r.netEstimate, currency))}</strong></td><td>${isPaid ? 'Payé' : 'À payer'}</td></tr>`;
             })
             .join('')}
-          <tr class="total"><td>TOTAL</td><td class="num">—</td><td class="num">—</td><td class="num">${formatCurrency(totals.ded, currency)}</td><td class="num">${formatCurrency(totals.net, currency)}</td><td>Payé: ${formatCurrency(totals.paid, currency)}</td></tr>
+          <tr class="total"><td>TOTAL</td><td class="num">—</td><td class="num">—</td><td class="num">${escapeHtml(formatCurrency(totals.ded, currency))}</td><td class="num">${escapeHtml(formatCurrency(totals.net, currency))}</td><td>Payé: ${escapeHtml(formatCurrency(totals.paid, currency))}</td></tr>
         </tbody>
       </table>
     `;

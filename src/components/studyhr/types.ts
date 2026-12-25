@@ -102,6 +102,7 @@ export interface StudyHrOrganization {
   requirePrimaryManager: boolean;
   doubleSalaryApproval: boolean;
   cvRetentionMonths: number;
+  logoUrl?: string | null;
   myRole: StudyHrRole;
   myEmployeeId?: string | null;
   createdAt: number;

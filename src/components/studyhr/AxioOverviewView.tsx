@@ -9,10 +9,10 @@ import {
   FileText,
   FolderOpen,
   Plus,
-  Sparkles,
   Users,
   Wallet,
 } from 'lucide-react';
+import { DelmasRobot } from '../DelmasRobot';
 import {
   Bar,
   BarChart,
@@ -23,11 +23,11 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  CompanyLogo,
   EmployeeAvatar,
   EmptyState,
   KpiCard,
   Panel,
-  SectionHeader,
   StatusBadge,
   btnPrimary,
   btnSecondary,
@@ -199,26 +199,40 @@ export const AxioOverviewView: React.FC<AxioOverviewViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <SectionHeader
-        title={`Tableau de bord · ${org.name}`}
-        subtitle={`Pilotage interne de la société au ${formatDateFr(todayStr)}`}
-        actions={
-          <>
-            <button type="button" onClick={() => onNavigate('ai_assistant')} className={btnSecondary}>
-              <Sparkles className="w-3.5 h-3.5 text-[#C89B54]" />
-              Assistant IA Delmas
-            </button>
-            <button type="button" onClick={() => onNavigate('cashflow')} className={btnSecondary}>
-              <Plus className="w-3.5 h-3.5" />
-              Saisir dépense
-            </button>
-            <button type="button" onClick={() => onNavigate('employees')} className={btnPrimary}>
-              <Users className="w-3.5 h-3.5" />
-              Gérer les employés
-            </button>
-          </>
-        }
-      />
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('settings')}
+            title="Modifier le logo ou les paramètres de la société"
+            className="shrink-0 rounded-xl transition-transform hover:scale-[1.03] cursor-pointer"
+          >
+            <CompanyLogo name={org.name} logoUrl={org.logoUrl} size="md" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-[20px] sm:text-[22px] font-bold tracking-[-0.02em] text-[#14181F] dark:text-[#F2F5F8] truncate">
+              Tableau de bord · {org.name}
+            </h1>
+            <p className="text-[13px] text-[#6E7781] dark:text-[#8B9BB0] mt-0.5 leading-snug">
+              Pilotage interne de la société au {formatDateFr(todayStr)}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" onClick={() => onNavigate('ai_assistant')} className={btnSecondary}>
+            <DelmasRobot size={18} variant="blue" floating />
+            Assistant IA Delmas
+          </button>
+          <button type="button" onClick={() => onNavigate('cashflow')} className={btnSecondary}>
+            <Plus className="w-3.5 h-3.5" />
+            Saisir dépense
+          </button>
+          <button type="button" onClick={() => onNavigate('employees')} className={btnPrimary}>
+            <Users className="w-3.5 h-3.5" />
+            Gérer les employés
+          </button>
+        </div>
+      </div>
 
       {/* 4 KPI cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">

@@ -31,6 +31,8 @@ import {
   formatCurrency,
   formatDateFr,
   inputCls,
+  buildPrintHeaderHtml,
+  escapeHtml,
   openPrintHtml,
 } from './StudyHrUi';
 import type {
@@ -202,18 +204,21 @@ export const AxioCashflowView: React.FC<AxioCashflowViewProps> = ({
 
   const printCashReport = () => {
     const html = `
-      <h1>Journal de Caisse — ${monthFilter || 'Toutes périodes'}</h1>
-      <div class="meta">${workspace.organization.name} · ${filtered.length} mouvement(s) · Solde global: ${formatCurrency(stats.globalBalance, currency)}</div>
+      ${buildPrintHeaderHtml(
+        workspace.organization,
+        `Journal de Caisse — ${monthFilter || 'Toutes périodes'}`,
+        `${workspace.organization.name} · ${filtered.length} mouvement(s) · Solde global: ${formatCurrency(stats.globalBalance, currency)}`
+      )}
       <table>
         <thead><tr><th>Date</th><th>Type</th><th>Catégorie</th><th>Libellé</th><th>Mode</th><th class="num">Montant</th></tr></thead>
         <tbody>
           ${filtered
             .map(
               (f) =>
-                `<tr><td>${formatDateFr(f.entryDate)}</td><td>${f.kind === 'income' ? 'Entrée' : 'Sortie'}</td><td>${f.category}</td><td>${f.title}</td><td>${f.paymentMethod}</td><td class="num">${f.kind === 'income' ? '+' : '-'} ${formatCurrency(f.amount, f.currency || currency)}</td></tr>`
+                `<tr><td>${escapeHtml(formatDateFr(f.entryDate))}</td><td>${f.kind === 'income' ? 'Entrée' : 'Sortie'}</td><td>${escapeHtml(f.category)}</td><td>${escapeHtml(f.title)}</td><td>${escapeHtml(f.paymentMethod)}</td><td class="num">${f.kind === 'income' ? '+' : '-'} ${escapeHtml(formatCurrency(f.amount, f.currency || currency))}</td></tr>`
             )
             .join('')}
-          <tr class="total"><td colspan="5">SOLDE DE LA PÉRIODE (Entrées ${formatCurrency(stats.monthIn, currency)} / Sorties ${formatCurrency(stats.monthOut, currency)})</td><td class="num">${formatCurrency(stats.monthNet, currency)}</td></tr>
+          <tr class="total"><td colspan="5">SOLDE DE LA PÉRIODE (Entrées ${escapeHtml(formatCurrency(stats.monthIn, currency))} / Sorties ${escapeHtml(formatCurrency(stats.monthOut, currency))})</td><td class="num">${escapeHtml(formatCurrency(stats.monthNet, currency))}</td></tr>
         </tbody>
       </table>
     `;

@@ -38,6 +38,8 @@ import {
   formatCurrency,
   formatDateFr,
   inputCls,
+  buildPrintHeaderHtml,
+  escapeHtml,
   openPrintHtml,
 } from './StudyHrUi';
 import { buildAxioForceDownloadUrl } from './StudyHrDocumentPreviewModal';
@@ -397,20 +399,23 @@ export const AxioEmployeesView: React.FC<AxioEmployeesViewProps> = ({
   const handlePrintEmployeeSheet = (emp: StudyHrEmployee) => {
     const deptName = emp.departmentId ? deptById.get(emp.departmentId)?.name || '—' : 'Non affecté';
     const html = `
-      <h1>Fiche Employé — ${emp.firstName} ${emp.lastName}</h1>
-      <div class="meta">${workspace.organization.name} · Matricule ${emp.matricule} · Éditée le ${formatDateFr(new Date().toISOString().slice(0, 10))}</div>
+      ${buildPrintHeaderHtml(
+        workspace.organization,
+        `Fiche Employé — ${emp.firstName} ${emp.lastName}`,
+        `${workspace.organization.name} · Matricule ${emp.matricule} · Éditée le ${formatDateFr(new Date().toISOString().slice(0, 10))}`
+      )}
       <h2>Informations générales</h2>
       <div class="grid">
-        <div class="kv"><span>Poste</span><strong>${emp.jobTitle || '—'}</strong></div>
-        <div class="kv"><span>Service</span><strong>${deptName}</strong></div>
-        <div class="kv"><span>Statut</span><strong>${EMPLOYEE_STATUS_LABELS[emp.status]?.label || emp.status}</strong></div>
-        <div class="kv"><span>Date d'entrée</span><strong>${formatDateFr(emp.hireDate)}</strong></div>
-        <div class="kv"><span>Téléphone</span><strong>${emp.phone || '—'}</strong></div>
-        <div class="kv"><span>E-mail</span><strong>${emp.email || '—'}</strong></div>
-        <div class="kv"><span>Adresse</span><strong>${emp.address || '—'}</strong></div>
-        <div class="kv"><span>Pièce d'identité / N°</span><strong>${emp.nationalId || '—'}</strong></div>
-        <div class="kv"><span>Contact d'urgence</span><strong>${emp.emergencyContactName || '—'} ${emp.emergencyContactPhone ? `(${emp.emergencyContactPhone})` : ''}</strong></div>
-        <div class="kv"><span>Salaire de base mensuel</span><strong>${formatCurrency(emp.baseSalary, emp.salaryCurrency || currency)}</strong></div>
+        <div class="kv"><span>Poste</span><strong>${escapeHtml(emp.jobTitle || '—')}</strong></div>
+        <div class="kv"><span>Service</span><strong>${escapeHtml(deptName)}</strong></div>
+        <div class="kv"><span>Statut</span><strong>${escapeHtml(EMPLOYEE_STATUS_LABELS[emp.status]?.label || emp.status)}</strong></div>
+        <div class="kv"><span>Date d'entrée</span><strong>${escapeHtml(formatDateFr(emp.hireDate))}</strong></div>
+        <div class="kv"><span>Téléphone</span><strong>${escapeHtml(emp.phone || '—')}</strong></div>
+        <div class="kv"><span>E-mail</span><strong>${escapeHtml(emp.email || '—')}</strong></div>
+        <div class="kv"><span>Adresse</span><strong>${escapeHtml(emp.address || '—')}</strong></div>
+        <div class="kv"><span>Pièce d'identité / N°</span><strong>${escapeHtml(emp.nationalId || '—')}</strong></div>
+        <div class="kv"><span>Contact d'urgence</span><strong>${escapeHtml(emp.emergencyContactName || '—')} ${emp.emergencyContactPhone ? `(${escapeHtml(emp.emergencyContactPhone)})` : ''}</strong></div>
+        <div class="kv"><span>Salaire de base mensuel</span><strong>${escapeHtml(formatCurrency(emp.baseSalary, emp.salaryCurrency || currency))}</strong></div>
       </div>
       <h2>Contrats enregistrés (${empContracts.length})</h2>
       ${
@@ -419,7 +424,7 @@ export const AxioEmployeesView: React.FC<AxioEmployeesViewProps> = ({
           : `<table><thead><tr><th>Type</th><th>Intitulé</th><th>Début</th><th>Fin</th><th class="num">Salaire</th></tr></thead><tbody>${empContracts
               .map(
                 (c) =>
-                  `<tr><td>${c.contractType}</td><td>${c.title}</td><td>${formatDateFr(c.startDate)}</td><td>${formatDateFr(c.endDate)}</td><td class="num">${formatCurrency(c.salaryGross, c.currency || currency)}</td></tr>`
+                  `<tr><td>${escapeHtml(c.contractType)}</td><td>${escapeHtml(c.title)}</td><td>${escapeHtml(formatDateFr(c.startDate))}</td><td>${escapeHtml(formatDateFr(c.endDate))}</td><td class="num">${escapeHtml(formatCurrency(c.salaryGross, c.currency || currency))}</td></tr>`
               )
               .join('')}</tbody></table>`
       }
@@ -430,7 +435,7 @@ export const AxioEmployeesView: React.FC<AxioEmployeesViewProps> = ({
           : `<table><thead><tr><th>Mois</th><th class="num">Base</th><th class="num">Primes</th><th class="num">Retenues</th><th class="num">Net</th><th>Statut</th></tr></thead><tbody>${empPayroll
               .map(
                 (p) =>
-                  `<tr><td>${p.periodMonth}</td><td class="num">${formatCurrency(p.baseSalary, p.currency)}</td><td class="num">${formatCurrency(p.bonusAmount + p.allowanceAmount, p.currency)}</td><td class="num">${formatCurrency(p.deductionAmount, p.currency)}</td><td class="num"><strong>${formatCurrency(p.netEstimate, p.currency)}</strong></td><td>${p.status === 'paid' || p.status === 'validated' || p.status === 'locked' ? 'Payé' : 'À payer'}</td></tr>`
+                  `<tr><td>${escapeHtml(p.periodMonth)}</td><td class="num">${escapeHtml(formatCurrency(p.baseSalary, p.currency))}</td><td class="num">${escapeHtml(formatCurrency(p.bonusAmount + p.allowanceAmount, p.currency))}</td><td class="num">${escapeHtml(formatCurrency(p.deductionAmount, p.currency))}</td><td class="num"><strong>${escapeHtml(formatCurrency(p.netEstimate, p.currency))}</strong></td><td>${p.status === 'paid' || p.status === 'validated' || p.status === 'locked' ? 'Payé' : 'À payer'}</td></tr>`
               )
               .join('')}</tbody></table>`
       }
@@ -441,11 +446,11 @@ export const AxioEmployeesView: React.FC<AxioEmployeesViewProps> = ({
           : `<table><thead><tr><th>Document</th><th>Catégorie</th><th>Fichier</th><th>Expiration</th></tr></thead><tbody>${empDocs
               .map(
                 (d) =>
-                  `<tr><td>${d.title}</td><td>${d.category}</td><td>${d.fileName}</td><td>${formatDateFr(d.expiresAt)}</td></tr>`
+                  `<tr><td>${escapeHtml(d.title)}</td><td>${escapeHtml(d.category)}</td><td>${escapeHtml(d.fileName)}</td><td>${escapeHtml(formatDateFr(d.expiresAt))}</td></tr>`
               )
               .join('')}</tbody></table>`
       }
-      <div class="foot"><span>${workspace.organization.name}</span><span>Document interne confidentiel</span></div>
+      <div class="foot"><span>${escapeHtml(workspace.organization.name)}</span><span>Document interne confidentiel</span></div>
     `;
     openPrintHtml(`Fiche_${emp.firstName}_${emp.lastName}`, html);
   };
