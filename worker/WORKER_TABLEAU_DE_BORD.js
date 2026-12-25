@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-25-v81';
+const DASHBOARD_BUILD_VERSION = '2026-12-25-v82';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -1395,44 +1395,73 @@ async function ensureStorageTables(db) {
         grace_period_days INTEGER DEFAULT 5,
         is_active INTEGER DEFAULT 1,
         sort_order INTEGER DEFAULT 0,
+        billing_scope TEXT DEFAULT 'user',
+        category TEXT DEFAULT 'general',
+        source_catalog TEXT DEFAULT 'core',
+        accent_color TEXT DEFAULT '#ea580c',
         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `).run().catch(() => {});
 
+    for (const colSql of [
+      "ALTER TABLE monetized_apps ADD COLUMN billing_scope TEXT DEFAULT 'user'",
+      "ALTER TABLE monetized_apps ADD COLUMN category TEXT DEFAULT 'general'",
+      "ALTER TABLE monetized_apps ADD COLUMN source_catalog TEXT DEFAULT 'core'",
+      "ALTER TABLE monetized_apps ADD COLUMN accent_color TEXT DEFAULT '#ea580c'",
+    ]) {
+      await db.prepare(colSql).run().catch(() => {});
+    }
+
     await db.prepare(`
-      INSERT OR IGNORE INTO monetized_apps (
-        app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order
-      ) VALUES (
-        'moyennes',
-        'Moyennes (Espace Enseignant)',
-        '📊',
-        'Gestion complète des écoles, classes, trimestres, relevés de notes, moyennes générales automatiques, exports PDF/Word/Excel et Assistant Delmas.',
-        0, 0, 5, 1, 1
+      CREATE TABLE IF NOT EXISTS app_monetized_features (
+        id TEXT PRIMARY KEY,
+        app_key TEXT NOT NULL,
+        feature_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        access_mode TEXT DEFAULT 'included_in_app_plan',
+        is_active INTEGER DEFAULT 1,
+        sort_order INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(app_key, feature_key)
       )
     `).run().catch(() => {});
 
     await db.prepare(`
       INSERT OR IGNORE INTO monetized_apps (
-        app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order
+        app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order, billing_scope, category, source_catalog
+      ) VALUES (
+        'moyennes',
+        'Moyennes (Espace Enseignant)',
+        'NF',
+        'Gestion complète des écoles, classes, trimestres, relevés de notes, moyennes générales automatiques, exports PDF/Word/Excel et Assistant Delmas.',
+        0, 0, 5, 1, 1, 'user', 'productivite', 'core'
+      )
+    `).run().catch(() => {});
+
+    await db.prepare(`
+      INSERT OR IGNORE INTO monetized_apps (
+        app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order, billing_scope, category, source_catalog
       ) VALUES (
         'studymarket',
         'StudyMarket — Publicités & Boost',
         'SM',
         'Offres publicitaires et crédits Carte Pub Visa pour promouvoir vos produits, bannières carrousel, ventes flash et boutiques sur StudyMarket.',
-        0, 0, 0, 1, 2
+        0, 0, 0, 1, 2, 'user', 'commerce', 'core'
       )
     `).run().catch(() => {});
 
     await db.prepare(`
       INSERT OR IGNORE INTO monetized_apps (
-        app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order
+        app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order, billing_scope, category, source_catalog
       ) VALUES (
         'maintpro',
         'StudyCloud Maintenance (MaintPro)',
         'MP',
         'GMAO industrielle complète : équipements, QR codes, DI/OT, préventif, magasin, facturation, tableaux de suivi et IA Maintenance.',
-        0, 0, 5, 1, 3
+        0, 0, 5, 1, 3, 'organization', 'entreprise', 'core'
       )
     `).run().catch(() => {});
 
@@ -1450,6 +1479,12 @@ async function ensureStorageTables(db) {
         billing_mode TEXT DEFAULT 'manual',
         duration_days INTEGER DEFAULT 30,
         is_auto_billing INTEGER DEFAULT 0,
+        allow_auto INTEGER DEFAULT 0,
+        allow_manual INTEGER DEFAULT 1,
+        is_infinite INTEGER DEFAULT 0,
+        target_scope TEXT DEFAULT 'app_full',
+        included_feature_keys TEXT DEFAULT '[]',
+        pricing_model TEXT DEFAULT 'subscription',
         paystack_plan_code TEXT DEFAULT '',
         features TEXT DEFAULT '[]',
         is_active INTEGER DEFAULT 1,
@@ -1458,6 +1493,17 @@ async function ensureStorageTables(db) {
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `).run().catch(() => {});
+
+    for (const planColSql of [
+      "ALTER TABLE app_subscription_plans ADD COLUMN allow_auto INTEGER DEFAULT 0",
+      "ALTER TABLE app_subscription_plans ADD COLUMN allow_manual INTEGER DEFAULT 1",
+      "ALTER TABLE app_subscription_plans ADD COLUMN is_infinite INTEGER DEFAULT 0",
+      "ALTER TABLE app_subscription_plans ADD COLUMN target_scope TEXT DEFAULT 'app_full'",
+      "ALTER TABLE app_subscription_plans ADD COLUMN included_feature_keys TEXT DEFAULT '[]'",
+      "ALTER TABLE app_subscription_plans ADD COLUMN pricing_model TEXT DEFAULT 'subscription'",
+    ]) {
+      await db.prepare(planColSql).run().catch(() => {});
+    }
 
     // Tables publicitaires StudyMarket (Carte Pub Visa, Crédit Cadeau Bienvenue, Validation Admin)
     await db.prepare(`
@@ -6499,134 +6545,183 @@ function renderDashboardHtml(data) {
     <!-- VUE 6b : APPLICATIONS MONÉTISÉES & CARTES DE PRIX (SCALABLE)       -->
     <!-- ================================================================== -->
     <div id="view-apps-monetization" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
-      <div class="flex-1 overflow-y-auto p-3 sm:p-4 space-y-4 pb-20">
-        <!-- Bannière supérieure -->
-        <div class="neo-card p-4 border-l-4 border-l-sky-500 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 class="text-base font-black text-white flex items-center gap-2">
-              <span>📱</span>
-              <span>Monétisation des Applications StudyCloud</span>
-            </h2>
-            <p class="text-[11px] text-slate-400 mt-0.5">
-              Ajoutez n'importe quelle application (Moyennes, futures apps...), basculez Gratuit ↔ Payant, créez plusieurs cartes de prix (Automatique, Manuel ou Infini) et gérez les accès utilisateurs.
-            </p>
+      <div class="flex-1 overflow-y-auto p-3 sm:p-5 space-y-5 pb-20">
+        <!-- En-tête moderne Monétisation Applications -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <button type="button" id="ma-back-to-catalog-btn" onclick="closeMonetizedAppDetail()" class="hidden w-9 h-9 rounded-xl border border-[var(--sc-border)] bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink)] flex items-center justify-center font-bold text-base shrink-0 cursor-pointer transition" title="Retour au catalogue">
+              ←
+            </button>
+            <div class="min-w-0">
+              <h2 id="ma-header-title" class="text-lg sm:text-xl font-extrabold text-[var(--sc-ink)] tracking-tight truncate">
+                Monétisation Applications
+              </h2>
+              <p id="ma-header-subtitle" class="text-xs text-[var(--sc-ink-muted)] mt-0.5">
+                Synchronisé avec Applications IA · Cliquez sur une application pour configurer ses cartes Paystack
+              </p>
+            </div>
           </div>
           <div class="flex items-center gap-2 shrink-0">
-            <button type="button" onclick="loadMonetizedAppsAdmin()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 cursor-pointer">
-              🔄 Actualiser
+            <button type="button" id="ma-sync-btn" onclick="loadMonetizedAppsAdmin(true)" class="px-3.5 py-2 rounded-xl bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink)] text-xs font-bold border border-[var(--sc-border)] cursor-pointer transition inline-flex items-center gap-1.5">
+              <span>↻</span>
+              <span>Synchroniser</span>
             </button>
-            <button type="button" onclick="openMonetizedAppModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white text-xs font-black shadow-lg cursor-pointer">
-              + Ajouter une application
+            <button type="button" onclick="openMonetizedAppModal()" class="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-extrabold shadow-sm cursor-pointer transition inline-flex items-center gap-1.5">
+              <span>+</span>
+              <span>Ajouter une app</span>
             </button>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <!-- Colonne gauche : Liste des applications -->
-          <div class="lg:col-span-4 space-y-2.5">
-            <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
-              Applications enregistrées
+        <!-- 4 KPI Cards (Style unifié StudyCloud Clair & Sombre) -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="neo-card p-4">
+            <div class="text-[11px] font-semibold text-[var(--sc-ink-muted)]">Applications synchronisées</div>
+            <div id="ma-kpi-total" class="text-2xl font-extrabold text-[var(--sc-ink)] mt-1.5 tabular-nums">0</div>
+          </div>
+          <div class="neo-card p-4">
+            <div class="text-[11px] font-semibold text-[var(--sc-ink-muted)]">Applications payantes</div>
+            <div id="ma-kpi-paid" class="text-2xl font-extrabold text-orange-600 dark:text-orange-400 mt-1.5 tabular-nums">0</div>
+          </div>
+          <div class="neo-card p-4">
+            <div class="text-[11px] font-semibold text-[var(--sc-ink-muted)]">Cartes de paiement actives</div>
+            <div id="ma-kpi-plans" class="text-2xl font-extrabold text-[var(--sc-ink)] mt-1.5 tabular-nums">0</div>
+          </div>
+          <div class="neo-card p-4">
+            <div class="text-[11px] font-semibold text-[var(--sc-ink-muted)]">Revenus Paystack vérifiés</div>
+            <div id="ma-kpi-revenue" class="text-2xl font-extrabold text-[var(--sc-ink)] mt-1.5 tabular-nums">0 FCFA</div>
+          </div>
+        </div>
+
+        <!-- VUE CATALOGUE : Recherche + Filtres + Grille 3 colonnes -->
+        <div id="monetized-apps-catalog-view" class="space-y-4">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div class="relative flex-1 max-w-md">
+              <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--sc-ink-muted)] text-xs pointer-events-none">🔍</span>
+              <input id="ma-search-input" type="text" oninput="setMonetizedAppsSearch(this.value)" placeholder="Rechercher une application..." class="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-[var(--sc-surface)] border border-[var(--sc-border)] text-xs text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] outline-none focus:border-orange-500 transition" />
             </div>
-            <div id="monetized-apps-list" class="space-y-2">
-              <div class="neo-card p-4 text-xs text-slate-400">Chargement des applications...</div>
+            <div id="ma-filter-tabs" class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)]">
+              <button type="button" data-ma-filter="all" onclick="setMonetizedAppsFilter('all')" class="ma-filter-btn px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer">Toutes</button>
+              <button type="button" data-ma-filter="paid" onclick="setMonetizedAppsFilter('paid')" class="ma-filter-btn px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer">Payantes</button>
+              <button type="button" data-ma-filter="free" onclick="setMonetizedAppsFilter('free')" class="ma-filter-btn px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer">Gratuites</button>
+              <button type="button" data-ma-filter="with_options" onclick="setMonetizedAppsFilter('with_options')" class="ma-filter-btn px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer">Avec options payantes</button>
             </div>
           </div>
 
-          <!-- Colonne droite : Configuration, Cartes de prix & Accès de l'application sélectionnée -->
-          <div id="monetized-app-detail-panel" class="lg:col-span-8 space-y-4">
-            <div class="neo-card p-8 text-center text-slate-400 text-xs">
-              Sélectionnez une application à gauche pour gérer ses cartes d'abonnement et ses accès.
-            </div>
+          <div id="monetized-apps-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            <div class="neo-card p-6 text-xs text-[var(--sc-ink-muted)] md:col-span-2 xl:col-span-3">Chargement des applications synchronisées...</div>
           </div>
+        </div>
+
+        <!-- VUE DÉTAIL ("MAISON" DE L'APPLICATION SÉLECTIONNÉE) -->
+        <div id="monetized-apps-detail-view" class="hidden space-y-4">
+          <div id="monetized-app-detail-panel" class="space-y-4"></div>
         </div>
       </div>
     </div>
 
     <!-- MODALE : AJOUTER / MODIFIER UNE APPLICATION MONÉTISABLE -->
-    <div id="monetized-app-modal" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-md hidden flex items-center justify-center p-3" onclick="if(event.target===this) closeMonetizedAppModal()">
-      <div class="max-w-lg w-full bg-[#0f172a] border border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
-        <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-          <h3 id="monetized-app-modal-title" class="text-sm font-black text-white">Ajouter une application</h3>
-          <button type="button" onclick="closeMonetizedAppModal()" class="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer">✕</button>
+    <div id="monetized-app-modal" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-3" onclick="if(event.target===this) closeMonetizedAppModal()">
+      <div class="max-w-lg w-full max-h-[90vh] overflow-y-auto bg-[var(--sc-surface)] border border-[var(--sc-border)] rounded-2xl shadow-2xl">
+        <div class="px-5 py-3.5 border-b border-[var(--sc-border)] flex items-center justify-between sticky top-0 bg-[var(--sc-surface)] z-10">
+          <h3 id="monetized-app-modal-title" class="text-sm font-extrabold text-[var(--sc-ink)]">Ajouter une application</h3>
+          <button type="button" onclick="closeMonetizedAppModal()" class="w-7 h-7 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] border border-[var(--sc-border)] cursor-pointer">✕</button>
         </div>
         <form onsubmit="saveMonetizedAppForm(event)" class="p-5 space-y-3.5 text-xs">
           <input type="hidden" id="ma-edit-mode" value="create" />
           <div class="grid grid-cols-3 gap-3">
             <div class="col-span-2">
-              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Nom de l'application *</label>
-              <input id="ma-name" type="text" required placeholder="Ex: Moyennes, Création Studio..." class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold outline-none focus:border-sky-500" />
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Nom de l'application *</label>
+              <input id="ma-name" type="text" required placeholder="Ex: NoteFlow, Axio, MaintPro..." class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none focus:border-orange-500" />
             </div>
             <div>
-              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Icône</label>
-              <input id="ma-icon" type="text" value="📱" maxlength="8" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-center text-base outline-none focus:border-sky-500" />
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Code / Icône</label>
+              <input id="ma-icon" type="text" value="APP" maxlength="8" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] text-center font-extrabold outline-none focus:border-orange-500" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Identifiant technique (app_key) *</label>
+              <input id="ma-key" type="text" required placeholder="Ex: moyennes, axio..." class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-orange-600 dark:text-orange-400 font-mono font-bold outline-none focus:border-orange-500" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Portée de facturation</label>
+              <select id="ma-billing-scope" class="w-full px-2.5 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none focus:border-orange-500">
+                <option value="user">Individuel (par utilisateur)</option>
+                <option value="organization">Équipe / Créateur (toute l'organisation)</option>
+              </select>
             </div>
           </div>
           <div>
-            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Identifiant technique (app_key) *</label>
-            <input id="ma-key" type="text" required placeholder="Ex: moyennes, creation_studio..." class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sky-300 font-mono font-bold outline-none focus:border-sky-500" />
-            <p class="text-[10px] text-slate-500 mt-0.5">Lettres minuscules sans espace. Pour l'application Moyennes : <code class="text-sky-400">moyennes</code>.</p>
-          </div>
-          <div>
-            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Description affichée sur l'écran de paiement</label>
-            <textarea id="ma-desc" rows="2" placeholder="Avantages clés de cette application..." class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white outline-none focus:border-sky-500"></textarea>
+            <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Description affichée sur l'écran de paiement</label>
+            <textarea id="ma-desc" rows="2" placeholder="Avantages clés de cette application..." class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] outline-none focus:border-orange-500"></textarea>
           </div>
           <div class="grid grid-cols-3 gap-3">
             <div>
-              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Mode d'accès</label>
-              <select id="ma-is-paid" class="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold outline-none">
-                <option value="0">🔓 Gratuit</option>
-                <option value="1">🔒 Payant (Paywall)</option>
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Mode d'accès</label>
+              <select id="ma-is-paid" class="w-full px-2.5 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none">
+                <option value="0">Gratuite</option>
+                <option value="1">Payante (Paywall)</option>
               </select>
             </div>
             <div>
-              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Essai gratuit (jours)</label>
-              <input id="ma-trial-days" type="number" min="0" max="90" value="0" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold outline-none" />
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Essai gratuit (jours)</label>
+              <input id="ma-trial-days" type="number" min="0" max="90" value="0" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none" />
             </div>
             <div>
-              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Grâce (jours)</label>
-              <input id="ma-grace-days" type="number" min="0" max="30" value="5" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold outline-none" />
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Grâce (jours)</label>
+              <input id="ma-grace-days" type="number" min="0" max="30" value="5" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none" />
             </div>
           </div>
-          <div class="pt-3 border-t border-slate-800 flex justify-end gap-2">
-            <button type="button" onclick="closeMonetizedAppModal()" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold cursor-pointer">Annuler</button>
-            <button type="submit" class="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black cursor-pointer">Enregistrer l'application</button>
+          <div class="pt-3 border-t border-[var(--sc-border)] flex justify-end gap-2">
+            <button type="button" onclick="closeMonetizedAppModal()" class="px-4 py-2 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink-2)] font-bold cursor-pointer">Annuler</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-extrabold cursor-pointer">Enregistrer l'application</button>
           </div>
         </form>
       </div>
     </div>
 
     <!-- MODALE : CRÉER / MODIFIER UNE CARTE DE PRIX POUR UNE APPLICATION -->
-    <div id="app-plan-modal" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-md hidden flex items-center justify-center p-3" onclick="if(event.target===this) closeAppPlanModal()">
-      <div class="max-w-xl w-full max-h-[90vh] overflow-y-auto bg-[#0f172a] border border-slate-700 rounded-2xl shadow-2xl">
-        <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between sticky top-0 bg-[#0f172a] z-10">
-          <h3 id="app-plan-modal-title" class="text-sm font-black text-white">Créer une carte de prix</h3>
-          <button type="button" onclick="closeAppPlanModal()" class="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer">✕</button>
+    <div id="app-plan-modal" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-3" onclick="if(event.target===this) closeAppPlanModal()">
+      <div class="max-w-xl w-full max-h-[90vh] overflow-y-auto bg-[var(--sc-surface)] border border-[var(--sc-border)] rounded-2xl shadow-2xl">
+        <div class="px-5 py-3.5 border-b border-[var(--sc-border)] flex items-center justify-between sticky top-0 bg-[var(--sc-surface)] z-10">
+          <h3 id="app-plan-modal-title" class="text-sm font-extrabold text-[var(--sc-ink)]">Créer une carte de prix</h3>
+          <button type="button" onclick="closeAppPlanModal()" class="w-7 h-7 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] border border-[var(--sc-border)] cursor-pointer">✕</button>
         </div>
         <form onsubmit="saveAppPlanModalForm(event)" class="p-5 space-y-3.5 text-xs">
           <input type="hidden" id="ap-id" value="" />
           <input type="hidden" id="ap-app-key" value="" />
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Nom de l'offre *</label>
-              <input id="ap-name" type="text" required placeholder="Ex: Pass Mensuel, Pass Trimestriel, Accès à vie..." class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold outline-none focus:border-sky-500" />
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Nom de l'offre *</label>
+              <input id="ap-name" type="text" required placeholder="Ex: Pass Mensuel, Pass Trimestriel, Accès à vie..." class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none focus:border-orange-500" />
             </div>
             <div>
-              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Badge (optionnel)</label>
-              <input id="ap-badge" type="text" placeholder="Ex: Populaire, Meilleure offre" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-amber-300 font-bold outline-none focus:border-sky-500" />
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Badge (optionnel)</label>
+              <input id="ap-badge" type="text" placeholder="Ex: Populaire, Meilleure offre" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-orange-600 dark:text-orange-400 font-bold outline-none focus:border-orange-500" />
             </div>
           </div>
-          <div>
-            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Description courte</label>
-            <input id="ap-desc" type="text" placeholder="Ex: Accès complet sans limite pour tous vos tableaux de notes" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white outline-none focus:border-sky-500" />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Portée de cette carte</label>
+              <select id="ap-target-scope" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none focus:border-orange-500">
+                <option value="app_full">Application complète</option>
+                <option value="feature_pack">Pack d'options / fonctionnalités</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Description courte</label>
+              <input id="ap-desc" type="text" placeholder="Ex: Accès complet sans limite" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] outline-none focus:border-orange-500" />
+            </div>
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Prix *</label>
-              <input id="ap-price" type="number" step="any" min="1" required value="2000" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-emerald-300 font-mono font-black outline-none focus:border-emerald-500" />
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Prix *</label>
+              <input id="ap-price" type="number" step="any" min="1" required value="2000" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-emerald-700 dark:text-emerald-400 font-mono font-extrabold outline-none focus:border-emerald-500" />
             </div>
             <div>
-              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Devise principale</label>
-              <select id="ap-currency" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold outline-none">
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Devise principale</label>
+              <select id="ap-currency" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none">
                 <option value="XOF">XOF (FCFA)</option>
                 <option value="USD">USD ($)</option>
                 <option value="EUR">EUR (€)</option>
@@ -6635,63 +6730,103 @@ function renderDashboardHtml(data) {
           </div>
 
           <!-- Choix 3 cases synchronisées : Manuel seul / Automatique + Manuel / Infini -->
-          <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-700 space-y-2.5">
+          <div class="p-3 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)] space-y-2.5">
             <div class="flex items-center justify-between gap-2 flex-wrap">
-              <label class="block text-[10px] font-extrabold uppercase text-sky-300">Modes de renouvellement autorisés &amp; durée</label>
-              <span class="text-[9.5px] text-slate-400">Auto impose obligatoirement Manuel</span>
+              <label class="block text-[10px] font-extrabold uppercase text-[var(--sc-ink)]">Modes de renouvellement autorisés &amp; durée</label>
+              <span class="text-[9.5px] text-[var(--sc-ink-muted)]">Auto impose obligatoirement Manuel</span>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <label id="ap-card-manual" class="p-2.5 rounded-lg border border-sky-500/60 bg-slate-950/80 cursor-pointer flex items-start gap-2 hover:border-sky-400 transition">
-                <input type="checkbox" id="ap-mode-manual" checked onchange="syncAppPlanBillingCheckboxes('manual')" class="mt-0.5 w-4 h-4 rounded accent-sky-500 cursor-pointer shrink-0" />
+              <label id="ap-card-manual" class="p-2.5 rounded-lg border border-sky-500/60 bg-[var(--sc-surface)] cursor-pointer flex items-start gap-2 hover:border-sky-500 transition">
+                <input type="checkbox" id="ap-mode-manual" checked onchange="syncAppPlanBillingCheckboxes('manual')" class="mt-0.5 w-4 h-4 rounded accent-sky-600 cursor-pointer shrink-0" />
                 <div class="min-w-0">
-                  <div class="font-bold text-white text-[11px] flex items-center gap-1 flex-wrap">
+                  <div class="font-bold text-[var(--sc-ink)] text-[11px] flex items-center gap-1 flex-wrap">
                     <span>🔄 Manuel</span>
-                    <span id="ap-mode-manual-lock" class="hidden px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[8.5px] font-black border border-emerald-500/30">🔒 Requis</span>
+                    <span id="ap-mode-manual-lock" class="hidden px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[8.5px] font-black border border-emerald-500/30">🔒 Requis</span>
                   </div>
-                  <div class="text-[9.5px] text-slate-400 leading-snug mt-0.5">Wave, OM, MTN ou choix manuel à l'échéance</div>
+                  <div class="text-[9.5px] text-[var(--sc-ink-muted)] leading-snug mt-0.5">Wave, OM, MTN ou choix manuel à l'échéance</div>
                 </div>
               </label>
-              <label id="ap-card-auto" class="p-2.5 rounded-lg border border-slate-700 bg-slate-950/70 cursor-pointer flex items-start gap-2 hover:border-emerald-500 transition">
-                <input type="checkbox" id="ap-mode-auto" onchange="syncAppPlanBillingCheckboxes('auto')" class="mt-0.5 w-4 h-4 rounded accent-emerald-500 cursor-pointer shrink-0" />
+              <label id="ap-card-auto" class="p-2.5 rounded-lg border border-[var(--sc-border)] bg-[var(--sc-surface)] cursor-pointer flex items-start gap-2 hover:border-emerald-500 transition">
+                <input type="checkbox" id="ap-mode-auto" onchange="syncAppPlanBillingCheckboxes('auto')" class="mt-0.5 w-4 h-4 rounded accent-emerald-600 cursor-pointer shrink-0" />
                 <div class="min-w-0">
-                  <div class="font-bold text-white text-[11px]">⚡ Automatique</div>
-                  <div class="text-[9.5px] text-slate-400 leading-snug mt-0.5">Visa/Mastercard (coche Manuel avec lui)</div>
+                  <div class="font-bold text-[var(--sc-ink)] text-[11px]">⚡ Automatique</div>
+                  <div class="text-[9.5px] text-[var(--sc-ink-muted)] leading-snug mt-0.5">Visa/Mastercard (coche Manuel avec lui)</div>
                 </div>
               </label>
-              <label id="ap-card-infinite" class="p-2.5 rounded-lg border border-slate-700 bg-slate-950/70 cursor-pointer flex items-start gap-2 hover:border-amber-500 transition">
-                <input type="checkbox" id="ap-mode-infinite" onchange="syncAppPlanBillingCheckboxes('infinite')" class="mt-0.5 w-4 h-4 rounded accent-amber-500 cursor-pointer shrink-0" />
+              <label id="ap-card-infinite" class="p-2.5 rounded-lg border border-[var(--sc-border)] bg-[var(--sc-surface)] cursor-pointer flex items-start gap-2 hover:border-amber-500 transition">
+                <input type="checkbox" id="ap-mode-infinite" onchange="syncAppPlanBillingCheckboxes('infinite')" class="mt-0.5 w-4 h-4 rounded accent-amber-600 cursor-pointer shrink-0" />
                 <div class="min-w-0">
-                  <div class="font-bold text-amber-300 text-[11px]">♾️ Infini (À vie)</div>
-                  <div class="text-[9.5px] text-slate-400 leading-snug mt-0.5">Paiement unique sans expiration</div>
+                  <div class="font-bold text-amber-700 dark:text-amber-300 text-[11px]">♾️ Infini (À vie)</div>
+                  <div class="text-[9.5px] text-[var(--sc-ink-muted)] leading-snug mt-0.5">Paiement unique sans expiration</div>
                 </div>
               </label>
             </div>
 
-            <div id="ap-billing-mode-summary" class="px-2.5 py-2 rounded-lg bg-sky-950/50 border border-sky-500/30 text-[10px] text-sky-200 leading-relaxed">
+            <div id="ap-billing-mode-summary" class="px-2.5 py-2 rounded-lg bg-sky-500/10 border border-sky-500/30 text-[10px] text-sky-800 dark:text-sky-200 leading-relaxed">
               🔄 <strong>Mode actif : Manuel uniquement</strong> — Aucun prélèvement automatique. L'utilisateur renouvelle lui-même à la fin de la période.
             </div>
 
             <div id="ap-duration-wrap" class="space-y-1.5 pt-1">
-              <label class="block text-[10px] font-bold text-slate-300">Durée de validité (en jours)</label>
+              <label class="block text-[10px] font-bold text-[var(--sc-ink-2)]">Durée de validité (en jours)</label>
               <div class="flex flex-wrap items-center gap-1.5">
-                <input id="ap-duration-days" type="number" min="1" max="3650" value="30" class="w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-amber-300 font-mono font-bold outline-none" />
-                <button type="button" onclick="document.getElementById('ap-duration-days').value=7" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer">7j</button>
-                <button type="button" onclick="document.getElementById('ap-duration-days').value=30" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer">30j (1 mois)</button>
-                <button type="button" onclick="document.getElementById('ap-duration-days').value=90" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer">90j (Trim.)</button>
-                <button type="button" onclick="document.getElementById('ap-duration-days').value=180" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer">180j (6 mois)</button>
-                <button type="button" onclick="document.getElementById('ap-duration-days').value=365" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer">365j (1 an)</button>
+                <input id="ap-duration-days" type="number" min="1" max="3650" value="30" class="w-24 px-2.5 py-1.5 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)] text-orange-600 dark:text-orange-400 font-mono font-bold outline-none" />
+                <button type="button" onclick="document.getElementById('ap-duration-days').value=7" class="px-2 py-1 rounded bg-[var(--sc-surface)] border border-[var(--sc-border)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink-2)] text-[10px] font-bold cursor-pointer">7j</button>
+                <button type="button" onclick="document.getElementById('ap-duration-days').value=30" class="px-2 py-1 rounded bg-[var(--sc-surface)] border border-[var(--sc-border)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink-2)] text-[10px] font-bold cursor-pointer">30j (1 mois)</button>
+                <button type="button" onclick="document.getElementById('ap-duration-days').value=90" class="px-2 py-1 rounded bg-[var(--sc-surface)] border border-[var(--sc-border)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink-2)] text-[10px] font-bold cursor-pointer">90j (Trim.)</button>
+                <button type="button" onclick="document.getElementById('ap-duration-days').value=180" class="px-2 py-1 rounded bg-[var(--sc-surface)] border border-[var(--sc-border)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink-2)] text-[10px] font-bold cursor-pointer">180j (6 mois)</button>
+                <button type="button" onclick="document.getElementById('ap-duration-days').value=365" class="px-2 py-1 rounded bg-[var(--sc-surface)] border border-[var(--sc-border)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink-2)] text-[10px] font-bold cursor-pointer">365j (1 an)</button>
               </div>
             </div>
           </div>
 
           <div>
-            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Avantages inclus (1 ligne par avantage)</label>
-            <textarea id="ap-features" rows="4" placeholder="Classes & matières illimitées&#10;Moyennes trimestrielles & annuelles automatiques&#10;Exports PDF, Word & Excel illimités&#10;Assistant Delmas intégré" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white outline-none focus:border-sky-500"></textarea>
+            <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Avantages inclus (1 ligne par avantage)</label>
+            <textarea id="ap-features" rows="4" placeholder="Classes & matières illimitées&#10;Moyennes trimestrielles & annuelles automatiques&#10;Exports PDF, Word & Excel illimités&#10;Assistant Delmas intégré" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] outline-none focus:border-orange-500"></textarea>
           </div>
 
-          <div class="pt-3 border-t border-slate-800 flex justify-end gap-2">
-            <button type="button" onclick="closeAppPlanModal()" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold cursor-pointer">Annuler</button>
-            <button type="submit" class="px-5 py-2 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-black cursor-pointer">Enregistrer la carte</button>
+          <div class="pt-3 border-t border-[var(--sc-border)] flex justify-end gap-2">
+            <button type="button" onclick="closeAppPlanModal()" class="px-4 py-2 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink-2)] font-bold cursor-pointer">Annuler</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-extrabold cursor-pointer">Enregistrer la carte</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- MODALE : AJOUTER / MODIFIER UNE OPTION / FONCTIONNALITÉ PAYANTE -->
+    <div id="app-feature-modal" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-3" onclick="if(event.target===this) closeAppFeatureModal()">
+      <div class="max-w-lg w-full bg-[var(--sc-surface)] border border-[var(--sc-border)] rounded-2xl shadow-2xl overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-[var(--sc-border)] flex items-center justify-between">
+          <h3 id="app-feature-modal-title" class="text-sm font-extrabold text-[var(--sc-ink)]">Option / Fonctionnalité</h3>
+          <button type="button" onclick="closeAppFeatureModal()" class="w-7 h-7 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] border border-[var(--sc-border)] cursor-pointer">✕</button>
+        </div>
+        <form onsubmit="saveAppFeatureModalForm(event)" class="p-5 space-y-3.5 text-xs">
+          <input type="hidden" id="af-id" value="" />
+          <input type="hidden" id="af-app-key" value="" />
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Nom de l'option *</label>
+            <input id="af-name" type="text" required placeholder="Ex: Exports PDF Pro, Assistant IA..." class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none focus:border-orange-500" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Clé technique (feature_key) *</label>
+              <input id="af-key" type="text" required placeholder="Ex: exports_pdf_pro" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-orange-600 dark:text-orange-400 font-mono font-bold outline-none focus:border-orange-500" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Mode d'accès</label>
+              <select id="af-access-mode" class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-bold outline-none focus:border-orange-500">
+                <option value="free">Gratuite (toujours ouverte)</option>
+                <option value="included_in_app_plan">Incluse dans le forfait de l'app</option>
+                <option value="paid_addon">Option payante dédiée (add-on)</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[var(--sc-ink-muted)] mb-1">Description</label>
+            <textarea id="af-desc" rows="2" placeholder="Expliquez ce que débloque cette fonctionnalité..." class="w-full px-3 py-2 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink)] outline-none focus:border-orange-500"></textarea>
+          </div>
+          <div class="pt-3 border-t border-[var(--sc-border)] flex justify-end gap-2">
+            <button type="button" onclick="closeAppFeatureModal()" class="px-4 py-2 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink-2)] font-bold cursor-pointer">Annuler</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-extrabold cursor-pointer">Enregistrer l'option</button>
           </div>
         </form>
       </div>
@@ -23869,8 +24004,13 @@ function formatBytes(bytes, decimals = 2) {
     let paymentConfigSaveSeq = 0;
     let adminMonetizedApps = [];
     let adminAppPlansByKey = {};
+    let adminAppFeaturesByKey = {};
     let adminAppEntitlementsByKey = {};
-    let selectedMonetizedAppKey = 'moyennes';
+    let adminMonetizedVerifiedRevenue = 0;
+    let selectedMonetizedAppKey = null;
+    let monetizedAppsSearch = '';
+    let monetizedAppsFilter = 'all';
+    let monetizedAppDetailTab = 'plans';
 
     function formatMoneyXof(amount, currency) {
       const num = Math.round(Number(amount || 0));
@@ -23887,14 +24027,14 @@ function formatBytes(bytes, decimals = 2) {
       const d = Number(durationDays || 30);
       const isPlanCardContext = allowAuto !== undefined || allowManual !== undefined || isInfinite !== undefined;
       if (Number(isInfinite) === 1 || m === 'infinite') {
-        return '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/40 whitespace-nowrap">♾️ Infini (À vie)</span>';
+        return '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35 whitespace-nowrap">♾️ Infini (À vie)</span>';
       }
       if (Number(allowAuto) === 1 || m === 'auto') {
         const label = isPlanCardContext ? ('⚡ Auto + 🔄 Manuel · ' + d + 'j') : ('⚡ Auto · ' + d + 'j');
-        return '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 whitespace-nowrap">' + label + '</span>';
+        return '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/35 whitespace-nowrap">' + label + '</span>';
       }
       const manualLabel = isPlanCardContext ? ('🔄 Manuel seul · ' + d + 'j') : ('🔄 Manuel · ' + d + 'j');
-      return '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-500/20 text-sky-300 border border-sky-500/40 whitespace-nowrap">' + manualLabel + '</span>';
+      return '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-500/15 text-sky-800 dark:text-sky-300 border border-sky-500/35 whitespace-nowrap">' + manualLabel + '</span>';
     }
 
     function formatAdminDateTime(isoStr) {
@@ -24200,82 +24340,249 @@ function formatBytes(bytes, decimals = 2) {
     window.exportAdminTransactionsCsv = exportAdminTransactionsCsv;
 
     // -------------------------------------------------------------------------
-    // GESTION DES APPLICATIONS MONÉTISÉES & CARTES DE PRIX (SCALABLE)
+    // GESTION DES APPLICATIONS MONÉTISÉES & CARTES DE PRIX (STYLE CATALOGUE MODERNE)
     // -------------------------------------------------------------------------
-    async function loadMonetizedAppsAdmin() {
+    function getMonetizedAppMonogram(app) {
+      const key = String((app && app.app_key) || '').toLowerCase();
+      const map = {
+        moyennes: 'NF',
+        studymarket: 'SM',
+        maintpro: 'MP',
+        axio: 'AX',
+        drive_pro: 'CP',
+        clipchat: 'CC',
+        red_robot: 'IA',
+        studyspace: 'SS'
+      };
+      const iconRaw = String((app && app.icon) || '').trim();
+      if (iconRaw && iconRaw.length <= 3 && /^[A-Za-z0-9]{1,3}$/.test(iconRaw)) {
+        return iconRaw.toUpperCase();
+      }
+      if (map[key]) return map[key];
+      if (iconRaw && iconRaw.length <= 4) return iconRaw;
+      const nameStr = String((app && app.name) || 'AP').trim();
+      return nameStr.slice(0, 2).toUpperCase();
+    }
+
+    function updateMonetizedAppsKpis() {
+      const totalEl = document.getElementById('ma-kpi-total');
+      const paidEl = document.getElementById('ma-kpi-paid');
+      const plansEl = document.getElementById('ma-kpi-plans');
+      const revEl = document.getElementById('ma-kpi-revenue');
+
+      const totalApps = adminMonetizedApps.length;
+      const paidApps = adminMonetizedApps.filter(function(a) { return Number(a.is_paid) === 1; }).length;
+      let activePlansCount = 0;
+      Object.keys(adminAppPlansByKey).forEach(function(k) {
+        (adminAppPlansByKey[k] || []).forEach(function(p) {
+          if (Number(p.is_active) !== 0) activePlansCount += 1;
+        });
+      });
+
+      if (totalEl) totalEl.textContent = String(totalApps);
+      if (paidEl) paidEl.textContent = String(paidApps);
+      if (plansEl) plansEl.textContent = String(activePlansCount);
+      if (revEl) revEl.textContent = formatMoneyXof(adminMonetizedVerifiedRevenue || 0, 'XOF');
+    }
+
+    function updateMonetizedFilterButtons() {
+      document.querySelectorAll('.ma-filter-btn').forEach(function(btn) {
+        const val = btn.getAttribute('data-ma-filter');
+        const active = val === monetizedAppsFilter;
+        btn.className = 'ma-filter-btn px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ' +
+          (active
+            ? 'bg-[var(--sc-surface)] text-[var(--sc-ink)] shadow-sm border border-[var(--sc-border)]'
+            : 'text-[var(--sc-ink-muted)] hover:text-[var(--sc-ink)] border border-transparent');
+      });
+    }
+
+    function setMonetizedAppsSearch(val) {
+      monetizedAppsSearch = String(val || '').trim().toLowerCase();
+      renderMonetizedAppsList();
+    }
+    window.setMonetizedAppsSearch = setMonetizedAppsSearch;
+
+    function setMonetizedAppsFilter(filterKey) {
+      monetizedAppsFilter = filterKey || 'all';
+      updateMonetizedFilterButtons();
+      renderMonetizedAppsList();
+    }
+    window.setMonetizedAppsFilter = setMonetizedAppsFilter;
+
+    function setMonetizedAppDetailTab(tabKey) {
+      monetizedAppDetailTab = tabKey || 'plans';
+      renderMonetizedAppDetail();
+    }
+    window.setMonetizedAppDetailTab = setMonetizedAppDetailTab;
+
+    function syncMonetizedAppsViewMode() {
+      const catEl = document.getElementById('monetized-apps-catalog-view');
+      const detEl = document.getElementById('monetized-apps-detail-view');
+      const backBtn = document.getElementById('ma-back-to-catalog-btn');
+      const titleEl = document.getElementById('ma-header-title');
+      const subEl = document.getElementById('ma-header-subtitle');
+
+      const app = selectedMonetizedAppKey
+        ? adminMonetizedApps.find(function(a) { return a.app_key === selectedMonetizedAppKey; })
+        : null;
+
+      if (app) {
+        if (catEl) catEl.classList.add('hidden');
+        if (detEl) detEl.classList.remove('hidden');
+        if (backBtn) backBtn.classList.remove('hidden');
+        if (titleEl) titleEl.textContent = app.name || 'Monétisation Applications';
+        if (subEl) subEl.textContent = 'Configuration Paystack, options payantes et accès utilisateurs · ' + app.app_key;
+      } else {
+        if (catEl) catEl.classList.remove('hidden');
+        if (detEl) detEl.classList.add('hidden');
+        if (backBtn) backBtn.classList.add('hidden');
+        if (titleEl) titleEl.textContent = 'Monétisation Applications';
+        if (subEl) subEl.textContent = 'Synchronisé avec Applications IA · Cliquez sur une application pour configurer ses cartes Paystack';
+      }
+    }
+
+    async function loadMonetizedAppsAdmin(forceSync) {
+      const syncBtn = document.getElementById('ma-sync-btn');
+      if (forceSync && syncBtn) {
+        syncBtn.disabled = true;
+        syncBtn.style.opacity = '0.7';
+      }
       try {
-        const resp = await fetch('/api/admin/monetized-apps?_t=' + Date.now());
+        const qs = '?_t=' + Date.now() + (forceSync ? '&sync=1' : '');
+        const resp = await fetch('/api/admin/monetized-apps' + qs);
         const data = await resp.json();
         if (!data || !data.success) throw new Error((data && data.error) || 'Erreur chargement apps');
 
         adminMonetizedApps = Array.isArray(data.apps) ? data.apps : [];
         adminAppPlansByKey = {};
+        adminAppFeaturesByKey = {};
         adminAppEntitlementsByKey = {};
+        adminMonetizedVerifiedRevenue = Number(data.verified_revenue_xof || 0);
 
         (data.plans || []).forEach(function(p) {
           if (!adminAppPlansByKey[p.app_key]) adminAppPlansByKey[p.app_key] = [];
           adminAppPlansByKey[p.app_key].push(p);
+        });
+        (data.features || []).forEach(function(f) {
+          if (!adminAppFeaturesByKey[f.app_key]) adminAppFeaturesByKey[f.app_key] = [];
+          adminAppFeaturesByKey[f.app_key].push(f);
         });
         (data.entitlements || []).forEach(function(e) {
           if (!adminAppEntitlementsByKey[e.app_key]) adminAppEntitlementsByKey[e.app_key] = [];
           adminAppEntitlementsByKey[e.app_key].push(e);
         });
 
-        if (adminMonetizedApps.length > 0) {
+        if (selectedMonetizedAppKey) {
           const exists = adminMonetizedApps.some(function(a) { return a.app_key === selectedMonetizedAppKey; });
-          if (!exists) selectedMonetizedAppKey = adminMonetizedApps[0].app_key;
+          if (!exists) selectedMonetizedAppKey = null;
         }
 
+        updateMonetizedAppsKpis();
+        updateMonetizedFilterButtons();
+        syncMonetizedAppsViewMode();
         renderMonetizedAppsList();
-        renderMonetizedAppDetail();
+        if (selectedMonetizedAppKey) {
+          renderMonetizedAppDetail();
+        }
+        if (forceSync) {
+          showToast('✓ Catalogue synchronisé (' + adminMonetizedApps.length + ' applications)');
+        }
       } catch (err) {
         console.error('[MonetizedApps] Erreur:', err);
         const listEl = document.getElementById('monetized-apps-list');
-        if (listEl) listEl.innerHTML = '<div class="neo-card p-4 text-xs text-rose-400">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
+        if (listEl) listEl.innerHTML = '<div class="neo-card p-5 text-xs text-rose-600 dark:text-rose-400 md:col-span-2 xl:col-span-3">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
+      } finally {
+        if (syncBtn) {
+          syncBtn.disabled = false;
+          syncBtn.style.opacity = '1';
+        }
       }
     }
     window.loadMonetizedAppsAdmin = loadMonetizedAppsAdmin;
 
     function selectMonetizedApp(appKey) {
       selectedMonetizedAppKey = appKey;
-      renderMonetizedAppsList();
+      monetizedAppDetailTab = 'plans';
+      syncMonetizedAppsViewMode();
       renderMonetizedAppDetail();
     }
     window.selectMonetizedApp = selectMonetizedApp;
 
+    function closeMonetizedAppDetail() {
+      selectedMonetizedAppKey = null;
+      syncMonetizedAppsViewMode();
+      renderMonetizedAppsList();
+    }
+    window.closeMonetizedAppDetail = closeMonetizedAppDetail;
+
     function renderMonetizedAppsList() {
       const listEl = document.getElementById('monetized-apps-list');
       if (!listEl) return;
-      if (adminMonetizedApps.length === 0) {
-        listEl.innerHTML = '<div class="neo-card p-4 text-xs text-slate-400">Aucune application enregistrée. Cliquez sur « + Ajouter une application ».</div>';
+
+      const filtered = adminMonetizedApps.filter(function(app) {
+        const isPaid = Number(app.is_paid) === 1;
+        const feats = adminAppFeaturesByKey[app.app_key] || [];
+        const hasPaidAddon = feats.some(function(f) { return f.access_mode === 'paid_addon'; }) ||
+          (adminAppPlansByKey[app.app_key] || []).some(function(p) { return p.target_scope === 'feature_pack'; });
+
+        if (monetizedAppsFilter === 'paid' && !isPaid) return false;
+        if (monetizedAppsFilter === 'free' && isPaid) return false;
+        if (monetizedAppsFilter === 'with_options' && !hasPaidAddon) return false;
+
+        if (monetizedAppsSearch) {
+          const hay = (String(app.name || '') + ' ' + String(app.app_key || '') + ' ' + String(app.description || '')).toLowerCase();
+          if (hay.indexOf(monetizedAppsSearch) === -1) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = '<div class="neo-card p-8 text-center text-xs text-[var(--sc-ink-muted)] md:col-span-2 xl:col-span-3">Aucune application ne correspond à ce filtre.</div>';
         return;
       }
-      let html = '';
-      adminMonetizedApps.forEach(function(app) {
-        const isSel = app.app_key === selectedMonetizedAppKey;
-        const isPaid = Number(app.is_paid) === 1;
-        const planCount = (adminAppPlansByKey[app.app_key] || []).length;
-        const entCount = (adminAppEntitlementsByKey[app.app_key] || []).filter(function(e) { return e.status === 'active' || e.status === 'trial'; }).length;
-        const safeKey = escapeHtml(app.app_key);
 
-        html += '<div onclick="selectMonetizedApp(&quot;' + safeKey + '&quot;)" class="neo-card p-3.5 cursor-pointer transition border ' +
-          (isSel ? 'border-sky-500 bg-sky-950/30 shadow-lg shadow-sky-950/30' : 'border-slate-800 hover:border-slate-600') + '">' +
-          '<div class="flex items-start justify-between gap-2">' +
-            '<div class="flex items-center gap-2.5 min-w-0">' +
-              '<div class="w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center text-lg shrink-0">' + escapeHtml(app.icon || '📱') + '</div>' +
-              '<div class="min-w-0">' +
-                '<div class="text-xs font-black text-white truncate">' + escapeHtml(app.name) + '</div>' +
-                '<div class="text-[10px] font-mono text-slate-400 truncate">' + safeKey + '</div>' +
+      let html = '';
+      filtered.forEach(function(app) {
+        const isPaid = Number(app.is_paid) === 1;
+        const scopeLabel = String(app.billing_scope || 'user') === 'organization' ? 'Équipe / Créateur' : 'Individuel';
+        const plans = adminAppPlansByKey[app.app_key] || [];
+        const planCount = plans.length;
+        const entCount = (adminAppEntitlementsByKey[app.app_key] || []).filter(function(e) { return e.status === 'active' || e.status === 'trial'; }).length;
+        const paidOptsCount = (adminAppFeaturesByKey[app.app_key] || []).filter(function(f) { return f.access_mode === 'paid_addon'; }).length;
+        const safeKey = escapeHtml(app.app_key);
+        const monogram = escapeHtml(getMonetizedAppMonogram(app));
+
+        html += '<div onclick="selectMonetizedApp(&quot;' + safeKey + '&quot;)" class="neo-card p-5 cursor-pointer flex flex-col justify-between gap-4 hover:border-orange-500/50 transition group">' +
+          '<div class="space-y-3">' +
+            '<div class="flex items-start justify-between gap-3">' +
+              '<div class="flex items-center gap-3 min-w-0">' +
+                '<div class="w-10 h-10 rounded-xl bg-slate-900 dark:bg-slate-800 text-white font-extrabold text-xs flex items-center justify-center shrink-0 tracking-wide shadow-sm">' + monogram + '</div>' +
+                '<div class="min-w-0">' +
+                  '<div class="text-sm font-extrabold text-[var(--sc-ink)] truncate group-hover:text-orange-600 dark:group-hover:text-orange-400 transition">' + escapeHtml(app.name) + '</div>' +
+                  '<div class="text-[11px] font-semibold mt-0.5 flex items-center gap-1.5 flex-wrap">' +
+                    '<span class="' + (isPaid ? 'text-orange-600 dark:text-orange-400 font-bold' : 'text-[var(--sc-ink-muted)]') + '">' + (isPaid ? 'Payante' : 'Gratuite') + '</span>' +
+                    '<span class="text-[var(--sc-ink-muted)]">·</span>' +
+                    '<span class="text-[var(--sc-ink-muted)]">' + scopeLabel + '</span>' +
+                  '</div>' +
+                '</div>' +
               '</div>' +
+              '<span class="text-[var(--sc-ink-muted)] group-hover:text-orange-500 text-base font-bold transition shrink-0">›</span>' +
             '</div>' +
-            '<span class="px-2 py-0.5 rounded-full text-[9.5px] font-black shrink-0 ' +
-              (isPaid ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40') + '">' +
-              (isPaid ? '🔒 Payant' : '🔓 Gratuit') +
-            '</span>' +
+            '<p class="text-[11.5px] leading-relaxed text-[var(--sc-ink-2)] line-clamp-2 min-h-[34px]">' +
+              escapeHtml(app.description || 'Cliquez pour configurer les cartes Paystack et les options de cette application.') +
+            '</p>' +
           '</div>' +
-          '<div class="mt-2.5 flex items-center justify-between text-[10px] text-slate-400">' +
-            '<span>' + planCount + ' carte(s) de prix</span>' +
-            '<span>' + entCount + ' accès actif(s)</span>' +
+          '<div class="pt-3 border-t border-[var(--sc-border)] flex items-center justify-between gap-2">' +
+            '<div class="text-[11px] text-[var(--sc-ink-muted)] font-medium">' +
+              planCount + ' carte' + (planCount > 1 ? 's' : '') + ' · ' + entCount + ' actif' + (entCount > 1 ? 's' : '') +
+              (paidOptsCount > 0 ? (' · <span class="text-orange-600 dark:text-orange-400 font-bold">' + paidOptsCount + ' option' + (paidOptsCount > 1 ? 's' : '') + '</span>') : '') +
+            '</div>' +
+            '<button type="button" onclick="event.stopPropagation(); toggleMonetizedAppPaid(&quot;' + safeKey + '&quot;, ' + (isPaid ? 0 : 1) + ')" class="px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer shrink-0 ' +
+              (isPaid
+                ? 'bg-orange-600 hover:bg-orange-500 text-white'
+                : 'bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] text-[var(--sc-ink)] border border-[var(--sc-border)]') + '">' +
+              (isPaid ? 'Passer gratuit' : 'Activer payant') +
+            '</button>' +
           '</div>' +
         '</div>';
       });
@@ -24287,160 +24594,228 @@ function formatBytes(bytes, decimals = 2) {
       if (!panel) return;
       const app = adminMonetizedApps.find(function(a) { return a.app_key === selectedMonetizedAppKey; });
       if (!app) {
-        panel.innerHTML = '<div class="neo-card p-8 text-center text-slate-400 text-xs">Sélectionnez une application à gauche.</div>';
+        closeMonetizedAppDetail();
         return;
       }
 
       const isPaid = Number(app.is_paid) === 1;
       const safeKey = escapeHtml(app.app_key);
+      const monogram = escapeHtml(getMonetizedAppMonogram(app));
+      const scopeLabel = String(app.billing_scope || 'user') === 'organization' ? 'Équipe / Créateur' : 'Individuel';
       const plans = adminAppPlansByKey[app.app_key] || [];
+      const features = adminAppFeaturesByKey[app.app_key] || [];
       const entitlements = adminAppEntitlementsByKey[app.app_key] || [];
+      const protectedKeys = ['moyennes', 'studymarket', 'maintpro', 'axio', 'drive_pro', 'clipchat', 'red_robot', 'studyspace'];
+      const canDelete = protectedKeys.indexOf(app.app_key) === -1;
 
-      let plansHtml = '';
-      if (plans.length === 0) {
-        plansHtml = '<div class="p-6 rounded-xl border border-dashed border-slate-700 text-center text-xs text-slate-400">' +
-          'Aucune carte de prix pour cette application. Cliquez sur <strong>« + Créer une carte de prix »</strong> pour ajouter vos offres (mensuelle, trimestrielle, annuelle ou à vie).' +
-        '</div>';
-      } else {
-        plansHtml = '<div class="grid grid-cols-1 md:grid-cols-2 gap-3">';
-        plans.forEach(function(p) {
-          const safePlanId = escapeHtml(p.id);
-          const isActive = Number(p.is_active) !== 0;
-          let feats = [];
-          try { feats = typeof p.features === 'string' ? JSON.parse(p.features) : (p.features || []); } catch (e) {}
-          let featItems = '';
-          (Array.isArray(feats) ? feats : []).slice(0, 5).forEach(function(f) {
-            const txt = typeof f === 'string' ? f : (f && f.text);
-            if (txt) featItems += '<li class="text-[11px] text-slate-300 flex items-start gap-1.5"><span class="text-emerald-400">✓</span><span>' + escapeHtml(txt) + '</span></li>';
-          });
+      const tabClass = function(id) {
+        const active = monetizedAppDetailTab === id;
+        return 'px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ' +
+          (active
+            ? 'bg-orange-600 text-white shadow-sm'
+            : 'bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] border border-[var(--sc-border)]');
+      };
 
-          const planModeLower = String(p.billing_mode || 'manual').toLowerCase();
-          const planIsInf = Number(p.is_infinite) === 1 || planModeLower === 'infinite';
-          const planIsAuto = !planIsInf && (Number(p.allow_auto) === 1 || planModeLower === 'auto' || Number(p.is_auto_billing) === 1);
-          const planModeHint = planIsInf
-            ? '♾️ Paiement unique à vie — sans date d&apos;expiration'
-            : (planIsAuto
-              ? '⚡ Visa : Auto par défaut (modifiable) · 🔄 Wave/OM/MTN : Manuel'
-              : '🔄 Renouvellement manuel uniquement (aucun prélèvement auto)');
+      let tabBodyHtml = '';
 
-          plansHtml += '<div class="p-4 rounded-2xl bg-slate-900/90 border ' + (isActive ? 'border-slate-700' : 'border-slate-800 opacity-60') + ' flex flex-col justify-between gap-3">' +
-            '<div class="space-y-2">' +
-              '<div class="flex items-start justify-between gap-2">' +
-                '<div>' +
-                  '<div class="flex items-center gap-1.5 flex-wrap">' +
-                    '<span class="text-sm font-black text-white">' + escapeHtml(p.name) + '</span>' +
-                    (p.badge ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9.5px] font-black">' + escapeHtml(p.badge) + '</span>' : '') +
-                  '</div>' +
-                  (p.description ? '<div class="text-[11px] text-slate-400 mt-0.5">' + escapeHtml(p.description) + '</div>' : '') +
-                '</div>' +
-                formatBillingBadgeHtml(p.billing_mode, p.duration_days, planIsAuto ? 1 : 0, planIsInf ? 0 : 1, planIsInf ? 1 : 0) +
-              '</div>' +
-              '<div class="text-xl font-black font-mono text-emerald-400">' + escapeHtml(formatMoneyXof(p.price, p.primary_currency)) + '</div>' +
-              '<div class="text-[10px] px-2 py-1 rounded-lg bg-slate-950/70 border border-slate-800 text-slate-300">' + planModeHint + '</div>' +
-              (featItems ? '<ul class="space-y-1 pt-1">' + featItems + '</ul>' : '') +
-            '</div>' +
-            '<div class="pt-2.5 border-t border-slate-800 flex items-center justify-between gap-2">' +
-              '<button type="button" onclick="toggleAppPlanActive(&quot;' + safePlanId + '&quot;)" class="px-2.5 py-1.5 rounded-lg text-[10px] font-black cursor-pointer ' +
-                (isActive ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-slate-800 text-slate-400 border border-slate-700') + '">' +
-                (isActive ? '● Active' : '○ Masquée') +
-              '</button>' +
-              '<div class="flex items-center gap-1.5">' +
-                '<button type="button" onclick="openAppPlanModal(&quot;' + safeKey + '&quot;, &quot;' + safePlanId + '&quot;)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[10.5px] font-bold cursor-pointer">✏️ Modifier</button>' +
-                '<button type="button" onclick="deleteAppPlan(&quot;' + safePlanId + '&quot;)" class="px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-[10.5px] font-bold cursor-pointer">🗑️</button>' +
-              '</div>' +
-            '</div>' +
+      if (monetizedAppDetailTab === 'plans') {
+        let plansHtml = '';
+        if (plans.length === 0) {
+          plansHtml = '<div class="p-8 rounded-2xl border border-dashed border-[var(--sc-border-strong)] text-center text-xs text-[var(--sc-ink-muted)]">' +
+            'Aucune carte Paystack pour cette application. Cliquez sur <strong>« + Créer une carte Paystack »</strong> pour ajouter vos offres (mensuelle, trimestrielle, annuelle ou à vie).' +
           '</div>';
-        });
-        plansHtml += '</div>';
-      }
+        } else {
+          plansHtml = '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">';
+          plans.forEach(function(p) {
+            const safePlanId = escapeHtml(p.id);
+            const isActive = Number(p.is_active) !== 0;
+            let feats = [];
+            try { feats = typeof p.features === 'string' ? JSON.parse(p.features) : (p.features || []); } catch (e) {}
+            let featItems = '';
+            (Array.isArray(feats) ? feats : []).slice(0, 6).forEach(function(f) {
+              const txt = typeof f === 'string' ? f : (f && f.text);
+              if (txt) featItems += '<li class="text-[11px] text-[var(--sc-ink-2)] flex items-start gap-1.5"><span class="text-emerald-600 dark:text-emerald-400 font-bold">✓</span><span>' + escapeHtml(txt) + '</span></li>';
+            });
 
-      let entRows = '';
-      if (entitlements.length === 0) {
-        entRows = '<tr><td colspan="5" class="px-3 py-5 text-center text-slate-500">Aucun accès enregistré pour cette application.</td></tr>';
-      } else {
-        entitlements.forEach(function(e) {
-          const expTxt = e.expires_at ? formatAdminDateTime(e.expires_at) : '♾️ À vie (Infini)';
-          const stClass = e.status === 'active' ? 'bg-emerald-500/20 text-emerald-300' : (e.status === 'trial' ? 'bg-sky-500/20 text-sky-300' : 'bg-rose-500/20 text-rose-300');
-          entRows += '<tr class="border-t border-slate-800/70">' +
-            '<td class="px-3 py-2 font-bold text-white">' + escapeHtml(e.user_name || e.user_id) + '<div class="text-[10px] text-slate-400 font-normal">' + escapeHtml(e.user_email || e.user_id) + '</div></td>' +
-            '<td class="px-3 py-2">' + formatBillingBadgeHtml(e.access_type || e.billing_mode || 'manual', 30) + '</td>' +
-            '<td class="px-3 py-2 text-[11px] text-slate-300">' + escapeHtml(expTxt) + '</td>' +
-            '<td class="px-3 py-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-black ' + stClass + '">' + escapeHtml(e.status) + '</span></td>' +
-            '<td class="px-3 py-2 text-right">' +
-              (e.status !== 'revoked'
-                ? '<button type="button" onclick="revokeAppEntitlement(&quot;' + escapeHtml(e.user_id) + '&quot;, &quot;' + safeKey + '&quot;)" class="px-2 py-1 rounded bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-[10px] font-bold cursor-pointer">Révoquer</button>'
-                : '<span class="text-[10px] text-slate-500">Révoqué</span>') +
-            '</td>' +
-          '</tr>';
-        });
-      }
+            const planModeLower = String(p.billing_mode || 'manual').toLowerCase();
+            const planIsInf = Number(p.is_infinite) === 1 || planModeLower === 'infinite';
+            const planIsAuto = !planIsInf && (Number(p.allow_auto) === 1 || planModeLower === 'auto' || Number(p.is_auto_billing) === 1);
+            const planModeHint = planIsInf
+              ? '♾️ Paiement unique à vie — sans date d&apos;expiration'
+              : (planIsAuto
+                ? '⚡ Visa : Auto par défaut (modifiable) · 🔄 Wave/OM/MTN : Manuel'
+                : '🔄 Renouvellement manuel uniquement (aucun prélèvement auto)');
+            const scopeTag = p.target_scope === 'feature_pack' ? 'Pack d&apos;options' : 'Application complète';
 
-      panel.innerHTML =
-        '<div class="neo-card p-4 space-y-3">' +
-          '<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">' +
-            '<div class="flex items-center gap-3">' +
-              '<div class="w-11 h-11 rounded-2xl bg-slate-900 border border-slate-700 flex items-center justify-center text-2xl">' + escapeHtml(app.icon || '📱') + '</div>' +
-              '<div>' +
-                '<div class="flex items-center gap-2 flex-wrap">' +
-                  '<h3 class="text-base font-black text-white">' + escapeHtml(app.name) + '</h3>' +
-                  '<code class="px-1.5 py-0.5 rounded bg-slate-900 text-sky-300 text-[10px] font-bold">' + safeKey + '</code>' +
+            plansHtml += '<div class="p-4 rounded-2xl bg-[var(--sc-surface-2)] border ' + (isActive ? 'border-[var(--sc-border)]' : 'border-[var(--sc-border)] opacity-60') + ' flex flex-col justify-between gap-3">' +
+              '<div class="space-y-2.5">' +
+                '<div class="flex items-start justify-between gap-2">' +
+                  '<div class="min-w-0">' +
+                    '<div class="flex items-center gap-1.5 flex-wrap">' +
+                      '<span class="text-sm font-extrabold text-[var(--sc-ink)]">' + escapeHtml(p.name) + '</span>' +
+                      (p.badge ? '<span class="px-2 py-0.5 rounded-md bg-orange-500/15 text-orange-700 dark:text-orange-300 text-[9.5px] font-bold">' + escapeHtml(p.badge) + '</span>' : '') +
+                    '</div>' +
+                    '<div class="text-[10.5px] text-[var(--sc-ink-muted)] mt-0.5">' + scopeTag + (p.description ? ' · ' + escapeHtml(p.description) : '') + '</div>' +
+                  '</div>' +
+                  formatBillingBadgeHtml(p.billing_mode, p.duration_days, planIsAuto ? 1 : 0, planIsInf ? 0 : 1, planIsInf ? 1 : 0) +
                 '</div>' +
-                '<p class="text-[11px] text-slate-400 mt-0.5">' + escapeHtml(app.description || 'Aucune description.') + '</p>' +
+                '<div class="text-xl font-extrabold font-mono text-emerald-700 dark:text-emerald-400">' + escapeHtml(formatMoneyXof(p.price, p.primary_currency)) + '</div>' +
+                '<div class="text-[10.5px] px-2.5 py-1.5 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)] text-[var(--sc-ink-2)]">' + planModeHint + '</div>' +
+                (featItems ? '<ul class="space-y-1 pt-1">' + featItems + '</ul>' : '') +
               '</div>' +
-            '</div>' +
-            '<div class="flex flex-wrap items-center gap-2">' +
-              '<button type="button" onclick="toggleMonetizedAppPaid(&quot;' + safeKey + '&quot;, ' + (isPaid ? 0 : 1) + ')" class="px-3 py-2 rounded-xl text-xs font-black cursor-pointer ' +
-                (isPaid ? 'bg-amber-500 text-slate-950 hover:bg-amber-400' : 'bg-emerald-600 text-white hover:bg-emerald-500') + '">' +
-                (isPaid ? '🔒 Paywall ACTIF (Passer Gratuit)' : '🔓 Gratuit (Activer le Paywall)') +
-              '</button>' +
-              '<button type="button" onclick="openMonetizedAppModal(&quot;' + safeKey + '&quot;)" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold cursor-pointer">✏️ Modifier</button>' +
-              (app.app_key !== 'moyennes'
-                ? '<button type="button" onclick="deleteMonetizedApp(&quot;' + safeKey + '&quot;)" class="px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-xs font-bold cursor-pointer">🗑️</button>'
-                : '') +
-            '</div>' +
-          '</div>' +
-          '<div class="flex flex-wrap gap-3 text-[11px] text-slate-400 pt-2 border-t border-slate-800">' +
-            '<span>🎁 Essai gratuit : <strong class="text-white">' + (Number(app.trial_days) || 0) + ' jour(s)</strong></span>' +
-            '<span>🛡️ Période de grâce : <strong class="text-white">' + (Number(app.grace_period_days) || 5) + ' jour(s)</strong></span>' +
-          '</div>' +
-        '</div>' +
+              '<div class="pt-3 border-t border-[var(--sc-border)] flex items-center justify-between gap-2">' +
+                '<button type="button" onclick="toggleAppPlanActive(&quot;' + safePlanId + '&quot;)" class="px-2.5 py-1.5 rounded-lg text-[10.5px] font-bold cursor-pointer ' +
+                  (isActive ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30' : 'bg-[var(--sc-surface)] text-[var(--sc-ink-muted)] border border-[var(--sc-border)]') + '">' +
+                  (isActive ? '● Active' : '○ Masquée') +
+                '</button>' +
+                '<div class="flex items-center gap-1.5">' +
+                  '<button type="button" onclick="openAppPlanModal(&quot;' + safeKey + '&quot;, &quot;' + safePlanId + '&quot;)" class="px-3 py-1.5 rounded-lg bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] border border-[var(--sc-border)] text-[var(--sc-ink)] text-[11px] font-bold cursor-pointer">Modifier</button>' +
+                  '<button type="button" onclick="deleteAppPlan(&quot;' + safePlanId + '&quot;)" class="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/20 text-[11px] font-bold cursor-pointer">🗑️</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+          });
+          plansHtml += '</div>';
+        }
 
-        '<div class="neo-card p-4 space-y-3">' +
+        tabBodyHtml = '<div class="neo-card p-5 space-y-4">' +
           '<div class="flex items-center justify-between gap-2 flex-wrap">' +
             '<div>' +
-              '<h4 class="text-xs font-black text-white uppercase tracking-wider">💳 Cartes de prix &amp; abonnements</h4>' +
-              '<p class="text-[10.5px] text-slate-400">Créez autant de tarifs que voulu (Auto + Manuel, Manuel seul ou Infini).</p>' +
+              '<h4 class="text-sm font-extrabold text-[var(--sc-ink)]">Cartes Paystack &amp; Abonnements</h4>' +
+              '<p class="text-[11px] text-[var(--sc-ink-muted)]">Créez autant de tarifs que voulu (Auto + Manuel, Manuel seul ou Infini À vie).</p>' +
             '</div>' +
-            '<button type="button" onclick="openAppPlanModal(&quot;' + safeKey + '&quot;)" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white text-xs font-black cursor-pointer">+ Créer une carte de prix</button>' +
+            '<button type="button" onclick="openAppPlanModal(&quot;' + safeKey + '&quot;)" class="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-extrabold cursor-pointer">+ Créer une carte Paystack</button>' +
           '</div>' +
           plansHtml +
-        '</div>' +
+        '</div>';
+      } else if (monetizedAppDetailTab === 'features') {
+        let featRows = '';
+        if (features.length === 0) {
+          featRows = '<div class="p-8 rounded-2xl border border-dashed border-[var(--sc-border-strong)] text-center text-xs text-[var(--sc-ink-muted)]">Aucune fonctionnalité configurée pour cette application.</div>';
+        } else {
+          featRows = '<div class="space-y-2.5">';
+          features.forEach(function(f) {
+            const safeFid = escapeHtml(f.id);
+            const modeLabel = f.access_mode === 'paid_addon'
+              ? '<span class="px-2 py-0.5 rounded-md bg-orange-500/15 text-orange-700 dark:text-orange-300 text-[10px] font-bold">Option payante</span>'
+              : (f.access_mode === 'free'
+                ? '<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">Gratuite</span>'
+                : '<span class="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-bold">Incluse dans le forfait</span>');
+            featRows += '<div class="p-3.5 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">' +
+              '<div class="min-w-0">' +
+                '<div class="flex items-center gap-2 flex-wrap">' +
+                  '<span class="text-xs font-extrabold text-[var(--sc-ink)]">' + escapeHtml(f.name) + '</span>' +
+                  '<code class="text-[10px] px-1.5 py-0.5 rounded bg-[var(--sc-surface)] border border-[var(--sc-border)] text-[var(--sc-ink-muted)] font-mono">' + escapeHtml(f.feature_key) + '</code>' +
+                  modeLabel +
+                '</div>' +
+                '<p class="text-[11px] text-[var(--sc-ink-2)] mt-1">' + escapeHtml(f.description || '—') + '</p>' +
+              '</div>' +
+              '<div class="flex items-center gap-1.5 shrink-0">' +
+                '<button type="button" onclick="openAppFeatureModal(&quot;' + safeKey + '&quot;, &quot;' + safeFid + '&quot;)" class="px-3 py-1.5 rounded-lg bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] border border-[var(--sc-border)] text-[var(--sc-ink)] text-[11px] font-bold cursor-pointer">Modifier</button>' +
+                '<button type="button" onclick="deleteAppFeature(&quot;' + safeFid + '&quot;)" class="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/20 text-[11px] font-bold cursor-pointer">🗑️</button>' +
+              '</div>' +
+            '</div>';
+          });
+          featRows += '</div>';
+        }
 
-        '<div class="neo-card p-4 space-y-3">' +
-          '<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">' +
+        tabBodyHtml = '<div class="neo-card p-5 space-y-4">' +
+          '<div class="flex items-center justify-between gap-2 flex-wrap">' +
             '<div>' +
-              '<h4 class="text-xs font-black text-white uppercase tracking-wider">🔑 Utilisateurs ayant accès à ' + escapeHtml(app.name) + '</h4>' +
-              '<p class="text-[10.5px] text-slate-400">Accès payés via Paystack ou accordés manuellement par l&apos;administrateur.</p>' +
+              '<h4 class="text-sm font-extrabold text-[var(--sc-ink)]">Options &amp; Fonctionnalités Monétisables</h4>' +
+              '<p class="text-[11px] text-[var(--sc-ink-muted)]">Choisissez quelles fonctions sont gratuites, incluses dans le forfait global ou vendues en option.</p>' +
             '</div>' +
+            '<button type="button" onclick="openAppFeatureModal(&quot;' + safeKey + '&quot;)" class="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-extrabold cursor-pointer">+ Ajouter une option</button>' +
           '</div>' +
-          '<div class="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">' +
-            '<input id="grant-ent-user-input" type="text" placeholder="Email ou ID utilisateur..." class="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white outline-none" />' +
-            '<select id="grant-ent-mode" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-bold text-white outline-none">' +
+          featRows +
+        '</div>';
+      } else {
+        let entRows = '';
+        if (entitlements.length === 0) {
+          entRows = '<tr><td colspan="5" class="px-3 py-6 text-center text-[var(--sc-ink-muted)]">Aucun accès enregistré pour cette application.</td></tr>';
+        } else {
+          entitlements.forEach(function(e) {
+            const expTxt = e.expires_at ? formatAdminDateTime(e.expires_at) : '♾️ À vie (Infini)';
+            const stClass = e.status === 'active'
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              : (e.status === 'trial' ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : 'bg-rose-500/15 text-rose-700 dark:text-rose-300');
+            entRows += '<tr class="border-t border-[var(--sc-border)]">' +
+              '<td class="px-3 py-2.5 font-bold text-[var(--sc-ink)]">' + escapeHtml(e.user_name || e.user_id) + '<div class="text-[10px] text-[var(--sc-ink-muted)] font-normal">' + escapeHtml(e.user_email || e.user_id) + '</div></td>' +
+              '<td class="px-3 py-2.5">' + formatBillingBadgeHtml(e.access_type || e.billing_mode || 'manual', 30) + '</td>' +
+              '<td class="px-3 py-2.5 text-[11px] text-[var(--sc-ink-2)]">' + escapeHtml(expTxt) + '</td>' +
+              '<td class="px-3 py-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ' + stClass + '">' + escapeHtml(e.status) + '</span></td>' +
+              '<td class="px-3 py-2.5 text-right">' +
+                (e.status !== 'revoked'
+                  ? '<button type="button" onclick="revokeAppEntitlement(&quot;' + escapeHtml(e.user_id) + '&quot;, &quot;' + safeKey + '&quot;)" class="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[10.5px] font-bold cursor-pointer">Révoquer</button>'
+                  : '<span class="text-[10px] text-[var(--sc-ink-muted)]">Révoqué</span>') +
+              '</td>' +
+            '</tr>';
+          });
+        }
+
+        tabBodyHtml = '<div class="neo-card p-5 space-y-4">' +
+          '<div>' +
+            '<h4 class="text-sm font-extrabold text-[var(--sc-ink)]">Utilisateurs ayant accès à ' + escapeHtml(app.name) + '</h4>' +
+            '<p class="text-[11px] text-[var(--sc-ink-muted)]">Accès payés via Paystack ou accordés manuellement par l&apos;administrateur.</p>' +
+          '</div>' +
+          '<div class="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)]">' +
+            '<input id="grant-ent-user-input" type="text" placeholder="Email ou ID utilisateur..." class="flex-1 min-w-[180px] px-3 py-2 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)] text-xs text-[var(--sc-ink)] outline-none focus:border-orange-500" />' +
+            '<select id="grant-ent-mode" class="px-2.5 py-2 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)] text-xs font-bold text-[var(--sc-ink)] outline-none">' +
               '<option value="manual">🔄 Durée (jours)</option>' +
               '<option value="infinite">♾️ Infini (À vie)</option>' +
             '</select>' +
-            '<input id="grant-ent-days" type="number" min="1" max="3650" value="30" class="w-20 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono font-bold text-amber-300 outline-none" />' +
-            '<button type="button" onclick="grantManualAppEntitlement(&quot;' + safeKey + '&quot;)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer">+ Accorder accès</button>' +
+            '<input id="grant-ent-days" type="number" min="1" max="3650" value="30" class="w-20 px-2.5 py-2 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)] text-xs font-mono font-bold text-orange-600 dark:text-orange-400 outline-none" />' +
+            '<button type="button" onclick="grantManualAppEntitlement(&quot;' + safeKey + '&quot;)" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer">+ Accorder accès</button>' +
           '</div>' +
-          '<div class="overflow-x-auto rounded-xl border border-slate-800">' +
+          '<div class="overflow-x-auto rounded-xl border border-[var(--sc-border)]">' +
             '<table class="w-full text-left text-xs">' +
-              '<thead><tr class="bg-slate-900 text-[10px] uppercase text-slate-400">' +
-                '<th class="px-3 py-2">Utilisateur</th><th class="px-3 py-2">Mode</th><th class="px-3 py-2">Expiration</th><th class="px-3 py-2">Statut</th><th class="px-3 py-2 text-right">Action</th>' +
+              '<thead><tr class="bg-[var(--sc-surface-2)] text-[10px] uppercase text-[var(--sc-ink-muted)]">' +
+                '<th class="px-3 py-2.5">Utilisateur</th><th class="px-3 py-2.5">Mode</th><th class="px-3 py-2.5">Expiration</th><th class="px-3 py-2.5">Statut</th><th class="px-3 py-2.5 text-right">Action</th>' +
               '</tr></thead>' +
               '<tbody>' + entRows + '</tbody>' +
             '</table>' +
           '</div>' +
         '</div>';
+      }
+
+      panel.innerHTML =
+        '<div class="neo-card p-5 space-y-4">' +
+          '<div class="flex flex-col md:flex-row md:items-center justify-between gap-3">' +
+            '<div class="flex items-center gap-3.5 min-w-0">' +
+              '<div class="w-12 h-12 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white font-extrabold text-sm flex items-center justify-center shrink-0 shadow-sm">' + monogram + '</div>' +
+              '<div class="min-w-0">' +
+                '<div class="flex items-center gap-2 flex-wrap">' +
+                  '<h3 class="text-base font-extrabold text-[var(--sc-ink)]">' + escapeHtml(app.name) + '</h3>' +
+                  '<code class="px-2 py-0.5 rounded-md bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[var(--sc-ink-muted)] text-[10px] font-mono">' + safeKey + '</code>' +
+                  '<span class="px-2 py-0.5 rounded-md text-[10px] font-bold ' + (isPaid ? 'bg-orange-500/15 text-orange-700 dark:text-orange-300' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300') + '">' + (isPaid ? 'Payante' : 'Gratuite') + '</span>' +
+                '</div>' +
+                '<p class="text-xs text-[var(--sc-ink-2)] mt-1">' + escapeHtml(app.description || 'Aucune description.') + '</p>' +
+              '</div>' +
+            '</div>' +
+            '<div class="flex flex-wrap items-center gap-2 shrink-0">' +
+              '<button type="button" onclick="toggleMonetizedAppPaid(&quot;' + safeKey + '&quot;, ' + (isPaid ? 0 : 1) + ')" class="px-3.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition ' +
+                (isPaid ? 'bg-orange-600 hover:bg-orange-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white') + '">' +
+                (isPaid ? 'Passer gratuit' : 'Activer payant') +
+              '</button>' +
+              '<button type="button" onclick="openMonetizedAppModal(&quot;' + safeKey + '&quot;)" class="px-3.5 py-2 rounded-xl bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] border border-[var(--sc-border)] text-[var(--sc-ink)] text-xs font-bold cursor-pointer">Modifier</button>' +
+              (canDelete
+                ? '<button type="button" onclick="deleteMonetizedApp(&quot;' + safeKey + '&quot;)" class="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/20 text-xs font-bold cursor-pointer">🗑️</button>'
+                : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="flex flex-wrap items-center gap-4 text-[11px] text-[var(--sc-ink-muted)] pt-3 border-t border-[var(--sc-border)]">' +
+            '<span>Portée : <strong class="text-[var(--sc-ink)]">' + scopeLabel + '</strong></span>' +
+            '<span>Essai gratuit : <strong class="text-[var(--sc-ink)]">' + (Number(app.trial_days) || 0) + ' jour(s)</strong></span>' +
+            '<span>Période de grâce : <strong class="text-[var(--sc-ink)]">' + (Number(app.grace_period_days) || 5) + ' jour(s)</strong></span>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="flex flex-wrap items-center gap-2">' +
+          '<button type="button" onclick="setMonetizedAppDetailTab(&quot;plans&quot;)" class="' + tabClass('plans') + '">Cartes Paystack (' + plans.length + ')</button>' +
+          '<button type="button" onclick="setMonetizedAppDetailTab(&quot;features&quot;)" class="' + tabClass('features') + '">Options &amp; Fonctionnalités (' + features.length + ')</button>' +
+          '<button type="button" onclick="setMonetizedAppDetailTab(&quot;access&quot;)" class="' + tabClass('access') + '">Accès utilisateurs (' + entitlements.length + ')</button>' +
+        '</div>' +
+        tabBodyHtml;
     }
     window.renderMonetizedAppDetail = renderMonetizedAppDetail;
 
@@ -24450,10 +24825,12 @@ function formatBytes(bytes, decimals = 2) {
       document.getElementById('monetized-app-modal-title').textContent = existing ? "Modifier l'application" : 'Ajouter une application';
       document.getElementById('ma-edit-mode').value = existing ? 'edit' : 'create';
       document.getElementById('ma-name').value = existing ? (existing.name || '') : '';
-      document.getElementById('ma-icon').value = existing ? (existing.icon || '📱') : '📱';
+      document.getElementById('ma-icon').value = existing ? (existing.icon || 'APP') : 'APP';
       const keyInput = document.getElementById('ma-key');
       keyInput.value = existing ? (existing.app_key || '') : '';
       keyInput.readOnly = !!existing;
+      const scopeSel = document.getElementById('ma-billing-scope');
+      if (scopeSel) scopeSel.value = existing && existing.billing_scope === 'organization' ? 'organization' : 'user';
       document.getElementById('ma-desc').value = existing ? (existing.description || '') : '';
       document.getElementById('ma-is-paid').value = existing ? String(Number(existing.is_paid) === 1 ? 1 : 0) : '0';
       document.getElementById('ma-trial-days').value = existing ? String(Number(existing.trial_days) || 0) : '0';
@@ -24479,7 +24856,8 @@ function formatBytes(bytes, decimals = 2) {
       const payload = {
         app_key: String(document.getElementById('ma-key').value || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_'),
         name: String(document.getElementById('ma-name').value || '').trim(),
-        icon: String(document.getElementById('ma-icon').value || '📱').trim(),
+        icon: String(document.getElementById('ma-icon').value || 'APP').trim(),
+        billing_scope: String((document.getElementById('ma-billing-scope') && document.getElementById('ma-billing-scope').value) || 'user'),
         description: String(document.getElementById('ma-desc').value || '').trim(),
         is_paid: Number(document.getElementById('ma-is-paid').value) === 1 ? 1 : 0,
         trial_days: Math.max(0, parseInt(document.getElementById('ma-trial-days').value || '0', 10) || 0),
@@ -24497,7 +24875,6 @@ function formatBytes(bytes, decimals = 2) {
         });
         const data = await resp.json();
         if (!data || !data.success) throw new Error((data && data.error) || 'Erreur sauvegarde');
-        selectedMonetizedAppKey = payload.app_key;
         closeMonetizedAppModal();
         showToast('✓ Application enregistrée dans D1 !');
         await loadMonetizedAppsAdmin();
@@ -24516,7 +24893,7 @@ function formatBytes(bytes, decimals = 2) {
         });
         const data = await resp.json();
         if (!data || !data.success) throw new Error((data && data.error) || 'Erreur');
-        showToast(nextPaid ? '🔒 Paywall ACTIVÉ pour ' + appKey : '🔓 Application ' + appKey + ' repassée en Gratuit');
+        showToast(nextPaid ? '🔒 Mode Payant ACTIVÉ pour ' + appKey : '🔓 Application ' + appKey + ' repassée en Gratuit');
         await loadMonetizedAppsAdmin();
       } catch (err) {
         showToast('⚠️ ' + (err.message || err));
@@ -24534,6 +24911,7 @@ function formatBytes(bytes, decimals = 2) {
         });
         const data = await resp.json();
         if (!data || !data.success) throw new Error((data && data.error) || 'Erreur');
+        selectedMonetizedAppKey = null;
         showToast('✓ Application supprimée');
         await loadMonetizedAppsAdmin();
       } catch (err) {
@@ -24598,16 +24976,16 @@ function formatBytes(bytes, decimals = 2) {
       if (cManual) {
         cManual.className = 'p-2.5 rounded-lg border flex items-start gap-2 transition ' +
           (isAuto
-            ? 'border-emerald-500/70 bg-emerald-950/30 cursor-not-allowed'
-            : (isManualOnly ? 'border-sky-500/70 bg-sky-950/30 cursor-pointer hover:border-sky-400' : 'border-slate-700 bg-slate-950/70 cursor-pointer hover:border-sky-500/50'));
+            ? 'border-emerald-500/70 bg-emerald-500/10 cursor-not-allowed'
+            : (isManualOnly ? 'border-sky-500/70 bg-sky-500/10 cursor-pointer' : 'border-[var(--sc-border)] bg-[var(--sc-surface)] cursor-pointer'));
       }
       if (cAuto) {
         cAuto.className = 'p-2.5 rounded-lg border cursor-pointer flex items-start gap-2 transition ' +
-          (isAuto ? 'border-emerald-500/80 bg-emerald-950/35 hover:border-emerald-400' : 'border-slate-700 bg-slate-950/70 hover:border-emerald-500');
+          (isAuto ? 'border-emerald-500/80 bg-emerald-500/10' : 'border-[var(--sc-border)] bg-[var(--sc-surface)] hover:border-emerald-500');
       }
       if (cInf) {
         cInf.className = 'p-2.5 rounded-lg border cursor-pointer flex items-start gap-2 transition ' +
-          (isInf ? 'border-amber-500/80 bg-amber-950/35 hover:border-amber-400' : 'border-slate-700 bg-slate-950/70 hover:border-amber-500');
+          (isInf ? 'border-amber-500/80 bg-amber-500/10' : 'border-[var(--sc-border)] bg-[var(--sc-surface)] hover:border-amber-500');
       }
 
       if (wrap) {
@@ -24617,13 +24995,13 @@ function formatBytes(bytes, decimals = 2) {
 
       if (summary) {
         if (isInf) {
-          summary.className = 'px-2.5 py-2 rounded-lg bg-amber-950/45 border border-amber-500/40 text-[10px] text-amber-200 leading-relaxed';
+          summary.className = 'px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[10px] text-amber-800 dark:text-amber-200 leading-relaxed';
           summary.innerHTML = '♾️ <strong>Mode actif : Abonnement Infini (À vie)</strong> — Paiement unique sans expiration. Affiche « Abonnement à vie activé sur votre compte ».';
         } else if (isAuto) {
-          summary.className = 'px-2.5 py-2 rounded-lg bg-emerald-950/45 border border-emerald-500/40 text-[10px] text-emerald-200 leading-relaxed';
-          summary.innerHTML = '⚡ <strong>Mode actif : Automatique + Manuel</strong> — Carte Visa/Mastercard : <em>Automatique</em> sélectionné par défaut sur l&apos;écran vert (modifiable en <em>Manuel</em>). Wave / Orange / MTN : <em>Manuel</em>.';
+          summary.className = 'px-2.5 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/35 text-[10px] text-emerald-800 dark:text-emerald-200 leading-relaxed';
+          summary.innerHTML = '⚡ <strong>Mode actif : Automatique + Manuel</strong> — Carte Visa/Mastercard : <em>Automatique</em> sélectionné par défaut (modifiable en <em>Manuel</em>). Wave / Orange / MTN : <em>Manuel</em>.';
         } else {
-          summary.className = 'px-2.5 py-2 rounded-lg bg-sky-950/50 border border-sky-500/35 text-[10px] text-sky-200 leading-relaxed';
+          summary.className = 'px-2.5 py-2 rounded-lg bg-sky-500/10 border border-sky-500/35 text-[10px] text-sky-800 dark:text-sky-200 leading-relaxed';
           summary.innerHTML = '🔄 <strong>Mode actif : Manuel uniquement</strong> — Aucun prélèvement automatique. L&apos;utilisateur renouvelle lui-même à la fin de la période.';
         }
       }
@@ -24640,12 +25018,14 @@ function formatBytes(bytes, decimals = 2) {
       const list = adminAppPlansByKey[appKey] || [];
       const existing = planId ? list.find(function(p) { return p.id === planId; }) : null;
 
-      document.getElementById('app-plan-modal-title').textContent = existing ? 'Modifier la carte de prix' : 'Créer une carte de prix';
+      document.getElementById('app-plan-modal-title').textContent = existing ? 'Modifier la carte Paystack' : 'Créer une carte Paystack';
       document.getElementById('ap-id').value = existing ? existing.id : '';
       document.getElementById('ap-app-key').value = appKey;
       document.getElementById('ap-name').value = existing ? (existing.name || '') : '';
       document.getElementById('ap-badge').value = existing ? (existing.badge || '') : '';
       document.getElementById('ap-desc').value = existing ? (existing.description || '') : '';
+      const scopeSel = document.getElementById('ap-target-scope');
+      if (scopeSel) scopeSel.value = existing && existing.target_scope === 'feature_pack' ? 'feature_pack' : 'app_full';
       document.getElementById('ap-price').value = existing ? String(existing.price || 0) : '2000';
       document.getElementById('ap-currency').value = existing ? (existing.primary_currency || 'XOF') : 'XOF';
 
@@ -24691,6 +25071,7 @@ function formatBytes(bytes, decimals = 2) {
       const durDays = mode === 'infinite' ? 0 : Math.max(1, parseInt(document.getElementById('ap-duration-days').value || '30', 10) || 30);
       const price = Number(document.getElementById('ap-price').value) || 0;
       const primaryCurrency = document.getElementById('ap-currency').value || 'XOF';
+      const targetScope = String((document.getElementById('ap-target-scope') && document.getElementById('ap-target-scope').value) || 'app_full');
       const rawFeatures = String(document.getElementById('ap-features').value || '').split(String.fromCharCode(10)).map(function(l) { return l.trim(); }).filter(Boolean);
 
       const payload = {
@@ -24699,6 +25080,7 @@ function formatBytes(bytes, decimals = 2) {
         name: String(document.getElementById('ap-name').value || '').trim(),
         badge: String(document.getElementById('ap-badge').value || '').trim(),
         description: String(document.getElementById('ap-desc').value || '').trim(),
+        target_scope: targetScope,
         price: price,
         primary_currency: primaryCurrency,
         currencies_enabled: ['XOF', 'USD', 'EUR'],
@@ -24722,7 +25104,7 @@ function formatBytes(bytes, decimals = 2) {
         const data = await resp.json();
         if (!data || !data.success) throw new Error((data && data.error) || 'Erreur sauvegarde carte');
         closeAppPlanModal();
-        showToast('✓ Carte de prix enregistrée !');
+        showToast('✓ Carte Paystack enregistrée !');
         await loadMonetizedAppsAdmin();
       } catch (err) {
         showToast('⚠️ ' + (err.message || err));
@@ -24763,6 +25145,84 @@ function formatBytes(bytes, decimals = 2) {
       }
     }
     window.deleteAppPlan = deleteAppPlan;
+
+    function openAppFeatureModal(appKey, featureId) {
+      const modal = document.getElementById('app-feature-modal');
+      const list = adminAppFeaturesByKey[appKey] || [];
+      const existing = featureId ? list.find(function(f) { return f.id === featureId; }) : null;
+      document.getElementById('app-feature-modal-title').textContent = existing ? "Modifier l'option" : 'Ajouter une option';
+      document.getElementById('af-id').value = existing ? existing.id : '';
+      document.getElementById('af-app-key').value = appKey;
+      document.getElementById('af-name').value = existing ? (existing.name || '') : '';
+      const keyInput = document.getElementById('af-key');
+      keyInput.value = existing ? (existing.feature_key || '') : '';
+      keyInput.readOnly = !!existing;
+      document.getElementById('af-access-mode').value = existing ? (existing.access_mode || 'included_in_app_plan') : 'included_in_app_plan';
+      document.getElementById('af-desc').value = existing ? (existing.description || '') : '';
+      if (modal) {
+        modal.classList.remove('hidden');
+        modal.style.display = 'flex';
+      }
+    }
+    window.openAppFeatureModal = openAppFeatureModal;
+
+    function closeAppFeatureModal() {
+      const modal = document.getElementById('app-feature-modal');
+      if (modal) {
+        modal.classList.add('hidden');
+        modal.style.display = 'none';
+      }
+    }
+    window.closeAppFeatureModal = closeAppFeatureModal;
+
+    async function saveAppFeatureModalForm(e) {
+      if (e) e.preventDefault();
+      const payload = {
+        id: document.getElementById('af-id').value || '',
+        app_key: document.getElementById('af-app-key').value,
+        feature_key: String(document.getElementById('af-key').value || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_'),
+        name: String(document.getElementById('af-name').value || '').trim(),
+        access_mode: String(document.getElementById('af-access-mode').value || 'included_in_app_plan'),
+        description: String(document.getElementById('af-desc').value || '').trim()
+      };
+      if (!payload.app_key || !payload.feature_key || !payload.name) {
+        showToast('⚠️ Veuillez renseigner le nom et la clé technique.');
+        return;
+      }
+      try {
+        const resp = await fetch('/api/admin/monetized-apps/features/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur sauvegarde option');
+        closeAppFeatureModal();
+        showToast('✓ Option enregistrée !');
+        await loadMonetizedAppsAdmin();
+      } catch (err) {
+        showToast('⚠️ ' + (err.message || err));
+      }
+    }
+    window.saveAppFeatureModalForm = saveAppFeatureModalForm;
+
+    async function deleteAppFeature(featureId) {
+      if (!confirm('Supprimer définitivement cette option ?')) return;
+      try {
+        const resp = await fetch('/api/admin/monetized-apps/features/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: featureId })
+        });
+        const data = await resp.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur');
+        showToast('✓ Option supprimée');
+        await loadMonetizedAppsAdmin();
+      } catch (err) {
+        showToast('⚠️ ' + (err.message || err));
+      }
+    }
+    window.deleteAppFeature = deleteAppFeature;
 
     // =========================================================================
     // ÉTAPE 5 : GESTION LIVE DES ABONNEMENTS EN COURS, POLITIQUES & EMAILS
@@ -35571,6 +36031,136 @@ self.addEventListener('fetch', (event) => {
       // ----------------------------------------------------------------------
       // ROUTES ADMIN : APPLICATIONS MONÉTISÉES, CARTES DE PRIX & ACCÈS
       // ----------------------------------------------------------------------
+      const syncUnifiedMonetizedAppsCatalog = async () => {
+        const catalog = [
+          {
+            app_key: 'moyennes',
+            name: 'Moyennes (Espace Enseignant)',
+            icon: 'NF',
+            description: 'Gestion complète des écoles, classes, trimestres, relevés de notes, moyennes générales automatiques, exports PDF/Word/Excel et Assistant Delmas.',
+            billing_scope: 'user',
+            category: 'productivite',
+            sort_order: 1,
+            features: [
+              ['noteflow_exports_pro', 'Exports Bulletins PDF / Excel Avancés', 'Génération illimitée de bulletins officiels, PV de conseils et exports Excel multi-classes.', 'included_in_app_plan'],
+              ['noteflow_assistant_delmas', 'Assistant IA Delmas (NoteFlow)', 'Saisie vocale/intelligente des notes, appréciations automatiques et analyses de classe.', 'included_in_app_plan'],
+              ['noteflow_multi_ecoles', 'Gestion Multi-Établissements', 'Pilotez plusieurs établissements scolaires et archives annuelles depuis un seul compte.', 'included_in_app_plan']
+            ]
+          },
+          {
+            app_key: 'studymarket',
+            name: 'StudyMarket — Publicités & Boost',
+            icon: 'SM',
+            description: 'Offres publicitaires et crédits Carte Pub Visa pour promouvoir vos produits, bannières carrousel, ventes flash et boutiques sur StudyMarket.',
+            billing_scope: 'user',
+            category: 'commerce',
+            sort_order: 2,
+            features: [
+              ['studymarket_boost_pro', 'Campagnes Boost & Produits Sponsorisés', 'Mise en avant prioritaire de votre boutique et de vos produits sur StudyMarket.', 'included_in_app_plan']
+            ]
+          },
+          {
+            app_key: 'maintpro',
+            name: 'StudyCloud Maintenance (MaintPro)',
+            icon: 'MP',
+            description: 'GMAO industrielle complète : équipements, QR codes, DI/OT, préventif, magasin, facturation, tableaux de suivi et IA Maintenance.',
+            billing_scope: 'organization',
+            category: 'entreprise',
+            sort_order: 3,
+            features: [
+              ['maintpro_ia_maintenance', 'IA Maintenance & Diagnostic Pannes', 'Analyse intelligente des pannes récurrentes, recommandations préventives et calculs KPI automatiques.', 'included_in_app_plan'],
+              ['maintpro_tableaux_analytiques', 'Tableaux de Suivi & Courbes Mensuelles', 'Suivi hebdomadaire/mensuel avancé, courbes comparatives et historisation complète.', 'included_in_app_plan'],
+              ['maintpro_exports_audit', 'Exports Rapports & Audits Pro', 'Exports PDF/Excel des ordres de travail, fiches équipements et bilans de maintenance.', 'included_in_app_plan']
+            ]
+          },
+          {
+            app_key: 'axio',
+            name: 'Axio (Gestion Entreprise & RH)',
+            icon: 'AX',
+            description: "Pilotage complet d'entreprise : personnel, sections, présences, annonces internes, paie, coffre-fort fichiers et assistant IA RH.",
+            billing_scope: 'organization',
+            category: 'entreprise',
+            sort_order: 4,
+            features: [
+              ['axio_ia_assistant', 'Assistant IA Axio RH', 'Rédaction assistée de notes de service, analyses RH et réponses instantanées sur vos dossiers.', 'included_in_app_plan'],
+              ['axio_paie_exports', 'Module Paie & Exports Comptables', 'Préparation des fiches de paie, primes, retenues et exports mensuels structurés.', 'included_in_app_plan'],
+              ['axio_multi_sections', 'Sections & Équipes Illimitées', 'Déploiement multi-départements avec permissions granulaires par responsable.', 'included_in_app_plan']
+            ]
+          },
+          {
+            app_key: 'drive_pro',
+            name: 'Espace Cloud Pro',
+            icon: 'CP',
+            description: 'Espace de travail cloud avancé : dossiers collaboratifs, partage sécurisé, gestion des versions et organisation professionnelle.',
+            billing_scope: 'user',
+            category: 'cloud',
+            sort_order: 5,
+            features: [
+              ['drive_pro_partage_equipe', 'Partage Équipe & Permissions Avancées', 'Liens protégés par expiration, permissions fines et suivi des accès.', 'included_in_app_plan'],
+              ['drive_pro_corbeille_etendue', 'Récupération & Historique Étendu', 'Conservation prolongée et restauration rapide de vos documents importants.', 'included_in_app_plan']
+            ]
+          },
+          {
+            app_key: 'clipchat',
+            name: 'ClipChat (Messagerie & Collaboration)',
+            icon: 'CC',
+            description: 'Messagerie instantanée StudyCloud : discussions directes, groupes de travail, appels et échanges de fichiers en temps réel.',
+            billing_scope: 'user',
+            category: 'productivite',
+            sort_order: 6,
+            features: [
+              ['clipchat_groupes_pro', 'Groupes Professionnels Illimités', 'Création de salons d’équipe avancés avec modération et partage rapide.', 'included_in_app_plan']
+            ]
+          },
+          {
+            app_key: 'red_robot',
+            name: 'Applications IA & Studio IA',
+            icon: 'IA',
+            description: 'Suite d’outils d’intelligence artificielle : générateurs IA, création d’applications et assistants spécialisés StudyCloud.',
+            billing_scope: 'user',
+            category: 'ia',
+            sort_order: 7,
+            features: [
+              ['ia_studio_projets_illimites', 'Projets Studio IA Illimités', 'Création, publication et exportation sans limite de vos mini-applications IA.', 'included_in_app_plan'],
+              ['ia_modeles_avances', 'Accès Modèles IA Prioritaires', 'Accès prioritaire aux modèles IA haute précision et aux analyses multimodales.', 'included_in_app_plan']
+            ]
+          },
+          {
+            app_key: 'studyspace',
+            name: "StudySpace (Espace d'Étude & IA)",
+            icon: 'SS',
+            description: "Espace d'apprentissage interactif : lecture de documents, résumés intelligents, fiches de révision et quiz IA.",
+            billing_scope: 'user',
+            category: 'ia',
+            sort_order: 8,
+            features: [
+              ['studyspace_quiz_illimites', 'Quiz & Fiches de Révision IA Illimités', 'Génération illimitée de quiz chronométrés et synthèses personnalisées à partir de vos cours.', 'included_in_app_plan']
+            ]
+          }
+        ];
+
+        for (const item of catalog) {
+          await db.prepare(`
+            INSERT OR IGNORE INTO monetized_apps (
+              app_key, name, icon, description, is_paid, trial_days, grace_period_days,
+              is_active, sort_order, billing_scope, category, source_catalog
+            ) VALUES (?, ?, ?, ?, 0, 0, 5, 1, ?, ?, ?, 'core')
+          `).bind(
+            item.app_key, item.name, item.icon, item.description,
+            item.sort_order, item.billing_scope, item.category
+          ).run().catch(() => {});
+
+          for (let idx = 0; idx < item.features.length; idx++) {
+            const f = item.features[idx];
+            await db.prepare(`
+              INSERT OR IGNORE INTO app_monetized_features (
+                id, app_key, feature_key, name, description, access_mode, is_active, sort_order
+              ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            `).bind('feat_' + item.app_key + '_' + f[0], item.app_key, f[0], f[1], f[2], f[3], idx + 1).run().catch(() => {});
+          }
+        }
+      };
+
       if (request.method === 'GET' && path === '/api/admin/monetized-apps') {
         if (!db) {
           return new Response(JSON.stringify({ success: false, error: 'Base de données D1 indisponible' }), {
@@ -35579,8 +36169,11 @@ self.addEventListener('fetch', (event) => {
           });
         }
         await ensureStorageTables(db);
+        await syncUnifiedMonetizedAppsCatalog();
+
         const appsRes = await safeQuery(db, `SELECT * FROM monetized_apps ORDER BY sort_order ASC, created_at ASC`, [], { results: [] });
         const plansRes = await safeQuery(db, `SELECT * FROM app_subscription_plans ORDER BY sort_order ASC, price ASC`, [], { results: [] });
+        const featuresRes = await safeQuery(db, `SELECT * FROM app_monetized_features ORDER BY sort_order ASC, created_at ASC`, [], { results: [] });
         const entRes = await safeQuery(db, `
           SELECT e.*, COALESCE(u.name, e.user_id) AS user_name, COALESCE(u.email, '') AS user_email
           FROM user_app_entitlements e
@@ -35589,11 +36182,28 @@ self.addEventListener('fetch', (event) => {
           LIMIT 250
         `, [], { results: [] });
 
+        let verifiedRevenueXof = 0;
+        const revRow = await safeFirst(db, `
+          SELECT COALESCE(SUM(amount), 0) AS total
+          FROM payment_transactions
+          WHERE LOWER(COALESCE(status, '')) IN ('success', 'paid', 'verified', 'completed')
+            AND (
+              LOWER(COALESCE(plan_type, '')) IN ('app', 'app_subscription', 'app_feature', 'monetized_app')
+              OR COALESCE(plan_id, '') LIKE 'app_plan_%'
+              OR COALESCE(plan_id, '') LIKE 'sm_ad_%'
+            )
+        `, []);
+        if (revRow && revRow.total) {
+          verifiedRevenueXof = Number(revRow.total) || 0;
+        }
+
         return new Response(JSON.stringify({
           success: true,
           apps: appsRes.results || [],
           plans: plansRes.results || [],
-          entitlements: entRes.results || []
+          features: featuresRes.results || [],
+          entitlements: entRes.results || [],
+          verified_revenue_xof: verifiedRevenueXof
         }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
@@ -35617,8 +36227,10 @@ self.addEventListener('fetch', (event) => {
             headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
           });
         }
-        const icon = String(body.icon || '📱').trim() || '📱';
+        const icon = String(body.icon || 'APP').trim() || 'APP';
         const description = String(body.description || '').trim();
+        const billingScope = String(body.billing_scope || 'user') === 'organization' ? 'organization' : 'user';
+        const category = String(body.category || 'general').trim() || 'general';
         const isPaid = body.is_paid ? 1 : 0;
         const trialDays = Math.max(0, parseInt(body.trial_days !== undefined ? body.trial_days : (body.free_trial_days || 0), 10) || 0);
         const graceDays = Math.max(0, parseInt(body.grace_period_days !== undefined ? body.grace_period_days : 5, 10) || 5);
@@ -35626,8 +36238,9 @@ self.addEventListener('fetch', (event) => {
 
         await db.prepare(`
           INSERT INTO monetized_apps (
-            app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, CURRENT_TIMESTAMP)
+            app_key, name, icon, description, is_paid, trial_days, grace_period_days,
+            is_active, sort_order, billing_scope, category, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, CURRENT_TIMESTAMP)
           ON CONFLICT(app_key) DO UPDATE SET
             name = excluded.name,
             icon = excluded.icon,
@@ -35635,8 +36248,10 @@ self.addEventListener('fetch', (event) => {
             is_paid = excluded.is_paid,
             trial_days = excluded.trial_days,
             grace_period_days = excluded.grace_period_days,
+            billing_scope = excluded.billing_scope,
+            category = excluded.category,
             updated_at = CURRENT_TIMESTAMP
-        `).bind(appKey, name, icon, description, isPaid, trialDays, graceDays, sortOrder).run();
+        `).bind(appKey, name, icon, description, isPaid, trialDays, graceDays, sortOrder, billingScope, category).run();
 
         const appRow = await safeFirst(db, `SELECT * FROM monetized_apps WHERE app_key = ?`, [appKey]);
         return new Response(JSON.stringify({ success: true, app: appRow }), {
@@ -35673,13 +36288,15 @@ self.addEventListener('fetch', (event) => {
         await ensureStorageTables(db);
         const body = await request.json().catch(() => ({}));
         const appKey = String(body.app_key || '').trim();
-        if (!appKey || appKey === 'moyennes' || appKey === 'studymarket') {
-          return new Response(JSON.stringify({ success: false, error: "Les applications système Moyennes et StudyMarket ne peuvent pas être supprimées." }), {
+        const coreApps = ['moyennes', 'studymarket', 'maintpro', 'axio', 'drive_pro', 'clipchat', 'red_robot', 'studyspace'];
+        if (!appKey || coreApps.includes(appKey)) {
+          return new Response(JSON.stringify({ success: false, error: 'Les applications principales StudyCloud ne peuvent pas être supprimées.' }), {
             status: 400,
             headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
           });
         }
         await db.prepare(`DELETE FROM app_subscription_plans WHERE app_key = ?`).bind(appKey).run();
+        await db.prepare(`DELETE FROM app_monetized_features WHERE app_key = ?`).bind(appKey).run();
         await db.prepare(`DELETE FROM monetized_apps WHERE app_key = ?`).bind(appKey).run();
         return new Response(JSON.stringify({ success: true, app_key: appKey }), {
           status: 200,
@@ -35707,6 +36324,10 @@ self.addEventListener('fetch', (event) => {
         const planId = String(body.id || ('app_plan_' + appKey + '_' + Date.now())).trim();
         const badge = String(body.badge || '').trim();
         const description = String(body.description || '').trim();
+        const targetScope = String(body.target_scope || 'app_full') === 'feature_pack' ? 'feature_pack' : 'app_full';
+        const includedFeatureKeys = typeof body.included_feature_keys === 'string'
+          ? body.included_feature_keys
+          : JSON.stringify(body.included_feature_keys || []);
         const price = Math.max(0, Number(body.price) || 0);
         const primaryCurrency = String(body.primary_currency || 'XOF').toUpperCase();
         const currenciesEnabled = typeof body.currencies_enabled === 'string' ? body.currencies_enabled : JSON.stringify(body.currencies_enabled || ['XOF', 'USD', 'EUR']);
@@ -35726,8 +36347,9 @@ self.addEventListener('fetch', (event) => {
           INSERT INTO app_subscription_plans (
             id, app_key, name, badge, description, price, primary_currency,
             currencies_enabled, currency_conversions, billing_mode, duration_days,
-            is_auto_billing, allow_auto, allow_manual, is_infinite, features, is_active, sort_order, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            is_auto_billing, allow_auto, allow_manual, is_infinite, target_scope, included_feature_keys,
+            features, is_active, sort_order, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             badge = excluded.badge,
@@ -35742,6 +36364,8 @@ self.addEventListener('fetch', (event) => {
             allow_auto = excluded.allow_auto,
             allow_manual = excluded.allow_manual,
             is_infinite = excluded.is_infinite,
+            target_scope = excluded.target_scope,
+            included_feature_keys = excluded.included_feature_keys,
             features = excluded.features,
             is_active = excluded.is_active,
             sort_order = excluded.sort_order,
@@ -35749,7 +36373,8 @@ self.addEventListener('fetch', (event) => {
         `).bind(
           planId, appKey, name, badge, description, price, primaryCurrency,
           currenciesEnabled, currencyConversions, billingMode, durationDays,
-          isAutoBilling, allowAuto, allowManual, isInfinite, features, isActive, sortOrder
+          isAutoBilling, allowAuto, allowManual, isInfinite, targetScope, includedFeatureKeys,
+          features, isActive, sortOrder
         ).run();
 
         const planRow = await safeFirst(db, `SELECT * FROM app_subscription_plans WHERE id = ?`, [planId]);
@@ -35788,6 +36413,65 @@ self.addEventListener('fetch', (event) => {
         const planId = String(body.id || '').trim();
         await db.prepare(`DELETE FROM app_subscription_plans WHERE id = ?`).bind(planId).run();
         return new Response(JSON.stringify({ success: true, id: planId }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+        });
+      }
+
+      if (request.method === 'POST' && path === '/api/admin/monetized-apps/features/save') {
+        if (!db) {
+          return new Response(JSON.stringify({ success: false, error: 'Base de données D1 indisponible' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
+        await ensureStorageTables(db);
+        const body = await request.json().catch(() => ({}));
+        const appKey = String(body.app_key || '').trim();
+        const featureKey = String(body.feature_key || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+        const name = String(body.name || '').trim();
+        if (!appKey || !featureKey || !name) {
+          return new Response(JSON.stringify({ success: false, error: 'app_key, feature_key et name requis' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
+        const featId = String(body.id || ('feat_' + appKey + '_' + featureKey)).trim();
+        const description = String(body.description || '').trim();
+        const allowedModes = ['free', 'included_in_app_plan', 'paid_addon'];
+        const accessMode = allowedModes.includes(String(body.access_mode || '')) ? String(body.access_mode) : 'included_in_app_plan';
+        const sortOrder = Number(body.sort_order) || 10;
+
+        await db.prepare(`
+          INSERT INTO app_monetized_features (
+            id, app_key, feature_key, name, description, access_mode, is_active, sort_order, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(app_key, feature_key) DO UPDATE SET
+            name = excluded.name,
+            description = excluded.description,
+            access_mode = excluded.access_mode,
+            updated_at = CURRENT_TIMESTAMP
+        `).bind(featId, appKey, featureKey, name, description, accessMode, sortOrder).run();
+
+        const row = await safeFirst(db, `SELECT * FROM app_monetized_features WHERE app_key = ? AND feature_key = ?`, [appKey, featureKey]);
+        return new Response(JSON.stringify({ success: true, feature: row }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+        });
+      }
+
+      if (request.method === 'POST' && path === '/api/admin/monetized-apps/features/delete') {
+        if (!db) {
+          return new Response(JSON.stringify({ success: false, error: 'Base de données D1 indisponible' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
+        await ensureStorageTables(db);
+        const body = await request.json().catch(() => ({}));
+        const featId = String(body.id || '').trim();
+        await db.prepare(`DELETE FROM app_monetized_features WHERE id = ?`).bind(featId).run();
+        return new Response(JSON.stringify({ success: true, id: featId }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
         });

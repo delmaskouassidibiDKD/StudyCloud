@@ -6,6 +6,7 @@ import {
   LayoutDashboard, 
   UserCircle, 
   Sparkles, 
+  Crown,
   HardDrive,
   CreditCard,
   GraduationCap 
@@ -118,6 +119,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, foldersCou
       activeBorder: 'rgba(236, 72, 153, 0.45)',
       activeShadow: '0 0 24px -2px rgba(236, 72, 153, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.25)',
       accentColor: '#ec4899'
+    },
+    { 
+      id: 'subscriptions' as NavigationTab, 
+      label: 'Abonnements', 
+      icon: Crown, 
+      specialGlow: true,
+      aura: 'radial-gradient(circle, rgba(251, 146, 60, 0.78) 0%, rgba(245, 158, 11, 0.38) 45%, transparent 72%)',
+      activeBg: 'linear-gradient(90deg, rgba(251, 146, 60, 0.16) 0%, rgba(245, 158, 11, 0.08) 100%)',
+      activeBorder: 'rgba(251, 146, 60, 0.48)',
+      activeShadow: '0 0 24px -2px rgba(251, 146, 60, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.25)',
+      accentColor: '#fb923c'
     },
     { 
       id: 'my-subscriptions' as NavigationTab, 
@@ -285,7 +297,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, foldersCou
             );
 
             if (item.specialGlow) {
-              const activeClass = item.id === 'storage-menu' ? 'sidebar-special-active-storage' : 'sidebar-special-active-ai';
+              const activeClass =
+                item.id === 'storage-menu'
+                  ? 'sidebar-special-active-storage'
+                  : item.id === 'subscriptions'
+                  ? 'sidebar-special-active-subscriptions'
+                  : 'sidebar-special-active-ai';
               return (
                 <div key={item.id} className="rotating-orange-blue-border my-1.5 rounded-[14px]">
                   <button

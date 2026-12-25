@@ -48,6 +48,7 @@ const SharePortalView = lazyWithRetry(() => import('./components/SharePortalView
 const LibraryView = lazyWithRetry(() => import('./components/LibraryView').then(m => ({ default: m.LibraryView })), 'LibraryView');
 const AiSubscriptionsView = lazyWithRetry(() => import('./components/AiSubscriptionsView').then(m => ({ default: m.AiSubscriptionsView })), 'AiSubscriptionsView');
 const StorageMenuView = lazyWithRetry(() => import('./components/StorageMenuView').then(m => ({ default: m.StorageMenuView })), 'StorageMenuView');
+const PricingView = lazyWithRetry(() => import('./components/PricingView').then(m => ({ default: m.PricingView })), 'PricingView');
 const MySubscriptionsView = lazyWithRetry(() => import('./components/MySubscriptionsView').then(m => ({ default: m.MySubscriptionsView })), 'MySubscriptionsView');
 const PublishFileView = lazyWithRetry(() => import('./components/PublishFileView').then(m => ({ default: m.PublishFileView })), 'PublishFileView');
 const LeftMenu = lazyWithRetry(() => import('./components/LeftMenu').then(m => ({ default: m.LeftMenu })), 'LeftMenu');
@@ -272,7 +273,7 @@ export default function App() {
       }
     } catch (e) { }
     const saved = localStorage.getItem('unifolder_current_tab');
-    if (saved && ['folders', 'upload', 'share-portal', 'library', 'shared', 'settings', 'publish-file', 'ai-subscriptions', 'storage-menu', 'my-subscriptions', 'teacher-classes'].includes(saved)) {
+    if (saved && ['folders', 'upload', 'share-portal', 'library', 'shared', 'settings', 'publish-file', 'ai-subscriptions', 'storage-menu', 'subscriptions', 'my-subscriptions', 'teacher-classes'].includes(saved)) {
       return saved as NavigationTab;
     }
     return 'folders';
@@ -446,6 +447,7 @@ export default function App() {
     library: boolean;
     'ai-subscriptions': boolean;
     'storage-menu': boolean;
+    subscriptions: boolean;
     'my-subscriptions': boolean;
   }>(() => ({
     folders: true,
@@ -455,6 +457,7 @@ export default function App() {
     library: currentTab === 'library',
     'ai-subscriptions': currentTab === 'ai-subscriptions',
     'storage-menu': currentTab === 'storage-menu',
+    subscriptions: currentTab === 'subscriptions',
     'my-subscriptions': currentTab === 'my-subscriptions',
   }));
 
@@ -467,6 +470,7 @@ export default function App() {
       currentTab === 'library' ||
       currentTab === 'ai-subscriptions' ||
       currentTab === 'storage-menu' ||
+      currentTab === 'subscriptions' ||
       currentTab === 'my-subscriptions'
     ) {
       setMountedCoreTabs((prev) => (prev[currentTab] ? prev : { ...prev, [currentTab]: true }));
@@ -1551,13 +1555,35 @@ export default function App() {
       } catch {}
       handleOpenAuthenticPricing(targetTab);
     };
+    const handleOpenHomeApp = (e: any) => {
+      const detail = e?.detail || {};
+      setActivePreviewItem(null);
+      setIsStudySpaceOpen(false);
+      if (detail.tab) {
+        handleSetTab(detail.tab as NavigationTab);
+        return;
+      }
+      if (detail.openStudySpace) {
+        handleSetTab('folders');
+        setTimeout(() => setIsStudySpaceOpen(true), 60);
+        return;
+      }
+      handleSetTab('folders');
+      if (detail.viewMode || detail.openDelmas || detail.openNotifications) {
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('studycloud_folders_launch', { detail }));
+        }, 60);
+      }
+    };
     window.addEventListener('studycloud_open_ai_subscriptions', handleOpenAiSubs);
     window.addEventListener('studycloud_open_authentic_pricing', handleOpenAuthenticPricingEvent);
+    window.addEventListener('studycloud_open_home_app', handleOpenHomeApp);
     return () => {
       window.removeEventListener('open-assistant-chat', handleOpenChat);
       window.removeEventListener('studycloud-trigger-creation', handleOpenChat);
       window.removeEventListener('studycloud_open_ai_subscriptions', handleOpenAiSubs);
       window.removeEventListener('studycloud_open_authentic_pricing', handleOpenAuthenticPricingEvent);
+      window.removeEventListener('studycloud_open_home_app', handleOpenHomeApp);
     };
   }, []);
 
@@ -2659,6 +2685,17 @@ export default function App() {
               <StorageMenuView
                 onBack={() => handleSetTab('folders')}
                 onOpenPricing={(tab = 'storage') => handleOpenAuthenticPricing(tab as 'ai' | 'renewal' | 'storage')}
+              />
+            </div>
+          )}
+
+          {mountedCoreTabs.subscriptions && (
+            <div className={currentTab === 'subscriptions' ? 'contents' : 'hidden'}>
+              <PricingView
+                initialTab="storage"
+                isEmbeddedInSettings={true}
+                onBack={() => handleSetTab('folders')}
+                onSelectPlan={() => {}}
               />
             </div>
           )}

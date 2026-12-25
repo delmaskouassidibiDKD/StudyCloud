@@ -985,6 +985,103 @@ p.brand-tagline,
   background: linear-gradient(90deg, rgba(236, 72, 153, 0.28) 0%, rgba(147, 51, 234, 0.14) 100%), #0c1424 !important;
 }
 
+.sidebar-special-active-subscriptions {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.30) 0%, rgba(234, 88, 12, 0.16) 100%), #142f42 !important;
+}
+.dark .sidebar-special-active-subscriptions {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.30) 0%, rgba(234, 88, 12, 0.16) 100%), #0c1424 !important;
+}
+
+/* ========================================================================= */
+/* ANIMATION FUSÉE EN DÉCOLLAGE (BOUTON ABONNEMENT BARRE SUPÉRIEURE)         */
+/* ========================================================================= */
+@keyframes scRocketTakeoff {
+  0%, 100% {
+    transform: translateY(0.8px) rotate(-0.8deg);
+  }
+  25% {
+    transform: translateY(-1.4px) rotate(0.9deg);
+  }
+  50% {
+    transform: translateY(-2.4px) rotate(-0.5deg);
+  }
+  75% {
+    transform: translateY(-1px) rotate(0.8deg);
+  }
+}
+
+@keyframes scRocketFlameOuter {
+  0%, 100% {
+    transform: scaleY(0.88) scaleX(0.95);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scaleY(1.22) scaleX(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes scRocketFlameInner {
+  0%, 100% {
+    transform: scaleY(0.82) scaleX(0.92);
+    opacity: 0.95;
+  }
+  50% {
+    transform: scaleY(1.25) scaleX(1.08);
+    opacity: 1;
+  }
+}
+
+@keyframes scRocketSparkDrop {
+  0% {
+    transform: translateY(-3px) scale(1);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(4px) scale(0.35);
+    opacity: 0;
+  }
+}
+
+.sc-rocket-body {
+  transform-box: fill-box;
+  transform-origin: center center;
+  animation: scRocketTakeoff 1.5s ease-in-out infinite;
+}
+
+.sc-rocket-flame-outer {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: scRocketFlameOuter 0.34s ease-in-out infinite alternate;
+}
+
+.sc-rocket-flame-inner {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: scRocketFlameInner 0.26s ease-in-out infinite alternate;
+}
+
+.sc-rocket-spark-1 {
+  animation: scRocketSparkDrop 0.85s ease-out infinite;
+}
+.sc-rocket-spark-2 {
+  animation: scRocketSparkDrop 0.95s ease-out 0.28s infinite;
+}
+.sc-rocket-spark-3 {
+  animation: scRocketSparkDrop 0.78s ease-out 0.52s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-rocket-body,
+  .sc-rocket-flame-outer,
+  .sc-rocket-flame-inner,
+  .sc-rocket-spark-1,
+  .sc-rocket-spark-2,
+  .sc-rocket-spark-3 {
+    animation: none !important;
+  }
+}
+
 /* ═══════════════════════════════════════════════════════════════════════
    STUDYCLOUD — POSITIONNEMENT INTELLIGENT DES MENUS CONTEXTUELS 3 TRAITS
    Les panneaux .studycloud-file-menu-panel sont rendus en position fixed

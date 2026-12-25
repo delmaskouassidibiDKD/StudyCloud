@@ -57,5 +57,5 @@ export interface PublishedDocument {
   updatedAt?: string;
 }
 
-export type NavigationTab = 'folders' | 'upload' | 'shared' | 'library' | 'settings' | 'publish-file' | 'ai-subscriptions' | 'storage-menu' | 'my-subscriptions' | 'teacher-classes';
+export type NavigationTab = 'folders' | 'upload' | 'shared' | 'library' | 'settings' | 'publish-file' | 'ai-subscriptions' | 'storage-menu' | 'subscriptions' | 'my-subscriptions' | 'teacher-classes';
 

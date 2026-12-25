@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { User, Share2, Crown, Settings as SettingsIcon, GraduationCap, Mail, Bell, Headphones, MessageCircle, Users, AlertTriangle, X, Check, BookOpen, Home, Youtube, LogOut, Camera, Briefcase, Building2, Scale, CreditCard } from 'lucide-react';
+import { User, Share2, Crown, Settings as SettingsIcon, GraduationCap, Mail, Bell, Headphones, MessageCircle, Users, AlertTriangle, X, BookOpen, Youtube, LogOut, Camera, Briefcase, Building2, Scale, Layers } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getLegalPortalUrl } from '../services/api';
-import { checkMonetizationAdminAuth } from '../services/paystackBillingApi';
 import studentLogo from '../assets/student-logo.jpg';
 import proLogo from '../assets/pro-logo.jpg';
 import { useBackHandler } from '../services/backNavigation';
@@ -11,7 +10,7 @@ import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
 const PromotionView = React.lazy(() => import('./PromotionView').then((m) => ({ default: m.PromotionView })));
 const SettingsPricingView = React.lazy(() => import('./SettingsPricingView').then((m) => ({ default: m.SettingsPricingView })));
 const UserSettingsView = React.lazy(() => import('./UserSettingsView').then((m) => ({ default: m.UserSettingsView })));
-const AppMonetizationAdminView = React.lazy(() => import('./AppMonetizationAdminView').then((m) => ({ default: m.AppMonetizationAdminView })));
+const AppsGuideView = React.lazy(() => import('./AppsGuideView').then((m) => ({ default: m.AppsGuideView })));
 
 const SettingsSubViewFallback: React.FC = () => (
   <div className="w-full h-full min-h-[60vh] flex items-center justify-center">
@@ -25,7 +24,7 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) => {
   const { user, logout } = useAuth();
-  const [activeSubView, setActiveSubView] = useState<'none' | 'promotion' | 'pricing' | 'user-settings' | 'app-monetization-admin'>(() => {
+  const [activeSubView, setActiveSubView] = useState<'none' | 'promotion' | 'pricing' | 'user-settings' | 'apps-guide'>(() => {
     try {
       const saved = localStorage.getItem('studycloud_settings_subview') || localStorage.getItem('studycloud_open_subview');
       if (saved === 'notifications') {
@@ -36,42 +35,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) =
         }, 0);
         return 'none';
       }
-      if (saved === 'service') {
+      if (saved === 'service' || saved === 'app-monetization-admin') {
         localStorage.removeItem('studycloud_settings_subview');
         localStorage.removeItem('studycloud_open_subview');
         return 'none';
       }
-      if (saved && ['promotion', 'pricing', 'user-settings', 'app-monetization-admin'].includes(saved)) {
+      if (saved && ['promotion', 'pricing', 'user-settings', 'apps-guide'].includes(saved)) {
         return saved as any;
       }
     } catch {}
     return 'none';
   });
-  const [canManageAppMonetization, setCanManageAppMonetization] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    checkMonetizationAdminAuth()
-      .then((res) => {
-        if (!cancelled) setCanManageAppMonetization(Boolean(res?.authorized));
-      })
-      .catch(() => {
-        if (!cancelled) setCanManageAppMonetization(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id]);
-
-  useEffect(() => {
-    const onOpenMonetizationAdmin = () => {
-      setActiveSubView('app-monetization-admin');
-    };
-    window.addEventListener('studycloud_open_app_monetization_admin', onOpenMonetizationAdmin);
-    return () => {
-      window.removeEventListener('studycloud_open_app_monetization_admin', onOpenMonetizationAdmin);
-    };
-  }, []);
 
   useEffect(() => {
     try {
@@ -113,10 +87,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) =
     );
   }
 
-  if (activeSubView === 'app-monetization-admin') {
+  if (activeSubView === 'apps-guide') {
     return (
       <React.Suspense fallback={<SettingsSubViewFallback />}>
-        <AppMonetizationAdminView onBack={() => setActiveSubView('none')} />
+        <AppsGuideView onBack={() => setActiveSubView('none')} />
       </React.Suspense>
     );
   }
@@ -349,19 +323,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) =
               <span className="truncate">CGU & Confidentialité</span>
             </a>
 
-            {/* 9b. Console Administrateur : Monétisation Applications (visible uniquement pour les administrateurs) */}
-            {canManageAppMonetization && (
-              <button
-                type="button"
-                onClick={() => setActiveSubView('app-monetization-admin')}
-                className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-orange-50 dark:hover:bg-orange-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
-              >
-                <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-[#FF6D29]/15 flex items-center justify-center shrink-0">
-                  <CreditCard className="w-5 h-5 md:w-6 md:h-6 text-[#FF6D29]" />
-                </div>
-                <span className="truncate">Monétisation Applications</span>
-              </button>
-            )}
+            {/* 9b. Guide complet : Comprendre les applications (visible pour tous les utilisateurs) */}
+            <button
+              type="button"
+              onClick={() => setActiveSubView('apps-guide')}
+              className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
+            >
+              <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-indigo-500/15 flex items-center justify-center shrink-0">
+                <Layers className="w-5 h-5 md:w-6 md:h-6 text-indigo-600 dark:text-indigo-400" />
+              </div>
+              <span className="truncate">Comprendre les applications</span>
+            </button>
 
             {/* 10. Bouton de déconnexion direct */}
             <button 

@@ -12,6 +12,7 @@ import { LanguageSelector } from './LanguageSelector';
 import { SUPPORTED_LANGUAGES, getCurrentLanguage, applyLanguage } from '../services/languageService';
 import { AppAccessGate } from './AppAccessGate';
 import { DkdStore3DIcon } from './DkdStore3DIcon';
+import { LaunchingRocketIcon } from './LaunchingRocketIcon';
 import { lazyWithRetry, LazyViewErrorBoundary } from '../utils/lazyWithRetry';
 
 const NotificationsView = lazyWithRetry(() => import('./NotificationsView').then(m => ({ default: m.NotificationsView })), 'NotificationsView');
@@ -268,9 +269,26 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       setPreviousViewMode('home');
       setViewMode('abondamment');
     };
+    const handleFoldersLaunchEvent = (e: any) => {
+      const detail = e?.detail || {};
+      if (detail.openDelmas) {
+        setIsAssistantOpen(true);
+        return;
+      }
+      if (detail.openNotifications) {
+        setNotificationsInitialSection('all');
+        setIsNotificationsOpen(true);
+        return;
+      }
+      if (detail.viewMode) {
+        setViewMode(detail.viewMode);
+      }
+    };
     window.addEventListener('studycloud_open_pricing', handleOpenPricingEvent);
+    window.addEventListener('studycloud_folders_launch', handleFoldersLaunchEvent);
     return () => {
       window.removeEventListener('studycloud_open_pricing', handleOpenPricingEvent);
+      window.removeEventListener('studycloud_folders_launch', handleFoldersLaunchEvent);
     };
   }, []);
 
@@ -1704,7 +1722,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             </span>
           </div>
 
-          {/* Abonnement - Moderne & Professionnel (Visible Mobile & Desktop) */}
+          {/* Abonnement - Fusée animée en décollage (Visible Mobile & Desktop) */}
           <div className="flex flex-col items-center justify-center min-w-[68px] sm:min-w-[76px]">
             <button
               type="button"
@@ -1713,13 +1731,13 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                 setPreviousViewMode(viewMode === 'abondamment' ? 'home' : viewMode);
                 setViewMode('abondamment');
               }}
-              className={`p-2 sm:p-2.5 rounded-2xl border transition-all cursor-pointer active:scale-95 flex items-center justify-center group ${isDarkHeader
-                  ? 'bg-slate-900/70 hover:bg-slate-800/85 text-amber-400 border-white/15 backdrop-blur-xl shadow-md hover:border-amber-400/40'
-                  : 'bg-white/85 hover:bg-white text-amber-600 border-stone-200/90 shadow-sm'
+              className={`p-1.5 sm:p-2 rounded-2xl border transition-all cursor-pointer active:scale-95 flex items-center justify-center group ${isDarkHeader
+                  ? 'bg-slate-900/70 hover:bg-slate-800/85 text-amber-400 border-white/15 backdrop-blur-xl shadow-md hover:border-orange-400/50'
+                  : 'bg-white/85 hover:bg-white text-orange-600 border-stone-200/90 shadow-sm hover:border-orange-300'
                 }`}
               title="Abonnement & Stockage"
             >
-              <Sparkles className="w-4 h-4 text-amber-400 drop-shadow-[0_0_6px_rgba(251,191,36,0.5)] group-hover:scale-110 transition-transform" />
+              <LaunchingRocketIcon className="w-5 h-5 drop-shadow-[0_0_6px_rgba(249,115,22,0.55)] group-hover:scale-110 transition-transform" />
             </button>
             <span className={`text-[10px] sm:text-[10.5px] font-bold tracking-tight text-center leading-none mt-1.5 whitespace-nowrap ${isDarkHeader
                 ? 'text-white drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.9)]'
