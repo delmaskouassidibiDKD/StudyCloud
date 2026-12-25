@@ -45,6 +45,7 @@ import {
 import { AxioCashflowView, AxioContactsView } from './AxioFinanceAndContactsView';
 import { AxioSettingsView } from './AxioSettingsView';
 import { StudyHrAiChatView, type ActionExecutionResult } from './StudyHrAiChatView';
+import { executeAxioAiActions } from './axioAiActionExecutor';
 import { StudyHrDocumentPreviewModal } from './StudyHrDocumentPreviewModal';
 import { CompanyLogo, Field, btnPrimary, btnSecondary, inputCls } from './StudyHrUi';
 import type {
@@ -295,207 +296,16 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
     await loadWorkspace(activeOrgId);
   }, [activeOrgId, loadWorkspace]);
 
-  // Execute AI proposed actions for internal company management
+  // Execute AI proposed actions for internal company management (all 33 Axio actions)
   const handleExecuteAiActions = useCallback(
     async (actions: AxioAiProposedAction[]): Promise<ActionExecutionResult[]> => {
       if (!activeOrgId || !workspace) return [];
-      const results: ActionExecutionResult[] = [];
-      const findDeptByName = (name?: string) => {
-        if (!name) return null;
-        const norm = name.trim().toLowerCase();
-        return workspace.departments.find((d) => d.name.toLowerCase() === norm || d.name.toLowerCase().includes(norm)) || null;
-      };
-      const findEmpByName = (name?: string) => {
-        if (!name) return null;
-        const norm = name.trim().toLowerCase();
-        return (
-          workspace.employees.find((e) => `${e.firstName} ${e.lastName}`.toLowerCase() === norm) ||
-          workspace.employees.find((e) => `${e.firstName} ${e.lastName}`.toLowerCase().includes(norm)) ||
-          null
-        );
-      };
-
-      for (const action of actions) {
-        const p = action.payload || {};
-        try {
-          switch (action.type) {
-            case 'CREATE_SECTION': {
-              await studyHrApi.createDepartment(activeOrgId, {
-                name: p.name,
-                code: p.code || String(p.name || 'SRV').slice(0, 3).toUpperCase(),
-                color: p.color || '#16242E',
-              });
-              results.push({ action, ok: true, message: `Service « ${p.name} » créé.`, targetSection: 'employees' });
-              break;
-            }
-            case 'UPDATE_SECTION': {
-              const target = workspace.departments.find((d) => d.id === p.id) || findDeptByName(p.targetName);
-              if (!target) throw new Error('Service introuvable.');
-              await studyHrApi.updateDepartment(activeOrgId, target.id, { name: p.name || target.name, code: p.code || target.code });
-              results.push({ action, ok: true, message: `Service mis à jour.`, targetSection: 'employees' });
-              break;
-            }
-            case 'DELETE_SECTION': {
-              const target = workspace.departments.find((d) => d.id === p.id) || findDeptByName(p.name);
-              if (!target) throw new Error('Service introuvable.');
-              await studyHrApi.deleteDepartment(activeOrgId, target.id);
-              results.push({ action, ok: true, message: `Service supprimé.`, targetSection: 'employees' });
-              break;
-            }
-            case 'CREATE_EMPLOYEE': {
-              const dept = findDeptByName(p.sectionName);
-              await studyHrApi.createEmployee(activeOrgId, {
-                firstName: p.firstName,
-                lastName: p.lastName,
-                jobTitle: p.jobTitle || '',
-                departmentId: p.departmentId || dept?.id || null,
-                status: p.status || 'active',
-                email: p.email || '',
-                phone: p.phone || '',
-                hireDate: p.hireDate || new Date().toISOString().slice(0, 10),
-                baseSalary: p.baseSalary ?? null,
-              });
-              results.push({ action, ok: true, message: `Employé ${p.firstName} ${p.lastName} créé.`, targetSection: 'employees' });
-              break;
-            }
-            case 'UPDATE_EMPLOYEE': {
-              const emp = workspace.employees.find((e) => e.id === p.id) || findEmpByName(p.employeeName);
-              if (!emp) throw new Error('Employé introuvable.');
-              const dept = p.sectionName ? findDeptByName(p.sectionName) : null;
-              await studyHrApi.updateEmployee(activeOrgId, emp.id, {
-                jobTitle: p.jobTitle ?? emp.jobTitle,
-                departmentId: dept ? dept.id : emp.departmentId,
-                status: p.status ?? emp.status,
-                phone: p.phone ?? emp.phone,
-                email: p.email ?? emp.email,
-                baseSalary: p.baseSalary !== undefined ? p.baseSalary : emp.baseSalary,
-              });
-              results.push({ action, ok: true, message: `Dossier de ${emp.firstName} ${emp.lastName} mis à jour.`, targetSection: 'employees' });
-              break;
-            }
-            case 'DELETE_EMPLOYEE': {
-              const emp = workspace.employees.find((e) => e.id === p.id) || findEmpByName(p.employeeName);
-              if (!emp) throw new Error('Employé introuvable.');
-              await studyHrApi.deleteEmployee(activeOrgId, emp.id);
-              results.push({ action, ok: true, message: `Employé supprimé.`, targetSection: 'employees' });
-              break;
-            }
-            case 'CREATE_CONTRACT': {
-              const emp = workspace.employees.find((e) => e.id === p.employeeId) || findEmpByName(p.employeeName);
-              if (!emp) throw new Error('Employé introuvable.');
-              await studyHrApi.createContract(activeOrgId, {
-                employeeId: emp.id,
-                contractType: p.contractType || 'CDI',
-                title: p.title || `Contrat ${p.contractType || 'CDI'}`,
-                startDate: p.startDate || new Date().toISOString().slice(0, 10),
-                endDate: p.endDate || '',
-                workHoursPerWeek: p.workHoursPerWeek || 40,
-                salaryGross: p.salaryGross ?? emp.baseSalary,
-                status: 'active',
-              });
-              results.push({ action, ok: true, message: `Contrat enregistré.`, targetSection: 'employees' });
-              break;
-            }
-            case 'CREATE_LEAVE_REQUEST': {
-              const emp = workspace.employees.find((e) => e.id === p.employeeId) || findEmpByName(p.employeeName);
-              if (!emp) throw new Error('Employé introuvable.');
-              let lt = workspace.leaveTypes[0];
-              if (p.leaveTypeName) {
-                const match = workspace.leaveTypes.find((x) => x.name.toLowerCase().includes(String(p.leaveTypeName).toLowerCase()));
-                if (match) lt = match;
-              }
-              let ltId = lt?.id;
-              if (!ltId) {
-                const created = await studyHrApi.createLeaveType(activeOrgId, { name: p.leaveTypeName || 'Congé', code: 'CG', annualAllowanceDays: 30, paid: true });
-                ltId = created.id;
-              }
-              await studyHrApi.submitLeaveRequest(activeOrgId, {
-                employeeId: emp.id,
-                leaveTypeId: ltId,
-                startDate: p.startDate,
-                endDate: p.endDate || p.startDate,
-                reason: p.reason || '',
-                autoApprove: true,
-              });
-              results.push({ action, ok: true, message: `Absence enregistrée pour ${emp.firstName}.`, targetSection: 'leaves' });
-              break;
-            }
-            case 'SAVE_PAYROLL_VARIABLE': {
-              const emp = workspace.employees.find((e) => e.id === p.employeeId) || findEmpByName(p.employeeName);
-              if (!emp) throw new Error('Employé introuvable.');
-              await studyHrApi.upsertPayroll(activeOrgId, {
-                employeeId: emp.id,
-                periodMonth: p.periodMonth || new Date().toISOString().slice(0, 7),
-                baseSalary: p.baseSalary ?? emp.baseSalary ?? 0,
-                bonusAmount: p.bonusAmount || 0,
-                allowanceAmount: p.allowanceAmount || 0,
-                overtimeAmount: p.overtimeAmount || 0,
-                deductionAmount: p.deductionAmount || 0,
-                notes: p.notes || '',
-              });
-              results.push({ action, ok: true, message: `Paie mise à jour pour ${emp.firstName}.`, targetSection: 'payroll' });
-              break;
-            }
-            case 'CREATE_FINANCE_ENTRY': {
-              await studyHrApi.createFinanceEntry(activeOrgId, {
-                kind: p.kind === 'income' ? 'income' : 'expense',
-                category: p.category || 'Autre',
-                title: p.title,
-                amount: Number(p.amount || 0),
-                entryDate: p.entryDate || new Date().toISOString().slice(0, 10),
-                paymentMethod: p.paymentMethod || 'Espèces',
-                notes: p.notes || '',
-              });
-              results.push({ action, ok: true, message: `Mouvement « ${p.title} » enregistré en caisse.`, targetSection: 'cashflow' });
-              break;
-            }
-            case 'CREATE_BUSINESS_CONTACT': {
-              await studyHrApi.createBusinessContact(activeOrgId, {
-                kind: p.kind === 'supplier' ? 'supplier' : 'client',
-                name: p.name,
-                companyName: p.companyName || '',
-                phone: p.phone || '',
-                email: p.email || '',
-                address: p.address || '',
-                category: p.category || '',
-                notes: p.notes || '',
-              });
-              results.push({ action, ok: true, message: `Contact « ${p.name} » enregistré.`, targetSection: 'contacts' });
-              break;
-            }
-            case 'CREATE_REMINDER': {
-              await studyHrApi.createReminderChecklist(activeOrgId, {
-                kind: p.kind === 'checklist' ? 'checklist' : 'reminder',
-                title: p.title,
-                category: p.category || 'Général',
-                dueDate: p.dueDate || '',
-                priority: p.priority || 'medium',
-                notes: p.notes || '',
-              });
-              results.push({ action, ok: true, message: `Rappel « ${p.title} » créé.`, targetSection: 'reminders' });
-              break;
-            }
-            case 'CREATE_CALENDAR_EVENT': {
-              await studyHrApi.createCalendarEvent(activeOrgId, {
-                title: p.title,
-                eventDate: p.eventDate,
-                startTime: p.startTime || '09:00',
-                endTime: p.endTime || '10:00',
-                category: p.category || 'visit',
-                location: p.location || '',
-                notes: p.notes || '',
-              });
-              results.push({ action, ok: true, message: `Activité « ${p.title} » planifiée.`, targetSection: 'planning' });
-              break;
-            }
-            default:
-              results.push({ action, ok: false, message: 'Action non prise en charge dans cet espace.' });
-          }
-        } catch (err: any) {
-          results.push({ action, ok: false, message: err?.message || 'Erreur.' });
-        }
-      }
-
+      const results = await executeAxioAiActions({
+        tenantId: activeOrgId,
+        workspace,
+        actions,
+        onNavigate: (s) => setSection(normalizeSection(s)),
+      });
       await handleRefresh();
       return results;
     },
@@ -1068,7 +878,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
                 />
               )}
               {section === 'ai_assistant' && (
-                <div className="flex-1 min-h-0 h-full w-full flex flex-col bg-white dark:bg-[#090E22] overflow-hidden">
+                <div className="flex-1 min-h-0 h-full w-full flex flex-col bg-white dark:bg-[#141E27] overflow-hidden">
                   <StudyHrAiChatView
                     tenantId={activeOrgId}
                     workspace={workspace}

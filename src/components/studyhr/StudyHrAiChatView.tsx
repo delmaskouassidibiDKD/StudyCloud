@@ -125,6 +125,49 @@ function countWords(text: string): number {
 }
 
 /**
+ * Masque tout bloc structuré interne (```actions, ```followups, ```json {"followups":...}, ou JSON brut en fin de message)
+ * aussi bien sur les anciens messages enregistrés que pendant le streaming temps réel.
+ */
+function sanitizeLiveAiContent(raw: string): string {
+  let text = String(raw || '');
+  if (!text) return '';
+
+  // 1. Retirer les blocs fermés actions / followups / questions
+  text = text.replace(/```(?:axio_actions|actions|followups|follow_ups|questions)\s*[\s\S]*?```/gi, '');
+
+  // 2. Retirer les blocs ```json ou ``` sans étiquette qui contiennent uniquement followups/questions/actions
+  text = text.replace(/```(?:json)?\s*([\s\S]*?)```/gi, (full, body) => {
+    const trimmed = String(body || '').trim();
+    if (
+      /^\{\s*"(?:followups|follow_ups|questions|suggested_questions|actions|proposedActions)"\s*:/i.test(trimmed) ||
+      /^\[\s*\{\s*"type"\s*:\s*"[A-Z_]+"/i.test(trimmed)
+    ) {
+      return '';
+    }
+    return full;
+  });
+
+  // 3. Pendant le streaming : masquer tout bloc ouvert en fin de texte (ex: ```followups ou ```json\n{\n  "followups")
+  text = text.replace(
+    /```(?:axio_actions|actions|followups|follow_ups|questions|json)?\s*(?:\{\s*"(?:followups|follow_ups|questions|suggested_questions|actions|proposedActions)"[\s\S]*|\[\s*\{\s*"type"[\s\S]*|[\s\S]*)$/i,
+    (match) => {
+      if (/^```(?:axio_actions|actions|followups|follow_ups|questions)\b/i.test(match)) return '';
+      if (/^```(?:json)?\s*\{\s*"(?:followups|follow_ups|questions|suggested_questions|actions|proposedActions)"/i.test(match)) return '';
+      if (/^```(?:json)?\s*\[\s*\{\s*"type"\s*:\s*"[A-Z_]+/i.test(match)) return '';
+      return match;
+    }
+  );
+
+  // 4. Retirer tout JSON brut de followups ou d'actions collé en fin de texte hors balises
+  text = text.replace(
+    /\n?\s*\{\s*"(?:followups|follow_ups|questions|suggested_questions|actions|proposedActions)"\s*:\s*\[[\s\S]*?\]\s*\}\s*$/i,
+    ''
+  );
+
+  return text.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
  * Calcule un libellé honnête correspondant à l'action réellement en cours par l'Assistant Axio.
  */
 function resolveAxioThinkingLabel(
@@ -158,17 +201,14 @@ function resolveAxioThinkingLabel(
   if (webSearchOn || /\b(cherche[rz]?\s+sur\s+(internet|le\s+web|google)|recherche\s+(internet|web))\b/i.test(norm)) {
     return 'Recherche d’informations sur Internet…';
   }
-  if (/\b(redige[rz]?|ecris|ecrire|annonce|convocation|message|notifie[rz]?|prevenir|lettre|note de service)\b/i.test(norm)) {
-    return 'Rédaction de votre message en cours…';
-  }
-  if (/\b(enregistre[rz]?|ajoute[rz]?|cree[rz]?|inscris|inscrire|modifie[rz]?|supprime[rz]?|mets?\s+a\s+jour|deplace[rz]?)\b/i.test(norm)) {
-    return 'Préparation des enregistrements et modifications…';
+  if (/\b(enregistre[rz]?|ajoute[rz]?|cree[rz]?|inscris|inscrire|modifie[rz]?|supprime[rz]?|mets?\s+a\s+jour|deplace[rz]?|paye[rz]?|regle[rz]?|coche[rz]?|planifie[rz]?)\b/i.test(norm)) {
+    return 'Préparation des actions dans Axio…';
   }
   if (/\b(courbe|graphique|diagramme|camembert|tableau|statistique|bilan|rapport|resume)\b/i.test(norm)) {
     return 'Calcul et mise en forme de votre analyse…';
   }
-  if (/\b(pointage|present|retard|absent|horaire|conge|permission|paie|salaire|contrat)\b/i.test(norm)) {
-    return 'Analyse des données de votre entreprise…';
+  if (/\b(caisse|depense|recette|solde|facture|devis|client|fournisseur|conge|absence|paie|salaire|contrat|planning|rappel|employe|service)\b/i.test(norm)) {
+    return 'Consultation des données de votre entreprise…';
   }
   return 'En train d’écrire sa réponse…';
 }
@@ -393,6 +433,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   const [attaching, setAttaching] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedUserMsgs, setExpandedUserMsgs] = useState<Record<string, boolean>>({});
+  const [uncheckedActionIdsByMsg, setUncheckedActionIdsByMsg] = useState<Record<string, Record<string, boolean>>>({});
 
   useEffect(() => {
     if (activeConvError?.isInsufficientCredits) {
@@ -964,10 +1005,26 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
             attachments: attsToSend,
           },
           {
+            onStatus: (statusPayload) => {
+              const statusText = String(statusPayload?.label || '').trim();
+              if (!statusText) return;
+              updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(runScopeKey, (prev) => {
+                const existing = prev.runningByConv[targetConvKey];
+                if (!existing) return prev;
+                return {
+                  ...prev,
+                  runningByConv: {
+                    ...prev.runningByConv,
+                    [targetConvKey]: { ...existing, label: statusText },
+                  },
+                };
+              });
+            },
             onStreamDelta: (chunk) => {
               if (!chunk) return;
               streamedAccum += chunk;
-              const liveText = streamedAccum;
+              const liveText = sanitizeLiveAiContent(streamedAccum);
+              if (!liveText) return;
               updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(runScopeKey, (prev) => {
                 const list = prev.messagesByConv[targetConvKey] || [];
                 const idx = list.findIndex((m) => m.id === tempStreamId);
@@ -1002,7 +1059,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
         const assistantMsg: AxioAiChatMessage = {
           id: res.assistantMessageId || `asst_${Date.now()}`,
           role: 'assistant',
-          content: res.answer,
+          content: sanitizeLiveAiContent(res.answer),
           sources: res.sources || [],
           proposedActions: res.proposedActions || [],
           followUpQuestions: res.followUpQuestions || [],
@@ -1135,6 +1192,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   };
 
   const handleAcceptActions = async (msgId: string, actions: AxioAiProposedAction[]) => {
+    if (!actions.length) return;
     const convKeyAtStart = getAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey).activeConvKey;
     updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
       ...prev,
@@ -1154,7 +1212,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       const summaryLines = results.map((r) => `- ${r.ok ? '✅' : '⚠️'} ${r.message}`).join('\n');
       const replyContent =
         failItems.length === 0
-          ? `Vos modifications ont bien été enregistrées avec succès :\n\n${summaryLines}\n\nQue souhaitez-vous faire ensuite ?`
+          ? `Vos modifications ont bien été enregistrées dans Axio :\n\n${summaryLines}\n\nQue souhaitez-vous faire ensuite ?`
           : okItems.length > 0
           ? `Une partie des modifications a été enregistrée (${okItems.length}/${results.length}) :\n\n${summaryLines}\n\nSouhaitez-vous que je corrige ou complète les éléments restants ?`
           : `Aucune modification n’a pu être enregistrée :\n\n${summaryLines}\n\nSouhaitez-vous vérifier les informations ou essayer autrement ?`;
@@ -1165,9 +1223,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
         content: replyContent,
         modelUsed: selectedModelLabel,
         followUpQuestions: [
-          'Afficher le résumé actualisé de mon entreprise',
-          'Envoyer une annonce ou notification aux collaborateurs',
-          'Vérifier les présences et pointages du jour',
+          'Afficher le bilan actualisé de mon entreprise',
+          'Voir l’état actuel de la caisse et des factures',
+          'Consulter mon planning et mes rappels prioritaires',
         ],
         createdAt: Date.now(),
       };
@@ -1181,6 +1239,17 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
             : prev.messagesByConv,
         };
       });
+
+      // Persister le journal d'action dans l'historique D1 pour la mémoire de l'IA au tour suivant
+      if (convKeyAtStart && !isDraftConvKey(convKeyAtStart)) {
+        void studyHrApi
+          .logAiActionExecution(
+            tenantId,
+            convKeyAtStart,
+            `[Actions validées par le dirigeant]\n${results.map((r) => `${r.ok ? 'OK' : 'ECHEC'} — ${r.message}`).join('\n')}`
+          )
+          .catch(() => {});
+      }
       scrollToBottom(true);
     } catch (e: any) {
       updateAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey, (prev) => ({
@@ -1192,6 +1261,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   };
 
   const handleRejectActions = (msgId: string) => {
+    const convKeyAtStart = getAiScopeState<AxioAiConversation, AxioAiChatMessage>(scopeKey).activeConvKey;
     const cancelMsg: AxioAiChatMessage = {
       id: `asst_cancel_${Date.now()}`,
       role: 'assistant',
@@ -1200,8 +1270,8 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       modelUsed: selectedModelLabel,
       followUpQuestions: [
         'Modifier les détails de cette proposition',
-        'Consulter les effectifs et sections actuels',
-        'Voir les présences et retards d’aujourd’hui',
+        'Consulter les effectifs et services actuels',
+        'Voir le bilan de la caisse de ce mois',
       ],
       createdAt: Date.now(),
     };
@@ -1215,6 +1285,11 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           : prev.messagesByConv,
       };
     });
+    if (convKeyAtStart && !isDraftConvKey(convKeyAtStart)) {
+      void studyHrApi
+        .logAiActionExecution(tenantId, convKeyAtStart, '[Actions refusées par le dirigeant — aucune modification appliquée]')
+        .catch(() => {});
+    }
     scrollToBottom(true);
   };
 
@@ -1276,16 +1351,16 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
   return (
     <div
-      className="relative flex h-full min-h-0 w-full overflow-hidden bg-slate-50 dark:bg-[#050814]"
+      className="relative flex h-full min-h-0 w-full overflow-hidden bg-white dark:bg-[#141E27]"
       data-kb-self-managed="true"
     >
       {/* Sidebar historique (desktop fixe + drawer mobile) */}
       <aside
         className={`${
           historyOpen ? 'fixed inset-y-0 left-0 z-40 flex' : 'hidden lg:flex'
-        } w-[280px] shrink-0 flex-col border-r border-slate-200 bg-white dark:border-white/10 dark:bg-[#090E22]`}
+        } w-[280px] shrink-0 flex-col border-r border-slate-200 bg-slate-50/80 dark:border-[#243240] dark:bg-[#101821]`}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-3 dark:border-white/10">
+        <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-3 dark:border-[#243240]">
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
             <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
@@ -1461,9 +1536,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       )}
 
       {/* Colonne principale du Chat */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-[#141E27]">
         {/* Barre d'en-tête IA unifiée (une seule ligne compacte sur mobile et desktop) */}
-        <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 border-b border-slate-200 bg-white px-2.5 py-2 sm:px-4 dark:border-white/10 dark:bg-[#090E22]">
+        <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 border-b border-slate-200 bg-white px-2.5 py-2 sm:px-4 dark:border-[#243240] dark:bg-[#141E27]">
           <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
@@ -1582,108 +1657,78 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           </div>
         )}
 
-        {/* Zone des messages scrollable */}
+        {/* Flux des messages : réponses IA écrites directement sur le fond (sans boîte entourée, identique à Maintenance Pro) */}
         <div
           ref={scrollContainerRef}
           data-ai-chat-scroll="true"
           onScroll={handleMessagesScroll}
-          className="flex-1 min-h-0 overflow-y-auto px-3 py-4 sm:px-6 space-y-4"
+          className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-8 py-5 sm:py-6"
           style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset + 24}px` } : undefined}
         >
           {loadingMsgs ? (
-            <div className="flex h-full items-center justify-center gap-2.5 text-sm text-slate-400">
-              <AiBreathingLoader size="md" tone="indigo" />
-              <span>Chargement de la conversation...</span>
+            <div className="flex h-full items-center justify-center gap-2.5 text-sm text-slate-500">
+              <AiBreathingLoader size="md" tone="blue" />
+              <span>Ouverture de la discussion…</span>
             </div>
           ) : messages.length === 0 ? (
-            <div className="mx-auto flex max-w-2xl flex-col items-center justify-center py-2.5 sm:py-6 text-center">
-              <div className="mb-1.5 sm:mb-3 flex h-12 w-12 sm:h-16 sm:w-16 items-center justify-center scale-75 sm:scale-100">
-                <DelmasRobot size={56} variant="blue" floating />
+            <div className="max-w-2xl mx-auto py-3 sm:py-12 text-center space-y-3.5 sm:space-y-6">
+              <div className="flex flex-col items-center gap-2 sm:gap-3.5">
+                <div className="scale-75 sm:scale-100 -my-2 sm:my-0">
+                  <DelmasRobot size={62} variant="blue" floating />
+                </div>
+                <div className="space-y-1 sm:space-y-2">
+                  <h2 className="text-base sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                    Que souhaitez-vous accomplir dans {workspace.organization.name} ?
+                  </h2>
+                  <p className="text-[11px] sm:text-sm text-slate-500 dark:text-[#9AAAB6] max-w-md mx-auto leading-snug sm:leading-relaxed line-clamp-2 sm:line-clamp-none">
+                    Pilotez toute votre entreprise : employés, salaires, caisse, factures clients, planning et rappels. Envoyez une photo, un PDF ou un Excel, ou demandez directement une action.
+                  </p>
+                </div>
               </div>
-              <h3 className="text-sm sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug">
-                Que souhaitez-vous accomplir dans {workspace.organization.name} ?
-              </h3>
-              <p className="mt-1 sm:mt-1.5 max-w-lg text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 line-clamp-2 sm:line-clamp-none">
-                Posez une question en direct sur les présences ou les effectifs, envoyez une photo ou un tableau Excel/PDF pour enregistrer des employés automatiquement, demandez une courbe ou pilotez tous vos menus.
-              </p>
-              <div className="mt-3 sm:mt-6 grid w-full grid-cols-2 gap-1.5 sm:gap-2.5">
+              <div className="grid grid-cols-2 gap-1.5 sm:gap-3 text-left">
                 {QUICK_PROMPTS.map((q) => (
                   <button
                     key={q.prompt}
                     type="button"
                     onClick={() => handleSend(q.prompt)}
-                    className="rounded-xl sm:rounded-3xl border border-slate-300/80 bg-white px-2.5 py-2 sm:px-5 sm:py-3.5 text-left text-[11px] sm:text-[13px] font-semibold sm:font-medium leading-tight sm:leading-snug text-slate-800 shadow-[0_2px_8px_rgba(15,23,42,0.05)] transition-all hover:-translate-y-0.5 hover:border-indigo-500 hover:bg-indigo-50/70 hover:text-indigo-900 hover:shadow-md cursor-pointer dark:border-white/15 dark:bg-[#131C3A] dark:text-slate-100 dark:shadow-none dark:hover:border-indigo-400/70 dark:hover:bg-indigo-500/15 dark:hover:text-white"
+                    className="px-2.5 py-2 sm:p-4 rounded-lg sm:rounded-xl border border-slate-200 dark:border-[#293746] bg-slate-50/60 dark:bg-[#1B2632]/70 hover:border-[#2457D6] dark:hover:border-blue-400 transition-colors cursor-pointer space-y-0 sm:space-y-1"
                   >
-                    <span className="sm:hidden line-clamp-2">{q.shortLabel}</span>
-                    <span className="hidden sm:inline">{q.prompt}</span>
+                    <div className="text-[11px] sm:text-[13px] font-bold leading-tight text-slate-800 dark:text-[#E7EDF2] line-clamp-2 sm:line-clamp-none">
+                      {q.shortLabel}
+                    </div>
+                    <div className="hidden sm:block text-xs text-slate-500 dark:text-[#9AAAB6] line-clamp-2 leading-relaxed">
+                      {q.prompt}
+                    </div>
                   </button>
                 ))}
               </div>
             </div>
           ) : (
-            messages.map((msg) => {
-              const isUser = msg.role === 'user';
-              const isLongUser = isUser && msg.content.length > 260;
-              const isExpanded = Boolean(expandedUserMsgs[msg.id]);
-              const actState = actionStates[msg.id] || { status: 'idle' };
+            <div className="max-w-3xl mx-auto space-y-8 pb-4">
+              {messages.map((msg) => {
+                const isUser = msg.role === 'user';
+                const isLongUser = isUser && msg.content.length > 260;
+                const isExpanded = Boolean(expandedUserMsgs[msg.id]);
+                const actState = actionStates[msg.id] || { status: 'idle' };
 
-              return (
-                <div key={msg.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
-                  <div
-                    className={`max-w-[92%] sm:max-w-[82%] ${
-                      isUser
-                        ? 'rounded-2xl rounded-br-md bg-indigo-600 px-3.5 py-2.5 text-white shadow-sm'
-                        : 'w-full rounded-2xl rounded-bl-md border border-slate-200 bg-white px-4 py-3.5 text-slate-800 shadow-sm dark:border-white/10 dark:bg-[#0B122A] dark:text-slate-100'
-                    }`}
-                  >
-                    {/* En-tête message assistant */}
-                    {!isUser && (
-                      <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5 dark:border-white/10">
-                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-600 dark:text-indigo-300">
-                          <Bot className="h-3.5 w-3.5" />
-                          <span>{msg.modelUsed || selectedModelLabel}</span>
-                          <span className="font-normal text-slate-400">· {formatShortTime(msg.createdAt)}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(msg.id, msg.content)}
-                          className="flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
-                          title="Copier la réponse"
-                        >
-                          {copiedId === msg.id ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-emerald-500" />
-                              <span className="text-emerald-600 dark:text-emerald-400">Copié</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" />
-                              <span>Copier</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Pièces jointes sur message utilisateur */}
-                    {isUser && msg.attachments && msg.attachments.length > 0 && (
-                      <div className="mb-2 flex flex-wrap gap-1.5">
-                        {msg.attachments.map((att, idx) => (
-                          <span
-                            key={`${att.name}-${idx}`}
-                            className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2 py-0.5 text-[11px] font-medium"
-                          >
-                            {att.kind === 'image' ? <ImageIcon className="h-3 w-3" /> : <FileText className="h-3 w-3" />}
-                            <span className="max-w-[160px] truncate">{att.name}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Corps du message */}
-                    {isUser ? (
-                      <div>
-                        <p className="whitespace-pre-wrap text-sm leading-relaxed">
+                if (isUser) {
+                  return (
+                    <div key={msg.id} className="flex justify-end">
+                      <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-br-sm bg-[#2457D6] px-4 py-2.5 text-white shadow-sm">
+                        {msg.attachments && msg.attachments.length > 0 && (
+                          <div className="mb-2 flex flex-wrap gap-1.5">
+                            {msg.attachments.map((att, idx) => (
+                              <span
+                                key={`${att.name}-${idx}`}
+                                className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2 py-0.5 text-[11px] font-medium"
+                              >
+                                {att.kind === 'image' ? <ImageIcon className="h-3 w-3" /> : <FileText className="h-3 w-3" />}
+                                <span className="max-w-[160px] truncate">{att.name}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
                           {isLongUser && !isExpanded ? `${msg.content.slice(0, 260)}…` : msg.content}
                         </p>
                         {isLongUser && (
@@ -1692,7 +1737,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                             onClick={() =>
                               setExpandedUserMsgs((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
                             }
-                            className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-100 underline"
+                            className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-blue-100 underline cursor-pointer"
                           >
                             {isExpanded ? (
                               <>
@@ -1706,199 +1751,364 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                           </button>
                         )}
                       </div>
-                    ) : (
-                      <MaintAiRichContent content={msg.content} />
-                    )}
+                    </div>
+                  );
+                }
 
-                    {/* Sources Internet */}
-                    {!isUser && msg.sources && msg.sources.length > 0 && (
-                      <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-white/10 dark:bg-white/[0.03]">
-                        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                          <Globe className="h-3.5 w-3.5 text-cyan-500" />
-                          Sources consultées
-                        </div>
-                        <div className="space-y-1">
-                          {msg.sources.map((src, i) => (
-                            <a
-                              key={i}
-                              href={src.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="flex items-center gap-1.5 text-[11px] text-indigo-600 hover:underline dark:text-indigo-300"
-                            >
-                              <ExternalLink className="h-3 w-3 shrink-0" />
-                              <span className="truncate">{src.title}</span>
-                            </a>
-                          ))}
-                        </div>
+                const cleanContent = sanitizeLiveAiContent(msg.content);
+                const proposed = (msg.proposedActions || []).map((a, idx) => ({
+                  ...a,
+                  id: a.id || `${msg.id}_act_${idx}`,
+                }));
+                const execResults = actState.status === 'done' ? actState.results : undefined;
+                const isDismissed = actState.status === 'rejected';
+                const isRunningActions = actState.status === 'running';
+
+                return (
+                  <div key={msg.id} className="space-y-2.5">
+                    {/* En-tête épuré identique à Maintenance Pro : Robot bleu + Agent Delmas + Copier */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <DelmasRobot size={24} variant="blue" />
+                        <span className="text-sm font-bold text-slate-900 dark:text-white">
+                          {msg.modelUsed || selectedModelLabel}
+                        </span>
                       </div>
-                    )}
-
-                    {/* Carte de confirmation des actions Axio proposées */}
-                    {!isUser && msg.proposedActions && msg.proposedActions.length > 0 && (
-                      <div className="mt-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-3.5 dark:border-indigo-400/30 dark:bg-indigo-500/10">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-900 dark:text-indigo-200">
-                            <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                            <span>
-                              {msg.proposedActions.length} action(s) prête(s) à enregistrer dans Axio
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="mt-2.5 space-y-2">
-                          {msg.proposedActions.map((act, idx) => (
-                            <div
-                              key={idx}
-                              className={`rounded-xl border px-3 py-2 text-xs ${
-                                act.destructive
-                                  ? 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-100'
-                                  : 'border-slate-200 bg-white text-slate-800 dark:border-white/10 dark:bg-[#090E22] dark:text-slate-100'
-                              }`}
-                            >
-                              <div className="flex items-center gap-2 font-bold">
-                                {act.destructive && <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />}
-                                <span>{act.label}</span>
-                              </div>
-                              <p className="mt-0.5 text-[11px] opacity-85">{act.summary}</p>
-                            </div>
-                          ))}
-                        </div>
-
-                        {actState.status === 'idle' && (
-                          <div className="mt-3 space-y-2.5">
-                            <p className="text-[11.5px] font-medium text-indigo-800 dark:text-indigo-200/90">
-                              J’attends votre confirmation pour effectuer {msg.proposedActions.length > 1 ? 'ces tâches' : 'cette tâche'}.
-                            </p>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleAcceptActions(msg.id, msg.proposedActions!)}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 cursor-pointer"
-                              >
-                                <CheckCircle2 className="h-4 w-4" />
-                                Accepter et enregistrer
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRejectActions(msg.id)}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/15 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10 cursor-pointer"
-                              >
-                                <XCircle className="h-4 w-4" />
-                                Refuser
-                              </button>
-                            </div>
-                          </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(msg.id, cleanContent)}
+                        className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer transition-colors"
+                        title="Copier la réponse"
+                      >
+                        {copiedId === msg.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Copié</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copier</span>
+                          </>
                         )}
+                      </button>
+                    </div>
 
-                        {actState.status === 'running' && (
-                          <div className="mt-3 flex items-center gap-2.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-                            <AiBreathingLoader size="sm" tone="indigo" />
-                            <span>Enregistrement de vos modifications en cours dans Axio…</span>
+                    {/* Texte de réponse écrit directement sur le fond (AUCUN cadre entouré) */}
+                    <div className="pl-0 sm:pl-8 space-y-4">
+                      <MaintAiRichContent content={cleanContent} />
+
+                      {/* Sources Internet si une recherche web a été effectuée */}
+                      {msg.sources && msg.sources.length > 0 && (
+                        <div className="pt-2 space-y-1.5">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-[#9AAAB6]">
+                            <Globe className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400" />
+                            <span>Sources Internet consultées</span>
                           </div>
-                        )}
-
-                        {actState.status === 'rejected' && (
-                          <div className="mt-2.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                            Action annulée — aucune modification appliquée.
-                          </div>
-                        )}
-
-                        {actState.status === 'done' && actState.results && (
-                          <div className="mt-3 space-y-1.5">
-                            {actState.results.map((r, i) => (
-                              <div
+                          <div className="flex flex-wrap gap-2">
+                            {msg.sources.map((src, i) => (
+                              <a
                                 key={i}
-                                className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold ${
-                                  r.ok
-                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200'
-                                    : 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200'
-                                }`}
+                                href={src.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] hover:border-[#2457D6] text-xs text-slate-700 dark:text-[#C6D4DF] max-w-[280px]"
                               >
-                                <span className="truncate">
-                                  {r.ok ? '✓ ' : '✕ '}
-                                  {r.message}
-                                </span>
-                                {r.ok && r.targetSection && onNavigate && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onNavigate(r.targetSection!)}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/80 px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-white dark:bg-white/15 dark:text-white cursor-pointer"
-                                  >
-                                    Voir <ArrowRight className="h-3 w-3" />
-                                  </button>
-                                )}
-                              </div>
+                                <span className="truncate">{src.title}</span>
+                                <ExternalLink className="w-3 h-3 shrink-0 text-[#2457D6] dark:text-blue-400" />
+                              </a>
                             ))}
                           </div>
-                        )}
-                      </div>
-                    )}
+                        </div>
+                      )}
 
-                    {/* Bouton Continuer la réponse — affiché STRICTEMENT si la limite de tokens a été atteinte */}
-                    {!isUser &&
-                      msg.id === messages[messages.length - 1]?.id &&
-                      Boolean(msg.truncated) &&
-                      !sending && (
-                        <div className="mt-3 pt-2 border-t border-slate-100 dark:border-white/10">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleSend(
-                                'Continue exactement là où tu t’es arrêté, sans répéter ce que tu as déjà écrit.'
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/60 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25 cursor-pointer"
+                      {/* Proposition d'actions avec accord explicite et sélection unitaire (parité Maintenance Pro) */}
+                      {proposed.length > 0 && !isDismissed && (() => {
+                        const uncheckedMap = uncheckedActionIdsByMsg[msg.id] || {};
+                        const selectedActions = proposed.filter((a) => !uncheckedMap[a.id!]);
+                        const selectedCount = selectedActions.length;
+                        const isMulti = proposed.length > 1;
+                        const isActionDestructive = (a: { type: string; destructive?: boolean }) =>
+                          Boolean(a.destructive) || a.type.startsWith('DELETE_');
+                        const hasDestructive = proposed.some(isActionDestructive);
+                        const hasSelectedDestructive = selectedActions.some(isActionDestructive);
+
+                        const toggleActionCheck = (actionId: string) => {
+                          setUncheckedActionIdsByMsg((prev) => {
+                            const cur = prev[msg.id] || {};
+                            return { ...prev, [msg.id]: { ...cur, [actionId]: !cur[actionId] } };
+                          });
+                        };
+
+                        return (
+                          <div
+                            className={`rounded-xl border p-4 space-y-3 ${
+                              hasDestructive
+                                ? 'border-rose-400/50 dark:border-rose-500/45 bg-rose-50/75 dark:bg-rose-950/25'
+                                : 'border-[#2457D6]/30 dark:border-blue-500/35 bg-blue-50/60 dark:bg-[#1B2A3C]'
+                            }`}
                           >
-                            <span>Continuer la réponse</span>
-                            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-                          </button>
-                        </div>
-                      )}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-[13px] font-bold ${
+                                  hasDestructive
+                                    ? 'text-rose-700 dark:text-rose-300'
+                                    : 'text-[#1D46B3] dark:text-blue-300'
+                                }`}
+                              >
+                                {hasDestructive && <AlertTriangle className="w-4 h-4 shrink-0" />}
+                                <span>
+                                  {hasDestructive
+                                    ? `Confirmation de suppression (${proposed.length} action${proposed.length > 1 ? 's' : ''})`
+                                    : `Proposition d’actions (${proposed.length} action${proposed.length > 1 ? 's' : ''})`}
+                                </span>
+                              </span>
+                              {!execResults && isMulti && (
+                                <span
+                                  className={`text-[11px] font-semibold ${
+                                    hasDestructive
+                                      ? 'text-rose-700/80 dark:text-rose-200/80'
+                                      : 'text-slate-600 dark:text-blue-200/80'
+                                  }`}
+                                >
+                                  {selectedCount}/{proposed.length} sélectionnée{selectedCount > 1 ? 's' : ''}
+                                </span>
+                              )}
+                            </div>
 
-                    {/* Questions de suivi cliquables (masquées tant qu'une confirmation d'action est en attente) */}
-                    {!isUser &&
-                      !(msg.proposedActions && msg.proposedActions.length > 0 && actState.status === 'idle') &&
-                      msg.followUpQuestions &&
-                      msg.followUpQuestions.length > 0 && (
-                        <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 dark:border-white/10">
-                          {msg.followUpQuestions.map((fq, idx) => (
+                            <div className="space-y-2">
+                              {proposed.map((act, idx) => {
+                                const resItem = execResults?.find(
+                                  (r) => (r.action.id && r.action.id === act.id) || r.action === act || (r.action.type === act.type && r.action.label === act.label)
+                                );
+                                const isChecked = !uncheckedMap[act.id!];
+                                const wasSkipped = Boolean(execResults) && !resItem;
+                                const actDestructive = isActionDestructive(act);
+
+                                return (
+                                  <div
+                                    key={act.id || idx}
+                                    className={`p-2.5 rounded-lg border flex items-start justify-between gap-3 transition-opacity ${
+                                      wasSkipped || (!execResults && !isChecked)
+                                        ? 'bg-white/50 dark:bg-[#141E27]/50 border-slate-200/60 dark:border-[#293746]/60 opacity-60'
+                                        : actDestructive
+                                        ? 'bg-white/95 dark:bg-[#1E151B] border-rose-300/80 dark:border-rose-500/40'
+                                        : 'bg-white/95 dark:bg-[#141E27] border-slate-200/80 dark:border-[#293746]'
+                                    }`}
+                                  >
+                                    <div className="flex items-start gap-2.5 min-w-0">
+                                      {!execResults && isMulti && (
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleActionCheck(act.id!)}
+                                          disabled={isRunningActions}
+                                          aria-label={isChecked ? 'Désélectionner cette action' : 'Sélectionner cette action'}
+                                          className={`mt-0.5 w-4.5 h-4.5 rounded border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                                            isChecked
+                                              ? actDestructive
+                                                ? 'bg-rose-600 border-rose-600 text-white'
+                                                : 'bg-[#2457D6] border-[#2457D6] text-white'
+                                              : 'bg-white dark:bg-[#1B2632] border-slate-300 dark:border-[#3A4D60]'
+                                          }`}
+                                        >
+                                          {isChecked && <Check className="w-3 h-3 stroke-[2.8]" />}
+                                        </button>
+                                      )}
+                                      <div className="min-w-0 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          {actDestructive && (
+                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/70 border border-rose-300/80 dark:border-rose-500/50 text-[10px] font-bold uppercase tracking-wide text-rose-700 dark:text-rose-300">
+                                              Suppression définitive
+                                            </span>
+                                          )}
+                                          {act.category && (
+                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#223244] text-[10px] font-bold uppercase tracking-wide text-slate-600 dark:text-blue-200">
+                                              {act.category}
+                                            </span>
+                                          )}
+                                          {act.changePreview && (
+                                            <span
+                                              className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10.5px] font-semibold ${
+                                                actDestructive
+                                                  ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200/80 dark:border-rose-700/50 text-rose-700 dark:text-rose-300'
+                                                  : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200/80 dark:border-emerald-700/50 text-emerald-700 dark:text-emerald-300'
+                                              }`}
+                                            >
+                                              {act.changePreview}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[13px] font-semibold text-slate-800 dark:text-[#E7EDF2]">
+                                          {act.label}
+                                        </div>
+                                        <div className="text-xs text-slate-500 dark:text-[#9AAAB6]">
+                                          {resItem ? resItem.message : wasSkipped ? 'Ignorée par votre sélection' : act.summary}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    {resItem && (
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        <span
+                                          className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                            resItem.ok
+                                              ? 'text-emerald-600 dark:text-emerald-400'
+                                              : 'text-red-600 dark:text-red-400'
+                                          }`}
+                                        >
+                                          {resItem.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+                                          <span>{resItem.ok ? (actDestructive ? 'Supprimé' : 'Enregistré') : 'Échec'}</span>
+                                        </span>
+                                        {resItem.ok && onNavigate && resItem.targetSection && (
+                                          <button
+                                            type="button"
+                                            onClick={() => onNavigate(resItem.targetSection!)}
+                                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] text-xs font-semibold text-[#2457D6] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-[#1B2632] cursor-pointer"
+                                          >
+                                            <span>Voir</span>
+                                            <ArrowRight className="w-3 h-3" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {!execResults && (
+                              <div className="space-y-2.5 pt-1">
+                                <p
+                                  className={`text-[11.5px] font-medium ${
+                                    hasSelectedDestructive
+                                      ? 'text-rose-700 dark:text-rose-200/90'
+                                      : 'text-[#1D46B3] dark:text-blue-200/90'
+                                  }`}
+                                >
+                                  {hasSelectedDestructive
+                                    ? 'Attention : cette suppression est définitive. Vérifiez la sélection puis confirmez pour exécuter dans Axio.'
+                                    : isMulti
+                                    ? 'Décochez une ligne si nécessaire, puis confirmez pour exécuter dans Axio.'
+                                    : 'J’attends votre confirmation pour effectuer cette tâche.'}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isRunningActions || selectedCount === 0}
+                                    onClick={() => void handleAcceptActions(msg.id, selectedActions)}
+                                    className={`inline-flex items-center gap-1.5 h-9 px-4 rounded-md disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors ${
+                                      hasSelectedDestructive
+                                        ? 'bg-rose-600 hover:bg-rose-700'
+                                        : 'bg-emerald-600 hover:bg-emerald-700'
+                                    }`}
+                                  >
+                                    {isRunningActions ? (
+                                      <AiBreathingLoader size="sm" tone="white" />
+                                    ) : hasSelectedDestructive ? (
+                                      <AlertTriangle className="w-4 h-4" />
+                                    ) : (
+                                      <CheckCircle2 className="w-4 h-4" />
+                                    )}
+                                    <span>
+                                      {isRunningActions
+                                        ? 'Exécution en cours…'
+                                        : hasSelectedDestructive
+                                        ? !isMulti
+                                          ? 'Confirmer la suppression'
+                                          : `Confirmer la suppression (${selectedCount}/${proposed.length})`
+                                        : !isMulti
+                                        ? 'Accepter et enregistrer'
+                                        : selectedCount === proposed.length
+                                        ? `Tout exécuter (${proposed.length})`
+                                        : `Exécuter la sélection (${selectedCount}/${proposed.length})`}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isRunningActions}
+                                    onClick={() => handleRejectActions(msg.id)}
+                                    className="h-9 px-3.5 rounded-md border border-slate-300 dark:border-[#354857] bg-white dark:bg-[#141E27] hover:bg-slate-50 dark:hover:bg-[#1F2C39] text-xs font-semibold text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
+                                  >
+                                    Refuser
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* Bouton Continuer la réponse — affiché STRICTEMENT si la limite de tokens a été atteinte */}
+                      {msg.id === messages[messages.length - 1]?.id &&
+                        Boolean(msg.truncated) &&
+                        !sending && (
+                          <div className="pt-2">
                             <button
-                              key={idx}
                               type="button"
-                              disabled={sending}
-                              onClick={() => handleSend(fq)}
-                              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-left text-[11px] font-medium text-slate-700 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-indigo-400/50 dark:hover:bg-indigo-500/15 dark:hover:text-white cursor-pointer"
+                              onClick={() =>
+                                handleSend(
+                                  'Continue exactement là où tu t’es arrêté, sans répéter ce que tu as déjà écrit.'
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-400/60 dark:border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-xs font-bold text-amber-800 dark:text-amber-200 transition-colors cursor-pointer"
                             >
-                              <MessageSquare className="h-3 w-3 shrink-0 text-indigo-500" />
-                              <span>{fq}</span>
+                              <span>Continuer la réponse</span>
+                              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                             </button>
-                          ))}
-                        </div>
-                      )}
+                          </div>
+                        )}
+
+                      {/* Questions de suivi cliquables (masquées tant qu'une confirmation d'action est en attente) */}
+                      {!(proposed.length > 0 && !execResults && !isDismissed) &&
+                        msg.followUpQuestions &&
+                        msg.followUpQuestions.length > 0 && (
+                          <div className="pt-2 space-y-2">
+                            <div className="text-[11.5px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+                              Questions suggérées pour continuer
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              {msg.followUpQuestions.slice(0, 3).map((fq, idx) => (
+                                <button
+                                  key={`${msg.id}_fq_${idx}`}
+                                  type="button"
+                                  disabled={sending}
+                                  onClick={() => handleSend(fq)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-slate-50/80 dark:bg-[#1B2632] hover:border-[#2457D6] dark:hover:border-blue-400 hover:text-[#2457D6] dark:hover:text-blue-300 disabled:opacity-50 text-left text-xs font-medium text-slate-700 dark:text-[#C6D4DF] transition-colors cursor-pointer"
+                                >
+                                  <span>{fq}</span>
+                                  <ArrowRight className="w-3 h-3 shrink-0 opacity-70" />
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Indicateur d'étape honnête pendant le traitement (directement sur le fond) */}
+              {sending && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2.5">
+                    <DelmasRobot size={24} variant="blue" floating />
+                    <span className="text-sm font-bold text-slate-900 dark:text-white">{selectedModelLabel}</span>
+                  </div>
+                  <div className="pl-0 sm:pl-8 inline-flex items-center gap-2.5 text-sm font-medium text-slate-600 dark:text-[#C6D4DF]">
+                    <AiBreathingLoader size="md" tone="blue" />
+                    <span>{thinkingLabel}</span>
                   </div>
                 </div>
-              );
-            })
-          )}
+              )}
 
-          {sending && (
-            <div className="flex justify-start">
-              <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs font-semibold text-slate-700 shadow-sm dark:border-white/10 dark:bg-[#0B122A] dark:text-slate-200">
-                <DelmasRobot size={24} variant="blue" floating />
-                <span>{thinkingLabel}</span>
-                <AiBreathingLoader size="md" tone="indigo" />
-              </div>
+              <div ref={messagesEndRef} />
             </div>
           )}
-
-          <div ref={messagesEndRef} />
         </div>
 
         {/* Barre de saisie (parité exacte MaintPro + remontée clavier Menu Création) */}
         <div
           data-kb-self-managed="true"
-          className={`shrink-0 px-3 sm:px-6 pt-1.5 relative z-30 bg-white dark:bg-[#090E22] ${
+          className={`shrink-0 px-3 sm:px-6 pt-1.5 relative z-30 bg-white dark:bg-[#141E27] ${
             isKeyboardOpen ? 'pb-1.5' : 'pb-2.5 sm:pb-3'
           }`}
           style={{

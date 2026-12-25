@@ -465,6 +465,12 @@ export const studyHrApi = {
       { tenantId }
     ),
 
+  logAiActionExecution: (tenantId: string, conversationId: string, summary: string) =>
+    studyHrFetch<{ ok: boolean; messageId: string }>(
+      `/api/studyhr/ai/conversations/${encodeURIComponent(conversationId)}/action-log`,
+      { method: 'POST', tenantId, body: { summary } }
+    ),
+
   askAi: async (
     tenantId: string,
     payload: {
@@ -476,7 +482,10 @@ export const studyHrApi = {
       webSearch?: boolean;
       attachments?: AxioAiAttachmentInput[];
     },
-    opts?: { onStreamDelta?: (chunk: string) => void }
+    opts?: {
+      onStreamDelta?: (chunk: string) => void;
+      onStatus?: (status: { stage?: string; label?: string; trace?: any }) => void;
+    }
   ): Promise<{
     conversationId: string;
     userMessageId: string;
@@ -490,8 +499,9 @@ export const studyHrApi = {
     creditsUsed: number;
     creditsRemaining: number | null;
     truncated?: boolean;
+    toolTraces?: Array<{ tool: string; label: string; status: string }>;
   }> => {
-    if (!opts?.onStreamDelta) {
+    if (!opts?.onStreamDelta && !opts?.onStatus) {
       return studyHrFetch('/api/studyhr/ai/assist', {
         method: 'POST',
         tenantId,
@@ -531,6 +541,6 @@ export const studyHrApi = {
       throw err;
     }
 
-    return consumeEdgeAiSseStream(res, opts.onStreamDelta);
+    return consumeEdgeAiSseStream(res, opts.onStreamDelta, opts.onStatus);
   },
 };

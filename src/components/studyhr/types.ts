@@ -770,20 +770,33 @@ export type AxioAiActionType =
   | 'CREATE_EMPLOYEE'
   | 'UPDATE_EMPLOYEE'
   | 'DELETE_EMPLOYEE'
-  | 'RECORD_ATTENDANCE'
-  | 'UPDATE_ATTENDANCE_POLICY'
+  | 'CREATE_CONTRACT'
+  | 'DELETE_CONTRACT'
+  | 'SAVE_PAYROLL_VARIABLE'
+  | 'MARK_PAYROLL_PAID'
+  | 'DELETE_PAYROLL_VARIABLE'
   | 'CREATE_LEAVE_TYPE'
   | 'CREATE_LEAVE_REQUEST'
-  | 'DECIDE_LEAVE_REQUEST'
-  | 'CREATE_HOLIDAY'
-  | 'CREATE_CONTRACT'
-  | 'SAVE_PAYROLL_VARIABLE'
-  | 'CREATE_ANNOUNCEMENT'
-  | 'DELETE_ANNOUNCEMENT'
-  | 'CREATE_CALENDAR_EVENT'
+  | 'DELETE_LEAVE_REQUEST'
   | 'CREATE_FINANCE_ENTRY'
+  | 'UPDATE_FINANCE_ENTRY'
+  | 'DELETE_FINANCE_ENTRY'
   | 'CREATE_BUSINESS_CONTACT'
-  | 'CREATE_REMINDER';
+  | 'UPDATE_BUSINESS_CONTACT'
+  | 'DELETE_BUSINESS_CONTACT'
+  | 'CREATE_COMMERCIAL_DEAL'
+  | 'UPDATE_COMMERCIAL_DEAL'
+  | 'DELETE_COMMERCIAL_DEAL'
+  | 'CREATE_CALENDAR_EVENT'
+  | 'UPDATE_CALENDAR_EVENT'
+  | 'DELETE_CALENDAR_EVENT'
+  | 'CREATE_REMINDER'
+  | 'UPDATE_REMINDER'
+  | 'DELETE_REMINDER'
+  | 'UPDATE_DOCUMENT'
+  | 'DELETE_DOCUMENT'
+  | 'UPDATE_ORGANIZATION'
+  | 'NAVIGATE_TO_SECTION';
 
 export interface AxioAiModelOption {
   id: string;
@@ -841,9 +854,12 @@ export interface AxioAiWebSource {
 }
 
 export interface AxioAiProposedAction {
+  id?: string;
   type: AxioAiActionType;
   label: string;
   summary: string;
+  category?: string;
+  changePreview?: string;
   destructive?: boolean;
   payload: Record<string, any>;
 }
