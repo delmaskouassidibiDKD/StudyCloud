@@ -234,6 +234,9 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   const currentModelObj =
     models.find((m) => m.id === selectedModel) ||
     models[0] || { id: 'agent-delmas', name: 'Agent Delmas' };
+  const activeModelDisplay =
+    String((currentModelObj as any)?.nickname || currentModelObj?.name || 'Agent Delmas').trim() ||
+    'Agent Delmas';
 
   const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value);
@@ -545,7 +548,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
       >
         {messages.length === 0 && !isRunning ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-4 text-neutral-500">
-            <p className="text-sm font-medium text-neutral-300">Agent Delmas · Environnement Linux</p>
+            <p className="text-sm font-medium text-neutral-300">{activeModelDisplay} · Environnement Linux</p>
             <p className="mt-1 text-xs text-neutral-500 max-w-xs">
               Décrivez votre application : l&apos;agent planifie, installe les packages, écrit tous les fichiers, compile et lance l&apos;aperçu.
             </p>
@@ -733,7 +736,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                   {msg.role === 'assistant' && (msg.creditsSpent !== undefined || msg.snapshotBefore) && (
                     <div className="mt-2 pt-2 border-t border-neutral-800/80 flex items-center justify-between gap-2 text-[10px] text-neutral-500">
                       <span>
-                        {msg.modelDisplay || 'Agent Delmas'}
+                        {msg.modelDisplay || activeModelDisplay}
                         {msg.creditsSpent !== undefined ? ` · ${msg.creditsSpent.toFixed(2)} cr.` : ''}
                       </span>
                       {msg.snapshotBefore && (
@@ -765,7 +768,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                   <ShieldQuestion className="w-4 h-4 text-amber-400 shrink-0" />
                 )}
                 <span className="text-xs font-semibold text-white truncate">
-                  {liveState?.statusMessage || statusNote || 'Agent Delmas développe votre application…'}
+                  {liveState?.statusMessage || statusNote || `${activeModelDisplay} développe votre application…`}
                 </span>
               </div>
               {isRunning && onStopAgent && (

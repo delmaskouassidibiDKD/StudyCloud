@@ -793,9 +793,14 @@ export type AxioAiActionType =
   | 'CREATE_REMINDER'
   | 'UPDATE_REMINDER'
   | 'DELETE_REMINDER'
+  | 'SAVE_ATTACHMENT_TO_VAULT'
+  | 'SET_EMPLOYEE_AVATAR'
   | 'UPDATE_DOCUMENT'
   | 'DELETE_DOCUMENT'
   | 'UPDATE_ORGANIZATION'
+  | 'CREATE_ORGANIZATION'
+  | 'GENERATE_EXPORT_FILE'
+  | 'PREPARE_EXTERNAL_MESSAGE'
   | 'NAVIGATE_TO_SECTION';
 
 export interface AxioAiModelOption {
@@ -838,6 +843,8 @@ export interface AxioAiAttachmentMeta {
 
 export interface AxioAiAttachmentInput extends AxioAiAttachmentMeta {
   dataUrl?: string;
+  /** Copie locale du fichier original (PDF/Word/Excel/Image) pour archivage direct dans le Coffre Documents — jamais envoyée au LLM */
+  rawFileDataUrl?: string;
   textContent?: string;
   previewUrl?: string;
   documentImages?: Array<{ base64: string; mimeType: string; name?: string }>;

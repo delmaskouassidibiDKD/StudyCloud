@@ -8,14 +8,14 @@
  *      3. get_finance_and_commercial_summary  — Caisse (entrées/sorties/solde + IDs), clients/fournisseurs, factures/devis/commandes
  *      4. get_planning_and_reminders          — Planning des visites/rendez-vous + rappels & checklists avec IDs
  *
- *  - 7 outils d'ACTION TYPÉS (validés par Zod + sanitizeProposedAxioActions + RBAC) couvrant 31 actions métier :
+ *  - 7 outils d'ACTION TYPÉS (validés par Zod + sanitizeProposedAxioActions + RBAC) couvrant 38 actions métier :
  *      5.  propose_hr_org_action              (Services, Employés, Contrats : créer / modifier / supprimer)
  *      6.  propose_payroll_leave_action       (Salaires/Paie, Marquer payé, Supprimer paie, Types de congés, Absences/Congés)
  *      7.  propose_cashflow_action            (Caisse & Dépenses : ajouter / modifier / supprimer une entrée ou sortie)
  *      8.  propose_commercial_action          (Clients & Fournisseurs + Factures/Devis/Commandes : créer / modifier / encaisser / supprimer)
  *      9.  propose_planning_reminder_action   (Planning & Visites + Échéances & Checklists : créer / modifier / cocher / supprimer)
- *      10. propose_document_action            (Coffre Documents : renommer/reclasser / supprimer un document)
- *      11. propose_workspace_action           (Paramètres société + Ouvrir directement un menu Axio)
+ *      10. propose_document_action            (Coffre Documents : archiver une pièce jointe du chat, définir la photo de profil d'un employé, renommer/reclasser ou supprimer un document)
+ *      11. propose_workspace_action           (Créer/modifier une société, générer & télécharger un PDF/Excel, préparer un message WhatsApp/Email/SMS prêt à envoyer, ouvrir un menu Axio)
  *
  * SÉCURITÉ :
  *  - Isolation stricte par entreprise (`tenant_id`) et par permissions RBAC (`perms`).
@@ -658,17 +658,19 @@ export function createAxioAgentTools(ctx: AxioToolsBuildContext): AxioToolsBundl
 
   const propose_document_action = tool({
     description:
-      'Propose une action sur le Coffre Documents & Reçus : renommer/reclasser/rattacher un document existant (UPDATE_DOCUMENT) ou supprimer un document (DELETE_DOCUMENT).',
+      'Propose une action sur le Coffre Documents & Photos : archiver directement un fichier/photo/reçu joint dans le chat vers le Coffre Documents (SAVE_ATTACHMENT_TO_VAULT), définir une photo jointe dans le chat comme photo de profil d’un employé (SET_EMPLOYEE_AVATAR), renommer/reclasser/rattacher un document existant (UPDATE_DOCUMENT) ou supprimer un document (DELETE_DOCUMENT).',
     inputSchema: z.object({
-      actionType: z.enum(['UPDATE_DOCUMENT', 'DELETE_DOCUMENT']),
+      actionType: z.enum(['SAVE_ATTACHMENT_TO_VAULT', 'SET_EMPLOYEE_AVATAR', 'UPDATE_DOCUMENT', 'DELETE_DOCUMENT']),
       label: z.string().optional(),
       summary: z.string().optional(),
       payload: z
         .object({
           id: z.string().optional(),
           targetTitle: z.string().optional(),
+          attachmentName: z.string().optional().describe('Nom exact du fichier ou de l’image jointe dans la discussion'),
           title: z.string().optional(),
-          category: z.string().optional(),
+          category: z.string().optional().describe('Ex: Reçu, Facture, Contrat, CNI / Identité, Paie, Administratif, Autre'),
+          employeeId: z.string().optional(),
           employeeName: z.string().optional(),
           expiresAt: z.string().optional(),
         })
@@ -682,9 +684,15 @@ export function createAxioAgentTools(ctx: AxioToolsBuildContext): AxioToolsBundl
 
   const propose_workspace_action = tool({
     description:
-      'Propose une action globale sur Axio : modifier les informations/paramètres de la société (UPDATE_ORGANIZATION) ou ouvrir directement un menu Axio précis (NAVIGATE_TO_SECTION).',
+      'Propose une action avancée sur Axio : modifier les paramètres société (UPDATE_ORGANIZATION), créer une nouvelle société ou filiale (CREATE_ORGANIZATION), générer et télécharger un vrai fichier PDF ou Excel en 1 clic (GENERATE_EXPORT_FILE : bulletin de paie PDF, facture/devis PDF, bilan complet PDF, journal de caisse Excel, liste employés Excel, état de paie Excel), préparer un message WhatsApp/E-mail/SMS prêt à ouvrir et envoyer (PREPARE_EXTERNAL_MESSAGE), ou ouvrir directement un menu Axio précis (NAVIGATE_TO_SECTION).',
     inputSchema: z.object({
-      actionType: z.enum(['UPDATE_ORGANIZATION', 'NAVIGATE_TO_SECTION']),
+      actionType: z.enum([
+        'UPDATE_ORGANIZATION',
+        'CREATE_ORGANIZATION',
+        'GENERATE_EXPORT_FILE',
+        'PREPARE_EXTERNAL_MESSAGE',
+        'NAVIGATE_TO_SECTION',
+      ]),
       label: z.string().optional(),
       summary: z.string().optional(),
       payload: z
@@ -692,8 +700,31 @@ export function createAxioAgentTools(ctx: AxioToolsBuildContext): AxioToolsBundl
           name: z.string().optional(),
           legalName: z.string().optional(),
           country: z.string().optional(),
+          city: z.string().optional(),
           currency: z.string().optional(),
           matriculePrefix: z.string().optional(),
+          exportKind: z
+            .enum([
+              'payroll_slip',
+              'invoice_pdf',
+              'company_report_pdf',
+              'cashflow_excel',
+              'employees_excel',
+              'payroll_excel',
+            ])
+            .optional(),
+          employeeName: z.string().optional(),
+          periodMonth: z.string().optional(),
+          dealTitle: z.string().optional(),
+          dealReference: z.string().optional(),
+          monthFilter: z.string().optional(),
+          title: z.string().optional(),
+          channel: z.enum(['whatsapp', 'email', 'sms']).optional(),
+          recipientName: z.string().optional(),
+          recipientPhone: z.string().optional(),
+          recipientEmail: z.string().optional(),
+          subject: z.string().optional(),
+          message: z.string().optional(),
           section: z
             .enum(['dashboard', 'employees', 'payroll', 'leaves', 'cashflow', 'contacts', 'documents', 'planning', 'reminders', 'settings'])
             .optional(),

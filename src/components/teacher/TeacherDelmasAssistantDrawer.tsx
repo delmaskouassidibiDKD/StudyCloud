@@ -56,6 +56,7 @@ import {
   type OpenRouterPublicStatus,
 } from '../../services/api';
 import { resetViewerExpand } from '../../utils/viewerExpandManager';
+import { buildAiIdentityInstruction, resolveAssistantDisplayName } from '../../utils/aiIdentity';
 import {
   extractDocumentDetails,
   resolveImageBase64,
@@ -2082,6 +2083,8 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
       ? powerModeStatus.activeModelId || 'google/gemini-4-neon'
       : resolvedKimiModelRef.current.modelId;
 
+    const activeAssistantDisplayName = resolveAssistantDisplayName(activeMoyennesModel, 'Assistant Delmas');
+
     setConvRunningLabel(
       targetConversationId,
       activeSendMode === 'powerful'
@@ -2096,7 +2099,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         ? 'Préparation de votre demande...'
         : intentResult.intent === 'inspect'
         ? 'Analyse en cours...'
-        : 'Assistant Delmas réfléchit...'
+        : `${activeAssistantDisplayName} réfléchit...`
     );
     setConvStreaming(targetConversationId, false);
 
@@ -2113,8 +2116,9 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
             intent: intentResult.intent,
             needsWorkspaceDb: intentResult.needsWorkspaceDb,
             referencesActiveFiles: intentResult.referencesActiveFiles,
+            assistantName: activeAssistantDisplayName,
           })
-        : `Tu es Assistant Delmas. ${currentChatLangObj.promptInstruction}`;
+        : `Tu es **${activeAssistantDisplayName}**. ${buildAiIdentityInstruction(activeAssistantDisplayName)} ${currentChatLangObj.promptInstruction}`;
 
       // Historique propre et compact (supprime les anciens tableaux géants pour économiser les crédits !)
       const sanitizedTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
@@ -2357,6 +2361,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         powerLevel: effectiveMoyennesPowerLevel,
         model: activeMoyennesModel ? effectiveMoyennesModelId : (activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId),
         selectedModel: activeMoyennesModel ? effectiveMoyennesModelId : (activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId),
+        assistantName: activeAssistantDisplayName,
         apiKey: configuredToken || getGeminiApiKey() || undefined,
         apiToken: configuredToken,
         isOrchestratorChat: false,

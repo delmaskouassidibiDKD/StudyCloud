@@ -1,5 +1,5 @@
 /**
- * Axio (StudyCloud Entreprise) — Exécuteur des 33 actions IA validées par le dirigeant.
+ * Axio (StudyCloud Entreprise) — Exécuteur des 38 actions IA validées par le dirigeant.
  * Chaque action est exécutée contre les routes API réelles `/api/studyhr/*` après validation humaine explicite.
  */
 
@@ -9,7 +9,15 @@ import type {
   StudyHrSection,
   StudyHrWorkspacePayload,
 } from './types';
-import type { ActionExecutionResult } from './StudyHrAiChatView';
+import type {
+  ActionExecutionResult,
+  ActionExternalLink,
+  AxioSessionAttachment,
+} from './StudyHrAiChatView';
+import {
+  generateAndDownloadAxioExport,
+  type AxioExportKind,
+} from './axioAiExportGenerator';
 
 function normText(v: unknown): string {
   return String(v || '')
@@ -19,13 +27,53 @@ function normText(v: unknown): string {
     .trim();
 }
 
+async function compressAvatarDataUrl(dataUrl: string): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+    throw new Error('La pièce jointe sélectionnée n’est pas une image valide.');
+  }
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Impossible de charger l’image pour la photo de profil.'));
+    el.src = dataUrl;
+  });
+  const maxSide = 440;
+  const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return dataUrl;
+  ctx.drawImage(img, 0, 0, w, h);
+
+  let quality = 0.84;
+  let out = canvas.toDataURL('image/jpeg', quality);
+  while (out.length > 290_000 && quality > 0.42) {
+    quality -= 0.1;
+    out = canvas.toDataURL('image/jpeg', quality);
+  }
+  return out;
+}
+
 export async function executeAxioAiActions(params: {
   tenantId: string;
   workspace: StudyHrWorkspacePayload;
   actions: AxioAiProposedAction[];
+  sessionAttachments?: AxioSessionAttachment[];
   onNavigate?: (section: StudyHrSection) => void;
+  onReloadOrganizations?: () => Promise<void>;
+  onSelectOrganization?: (orgId: string) => void;
 }): Promise<ActionExecutionResult[]> {
-  const { tenantId, workspace, actions, onNavigate } = params;
+  const {
+    tenantId,
+    workspace,
+    actions,
+    sessionAttachments = [],
+    onNavigate,
+    onReloadOrganizations,
+  } = params;
   const results: ActionExecutionResult[] = [];
   const todayIso = workspace.serverLocalDate || new Date().toISOString().slice(0, 10);
   const currentMonth = todayIso.slice(0, 7);
@@ -170,6 +218,23 @@ export async function executeAxioAiActions(params: {
       localDocs.find((d) => normText(`${d.title} ${d.fileName}`).includes(q)) ||
       null
     );
+  };
+
+  const findSessionAttachment = (name?: string, onlyImage = false): AxioSessionAttachment | null => {
+    const candidates = sessionAttachments.filter((a) => {
+      if (!a.dataUrl) return false;
+      if (!onlyImage) return true;
+      return a.kind === 'image' || a.mimeType.startsWith('image/') || a.dataUrl.startsWith('data:image/');
+    });
+    if (candidates.length === 0) return null;
+    const q = normText(name);
+    if (q) {
+      const exact = [...candidates].reverse().find((a) => normText(a.name) === q);
+      if (exact) return exact;
+      const fuzzy = [...candidates].reverse().find((a) => normText(a.name).includes(q) || q.includes(normText(a.name)));
+      if (fuzzy) return fuzzy;
+    }
+    return candidates[candidates.length - 1] || null;
   };
 
   for (const action of actions) {
@@ -944,6 +1009,184 @@ export async function executeAxioAiActions(params: {
           if (!doc) throw new Error('Document introuvable dans le coffre.');
           await studyHrApi.deleteDocument(tenantId, doc.id);
           results.push({ action, ok: true, message: `Document « ${doc.title} » supprimé.`, targetSection: 'documents' });
+          break;
+        }
+
+        case 'SAVE_ATTACHMENT_TO_VAULT': {
+          const att = findSessionAttachment(p.attachmentName || p.fileName, false);
+          if (!att || !att.dataUrl) {
+            throw new Error(
+              'Aucune pièce jointe récente disponible en mémoire. Joignez le fichier ou la photo dans le chat puis réessayez.'
+            );
+          }
+          const emp = p.employeeId || p.employeeName ? findEmployee(p.employeeId, p.employeeName) : null;
+          const docTitle = String(p.title || att.name || 'Document archivé').trim();
+          const category = String(p.category || 'Reçu / Justificatif').trim();
+          await studyHrApi.uploadDocument(tenantId, {
+            employeeId: emp?.id || null,
+            title: docTitle,
+            category,
+            classification: 'standard',
+            fileName: att.name,
+            mimeType: att.mimeType || 'application/octet-stream',
+            dataUrl: att.dataUrl,
+            expiresAt: p.expiresAt || '',
+          });
+          results.push({
+            action,
+            ok: true,
+            message: emp
+              ? `Pièce jointe « ${docTitle} » archivée dans le Coffre et rattachée à ${emp.firstName} ${emp.lastName}.`
+              : `Pièce jointe « ${docTitle} » archivée dans le Coffre (${category}).`,
+            targetSection: 'documents',
+          });
+          break;
+        }
+
+        case 'SET_EMPLOYEE_AVATAR': {
+          const emp = findEmployee(p.employeeId, p.employeeName, p.matricule);
+          if (!emp) throw new Error('Employé introuvable pour définir la photo de profil.');
+          const att = findSessionAttachment(p.attachmentName || p.fileName, true);
+          if (!att || !att.dataUrl) {
+            throw new Error(
+              'Aucune photo récente disponible dans le chat. Envoyez une image (JPG, PNG ou WebP) puis réessayez.'
+            );
+          }
+          const avatarUrl = await compressAvatarDataUrl(att.dataUrl);
+          await studyHrApi.updateEmployee(tenantId, emp.id, {
+            firstName: emp.firstName,
+            lastName: emp.lastName,
+            jobTitle: emp.jobTitle,
+            departmentId: emp.departmentId,
+            status: emp.status,
+            phone: emp.phone,
+            email: emp.email,
+            address: emp.address,
+            nationalId: emp.nationalId,
+            emergencyContactName: emp.emergencyContactName,
+            emergencyContactPhone: emp.emergencyContactPhone,
+            workMode: emp.workMode,
+            payPeriodicity: emp.payPeriodicity,
+            baseSalary: emp.baseSalary,
+            avatarUrl,
+          });
+          emp.avatarUrl = avatarUrl;
+          results.push({
+            action,
+            ok: true,
+            message: `Photo de profil mise à jour pour ${emp.firstName} ${emp.lastName}.`,
+            targetSection: 'employees',
+          });
+          break;
+        }
+
+        case 'GENERATE_EXPORT_FILE': {
+          const exportKind = (p.exportKind || 'company_report_pdf') as AxioExportKind;
+          const exported = await generateAndDownloadAxioExport({
+            workspace,
+            exportKind,
+            employeeName: p.employeeName,
+            periodMonth: p.periodMonth,
+            dealTitle: p.dealTitle,
+            dealReference: p.dealReference,
+            monthFilter: p.monthFilter,
+            title: p.title,
+          });
+          results.push({
+            action,
+            ok: true,
+            message: exported.summary,
+          });
+          break;
+        }
+
+        case 'CREATE_ORGANIZATION': {
+          const name = String(p.name || '').trim();
+          if (!name) throw new Error('Le nom de la nouvelle société est requis.');
+          const created = await studyHrApi.createOrganization({
+            name,
+            legalName: p.legalName || '',
+            country: p.country || workspace.organization.country || "Côte d'Ivoire",
+            city: p.city || '',
+            currency: p.currency || workspace.organization.currency || 'XOF',
+            matriculePrefix: p.matriculePrefix || name.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'EMP',
+          });
+          await onReloadOrganizations?.();
+          results.push({
+            action,
+            ok: true,
+            message: `Nouvelle société « ${created.name} » créée. Vous pouvez la sélectionner dans le menu en haut à gauche.`,
+            targetSection: 'settings',
+          });
+          break;
+        }
+
+        case 'PREPARE_EXTERNAL_MESSAGE': {
+          const channelRaw = String(p.channel || 'whatsapp').toLowerCase();
+          const recipientName = String(p.recipientName || '').trim();
+          const matchedEmp = recipientName ? findEmployee(undefined, recipientName) : null;
+          const matchedContact = !matchedEmp && recipientName ? findContact(undefined, recipientName) : null;
+          const phone = String(p.phone || matchedEmp?.phone || matchedContact?.phone || '').trim();
+          const email = String(p.email || matchedEmp?.email || matchedContact?.email || '').trim();
+          const subject = String(p.subject || `Message de ${workspace.organization.name}`).trim();
+          const messageBody = String(p.message || '').trim();
+          if (!messageBody) throw new Error('Le contenu du message est vide.');
+
+          const cleanDigits = phone.replace(/[^\d]/g, '');
+          const links: ActionExternalLink[] = [];
+
+          if (channelRaw === 'whatsapp' || (!channelRaw && cleanDigits)) {
+            links.push({
+              label: 'Ouvrir WhatsApp',
+              kind: 'whatsapp',
+              href: cleanDigits
+                ? `https://wa.me/${cleanDigits}?text=${encodeURIComponent(messageBody)}`
+                : `https://wa.me/?text=${encodeURIComponent(messageBody)}`,
+            });
+          }
+          if (channelRaw === 'email' || (channelRaw !== 'whatsapp' && channelRaw !== 'sms' && email)) {
+            links.push({
+              label: 'Ouvrir E-mail',
+              kind: 'email',
+              href: `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageBody)}`,
+            });
+          }
+          if (channelRaw === 'sms') {
+            links.push({
+              label: 'Ouvrir SMS',
+              kind: 'sms',
+              href: `sms:${encodeURIComponent(phone)}?body=${encodeURIComponent(messageBody)}`,
+            });
+          }
+          // Proposer également les canaux secondaires si coordonnées disponibles
+          if (channelRaw !== 'whatsapp' && cleanDigits) {
+            links.push({
+              label: 'WhatsApp',
+              kind: 'whatsapp',
+              href: `https://wa.me/${cleanDigits}?text=${encodeURIComponent(messageBody)}`,
+            });
+          }
+          if (channelRaw !== 'email' && email) {
+            links.push({
+              label: 'E-mail',
+              kind: 'email',
+              href: `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageBody)}`,
+            });
+          }
+          links.push({
+            label: 'Copier le message',
+            kind: 'copy',
+            copyText: messageBody,
+          });
+
+          const destLabel = recipientName || phone || email || 'votre destinataire';
+          results.push({
+            action,
+            ok: true,
+            message: `Message prêt pour ${destLabel}. Cliquez sur un bouton ci-dessous pour l’envoyer ou le copier.`,
+            externalLinks: links,
+            messagePreview: messageBody,
+          });
           break;
         }
 

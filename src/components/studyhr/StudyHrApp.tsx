@@ -44,7 +44,11 @@ import {
 } from './AxioVaultAndPlanningView';
 import { AxioCashflowView, AxioContactsView } from './AxioFinanceAndContactsView';
 import { AxioSettingsView } from './AxioSettingsView';
-import { StudyHrAiChatView, type ActionExecutionResult } from './StudyHrAiChatView';
+import {
+  StudyHrAiChatView,
+  type ActionExecutionResult,
+  type AxioSessionAttachment,
+} from './StudyHrAiChatView';
 import { executeAxioAiActions } from './axioAiActionExecutor';
 import { StudyHrDocumentPreviewModal } from './StudyHrDocumentPreviewModal';
 import { CompanyLogo, Field, btnPrimary, btnSecondary, inputCls } from './StudyHrUi';
@@ -296,20 +300,26 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
     await loadWorkspace(activeOrgId);
   }, [activeOrgId, loadWorkspace]);
 
-  // Execute AI proposed actions for internal company management (all 33 Axio actions)
+  // Execute AI proposed actions for internal company management (all 38 Axio actions)
   const handleExecuteAiActions = useCallback(
-    async (actions: AxioAiProposedAction[]): Promise<ActionExecutionResult[]> => {
+    async (
+      actions: AxioAiProposedAction[],
+      sessionAttachments?: AxioSessionAttachment[]
+    ): Promise<ActionExecutionResult[]> => {
       if (!activeOrgId || !workspace) return [];
       const results = await executeAxioAiActions({
         tenantId: activeOrgId,
         workspace,
         actions,
+        sessionAttachments,
         onNavigate: (s) => setSection(normalizeSection(s)),
+        onReloadOrganizations: loadOrganizations,
+        onSelectOrganization: handleSelectOrganization,
       });
       await handleRefresh();
       return results;
     },
-    [activeOrgId, workspace, handleRefresh]
+    [activeOrgId, workspace, handleRefresh, loadOrganizations]
   );
 
   // Instant global search results across employees, contacts, documents, planning

@@ -78,6 +78,7 @@ import {
   SUPPORTED_DELMAS_LANGUAGES,
   validateDelmasFileSelection,
 } from '../../utils/teacherDelmasActionEngine';
+import { buildAiIdentityInstruction, resolveAssistantDisplayName } from '../../utils/aiIdentity';
 import type { SellerBootstrapData } from './types';
 
 interface Props {
@@ -675,8 +676,10 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
       .join('\n');
 
     const langRule = currentChatLangObj.promptInstruction || `Réponds en ${currentChatLangObj.name}.`;
+    const activeAssistantDisplayName = resolveAssistantDisplayName(activeSellerModel, 'Assistant IA Business');
 
-    return `Tu es l'Assistant IA Business officiel de la boutique « ${shopName} » sur StudyMarket (modèle autonome à 0 % de commission sur les ventes : le vendeur gère lui-même ses livraisons, ses paiements directs Mobile Money / espèces et son stock).
+    return `Tu es **${activeAssistantDisplayName}**, l'assistant IA Business officiel de la boutique « ${shopName} » sur StudyMarket (modèle autonome à 0 % de commission sur les ventes : le vendeur gère lui-même ses livraisons, ses paiements directs Mobile Money / espèces et son stock).
+${buildAiIdentityInstruction(activeAssistantDisplayName)}
 ${langRule}
 Sois clair, structuré, concret, honnête et immédiatement actionnable (puces courtes, chiffres exacts). N'invente JAMAIS de ventes, de coûts ou de données absentes.
 
@@ -697,7 +700,7 @@ ${topProducts || 'Aucun produit publié pour le moment.'}
 ${recentOrders || 'Aucune commande enregistrée pour le moment.'}
 
 Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, catalogue, tableau Excel, image produit, audio), exploite fidèlement tout son contenu réel (visuel et textuel) pour lui répondre précisément.`;
-  }, [data, shopName, activeMenuLabel, currentChatLangObj]);
+  }, [data, shopName, activeMenuLabel, currentChatLangObj, activeSellerModel]);
 
   // Import de fichiers (Images, PDF avec vision pages scannées, Excel, Word, Audio, Texte)
   const processImportedFiles = async (rawFiles: File[]) => {
@@ -1081,6 +1084,7 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         powerLevel: activePowerToSend,
         model: activeModelIdToSend,
         selectedModel: activeModelIdToSend,
+        assistantName: resolveAssistantDisplayName(activeSellerModel, 'Assistant IA Business'),
         apiKey: getGeminiApiKey() || undefined,
         assistantContext: 'seller_center',
         skipChatHistory: true,

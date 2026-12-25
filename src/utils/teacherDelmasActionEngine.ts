@@ -1,4 +1,5 @@
 import { safeJsonParse } from '../services/api';
+import { buildAiIdentityInstruction } from './aiIdentity';
 import type { CustomMentionRule, GradebookSortMode } from './gradebookCalculations';
 import type {
   TeacherDelmasFileRecord,
@@ -1421,6 +1422,7 @@ export function buildTeacherDelmasSystemPrompt(params: {
   intent?: TeacherDelmasIntent;
   needsWorkspaceDb?: boolean;
   referencesActiveFiles?: boolean;
+  assistantName?: string;
 }): string {
   const {
     languageCode,
@@ -1430,7 +1432,10 @@ export function buildTeacherDelmasSystemPrompt(params: {
     intent = 'action',
     needsWorkspaceDb = false,
     referencesActiveFiles = false,
+    assistantName,
   } = params;
+  const effectiveAssistantName = String(assistantName || 'Assistant Delmas').trim() || 'Assistant Delmas';
+  const identityRule = buildAiIdentityInstruction(effectiveAssistantName);
 
   const langObj =
     SUPPORTED_DELMAS_LANGUAGES.find((l) => l.code === languageCode) ||
@@ -1487,7 +1492,8 @@ Si l'utilisateur demande l'une des choses suivantes (impossible depuis ce menu),
   // =========================================================================
   if (intent === 'chat') {
     const silentFilesMemory = buildPersistentConversationFilesBlock(conversationFiles, { compact: true });
-    return `Tu es **Assistant Delmas**, un assistant intelligent, attentif, calme et chaleureux intégré à l'application de moyennes StudyCloud.
+    return `Tu es **${effectiveAssistantName}**, un assistant intelligent, attentif, calme et chaleureux intégré à l'application de moyennes StudyCloud.
+${identityRule}
 ${langObj.promptInstruction}
 
 CONSIGNES ESSENTIELLES DE COMPORTEMENT :
@@ -1519,7 +1525,8 @@ ${realLimitsSummary}
   // MODE 2 : ANALYSE / CONSULTATION / CAPACITÉS (LECTURE SEULE POUR CE TOUR)
   // =========================================================================
   if (intent === 'inspect') {
-    return `Tu es **Assistant Delmas**, un assistant intelligent, précis et à l'écoute, connecté en direct au tableau de moyennes StudyCloud.
+    return `Tu es **${effectiveAssistantName}**, un assistant intelligent, précis et à l'écoute, connecté en direct au tableau de moyennes StudyCloud.
+${identityRule}
 ${langObj.promptInstruction}
 
 CONSIGNES STRICTES POUR CE TOUR :
@@ -1549,7 +1556,8 @@ ${contextBlock}`;
   // =========================================================================
   const actionsCatalog = buildActionsCatalogForSheet(activeContext.sheetKind);
 
-  return `Tu es **Assistant Delmas**, un assistant professionnel, ultra-concis, logique et connecté en direct au tableau de moyennes actuellement ouvert sur StudyCloud.
+  return `Tu es **${effectiveAssistantName}**, un assistant professionnel, ultra-concis, logique et connecté en direct au tableau de moyennes actuellement ouvert sur StudyCloud.
+${identityRule}
 ${langObj.promptInstruction}
 
 RÈGLES D'OR (IMPÉRATIVES — À RESPECTER À 100 %) :

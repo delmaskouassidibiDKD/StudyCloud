@@ -53,6 +53,11 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
     [appModels, selectedModelId]
   );
 
+  const activeModelLabel = useMemo(
+    () => String(activeModel?.nickname || activeModel?.name || 'Delmas IA').trim() || 'Delmas IA',
+    [activeModel]
+  );
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -98,7 +103,7 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
 
     const hour = new Date().getHours();
     const greeting = hour >= 5 && hour < 18 ? 'Bonjour' : 'Bonsoir';
-    const fullText = greeting + ' ! Je suis Delmas, votre assistant StudyCloud.';
+    const fullText = `${greeting} ! Je suis ${activeModelLabel}, votre assistant StudyCloud.`;
 
     for (let i = 1; i <= fullText.length; i++) {
       const t = setTimeout(() => {
@@ -114,7 +119,7 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
       welcomeAnimTimeoutRef.current.forEach(clearTimeout);
       welcomeAnimTimeoutRef.current = [];
     };
-  }, [messages.length === 0]);
+  }, [messages.length === 0, activeModelLabel]);
 
   // Gestion ultra-précise du clavier virtuel mobile (0ms de décalage avec le visualViewport)
   const [keyboardOffset, setKeyboardOffset] = useState(0);
@@ -282,6 +287,7 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
         message: text,
         history: historyPayload,
         selectedModel: activeModel?.model_id,
+        assistantName: activeModelLabel,
         powerLevel: activeModel?.supports_power_levels ? powerLevel : 'standard',
         delmasMode:
           activeModel?.source === 'openrouter' || (activeModel?.model_id && !activeModel.model_id.startsWith('@cf/'))
@@ -291,7 +297,7 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
       });
 
       const fullResponseText = res.response || "Je suis à votre écoute !";
-      const modelName = res.model || 'Delmas Direct AI';
+      const modelName = activeModelLabel || res.model || 'Delmas IA';
 
       // Animation dactylographique fluide ("il répond en écrivant")
       let charIdx = 0;
@@ -518,7 +524,7 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
             {/* Titre écrit en temps réel par Delmas devant l'utilisateur */}
             <h1 className="text-xl sm:text-2xl md:text-3xl font-black mb-2 tracking-tight min-h-[64px] flex items-center justify-center text-center px-4">
               <span className="bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-300 bg-clip-text text-transparent leading-snug">
-                {displayedWelcomeTitle || `${new Date().getHours() >= 5 && new Date().getHours() < 18 ? 'Bonjour' : 'Bonsoir'} ! Je suis Delmas, votre assistant StudyCloud.`}
+                {displayedWelcomeTitle || `${new Date().getHours() >= 5 && new Date().getHours() < 18 ? 'Bonjour' : 'Bonsoir'} ! Je suis ${activeModelLabel}, votre assistant StudyCloud.`}
               </span>
               {isTypingWelcome && (
                 <span className="inline-block w-0.5 sm:w-1 h-5 sm:h-7 bg-blue-400 ml-1.5 animate-pulse align-middle rounded-full shadow-[0_0_8px_rgba(96,165,250,0.8)]" />
@@ -540,13 +546,13 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
                   </div>
                 </div>
               ) : (
-                /* Réponse de Delmas IA (alignée à gauche avec robot bleu) */
+                /* Réponse de l'IA sélectionnée (alignée à gauche avec robot bleu) */
                 <div className="flex flex-col w-full max-w-full">
-                  {/* Entête du message de Delmas */}
+                  {/* Entête du message */}
                   <div className="flex items-center gap-2 mb-1.5 pl-1">
                     <DelmasRobot size={22} variant="blue" />
                     <span className="text-xs font-bold bg-gradient-to-r from-blue-400 to-sky-300 bg-clip-text text-transparent">
-                      Delmas IA
+                      {msg.model || activeModelLabel}
                     </span>
                     <span className="text-[10px] text-zinc-500 ml-auto font-medium">
                       {msg.timestamp}
@@ -561,7 +567,7 @@ export const DelmasChat: React.FC<DelmasChatProps> = ({ onClose }) => {
                           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
                           <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500" />
                         </span>
-                        <span className="text-xs font-medium text-blue-300/90">Delmas est en train d'écrire...</span>
+                        <span className="text-xs font-medium text-blue-300/90">{activeModelLabel} est en train d'écrire...</span>
                       </div>
                     ) : (
                       <DelmasMessageRenderer text={msg.text} isStreaming={msg.isStreaming} />

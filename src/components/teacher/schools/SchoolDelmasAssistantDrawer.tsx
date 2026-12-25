@@ -60,6 +60,7 @@ import {
   formatConsumedCreditsDisplay,
   type OpenRouterPublicStatus,
 } from '../../../services/api';
+import { buildAiIdentityInstruction, resolveAssistantDisplayName } from '../../../utils/aiIdentity';
 import {
   blobToBase64,
   extractDocumentDetails,
@@ -513,13 +514,16 @@ function buildSchoolSnapshotForAi(
 function buildSchoolSystemPrompt(
   workspace: SchoolWorkspaceResponse | null,
   exportPacks: OfficialExportPackItem[],
-  langCode: string
+  langCode: string,
+  assistantName = 'Assistant Delmas'
 ): string {
   const snapshotJson = buildSchoolSnapshotForAi(workspace, exportPacks);
   const langName =
     SUPPORTED_DELMAS_LANGUAGES.find((l) => l.code === langCode)?.name || 'Français';
+  const effectiveName = String(assistantName || 'Assistant Delmas').trim() || 'Assistant Delmas';
 
-  return `Tu es l'Assistant Delmas officiel de StudyCloud NoteFlow (Espace Direction École).
+  return `Tu es **${effectiveName}**, l'assistant officiel de StudyCloud NoteFlow (Espace Direction École).
+${buildAiIdentityInstruction(effectiveName)}
 Tu réponds TOUJOURS en ${langName}, de façon claire, directe, professionnelle et structurée.
 Tu es directement connecté en temps réel à la base de données D1 de l'établissement actif. Tu as des "bras" (14 actions réelles) qui s'exécutent immédiatement côté serveur.
 
@@ -1395,20 +1399,22 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
     setMessages(messagesWithUser);
     persistConversation(currentConversationId, messagesWithUser, conversationFiles.length);
 
+    const activeAssistantDisplayName = resolveAssistantDisplayName(activeMoyennesModel, 'Assistant Delmas');
+
     setIsThinking(true);
     setThinkingLabel(
       currentAttachments.some((a) => a.fileType === 'image')
-        ? 'Assistant Delmas lit votre image...'
+        ? `${activeAssistantDisplayName} lit votre image...`
         : currentAttachments.length > 0
-        ? 'Assistant Delmas analyse vos documents...'
-        : 'Assistant Delmas consulte la base de votre école...'
+        ? `${activeAssistantDisplayName} analyse vos documents...`
+        : `${activeAssistantDisplayName} consulte la base de votre école...`
     );
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
     try {
-      const systemPrompt = buildSchoolSystemPrompt(workspace, exportPacks, chatLanguage);
+      const systemPrompt = buildSchoolSystemPrompt(workspace, exportPacks, chatLanguage, activeAssistantDisplayName);
       const historyPayload: Array<{ role: string; content: string }> = [
         { role: 'system', content: systemPrompt },
         ...messagesWithUser.slice(-10).map((m) => ({
@@ -1461,6 +1467,7 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
         model: effectiveModelId,
         selectedModel: effectiveModelId,
         modelId: effectiveModelId,
+        assistantName: activeAssistantDisplayName,
         directFileMode: Boolean(activeMoyennesModel?.direct_file_mode),
         apiKey: getGeminiApiKey() || undefined,
         isOrchestratorChat: false,

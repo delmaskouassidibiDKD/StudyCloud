@@ -18,10 +18,13 @@ import {
   Image as ImageIcon,
   Languages,
   Lock,
+  Mail,
+  MessageCircle,
   MessageSquare,
   Mic,
   MicOff,
   Paperclip,
+  Phone,
   Plus,
   Search,
   Send,
@@ -68,17 +71,37 @@ import {
   prepareAssistantAttachmentFast,
 } from '../../utils/assistantMultimodalExtractor';
 
+export interface AxioSessionAttachment {
+  name: string;
+  kind: 'image' | 'file' | 'audio' | 'video';
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl?: string;
+}
+
+export interface ActionExternalLink {
+  label: string;
+  href?: string;
+  kind: 'whatsapp' | 'email' | 'sms' | 'copy';
+  copyText?: string;
+}
+
 export interface ActionExecutionResult {
   action: AxioAiProposedAction;
   ok: boolean;
   message: string;
   targetSection?: StudyHrSection;
+  externalLinks?: ActionExternalLink[];
+  messagePreview?: string;
 }
 
 interface StudyHrAiChatViewProps {
   tenantId: string;
   workspace: StudyHrWorkspacePayload;
-  onExecuteProposedActions: (actions: AxioAiProposedAction[]) => Promise<ActionExecutionResult[]>;
+  onExecuteProposedActions: (
+    actions: AxioAiProposedAction[],
+    sessionAttachments?: AxioSessionAttachment[]
+  ) => Promise<ActionExecutionResult[]>;
   onNavigate?: (section: StudyHrSection) => void;
   onOpenPricing?: (tab?: 'storage' | 'ai') => void;
   onToast?: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -234,6 +257,20 @@ function formatConvDate(ts?: number): string {
   } catch {
     return '';
   }
+}
+
+async function readFileAsDataUrl(file: File): Promise<string | undefined> {
+  if (!file || file.size === 0 || file.size > 10 * 1024 * 1024) return undefined;
+  return new Promise((resolve) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+      reader.onerror = () => resolve(undefined);
+      reader.readAsDataURL(file);
+    } catch {
+      resolve(undefined);
+    }
+  });
 }
 
 async function compressImageForAi(file: File): Promise<AxioAiAttachmentInput> {
@@ -458,6 +495,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const sessionAttachmentsRef = useRef<AxioSessionAttachment[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -760,6 +798,10 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           continue;
         }
         const prepared = await prepareAssistantAttachmentFast(file);
+        const rawFileDataUrl =
+          prepared.kind !== 'image' && file.size <= 10 * 1024 * 1024
+            ? await readFileAsDataUrl(file)
+            : undefined;
         added.push({
           name: prepared.name,
           kind: prepared.kind,
@@ -767,6 +809,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           sizeBytes: prepared.sizeBytes,
           dataUrl: prepared.dataUrl,
           previewUrl: prepared.previewUrl,
+          rawFileDataUrl,
           textContent: prepared.textContent,
           documentImages: prepared.documentImages,
           videoFrames: prepared.videoFrames,
@@ -987,6 +1030,22 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     const runLanguage = language;
     const runWebSearch = webSearch;
 
+    // Conserver localement les pièces jointes (dataUrl brut inclus) pour archivage au Coffre ou photo de profil employé,
+    // tout en retirant rawFileDataUrl avant l'envoi JSON vers le Worker.
+    if (attsToSend.length > 0) {
+      const captured: AxioSessionAttachment[] = attsToSend.map((a) => ({
+        name: a.name,
+        kind: a.kind,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        dataUrl: a.rawFileDataUrl || a.dataUrl || a.previewUrl,
+      }));
+      sessionAttachmentsRef.current = [...sessionAttachmentsRef.current, ...captured].slice(-16);
+    }
+    const payloadAttachments: AxioAiAttachmentInput[] = attsToSend.map(
+      ({ rawFileDataUrl: _drop, ...rest }) => rest
+    );
+
     // Exécution détachée avec streaming temps réel mot-par-mot : continue même si l'utilisateur change de menu ou lance une autre conversation
     const tempStreamId = `stream_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     let streamedAccum = '';
@@ -1002,7 +1061,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
             powerLevel: runPowerLevel,
             language: runLanguage,
             webSearch: runWebSearch,
-            attachments: attsToSend,
+            attachments: payloadAttachments,
           },
           {
             onStatus: (statusPayload) => {
@@ -1199,7 +1258,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
       actionStatesByMsg: { ...prev.actionStatesByMsg, [msgId]: { status: 'running' } },
     }));
     try {
-      const results = await onExecuteProposedActions(actions);
+      const results = await onExecuteProposedActions(actions, sessionAttachmentsRef.current);
       const okItems = results.filter((r) => r.ok);
       const failItems = results.filter((r) => !r.ok);
 
@@ -1552,7 +1611,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
               <DelmasRobot size={22} variant="blue" floating />
             </div>
             <h2 className="hidden md:block truncate text-sm font-bold text-slate-900 dark:text-white">
-              Assistant IA Axio
+              {selectedModelLabel} · Axio
             </h2>
           </div>
 
@@ -1941,38 +2000,94 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                                         <div className="text-[13px] font-semibold text-slate-800 dark:text-[#E7EDF2]">
                                           {act.label}
                                         </div>
-                                        <div className="text-xs text-slate-500 dark:text-[#9AAAB6]">
-                                          {resItem ? resItem.message : wasSkipped ? 'Ignorée par votre sélection' : act.summary}
+                                          <div className="text-xs text-slate-500 dark:text-[#9AAAB6]">
+                                            {resItem ? resItem.message : wasSkipped ? 'Ignorée par votre sélection' : act.summary}
+                                          </div>
+                                          {resItem?.messagePreview && (
+                                            <div className="mt-2 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#0F1720] px-2.5 py-2 text-[11.5px] whitespace-pre-wrap text-slate-700 dark:text-slate-200 max-h-36 overflow-y-auto">
+                                              {resItem.messagePreview}
+                                            </div>
+                                          )}
+                                          {resItem?.externalLinks && resItem.externalLinks.length > 0 && (
+                                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                              {resItem.externalLinks.map((lnk, lIdx) => {
+                                                if (lnk.kind === 'copy' && lnk.copyText) {
+                                                  const copyKey = `${msg.id}_${act.id || idx}_copy_${lIdx}`;
+                                                  return (
+                                                    <button
+                                                      key={copyKey}
+                                                      type="button"
+                                                      onClick={() => void handleCopy(copyKey, lnk.copyText!)}
+                                                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-300 dark:border-[#32465A] bg-white dark:bg-[#1B2632] text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#233242] cursor-pointer"
+                                                    >
+                                                      {copiedId === copyKey ? (
+                                                        <>
+                                                          <Check className="w-3 h-3 text-emerald-600" />
+                                                          <span>Copié</span>
+                                                        </>
+                                                      ) : (
+                                                        <>
+                                                          <Copy className="w-3 h-3" />
+                                                          <span>{lnk.label}</span>
+                                                        </>
+                                                      )}
+                                                    </button>
+                                                  );
+                                                }
+                                                if (!lnk.href) return null;
+                                                const linkCls =
+                                                  lnk.kind === 'whatsapp'
+                                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                                                    : lnk.kind === 'email'
+                                                    ? 'bg-[#2457D6] hover:bg-[#1D46B3] text-white border-[#2457D6]'
+                                                    : 'bg-sky-600 hover:bg-sky-700 text-white border-sky-600';
+                                                return (
+                                                  <a
+                                                    key={`${act.id || idx}_lnk_${lIdx}`}
+                                                    href={lnk.href}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md border text-[11px] font-semibold transition-colors ${linkCls}`}
+                                                  >
+                                                    {lnk.kind === 'whatsapp' && <MessageCircle className="w-3 h-3" />}
+                                                    {lnk.kind === 'email' && <Mail className="w-3 h-3" />}
+                                                    {lnk.kind === 'sms' && <Phone className="w-3 h-3" />}
+                                                    <span>{lnk.label}</span>
+                                                    <ExternalLink className="w-2.5 h-2.5 opacity-80" />
+                                                  </a>
+                                                );
+                                              })}
+                                            </div>
+                                          )}
                                         </div>
                                       </div>
-                                    </div>
-                                    {resItem && (
-                                      <div className="flex items-center gap-2 shrink-0">
-                                        <span
-                                          className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                                            resItem.ok
-                                              ? 'text-emerald-600 dark:text-emerald-400'
-                                              : 'text-red-600 dark:text-red-400'
-                                          }`}
-                                        >
-                                          {resItem.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
-                                          <span>{resItem.ok ? (actDestructive ? 'Supprimé' : 'Enregistré') : 'Échec'}</span>
-                                        </span>
-                                        {resItem.ok && onNavigate && resItem.targetSection && (
-                                          <button
-                                            type="button"
-                                            onClick={() => onNavigate(resItem.targetSection!)}
-                                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] text-xs font-semibold text-[#2457D6] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-[#1B2632] cursor-pointer"
+                                      {resItem && (
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          <span
+                                            className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                              resItem.ok
+                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                : 'text-red-600 dark:text-red-400'
+                                            }`}
                                           >
-                                            <span>Voir</span>
-                                            <ArrowRight className="w-3 h-3" />
-                                          </button>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                                            {resItem.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+                                            <span>{resItem.ok ? (actDestructive ? 'Supprimé' : 'Enregistré') : 'Échec'}</span>
+                                          </span>
+                                          {resItem.ok && onNavigate && resItem.targetSection && (
+                                            <button
+                                              type="button"
+                                              onClick={() => onNavigate(resItem.targetSection!)}
+                                              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] text-xs font-semibold text-[#2457D6] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-[#1B2632] cursor-pointer"
+                                            >
+                                              <span>Voir</span>
+                                              <ArrowRight className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                             </div>
 
                             {!execResults && (

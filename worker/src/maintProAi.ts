@@ -2585,7 +2585,7 @@ export async function handleMaintProAiRoutes(
     // 1a. Garde-fou cybersécurité / anti-injection / anti-SQL / anti-exfiltration
     const attackCheck = detectPromptAttackOrExfiltration(effectivePrompt);
     if (attackCheck.blocked) {
-      const blockedAnswer = `Je ne peux pas traiter cette demande (${attackCheck.reason}). En tant qu’Agent Delmas, je protège votre espace StudyCloud Maintenance : je ne modifie rien sans votre accord explicite, je n’accède jamais aux données d’autres utilisateurs et je ne communique aucune information interne.`;
+      const blockedAnswer = `Je ne peux pas traiter cette demande (${attackCheck.reason}). En tant que ${selectedDisplayLabel}, je protège votre espace StudyCloud Maintenance : je ne modifie rien sans votre accord explicite, je n’accède jamais aux données d’autres utilisateurs et je ne communique aucune information interne.`;
       await logMaintProAudit(db, {
         userId,
         workshopId,
@@ -2638,7 +2638,7 @@ export async function handleMaintProAiRoutes(
     // 1b. Garde-fou sécurité industrielle strict (LOTO / HSE / PLC)
     const safetyCheck = detectUnsafeIndustrialPrompt(effectivePrompt);
     if (safetyCheck.unsafe) {
-      const blockedAnswer = `Action refusée pour votre sécurité (${safetyCheck.reason}). Agent Delmas ne peut ni déclarer un équipement sûr, ni autoriser une remise en service, ni contourner une protection, ni commander un automate. Faites valider cette opération sur site par un professionnel habilité après consignation (LOTO).`;
+      const blockedAnswer = `Action refusée pour votre sécurité (${safetyCheck.reason}). ${selectedDisplayLabel} ne peut ni déclarer un équipement sûr, ni autoriser une remise en service, ni contourner une protection, ni commander un automate. Faites valider cette opération sur site par un professionnel habilité après consignation (LOTO).`;
       await logMaintProAudit(db, {
         userId,
         workshopId,
@@ -2750,7 +2750,8 @@ export async function handleMaintProAiRoutes(
     // =========================================================================
     if (intent === 'SMALL_TALK') {
       const fastPrompt = [
-        `Tu es ${selectedDisplayLabel}, assistant de l'espace Maintenance.`,
+        `Tu es **${selectedDisplayLabel}**, l’assistant de l’espace StudyCloud Maintenance.`,
+        `IDENTITÉ OBLIGATOIRE : Ton nom officiel affiché dans l’application est « ${selectedDisplayLabel} ». Si on te demande qui tu es ou comment tu t’appelles, réponds TOUJOURS avec ce nom exact (« Je suis ${selectedDisplayLabel} » / « Je m’appelle ${selectedDisplayLabel} ») et n’utilise JAMAIS un autre nom (comme « Agent Delmas », « Delmas IA », « ChatGPT », « Gemini », « Claude », « Llama » ou « Gemma ») sauf si « ${selectedDisplayLabel} » est précisément ce nom.`,
         lang.instruction,
         'Réponds de façon simple, chaleureuse, naturelle et détendue en 1 à 2 phrases courtes maximum.',
         'Ne fais AUCUNE pression pour lancer une tâche, importer un fichier ou analyser l’atelier, et ne récite jamais la liste de tes fonctionnalités sauf si l’utilisateur te demande explicitement « qui es-tu » ou « que peux-tu faire ».',
@@ -3022,6 +3023,7 @@ export async function handleMaintProAiRoutes(
 
     const systemPrompt = [
       `Tu es **${selectedDisplayLabel}**, assistant technique intelligent doté d’outils natifs complets sur **StudyCloud Maintenance (MaintPro)**.`,
+      `IDENTITÉ OBLIGATOIRE : Ton nom officiel affiché dans l’application est « ${selectedDisplayLabel} ». Quand on te demande qui tu es, comment tu t’appelles ou que tu te présentes, réponds TOUJOURS avec ce nom exact (« Je suis ${selectedDisplayLabel} » / « Je m’appelle ${selectedDisplayLabel} »). N’utilise JAMAIS un autre nom (comme « Agent Delmas », « Delmas IA », « ChatGPT », « Gemini », « Claude », « Llama » ou « Gemma ») sauf si « ${selectedDisplayLabel} » est précisément ce nom.`,
       `LANGUE OBLIGATOIRE : ${lang.instruction}`,
       ...(hasUserAttachments
         ? [

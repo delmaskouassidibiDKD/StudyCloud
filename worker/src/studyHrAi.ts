@@ -91,9 +91,14 @@ export type AxioAiActionType =
   | 'CREATE_REMINDER'
   | 'UPDATE_REMINDER'
   | 'DELETE_REMINDER'
+  | 'SAVE_ATTACHMENT_TO_VAULT'
+  | 'SET_EMPLOYEE_AVATAR'
   | 'UPDATE_DOCUMENT'
   | 'DELETE_DOCUMENT'
   | 'UPDATE_ORGANIZATION'
+  | 'CREATE_ORGANIZATION'
+  | 'GENERATE_EXPORT_FILE'
+  | 'PREPARE_EXTERNAL_MESSAGE'
   | 'NAVIGATE_TO_SECTION';
 
 export interface SanitizedAxioAiAction {
@@ -231,9 +236,14 @@ const VALID_AXIO_ACTIONS = new Set<AxioAiActionType>([
   'CREATE_REMINDER',
   'UPDATE_REMINDER',
   'DELETE_REMINDER',
+  'SAVE_ATTACHMENT_TO_VAULT',
+  'SET_EMPLOYEE_AVATAR',
   'UPDATE_DOCUMENT',
   'DELETE_DOCUMENT',
   'UPDATE_ORGANIZATION',
+  'CREATE_ORGANIZATION',
+  'GENERATE_EXPORT_FILE',
+  'PREPARE_EXTERNAL_MESSAGE',
   'NAVIGATE_TO_SECTION',
 ]);
 
@@ -351,12 +361,12 @@ export function classifyAxioAiIntent(params: {
   if (params.hasAttachments) return 'DOCUMENT_ANALYSIS';
 
   const hasCompanyWord =
-    /\b(employe|salarie|collaborateur|stagiaire|personnel|service|section|categorie|departement|equipe|absent|absence|conge|permission|contrat|cdi|cdd|stage|salaire|paie|prime|remuneration|caisse|depense|recette|entree|sortie|recu|solde|budget|facture|devis|commande|impaye|client|fournisseur|contact|rappel|echeance|checklist|tache|visite|rendez-vous|reunion|livraison|planning|evenement|calendrier|document|fichier|fiche|courbe|graphique|diagramme|statistique|bilan|rapport|effectif|entreprise|societe|parametre|devise|logo)\b/i.test(
+    /\b(employe|salarie|collaborateur|stagiaire|personnel|service|section|categorie|departement|equipe|absent|absence|conge|permission|contrat|cdi|cdd|stage|salaire|paie|bulletin|prime|remuneration|caisse|depense|recette|entree|sortie|recu|solde|budget|facture|devis|commande|impaye|client|fournisseur|contact|rappel|echeance|checklist|tache|visite|rendez-vous|reunion|livraison|planning|evenement|calendrier|document|fichier|fiche|coffre|photo|avatar|profil|pdf|excel|xlsx|export|whatsapp|email|mail|sms|relance|courbe|graphique|diagramme|statistique|bilan|rapport|effectif|entreprise|societe|filiale|parametre|devise|logo)\b/i.test(
       norm
     );
 
   const hasActionVerb =
-    /\b(ajoute[rz]?|cree[rz]?|enregistre[rz]?|inscris|inscrire|modifie[rz]?|change[rz]?|renomme[rz]?|mets?\s+a\s+jour|supprime[rz]?|enleve[rz]?|retire[rz]?|efface[rz]?|valide[rz]?|paye[rz]?|regle[rz]?|encaisse[rz]?|facture[rz]?|depense[rz]?|marque[rz]?|coche[rz]?|termine[rz]?|cloture[rz]?|archive[rz]?|planifie[rz]?|note[rz]?|rappelle[rz]?|ouvre|ouvrir|affiche[rz]?)\b/i.test(
+    /\b(ajoute[rz]?|cree[rz]?|enregistre[rz]?|inscris|inscrire|modifie[rz]?|change[rz]?|renomme[rz]?|mets?\s+a\s+jour|supprime[rz]?|enleve[rz]?|retire[rz]?|efface[rz]?|valide[rz]?|paye[rz]?|regle[rz]?|encaisse[rz]?|facture[rz]?|depense[rz]?|marque[rz]?|coche[rz]?|termine[rz]?|cloture[rz]?|archive[rz]?|stocke[rz]?|classe[rz]?|genere[rz]?|exporte[rz]?|telecharge[rz]?|prepare[rz]?|envoie|envoyer|relance[rz]?|planifie[rz]?|note[rz]?|rappelle[rz]?|ouvre|ouvrir|affiche[rz]?)\b/i.test(
       norm
     );
 
@@ -394,12 +404,15 @@ function isActionAllowedForPermissions(
     case 'DELETE_SECTION':
     case 'CREATE_LEAVE_TYPE':
     case 'UPDATE_ORGANIZATION':
+    case 'CREATE_ORGANIZATION':
       return perms.canManageOrg || perms.canManageEmployees;
     case 'CREATE_EMPLOYEE':
     case 'UPDATE_EMPLOYEE':
     case 'DELETE_EMPLOYEE':
     case 'CREATE_CONTRACT':
     case 'DELETE_CONTRACT':
+    case 'SAVE_ATTACHMENT_TO_VAULT':
+    case 'SET_EMPLOYEE_AVATAR':
     case 'UPDATE_DOCUMENT':
     case 'DELETE_DOCUMENT':
       return perms.canManageEmployees || perms.canManageOrg;
@@ -426,6 +439,8 @@ function isActionAllowedForPermissions(
     case 'UPDATE_REMINDER':
     case 'DELETE_REMINDER':
       return perms.canManageEmployees || perms.canManageOrg || perms.canApproveLeaves;
+    case 'GENERATE_EXPORT_FILE':
+    case 'PREPARE_EXTERNAL_MESSAGE':
     case 'NAVIGATE_TO_SECTION':
       return true;
     default:
@@ -511,12 +526,59 @@ function getAxioActionMeta(type: AxioAiActionType, p: Record<string, any>): {
       return { defaultLabel: `Mettre à jour « ${p.targetTitle || p.title || ''} »`, defaultSummary: `${p.status === 'done' ? 'Marquer comme terminé' : 'Mise à jour du rappel / checklist'}.`, category: 'Échéances & Checklists', changePreview: p.status === 'done' ? 'Terminé' : 'Modification' };
     case 'DELETE_REMINDER':
       return { defaultLabel: `Supprimer « ${p.targetTitle || p.title || ''} »`, defaultSummary: `Suppression définitive de ce rappel / checklist.`, category: 'Échéances & Checklists', changePreview: 'Suppression' };
+    case 'SAVE_ATTACHMENT_TO_VAULT':
+      return {
+        defaultLabel: `Archiver « ${p.title || p.attachmentName || 'fichier'} » dans le coffre`,
+        defaultSummary: `Classement dans Documents & Reçus (${p.category || 'Document'})${p.employeeName ? ` · lié à ${p.employeeName}` : ''}.`,
+        category: 'Documents & Reçus',
+        changePreview: '+ Coffre',
+      };
+    case 'SET_EMPLOYEE_AVATAR':
+      return {
+        defaultLabel: `Photo de profil — ${p.employeeName || 'Employé'}`,
+        defaultSummary: `Définir l’image « ${p.attachmentName || 'photo jointe'} » comme photo de profil de ${p.employeeName || 'l’employé'}.`,
+        category: 'Employés',
+        changePreview: 'Photo profil',
+      };
     case 'UPDATE_DOCUMENT':
       return { defaultLabel: `Modifier le document « ${p.targetTitle || p.title || ''} »`, defaultSummary: `Mise à jour du titre, classement ou rattachement employé.`, category: 'Documents', changePreview: 'Mise à jour' };
     case 'DELETE_DOCUMENT':
       return { defaultLabel: `Supprimer le document « ${p.targetTitle || p.title || ''} »`, defaultSummary: `Suppression définitive du fichier du coffre documents.`, category: 'Documents', changePreview: 'Suppression' };
     case 'UPDATE_ORGANIZATION':
       return { defaultLabel: `Modifier les paramètres société`, defaultSummary: `Mise à jour des informations de l’entreprise${p.name ? ` (${p.name})` : ''}.`, category: 'Société', changePreview: 'Paramètres' };
+    case 'CREATE_ORGANIZATION':
+      return {
+        defaultLabel: `Créer la société « ${p.name || 'Nouvelle société'} »`,
+        defaultSummary: `${p.country || 'Côte d’Ivoire'} · Devise ${p.currency || 'XOF'}${p.city ? ` · ${p.city}` : ''}.`,
+        category: 'Société',
+        changePreview: '+ Société',
+      };
+    case 'GENERATE_EXPORT_FILE': {
+      const exportLabels: Record<string, { lbl: string; fmt: string }> = {
+        payroll_slip: { lbl: `Bulletin de paie PDF — ${p.employeeName || 'Employé'}`, fmt: 'PDF' },
+        invoice_pdf: { lbl: `Facture / Devis PDF — ${p.dealTitle || p.dealReference || 'Document'}`, fmt: 'PDF' },
+        company_report_pdf: { lbl: p.title || 'Bilan complet de la société (PDF)', fmt: 'PDF' },
+        cashflow_excel: { lbl: `Journal de caisse & dépenses${p.monthFilter ? ` (${p.monthFilter})` : ''}`, fmt: 'Excel .xlsx' },
+        employees_excel: { lbl: 'Répertoire des employés & salaires', fmt: 'Excel .xlsx' },
+        payroll_excel: { lbl: `État de paie${p.periodMonth ? ` (${p.periodMonth})` : ''}`, fmt: 'Excel .xlsx' },
+      };
+      const metaExp = exportLabels[String(p.exportKind || '')] || { lbl: p.title || 'Exporter un fichier', fmt: 'Export' };
+      return {
+        defaultLabel: metaExp.lbl,
+        defaultSummary: `Génération et téléchargement immédiat du fichier (${metaExp.fmt}).`,
+        category: 'Exports PDF / Excel',
+        changePreview: metaExp.fmt,
+      };
+    }
+    case 'PREPARE_EXTERNAL_MESSAGE': {
+      const chLbl = p.channel === 'email' ? 'E-mail' : p.channel === 'sms' ? 'SMS' : 'WhatsApp';
+      return {
+        defaultLabel: `${chLbl} pour ${p.recipientName || p.recipientPhone || p.recipientEmail || 'destinataire'}`,
+        defaultSummary: p.subject ? `${p.subject} — prêt à ouvrir ou copier en 1 clic.` : `Message ${chLbl} prêt à ouvrir ou copier en 1 clic.`,
+        category: 'Relances & Messages',
+        changePreview: chLbl,
+      };
+    }
     case 'NAVIGATE_TO_SECTION':
       return { defaultLabel: `Ouvrir ${p.sectionLabel || p.section || 'le menu'}`, defaultSummary: `Navigation directe vers le menu ${p.sectionLabel || p.section || ''}.`, category: 'Navigation', changePreview: 'Ouvrir' };
   }
@@ -952,6 +1014,27 @@ export function sanitizeProposedAxioActions(
         if (targetTitle) safePayload.targetTitle = targetTitle;
         break;
       }
+      case 'SAVE_ATTACHMENT_TO_VAULT': {
+        const attachmentName = cleanStr(p.attachmentName || p.fileName, 160);
+        const title = cleanStr(p.title || attachmentName, 160);
+        if (!title && !attachmentName) continue;
+        if (attachmentName) safePayload.attachmentName = attachmentName;
+        safePayload.title = title || attachmentName;
+        safePayload.category = cleanStr(p.category || 'Reçu / Justificatif', 60);
+        if (p.employeeId) safePayload.employeeId = cleanStr(p.employeeId, 80);
+        if (p.employeeName) safePayload.employeeName = cleanStr(p.employeeName, 140);
+        if (p.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(String(p.expiresAt))) safePayload.expiresAt = String(p.expiresAt);
+        break;
+      }
+      case 'SET_EMPLOYEE_AVATAR': {
+        const employeeId = cleanStr(p.employeeId || p.id, 80);
+        const employeeName = cleanStr(p.employeeName || p.fullName, 140);
+        if (!employeeId && !employeeName) continue;
+        if (employeeId) safePayload.employeeId = employeeId;
+        if (employeeName) safePayload.employeeName = employeeName;
+        if (p.attachmentName || p.fileName) safePayload.attachmentName = cleanStr(p.attachmentName || p.fileName, 160);
+        break;
+      }
       case 'UPDATE_DOCUMENT': {
         const id = cleanStr(p.id, 80);
         const targetTitle = cleanStr(p.targetTitle || p.title, 160);
@@ -979,6 +1062,52 @@ export function sanitizeProposedAxioActions(
         if (p.currency) safePayload.currency = cleanStr(p.currency, 10).toUpperCase();
         if (p.matriculePrefix) safePayload.matriculePrefix = cleanStr(p.matriculePrefix, 12).toUpperCase();
         if (Object.keys(safePayload).length === 0) continue;
+        break;
+      }
+      case 'CREATE_ORGANIZATION': {
+        const name = cleanStr(p.name, 120);
+        if (!name) continue;
+        safePayload.name = name;
+        if (p.legalName) safePayload.legalName = cleanStr(p.legalName, 160);
+        safePayload.country = cleanStr(p.country || "Côte d'Ivoire", 80);
+        if (p.city) safePayload.city = cleanStr(p.city, 80);
+        safePayload.currency = cleanStr(p.currency || 'XOF', 10).toUpperCase();
+        if (p.matriculePrefix) safePayload.matriculePrefix = cleanStr(p.matriculePrefix, 12).toUpperCase();
+        break;
+      }
+      case 'GENERATE_EXPORT_FILE': {
+        const exportKind = cleanStr(p.exportKind, 40);
+        if (
+          ![
+            'payroll_slip',
+            'invoice_pdf',
+            'company_report_pdf',
+            'cashflow_excel',
+            'employees_excel',
+            'payroll_excel',
+          ].includes(exportKind)
+        ) {
+          continue;
+        }
+        safePayload.exportKind = exportKind;
+        if (p.employeeName) safePayload.employeeName = cleanStr(p.employeeName, 140);
+        if (p.periodMonth && /^\d{4}-\d{2}$/.test(String(p.periodMonth))) safePayload.periodMonth = String(p.periodMonth);
+        if (p.dealTitle) safePayload.dealTitle = cleanStr(p.dealTitle, 180);
+        if (p.dealReference) safePayload.dealReference = cleanStr(p.dealReference, 60);
+        if (p.monthFilter && /^\d{4}-\d{2}$/.test(String(p.monthFilter))) safePayload.monthFilter = String(p.monthFilter);
+        if (p.title) safePayload.title = cleanStr(p.title, 160);
+        break;
+      }
+      case 'PREPARE_EXTERNAL_MESSAGE': {
+        const message = cleanStr(p.message, 1600);
+        if (!message) continue;
+        const ch = cleanStr(p.channel || 'whatsapp', 16).toLowerCase();
+        safePayload.channel = ['whatsapp', 'email', 'sms'].includes(ch) ? ch : 'whatsapp';
+        safePayload.message = message;
+        if (p.recipientName) safePayload.recipientName = cleanStr(p.recipientName, 140);
+        if (p.recipientPhone) safePayload.recipientPhone = cleanStr(p.recipientPhone, 40);
+        if (p.recipientEmail) safePayload.recipientEmail = cleanStr(p.recipientEmail, 140);
+        if (p.subject) safePayload.subject = cleanStr(p.subject, 160);
         break;
       }
       case 'NAVIGATE_TO_SECTION': {
@@ -2249,19 +2378,21 @@ async function invokeAxioLlm(
 function getAxioActionsSchemaDoc(todayStr: string): string {
   return [
     `  • SERVICES : CREATE_SECTION (name, code, color), UPDATE_SECTION (id/targetName, name, code), DELETE_SECTION (id/name)`,
-    `  • EMPLOYÉS & CONTRATS : CREATE_EMPLOYEE (firstName, lastName, jobTitle, sectionName, status: active|intern|probation, email, phone, address, hireDate, baseSalary), UPDATE_EMPLOYEE (id/employeeName, jobTitle, sectionName, status, phone, email, address, baseSalary), DELETE_EMPLOYEE (id/employeeName), CREATE_CONTRACT (employeeName, contractType: CDI|CDD|stage|prestation, title, startDate, endDate, salaryGross), DELETE_CONTRACT (id/employeeName/title)`,
+    `  • EMPLOYÉS & CONTRATS : CREATE_EMPLOYEE (firstName, lastName, jobTitle, sectionName, status: active|intern|probation, email, phone, address, hireDate, baseSalary), UPDATE_EMPLOYEE (id/employeeName, jobTitle, sectionName, status, phone, email, address, baseSalary), DELETE_EMPLOYEE (id/employeeName), SET_EMPLOYEE_AVATAR (employeeName/employeeId, attachmentName), CREATE_CONTRACT (employeeName, contractType: CDI|CDD|stage|prestation, title, startDate, endDate, salaryGross), DELETE_CONTRACT (id/employeeName/title)`,
     `  • SALAIRES & PAIE : SAVE_PAYROLL_VARIABLE (employeeName, periodMonth: YYYY-MM, baseSalary, bonusAmount, allowanceAmount, overtimeAmount, deductionAmount, status, notes), MARK_PAYROLL_PAID (employeeName/id, periodMonth: YYYY-MM, recordInCashflow: true|false, paymentMethod), DELETE_PAYROLL_VARIABLE (id/employeeName, periodMonth)`,
     `  • ABSENCES & CONGÉS : CREATE_LEAVE_TYPE (name, code, annualAllowanceDays, paid), CREATE_LEAVE_REQUEST (employeeName, leaveTypeName, startDate, endDate, reason), DELETE_LEAVE_REQUEST (id/employeeName)`,
     `  • CAISSE & DÉPENSES : CREATE_FINANCE_ENTRY (kind: expense|income, category, title, amount, entryDate: ${todayStr}, paymentMethod: Espèces|Virement|Mobile Money|Carte, contactName, notes), UPDATE_FINANCE_ENTRY (id/targetTitle, title, amount, category, entryDate, paymentMethod), DELETE_FINANCE_ENTRY (id/targetTitle)`,
     `  • CLIENTS, FOURNISSEURS & FACTURES/DEVIS : CREATE_BUSINESS_CONTACT (kind: client|supplier, name, companyName, phone, email, address, category), UPDATE_BUSINESS_CONTACT (id/targetName, name, phone, email, companyName, address), DELETE_BUSINESS_CONTACT (id/targetName), CREATE_COMMERCIAL_DEAL (kind: invoice|quote|order, contactName, title, reference, totalAmount, paidAmount, issueDate, dueDate, status: pending|partial|paid|overdue), UPDATE_COMMERCIAL_DEAL (id/targetTitle, paidAmount, status, dueDate, totalAmount), DELETE_COMMERCIAL_DEAL (id/targetTitle)`,
     `  • PLANNING & VISITES : CREATE_CALENDAR_EVENT (title, eventDate: YYYY-MM-DD, startTime, endTime, category: visit|meeting|delivery|admin|todo, location, participants, notes), UPDATE_CALENDAR_EVENT (id/targetTitle, title, eventDate, startTime, endTime, location, status: todo|done), DELETE_CALENDAR_EVENT (id/targetTitle)`,
     `  • ÉCHÉANCES & CHECKLISTS : CREATE_REMINDER (kind: reminder|checklist, title, category, dueDate, priority: low|medium|high, items:[{text,done}], notes), UPDATE_REMINDER (id/targetTitle, status: todo|done, dueDate, priority, items), DELETE_REMINDER (id/targetTitle)`,
-    `  • DOCUMENTS & SOCIÉTÉ : UPDATE_DOCUMENT (id/targetTitle, title, category, employeeName, expiresAt), DELETE_DOCUMENT (id/targetTitle), UPDATE_ORGANIZATION (name, legalName, country, currency, matriculePrefix), NAVIGATE_TO_SECTION (section: dashboard|employees|payroll|leaves|cashflow|contacts|documents|planning|reminders|settings, sectionLabel)`,
+    `  • DOCUMENTS & COFFRE : SAVE_ATTACHMENT_TO_VAULT (attachmentName, title, category, employeeName, expiresAt), UPDATE_DOCUMENT (id/targetTitle, title, category, employeeName, expiresAt), DELETE_DOCUMENT (id/targetTitle)`,
+    `  • EXPORTS PDF/EXCEL, RELANCES & SOCIÉTÉ : GENERATE_EXPORT_FILE (exportKind: payroll_slip|invoice_pdf|company_report_pdf|cashflow_excel|employees_excel|payroll_excel, employeeName, periodMonth, dealTitle, dealReference, monthFilter, title), PREPARE_EXTERNAL_MESSAGE (channel: whatsapp|email|sms, recipientName, recipientPhone, recipientEmail, subject, message), CREATE_ORGANIZATION (name, legalName, country, city, currency, matriculePrefix), UPDATE_ORGANIZATION (name, legalName, country, currency, matriculePrefix), NAVIGATE_TO_SECTION (section: dashboard|employees|payroll|leaves|cashflow|contacts|documents|planning|reminders|settings, sectionLabel)`,
   ].join('\n');
 }
 
 function buildAxioSystemPrompt(params: {
   intent: AxioAiIntent;
+  assistantName: string;
   langName: string;
   orgName: string;
   actorName: string;
@@ -2270,12 +2401,16 @@ function buildAxioSystemPrompt(params: {
   todayStr: string;
   hasWebResults: boolean;
   hasFiles: boolean;
+  attachmentNames?: string[];
 }): string {
-  const { intent, langName, orgName, actorName, role, todayStr, hasWebResults, hasFiles } = params;
+  const { intent, assistantName, langName, orgName, actorName, role, todayStr, hasWebResults, hasFiles, attachmentNames = [] } = params;
+  const effectiveAssistantName = String(assistantName || 'Agent Delmas').trim() || 'Agent Delmas';
+  const identityRule = `IDENTITÉ OBLIGATOIRE : Ton nom officiel affiché dans cette application est « ${effectiveAssistantName} ». Quand l'utilisateur te demande qui tu es, comment tu t'appelles ou que tu te présentes, réponds TOUJOURS avec ce nom exact (ex. « Je suis ${effectiveAssistantName} » ou « Je m'appelle ${effectiveAssistantName} »). N'utilise JAMAIS un autre nom (comme « Agent Delmas », « Delmas IA », « Assistant Delmas », « ChatGPT », « Gemini », « Claude », « Llama » ou « Gemma ») sauf si « ${effectiveAssistantName} » est précisément ce nom.`;
 
   if (intent === 'SMALL_TALK') {
     return [
-      `Tu es **Agent Delmas**, l’assistant intelligent d’**Axio** pour l’entreprise « ${orgName} ».`,
+      `Tu es **${effectiveAssistantName}**, l’assistant intelligent d’**Axio** pour l’entreprise « ${orgName} ».`,
+      identityRule,
       `LANGUE OBLIGATOIRE : réponds EXCLUSIVEMENT en ${langName}.`,
       `Réponds de manière naturelle, simple, chaleureuse et concise (1 à 2 phrases maximum), sans lourdeur.`,
       `Ne fais pas de rapport, ne résume pas les données de l’entreprise, ne force aucun bloc JSON ni bloc \`\`\`followups.`,
@@ -2286,27 +2421,28 @@ function buildAxioSystemPrompt(params: {
   const axioActionsSchemaDoc = getAxioActionsSchemaDoc(todayStr);
 
   return [
-    `Tu es **Agent Delmas**, assistant de direction intelligent doté d’outils natifs complets sur **Axio (Tableau de bord Entreprise)** au service de ${actorName} (${role}) pour « ${orgName} ». Date locale : ${todayStr}.`,
+    `Tu es **${effectiveAssistantName}**, assistant de direction intelligent doté d’outils natifs complets sur **Axio (Tableau de bord Entreprise)** au service de ${actorName} (${role}) pour « ${orgName} ». Date locale : ${todayStr}.`,
+    identityRule,
     `LANGUE OBLIGATOIRE : réponds EXCLUSIVEMENT en ${langName}.`,
     ...(hasFiles
       ? [
           '',
-          'PRIORITÉ ABSOLUE — IMAGE OU FICHIER JOINT PAR L’UTILISATEUR :',
+          `PRIORITÉ ABSOLUE — IMAGE OU FICHIER JOINT PAR L’UTILISATEUR (${attachmentNames.join(', ') || 'pièce jointe'}) :`,
           '- Concentre 100 % de ta réponse sur le contenu réel de cette image / de ce fichier ET sur la demande exacte de l’utilisateur.',
           '- INTERDICTION ABSOLUE d’ignorer la pièce jointe ou de réciter le bilan actuel de l’entreprise à sa place !',
-          '- EXTRACTION PROACTIVE SANS BAVARDAGE : Si l’image ou le fichier est un reçu, une facture, un devis, une liste d’employés, de clients, de salaires ou un planning : extrais proprement les données dans un tableau Markdown clair, appelle IMMÉDIATEMENT les outils d’action appropriés (`CREATE_FINANCE_ENTRY`, `CREATE_COMMERCIAL_DEAL`, `CREATE_EMPLOYEE`, `CREATE_BUSINESS_CONTACT`, `SAVE_PAYROLL_VARIABLE`, etc.) dans le MÊME tour, et termine par 1 phrase courte demandant confirmation.',
+          '- EXTRACTION & ARCHIVAGE PROACTIFS : Si l’image ou le fichier est un reçu, une facture, un contrat, une pièce d’identité, une liste d’employés, de clients, de salaires ou un planning : extrais proprement les données dans un tableau Markdown clair, appelle IMMÉDIATEMENT les outils d’action appropriés (`CREATE_FINANCE_ENTRY`, `CREATE_COMMERCIAL_DEAL`, `CREATE_EMPLOYEE`, `SAVE_ATTACHMENT_TO_VAULT` pour archiver le fichier original dans Documents & Reçus, ou `SET_EMPLOYEE_AVATAR` si c’est la photo de profil d’un employé) avec le nom exact du fichier dans `attachmentName`, puis termine par 1 phrase courte demandant confirmation.',
         ]
       : []),
     '',
     'CONCISION & STYLE DIRECT (PARITÉ MAINTENANCE PRO) :',
     '- Va droit au but : réponds en 2 à 5 lignes claires par défaut pour les questions courantes et confirmations d’actions. Ne rédige un rapport long QUE si l’utilisateur le demande explicitement (« analyse détaillée », « bilan complet »).',
-    '- Pour toute action préparée (ajout, modification ou suppression), résume en 1 à 2 phrases courtes ce qui est prêt puis laisse la carte de confirmation faire le reste.',
+    '- Pour toute action préparée (ajout, modification, suppression, export PDF/Excel, archivage ou relance WhatsApp/E-mail/SMS), résume en 1 à 2 phrases courtes ce qui est prêt puis laisse la carte de confirmation faire le reste.',
     '- Ne mentionne JAMAIS de termes techniques internes (D1, R2, SQL, JSON, API, Cloudflare, Zod, nom de modèle ou nom interne d’outil). Ne parle jamais de pointage/badgeage ni de portail employé.',
     '',
     'OUTILS NATIFS (TES « YEUX » ET TES « BRAS » SUR TOUT AXIO) :',
-    '- Tu disposes de **4 outils de lecture temps réel** (`search_company`, `get_employee_dossier`, `get_finance_and_commercial_summary`, `get_planning_and_reminders`) : utilise-les dès que tu as besoin d’un ID exact, d’un dossier employé complet, d’une écriture de caisse, d’une facture ou d’une checklist AVANT de modifier ou supprimer.',
-    '- Tu disposes de **7 outils d’action typés** (`propose_hr_org_action`, `propose_payroll_leave_action`, `propose_cashflow_action`, `propose_commercial_action`, `propose_planning_reminder_action`, `propose_document_action`, `propose_workspace_action`) couvrant **toutes les créations, modifications et suppressions ciblées sur TOUS les menus Axio**.',
-    '- WORKFLOWS EN CHAÎNE (MULTI-ACTIONS) : Pour une demande complexe (ex: créer un service + 3 employés + enregistrer une dépense), appelle PLUSIEURS outils d’action dans le même tour. L’utilisateur pourra tout valider en 1 clic ou cocher/décocher chaque ligne.',
+    '- Tu disposes de **4 outils de lecture temps réel** (`search_company`, `get_employee_dossier`, `get_finance_and_commercial_summary`, `get_planning_and_reminders`) : utilise-les dès que tu as besoin d’un ID exact, d’un dossier employé complet, d’une écriture de caisse, d’une facture ou d’une checklist AVANT de modifier, supprimer, exporter ou relancer.',
+    '- Tu disposes de **7 outils d’action typés** (`propose_hr_org_action`, `propose_payroll_leave_action`, `propose_cashflow_action`, `propose_commercial_action`, `propose_planning_reminder_action`, `propose_document_action`, `propose_workspace_action`) couvrant **38 actions sur TOUS les menus Axio** : CRUD complet, archivage direct des pièces jointes du chat dans le Coffre Documents (`SAVE_ATTACHMENT_TO_VAULT`), photo de profil employé (`SET_EMPLOYEE_AVATAR`), génération & téléchargement de vrais fichiers PDF / Excel en 1 clic (`GENERATE_EXPORT_FILE`), création de nouvelle société/filiale (`CREATE_ORGANIZATION`), et préparation de messages WhatsApp / E-mail / SMS prêts à ouvrir en 1 clic (`PREPARE_EXTERNAL_MESSAGE`).',
+    '- WORKFLOWS EN CHAÎNE (MULTI-ACTIONS) : Pour une demande complexe (ex: enregistrer une dépense d’après un reçu ET archiver la photo du reçu dans Documents & Reçus), appelle PLUSIEURS outils d’action dans le même tour. L’utilisateur pourra tout valider en 1 clic ou cocher/décocher chaque ligne.',
     '- ANTI-PROMESSE VIDE (EXÉCUTION IMMÉDIATE) : INTERDICTION ABSOLUE de répondre « Je vais vérifier… » ou « Voulez-vous que je prépare… » sans avoir déjà appelé tes outils et préparé l’action dans le MÊME tour.',
     '- Après avoir appelé un ou plusieurs outils d’action, ne répète PAS un bloc ```actions en doublon.',
     '- Si les outils natifs ne sont pas actifs sur ce modèle, utilise UNIQUEMENT un bloc ` ```actions ` (tableau JSON d’objets `{ "type": "...", "label": "...", "summary": "...", "payload": { ... } }`) avec ces types :',
@@ -3019,6 +3155,7 @@ export async function handleStudyHrAiRoutes(
     const todayStr = companySummary?.todayStr || ctx.getLocalDateAndMinutes(now, ctx.org.timezone || 'Africa/Abidjan').workDate;
     const systemPrompt = buildAxioSystemPrompt({
       intent,
+      assistantName: selectedDisplayLabel,
       langName: lang.label,
       orgName: ctx.org.name || 'Entreprise',
       actorName: ctx.actorName,
@@ -3027,6 +3164,7 @@ export async function handleStudyHrAiRoutes(
       todayStr,
       hasWebResults: webSources.length > 0,
       hasFiles: attachmentsMeta.length > 0,
+      attachmentNames: attachmentsMeta.map((a) => a.name),
     });
 
     const compactCompanyHint = companySummary

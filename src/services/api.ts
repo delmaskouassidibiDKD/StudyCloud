@@ -486,7 +486,10 @@ export async function sendChatMessageToAi(params: {
       );
 
       const sysMsg = (Array.isArray(params.history) ? params.history : (Array.isArray(params.messages) ? params.messages : [])).find((m: any) => m.role === 'system')?.content;
-      let systemText = sysMsg || "Tu es l'intelligence pédagogique centrale autonome de StudyCloud (Gemini / Delmas IA). Réponds en français structuré avec rigueur pédagogique et formules LaTeX si nécessaire.";
+      const fallbackAssistantLabel = String((params as any).assistantName || 'Delmas IA').trim() || 'Delmas IA';
+      let systemText =
+        sysMsg ||
+        `Tu es **${fallbackAssistantLabel}**, l'assistant intelligent officiel de StudyCloud. IDENTITÉ OBLIGATOIRE : Ton nom officiel affiché dans cette application est « ${fallbackAssistantLabel} ». Si on te demande qui tu es ou comment tu t'appelles, réponds TOUJOURS « Je suis ${fallbackAssistantLabel} » / « Je m'appelle ${fallbackAssistantLabel} ». Réponds en français structuré avec rigueur pédagogique et formules LaTeX si nécessaire.`;
       const docBody = String(params.attachedFileContent || params.documentContent || params.file_content || '').trim();
       const docTitle = String(params.attachedFileName || params.fileName || params.file_name || "Document d'étude").trim();
       if (docBody && !systemText.includes(docBody.slice(0, 120))) {
@@ -739,7 +742,8 @@ export async function sendChatMessageToAi(params: {
           /^(?:oui\s*,?\s*)?(?:continue|la suite|poursuis|poursuivre|encha[îi]ne|suite\s+s'il\s+te\s+pla[îi]t)/i.test(params.prompt || params.message || '')
         );
 
-        let systemText = "Tu es Delmas IA, l'assistant d'étude officiel de StudyCloud. Réponds en français structuré avec rigueur pédagogique et formules LaTeX si nécessaire.";
+        const fallbackAssistantLabel = String((params as any).assistantName || 'Delmas IA').trim() || 'Delmas IA';
+        let systemText = `Tu es **${fallbackAssistantLabel}**, l'assistant d'étude officiel de StudyCloud. IDENTITÉ OBLIGATOIRE : Ton nom officiel est « ${fallbackAssistantLabel} ». Si on te demande qui tu es, réponds toujours avec ce nom exact. Réponds en français structuré avec rigueur pédagogique et formules LaTeX si nécessaire.`;
         if (isContinuation) {
           systemText += "\n\n[ORDRE DE CONTINUATION DIRECTE] : L'étudiant demande de poursuivre la réponse précédente. Ne recommence pas du début, ne répète rien et commence directement par la suite utile (ex: numéro de question suivante ou calcul suivant).";
         }
@@ -1380,6 +1384,7 @@ export async function sendDelmasChatMessage(params: {
   history?: Array<{ role: string; content: string }>;
   geminiApiKey?: string;
   selectedModel?: string;
+  assistantName?: string;
   powerLevel?: 'standard' | 'puissant' | 'ultra';
   delmasMode?: 'standard' | 'powerful';
   signal?: AbortSignal;
@@ -1395,6 +1400,15 @@ export async function sendDelmasChatMessage(params: {
 }> {
   const dedicatedAiUrl = getAiWorkerUrl().replace(/\/+$/, '');
   const userGeminiApiKey = (params.geminiApiKey || getGeminiApiKey()).trim();
+  const effectiveAssistantName = String(params.assistantName || 'Delmas IA').trim() || 'Delmas IA';
+  const identitySystemMessage = {
+    role: 'system',
+    content: `Tu es **${effectiveAssistantName}**, l'assistant intelligent de StudyCloud. IDENTITÉ OBLIGATOIRE : Ton nom officiel affiché dans cette application est « ${effectiveAssistantName} ». Quand l'utilisateur te demande qui tu es, comment tu t'appelles ou que tu te présentes, réponds TOUJOURS avec ce nom exact (« Je suis ${effectiveAssistantName} » / « Je m'appelle ${effectiveAssistantName} »). N'utilise JAMAIS un autre nom (comme « Agent Delmas », « Delmas IA », « ChatGPT », « Gemini », « Claude », « Llama » ou « Gemma ») sauf si « ${effectiveAssistantName} » est précisément ce nom.`,
+  };
+  const historyWithIdentity = [
+    identitySystemMessage,
+    ...(params.history || []).filter((m) => m.role !== 'system'),
+  ];
 
   // Si un modèle spécifique ou un niveau de puissance est choisi dans l'en-tête d'Assistant Delmas,
   // passer directement par le routeur IA StudyCloud unifié (respecte crédits payants & niveaux de puissance)
@@ -1407,24 +1421,25 @@ export async function sendDelmasChatMessage(params: {
       const unified = await sendChatMessageToAi({
         prompt: params.message,
         message: params.message,
-        messages: params.history || [],
-        history: params.history || [],
+        messages: historyWithIdentity,
+        history: historyWithIdentity,
         userId: uid && uid !== 'default-user' ? uid : undefined,
         appId: 'assistant-delmas',
         selectedModel: params.selectedModel.trim(),
         model: params.selectedModel.trim(),
+        assistantName: effectiveAssistantName,
         delmasMode: params.delmasMode || (params.selectedModel.startsWith('@cf/') ? 'standard' : 'powerful'),
         powerLevel: params.powerLevel || 'standard',
         skipChatHistory: true,
         apiKey: userGeminiApiKey || undefined,
         signal: params.signal,
         abortSignal: params.signal,
-      });
+      } as any);
       if (unified && (unified.response || (unified as any).chat_response)) {
         return {
           success: true,
           response: String(unified.response || (unified as any).chat_response || ''),
-          model: unified.model || params.selectedModel,
+          model: effectiveAssistantName,
           truncated: Boolean(unified.truncated),
         } as any;
       }
@@ -1540,9 +1555,9 @@ export async function sendDelmasChatMessage(params: {
   return {
     success: true,
     response: isGreeting || !params.message
-      ? "Bonjour ! Je suis **Delmas**, ton assistant et tuteur personnel StudyCloud. Je suis ravi de discuter avec toi ! Comment puis-je t'aider aujourd'hui dans tes cours, devoirs ou révisions ?"
-      : `Bonjour ! Je suis **Delmas**, ton tuteur StudyCloud. J'ai bien reçu ton message : « *${params.message.slice(0, 100)}* ».\n\nJe suis prêt à t'accompagner ! Peux-tu me préciser le point de cours, l'exercice ou la formule que tu souhaites réviser ?`,
-    model: 'Delmas IA',
+      ? `Bonjour ! Je suis **${effectiveAssistantName}**, votre assistant personnel StudyCloud. Je suis ravi de discuter avec vous ! Comment puis-je vous aider aujourd'hui ?`
+      : `Bonjour ! Je suis **${effectiveAssistantName}**, votre assistant StudyCloud. J'ai bien reçu votre message : « *${params.message.slice(0, 100)}* ».\n\nJe suis prêt à vous accompagner ! Comment puis-je vous aider ?`,
+    model: effectiveAssistantName,
   };
 }
 
