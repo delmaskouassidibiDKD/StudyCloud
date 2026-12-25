@@ -1245,10 +1245,10 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
   }, [conversations, historySearchQuery]);
 
   const quickPrompts = [
-    { icon: <TrendingUp className="w-3.5 h-3.5 text-orange-400" />, text: 'Analyse mes ventes livrées, mes marges et propose un plan concret.' },
-    { icon: <Package className="w-3.5 h-3.5 text-amber-400" />, text: 'Quels produits dois-je réapprovisionner ou mettre en avant en priorité ?' },
-    { icon: <FileCheck2 className="w-3.5 h-3.5 text-sky-400" />, text: 'Quelles fiches produits dois-je améliorer pour convertir davantage ?' },
-    { icon: <Receipt className="w-3.5 h-3.5 text-emerald-400" />, text: 'Comment préparer une offre promotionnelle rentable sans réduire ma marge ?' },
+    { icon: <TrendingUp className="w-3.5 h-3.5 text-orange-400" />, shortLabel: 'Analyse ventes & marges', text: 'Analyse mes ventes livrées, mes marges et propose un plan concret.' },
+    { icon: <Package className="w-3.5 h-3.5 text-amber-400" />, shortLabel: 'Stocks prioritaires', text: 'Quels produits dois-je réapprovisionner ou mettre en avant en priorité ?' },
+    { icon: <FileCheck2 className="w-3.5 h-3.5 text-sky-400" />, shortLabel: 'Améliorer mes fiches', text: 'Quelles fiches produits dois-je améliorer pour convertir davantage ?' },
+    { icon: <Receipt className="w-3.5 h-3.5 text-emerald-400" />, shortLabel: 'Offre promo rentable', text: 'Comment préparer une offre promotionnelle rentable sans réduire ma marge ?' },
   ];
 
   if ((!open && !showPaidCreditsModal) || typeof document === 'undefined') return null;
@@ -1637,26 +1637,27 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
           }}
         >
           {messages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-2 space-y-4">
-              <div className="p-3 rounded-3xl bg-zinc-800/70 border border-zinc-700/70 shadow-lg">
+            <div className="h-full flex flex-col items-center justify-center text-center px-2 space-y-2.5 sm:space-y-4">
+              <div className="p-2 sm:p-3 rounded-2xl sm:rounded-3xl bg-zinc-800/70 border border-zinc-700/70 shadow-lg scale-75 sm:scale-100 -my-1.5 sm:my-0">
                 <DelmasRobot size={56} variant="blue" />
               </div>
               <div className="space-y-1 max-w-sm">
-                <h3 className="text-base font-black text-white">Assistant IA — {shopName}</h3>
-                <p className="text-xs text-zinc-400 leading-relaxed">
+                <h3 className="text-sm sm:text-base font-black text-white">Assistant IA — {shopName}</h3>
+                <p className="text-[11px] sm:text-xs text-zinc-400 leading-snug sm:leading-relaxed line-clamp-2 sm:line-clamp-none">
                   Connecté en temps réel à vos produits ({data.products.length}), commandes ({data.orders.length}) et documents PDF / images / Excel. Choisissez le modèle IA et sa puissance directement dans l&apos;en-tête ci-dessus.
                 </p>
               </div>
-              <div className="w-full max-w-sm space-y-1.5 pt-1">
-                {quickPrompts.map((qp, idx) => (
+              <div className="w-full max-w-sm grid grid-cols-2 sm:grid-cols-1 gap-1.5 pt-0.5 sm:pt-1">
+                {quickPrompts.slice(0, 4).map((qp, idx) => (
                   <button
                     key={idx}
                     type="button"
                     onClick={() => handleSendMessage(qp.text)}
-                    className="w-full text-left px-3 py-2.5 rounded-xl bg-[#252830] hover:bg-[#2d313b] border border-zinc-700/70 text-xs text-zinc-200 font-semibold flex items-center gap-2.5 cursor-pointer transition active:scale-[0.99]"
+                    className="w-full text-left px-2 py-1.5 sm:px-3 sm:py-2.5 rounded-lg sm:rounded-xl bg-[#252830] hover:bg-[#2d313b] border border-zinc-700/70 text-[10.5px] sm:text-xs text-zinc-200 font-semibold flex items-center gap-1.5 sm:gap-2.5 cursor-pointer transition active:scale-[0.99]"
                   >
                     <span className="shrink-0">{qp.icon}</span>
-                    <span className="leading-snug">{qp.text}</span>
+                    <span className="sm:hidden leading-tight line-clamp-2">{qp.shortLabel}</span>
+                    <span className="hidden sm:inline leading-snug">{qp.text}</span>
                   </button>
                 ))}
               </div>

@@ -665,7 +665,7 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
           }
         />
 
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 pb-20 md:pb-6 space-y-5">
           {feedback && (
             <div
               className={`p-3 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 ${
@@ -1533,7 +1533,7 @@ export const SchoolProfileAndStructureView: React.FC<SchoolProfileAndStructureVi
         onOpenMobileMenu={onOpenMobileMenu}
       />
 
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 max-w-5xl">
+      <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 pb-20 md:pb-6 space-y-6 max-w-5xl">
         {feedback && (
           <div
             className={`p-3 rounded-lg border text-xs font-medium flex items-center justify-between ${

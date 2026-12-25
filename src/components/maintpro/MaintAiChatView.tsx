@@ -2104,29 +2104,31 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
               <span>Ouverture de la discussion…</span>
             </div>
           ) : messages.length === 0 ? (
-            <div className="max-w-2xl mx-auto py-10 sm:py-16 text-center space-y-7">
-              <div className="flex flex-col items-center gap-4">
-                <DelmasRobot size={62} variant="blue" floating />
-                <div className="space-y-2">
-                  <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            <div className="max-w-2xl mx-auto py-3 sm:py-16 text-center space-y-3.5 sm:space-y-7">
+              <div className="flex flex-col items-center gap-2 sm:gap-4">
+                <div className="scale-75 sm:scale-100 -my-2 sm:my-0">
+                  <DelmasRobot size={62} variant="blue" floating />
+                </div>
+                <div className="space-y-1 sm:space-y-2">
+                  <h2 className="text-base sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
                     {activeModelLabel}
                   </h2>
-                  <p className="text-sm text-slate-500 dark:text-[#9AAAB6] max-w-md mx-auto leading-relaxed">
+                  <p className="text-[11px] sm:text-sm text-slate-500 dark:text-[#9AAAB6] max-w-md mx-auto leading-snug sm:leading-relaxed line-clamp-2 sm:line-clamp-none">
                     Votre assistant technique StudyCloud Maintenance. Posez une question, parlez au micro, importez un devis ou une fiche, ou demandez un tableau et des graphiques.
                   </p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+              <div className="grid grid-cols-2 gap-1.5 sm:gap-3 text-left">
                 {STARTER_SUGGESTIONS.map((s) => (
                   <button
                     key={s.label}
                     type="button"
                     onClick={() => void handleSend(s.prompt)}
-                    className="p-4 rounded-xl border border-slate-200 dark:border-[#293746] bg-slate-50/60 dark:bg-[#1B2632]/70 hover:border-[#2457D6] dark:hover:border-blue-400 transition-colors cursor-pointer space-y-1"
+                    className="px-2.5 py-2 sm:p-4 rounded-lg sm:rounded-xl border border-slate-200 dark:border-[#293746] bg-slate-50/60 dark:bg-[#1B2632]/70 hover:border-[#2457D6] dark:hover:border-blue-400 transition-colors cursor-pointer space-y-0 sm:space-y-1"
                   >
-                    <div className="text-[13px] font-bold text-slate-800 dark:text-[#E7EDF2]">{s.label}</div>
-                    <div className="text-xs text-slate-500 dark:text-[#9AAAB6] line-clamp-2 leading-relaxed">
+                    <div className="text-[11px] sm:text-[13px] font-bold leading-tight text-slate-800 dark:text-[#E7EDF2] line-clamp-2 sm:line-clamp-none">{s.label}</div>
+                    <div className="hidden sm:block text-xs text-slate-500 dark:text-[#9AAAB6] line-clamp-2 leading-relaxed">
                       {s.prompt}
                     </div>
                   </button>

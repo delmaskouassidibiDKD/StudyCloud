@@ -468,7 +468,7 @@ export const SchoolSubmissionsInboxView: React.FC<SchoolSubmissionsInboxViewProp
       </div>
 
       {/* Corps en 3 zones hiérarchiques : Niveaux -> Classes & Profs -> Détail relevé */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5">
+      <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-6 pb-20 md:pb-6 space-y-5">
         {hierarchy.length === 0 ? (
           <div className={`rounded-xl border p-10 text-center space-y-2 ${tk.card}`}>
             <Inbox className={`w-8 h-8 mx-auto ${tk.subtle}`} />

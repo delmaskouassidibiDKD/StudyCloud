@@ -3641,7 +3641,7 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
         <TeacherAnimatedBackground />
 
         {/* Contenu au-dessus de l'animation continue : les éléments du haut restent fixes sur bureau, seules les écoles défilent horizontalement */}
-        <div className="relative z-10 flex-1 flex flex-col h-full min-h-0 overflow-y-auto md:overflow-hidden overflow-x-hidden px-2.5 sm:px-6 lg:px-8 pt-1.5 sm:pt-2 pb-8 md:pb-4 space-y-1.5">
+        <div className="relative z-10 flex-1 flex flex-col h-full min-h-0 overflow-y-auto md:overflow-hidden overflow-x-hidden px-2.5 sm:px-6 lg:px-8 pt-1.5 sm:pt-2 pb-16 md:pb-4 space-y-1.5">
         
         {/* ----------------------------------------------------------------------- */}
         {/* EN-TÊTE COMPACT EN HAUT :                                               */}
@@ -4643,10 +4643,14 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
           type="button"
           onClick={() => setSchoolAiDrawerOpen(true)}
           title="Ouvrir Assistant Delmas (École)"
-          className="md:hidden fixed bottom-4 left-4 z-[100020] h-11 pl-2.5 pr-3.5 rounded-full bg-[#0e1e3a] border border-blue-500/70 text-blue-100 shadow-xl flex items-center gap-2 cursor-pointer active:scale-95"
+          className={`md:hidden fixed ${
+            viewerExpandLevel >= 3
+              ? 'bottom-4'
+              : 'bottom-[calc(74px+env(safe-area-inset-bottom,0px))]'
+          } left-3 z-[99990] h-9 pl-2 pr-3 rounded-full bg-[#0e1e3a] border border-blue-500/70 text-blue-100 shadow-xl flex items-center gap-1.5 cursor-pointer active:scale-95`}
         >
-          <DelmasRobot size={24} variant="blue" />
-          <span className="text-xs font-extrabold">Assistant Delmas</span>
+          <DelmasRobot size={20} variant="blue" />
+          <span className="text-[11px] font-extrabold">Assistant Delmas</span>
         </button>
       )}
 

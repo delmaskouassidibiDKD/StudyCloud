@@ -1854,7 +1854,7 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            <div className="grid grid-cols-1 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-1 gap-1.5">
               {SCHOOL_AI_CAPABILITIES.map((cap, i) => (
                 <button
                   key={i}
@@ -1863,10 +1863,10 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
                     setShowCapabilitiesPanel(false);
                     void handleSendMessage(cap.prompt);
                   }}
-                  className="text-left p-2 rounded-xl bg-[#23252b] hover:bg-[#2a2d35] border border-zinc-700/70 hover:border-blue-500/50 transition cursor-pointer"
+                  className="text-left px-2 py-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-[#23252b] hover:bg-[#2a2d35] border border-zinc-700/70 hover:border-blue-500/50 transition cursor-pointer"
                 >
-                  <div className="text-[11px] font-bold text-white">{cap.title}</div>
-                  <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug">{cap.detail}</div>
+                  <div className="text-[10.5px] sm:text-[11px] font-bold text-white leading-tight line-clamp-2 sm:line-clamp-none">{cap.title}</div>
+                  <div className="hidden sm:block text-[10px] text-zinc-400 mt-0.5 leading-snug">{cap.detail}</div>
                 </button>
               ))}
             </div>
@@ -2096,37 +2096,37 @@ export const SchoolDelmasAssistantDrawer: React.FC<SchoolDelmasAssistantDrawerPr
           }}
         >
           {messages.length === 0 && !isThinking ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center max-h-full my-auto pb-6 px-2">
-              <div className="mb-3 w-12 h-12 rounded-2xl bg-[#26282e] border border-zinc-700 flex items-center justify-center shadow-md">
-                <NoteFlow3DIcon className="w-9 h-9" />
+            <div className="flex-1 flex flex-col items-center justify-center text-center max-h-full my-auto pb-3 sm:pb-6 px-2">
+              <div className="mb-2 sm:mb-3 w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-[#26282e] border border-zinc-700 flex items-center justify-center shadow-md">
+                <NoteFlow3DIcon className="w-7 h-7 sm:w-9 sm:h-9" />
               </div>
 
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 mb-3 rounded-full bg-zinc-800/85 border border-zinc-700/60 shadow-xs">
-                <DelmasRobot size={16} variant="blue" />
-                <span className="text-[11px] font-semibold text-zinc-200 tracking-wide">
+              <div className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-0.5 sm:py-1 mb-2 sm:mb-3 rounded-full bg-zinc-800/85 border border-zinc-700/60 shadow-xs">
+                <DelmasRobot size={15} variant="blue" />
+                <span className="text-[10.5px] sm:text-[11px] font-semibold text-zinc-200 tracking-wide">
                   Assistant Delmas · École
                 </span>
               </div>
 
-              <h2 className="text-lg sm:text-xl font-extrabold text-white mb-2 tracking-tight leading-snug max-w-md px-2">
+              <h2 className="text-sm sm:text-xl font-extrabold text-white mb-1 sm:mb-2 tracking-tight leading-snug max-w-md px-2">
                 {welcomeCopy.title}
               </h2>
 
-              <p className="text-xs sm:text-sm font-medium text-white/75 max-w-xs sm:max-w-sm leading-relaxed px-2 mb-5">
+              <p className="text-[11px] sm:text-sm font-medium text-white/75 max-w-xs sm:max-w-sm leading-snug sm:leading-relaxed px-2 mb-3 sm:mb-5 line-clamp-2 sm:line-clamp-none">
                 {welcomeCopy.subtitle}
               </p>
 
-              {/* Suggestions rapides cliquables */}
-              <div className="w-full max-w-md grid grid-cols-1 gap-2 text-left">
+              {/* Suggestions rapides cliquables (grille 2x2 compacte sur téléphone, intacte sur bureau) */}
+              <div className="w-full max-w-md grid grid-cols-2 sm:grid-cols-1 gap-1.5 sm:gap-2 text-left">
                 {SCHOOL_AI_CAPABILITIES.slice(0, 4).map((cap, idx) => (
                   <button
                     key={idx}
                     type="button"
                     onClick={() => void handleSendMessage(cap.prompt)}
-                    className="px-3 py-2.5 rounded-xl bg-[#26282e] hover:bg-[#2d3038] border border-zinc-700/70 hover:border-blue-500/50 transition cursor-pointer"
+                    className="px-2 py-1.5 sm:px-3 sm:py-2.5 rounded-lg sm:rounded-xl bg-[#26282e] hover:bg-[#2d3038] border border-zinc-700/70 hover:border-blue-500/50 transition cursor-pointer"
                   >
-                    <div className="text-xs font-bold text-white">{cap.title}</div>
-                    <div className="text-[11px] text-zinc-400 mt-0.5">{cap.detail}</div>
+                    <div className="text-[10.5px] sm:text-xs font-bold text-white leading-tight line-clamp-2 sm:line-clamp-none">{cap.title}</div>
+                    <div className="hidden sm:block text-[11px] text-zinc-400 mt-0.5">{cap.detail}</div>
                   </button>
                 ))}
               </div>

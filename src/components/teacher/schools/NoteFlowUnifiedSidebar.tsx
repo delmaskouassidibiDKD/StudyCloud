@@ -7,6 +7,7 @@
  */
 
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Building2,
@@ -30,6 +31,7 @@ import {
 import { NoteFlow3DIcon } from '../../HomeApp3DIcons';
 import { DelmasRobot } from '../../DelmasRobot';
 import type { TeacherDashboardTab } from '../../../utils/teacherNavPersistence';
+import { useViewerExpandLevel } from '../../../utils/viewerExpandManager';
 import { resolveNoteFlowMediaUrl, type SchoolSpaceSummary } from '../../../services/noteflowSchoolsApi';
 import { formatRoleLabelFr, getNfTokens, useNoteFlowSchoolTheme } from './noteflowSchoolTheme';
 
@@ -75,6 +77,7 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
 }) => {
   const { isBlack, toggleBlack } = useNoteFlowSchoolTheme();
   const tk = getNfTokens(isBlack);
+  const viewerExpandLevel = useViewerExpandLevel();
   const [collapsed, setCollapsed] = useState(false);
   const [schoolDropdownOpen, setSchoolDropdownOpen] = useState(false);
 
@@ -559,20 +562,27 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
         {renderSidebarBody(false)}
       </aside>
 
-      {/* Mobile Drawer */}
-      {mobileOpen && (
-        <div
-          className="md:hidden fixed inset-0 z-[100040] bg-slate-950/60 backdrop-blur-[1px] flex"
-          onClick={onCloseMobile}
-        >
+      {/* Mobile Drawer — portail dégagé au-dessus de la barre basse StudyCloud (comme MaintPro / Axio) */}
+      {mobileOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className={`w-72 max-w-[85vw] h-full border-r shadow-2xl ${tk.border}`}
-            onClick={(e) => e.stopPropagation()}
+            className={`md:hidden fixed inset-x-0 top-0 ${
+              viewerExpandLevel >= 3
+                ? 'bottom-0'
+                : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))]'
+            } z-[100040] bg-slate-950/60 backdrop-blur-[1px] flex`}
+            onClick={onCloseMobile}
           >
-            {renderSidebarBody(true)}
-          </div>
-        </div>
-      )}
+            <div
+              className={`w-72 max-w-[85vw] h-full border-r shadow-2xl ${tk.border}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {renderSidebarBody(true)}
+            </div>
+          </div>,
+          document.body
+        )}
     </>
   );
 };
@@ -593,9 +603,9 @@ export const NoteFlowSectionHeader: React.FC<{
 
   return (
     <header
-      className={`h-14 px-4 sm:px-6 border-b flex items-center justify-between gap-3 shrink-0 backdrop-blur-sm ${tk.topbar}`}
+      className={`h-14 px-3 sm:px-6 border-b flex items-center justify-between gap-2 sm:gap-3 shrink-0 backdrop-blur-sm ${tk.topbar}`}
     >
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}

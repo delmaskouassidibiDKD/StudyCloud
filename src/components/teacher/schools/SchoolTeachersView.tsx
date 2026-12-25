@@ -486,7 +486,7 @@ export const SchoolTeachersView: React.FC<SchoolTeachersViewProps> = ({
         }
       />
 
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+      <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 pb-20 md:pb-6 space-y-4">
         {/* Barre de recherche & actions groupées */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="relative w-full sm:max-w-md">

@@ -234,7 +234,7 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
           }
         />
 
-        <div className="flex-1 overflow-y-auto p-6 flex items-center justify-center">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-20 md:pb-6 flex items-center justify-center">
           <div className={`w-full max-w-3xl rounded-xl border p-6 sm:p-8 space-y-6 ${tk.card}`}>
             <div className="flex flex-col sm:flex-row sm:items-center gap-4">
               <div className="w-12 h-12 rounded-xl bg-[#0051c3] text-white flex items-center justify-center shrink-0">
@@ -328,12 +328,12 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
         academicYear={school?.activeAcademicYear}
         onOpenMobileMenu={onOpenMobileMenu}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {terms.length > 0 && (
               <select
                 value={selectedTerm}
                 onChange={(e) => setSelectedTerm(e.target.value)}
-                className={`h-8 px-2.5 rounded-lg text-xs font-medium ${tk.input}`}
+                className={`h-8 px-2 sm:px-2.5 max-w-[116px] sm:max-w-none rounded-lg text-[11px] sm:text-xs font-medium ${tk.input}`}
               >
                 <option value="ALL">Toutes périodes</option>
                 {terms.map((t) => (
@@ -347,7 +347,7 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
               type="button"
               onClick={onRefresh}
               disabled={loading}
-              className={`h-8 px-3 rounded-lg text-xs flex items-center gap-1.5 ${tk.btnSecondary}`}
+              className={`h-8 px-2.5 sm:px-3 rounded-lg text-xs flex items-center gap-1.5 ${tk.btnSecondary}`}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Actualiser</span>
@@ -355,7 +355,7 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
             <button
               type="button"
               onClick={() => onNavigateTab('official_exports')}
-              className={`h-8 px-3 rounded-lg text-xs flex items-center gap-1.5 ${tk.btnPrimary}`}
+              className={`h-8 px-2.5 sm:px-3 rounded-lg text-xs flex items-center gap-1.5 ${tk.btnPrimary}`}
             >
               <Landmark className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Envoi au Ministère</span>
@@ -364,7 +364,7 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
         }
       />
 
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+      <div className="flex-1 overflow-y-auto p-3 sm:p-6 pb-20 md:pb-6 space-y-5 sm:space-y-6">
         {loading && !workspace ? (
           <div className="py-20 flex flex-col items-center justify-center gap-3">
             <Loader2 className="w-6 h-6 animate-spin text-[#0051c3]" />
@@ -582,29 +582,29 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className={`text-[11px] font-semibold uppercase tracking-wide ${tk.tableHead}`}>
-                          <th className="py-2.5 px-4">Classe</th>
-                          <th className="py-2.5 px-3">Niveau</th>
-                          <th className="py-2.5 px-3 text-right">Reçus</th>
-                          <th className="py-2.5 px-3 text-right">Validés</th>
-                          <th className="py-2.5 px-4 w-36">Complétion</th>
+                        <tr className={`text-[10px] sm:text-[11px] font-semibold uppercase tracking-wide ${tk.tableHead}`}>
+                          <th className="py-2 sm:py-2.5 px-2.5 sm:px-4 whitespace-nowrap">Classe</th>
+                          <th className="py-2 sm:py-2.5 px-1.5 sm:px-3 whitespace-nowrap">Niveau</th>
+                          <th className="py-2 sm:py-2.5 px-1.5 sm:px-3 text-right whitespace-nowrap">Reçus</th>
+                          <th className="py-2 sm:py-2.5 px-1.5 sm:px-3 text-right whitespace-nowrap">Validés</th>
+                          <th className="py-2 sm:py-2.5 px-2.5 sm:px-4 min-w-[82px] sm:w-36 whitespace-nowrap">Complétion</th>
                         </tr>
                       </thead>
-                      <tbody className={`divide-y text-xs ${tk.divide}`}>
+                      <tbody className={`divide-y text-[11px] sm:text-xs ${tk.divide}`}>
                         {classProgressRows.slice(0, 12).map((row) => (
                           <tr key={row.id} className={tk.tableRowHover}>
-                            <td className={`py-2.5 px-4 font-semibold ${tk.heading}`}>{row.className}</td>
-                            <td className={`py-2.5 px-3 ${tk.muted}`}>{row.levelName}</td>
-                            <td className={`py-2.5 px-3 text-right tabular-nums font-medium ${tk.text}`}>
+                            <td className={`py-2 sm:py-2.5 px-2.5 sm:px-4 font-semibold ${tk.heading}`}>{row.className}</td>
+                            <td className={`py-2 sm:py-2.5 px-1.5 sm:px-3 ${tk.muted}`}>{row.levelName}</td>
+                            <td className={`py-2 sm:py-2.5 px-1.5 sm:px-3 text-right tabular-nums font-medium whitespace-nowrap ${tk.text}`}>
                               {row.received}
                               {row.expected > 0 ? ` / ${row.expected}` : ''}
                             </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400 font-semibold">
+                            <td className="py-2 sm:py-2.5 px-1.5 sm:px-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400 font-semibold whitespace-nowrap">
                               {row.validated}
                             </td>
-                            <td className="py-2.5 px-4">
-                              <div className="flex items-center gap-2">
-                                <div className={`flex-1 h-1.5 rounded-full overflow-hidden ${isBlack ? 'bg-slate-800' : 'bg-slate-100'}`}>
+                            <td className="py-2 sm:py-2.5 px-2.5 sm:px-4">
+                              <div className="flex items-center gap-1.5 sm:gap-2">
+                                <div className={`flex-1 min-w-[26px] h-1.5 rounded-full overflow-hidden ${isBlack ? 'bg-slate-800' : 'bg-slate-100'}`}>
                                   <div
                                     className={`h-full rounded-full ${
                                       row.pct >= 100
@@ -616,7 +616,7 @@ export const SchoolDashboardOverviewView: React.FC<SchoolDashboardOverviewViewPr
                                     style={{ width: `${row.pct}%` }}
                                   />
                                 </div>
-                                <span className={`text-[11px] font-semibold tabular-nums w-8 text-right ${tk.muted}`}>
+                                <span className={`text-[10.5px] sm:text-[11px] font-semibold tabular-nums shrink-0 text-right ${tk.muted}`}>
                                   {row.pct}%
                                 </span>
                               </div>

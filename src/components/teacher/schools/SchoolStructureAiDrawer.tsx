@@ -311,7 +311,7 @@ Assure-toi que chaque "targetLevels" contient exactement les noms présents dans
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100060] bg-slate-950/60 backdrop-blur-[2px] flex justify-end"
+      className="fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-[100060] bg-slate-950/60 backdrop-blur-[2px] flex justify-end"
       onClick={() => !generating && !applying && onClose()}
     >
       <div
@@ -383,14 +383,14 @@ Assure-toi que chaque "targetLevels" contient exactement les noms présents dans
             <span className={`block text-[11px] font-bold uppercase tracking-wider ${tk.subtle}`}>
               Modèles rapides
             </span>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5">
               {QUICK_PROMPTS.map((qp) => (
                 <button
                   key={qp.label}
                   type="button"
                   disabled={generating}
                   onClick={() => handleGenerate(qp.prompt)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                  className={`px-2 py-1.5 sm:px-2.5 rounded-lg text-[10.5px] sm:text-xs font-medium leading-tight text-left sm:text-center border transition cursor-pointer ${
                     isBlack
                       ? 'bg-[#0b1120] border-slate-700 text-slate-200 hover:border-blue-500'
                       : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-[#0051c3] hover:text-[#0051c3]'

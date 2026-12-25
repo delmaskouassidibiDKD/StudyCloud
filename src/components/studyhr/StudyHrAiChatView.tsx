@@ -99,11 +99,23 @@ const LANGUAGES: Array<{ code: string; short: string; label: string; speechLang:
   { code: 'zh', short: 'ZH', label: '中文', speechLang: 'zh-CN' },
 ];
 
-const QUICK_PROMPTS = [
-  'Combien de personnes ont pointé aujourd’hui et qui est en retard ?',
-  'Trace un graphique des effectifs par section et un résumé complet de l’entreprise.',
-  'Crée les sections Maintenance (sous-sections Mécaniciens, Électriciens) et Stagiaires.',
-  'Rédige une annonce officielle pour prévenir tout le personnel que les salaires sont prêts.',
+const QUICK_PROMPTS: Array<{ shortLabel: string; prompt: string }> = [
+  {
+    shortLabel: 'Pointages & retards du jour',
+    prompt: 'Combien de personnes ont pointé aujourd’hui et qui est en retard ?',
+  },
+  {
+    shortLabel: 'Graphique des effectifs',
+    prompt: 'Trace un graphique des effectifs par section et un résumé complet de l’entreprise.',
+  },
+  {
+    shortLabel: 'Créer des sections',
+    prompt: 'Crée les sections Maintenance (sous-sections Mécaniciens, Électriciens) et Stagiaires.',
+  },
+  {
+    shortLabel: 'Annonce salaires prêts',
+    prompt: 'Rédige une annonce officielle pour prévenir tout le personnel que les salaires sont prêts.',
+  },
 ];
 
 function countWords(text: string): number {
@@ -1584,25 +1596,26 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
               <span>Chargement de la conversation...</span>
             </div>
           ) : messages.length === 0 ? (
-            <div className="mx-auto flex max-w-2xl flex-col items-center justify-center py-6 text-center">
-              <div className="mb-3 flex h-16 w-16 items-center justify-center">
+            <div className="mx-auto flex max-w-2xl flex-col items-center justify-center py-2.5 sm:py-6 text-center">
+              <div className="mb-1.5 sm:mb-3 flex h-12 w-12 sm:h-16 sm:w-16 items-center justify-center scale-75 sm:scale-100">
                 <DelmasRobot size={56} variant="blue" floating />
               </div>
-              <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+              <h3 className="text-sm sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug">
                 Que souhaitez-vous accomplir dans {workspace.organization.name} ?
               </h3>
-              <p className="mt-1.5 max-w-lg text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-1 sm:mt-1.5 max-w-lg text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 line-clamp-2 sm:line-clamp-none">
                 Posez une question en direct sur les présences ou les effectifs, envoyez une photo ou un tableau Excel/PDF pour enregistrer des employés automatiquement, demandez une courbe ou pilotez tous vos menus.
               </p>
-              <div className="mt-6 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="mt-3 sm:mt-6 grid w-full grid-cols-2 gap-1.5 sm:gap-2.5">
                 {QUICK_PROMPTS.map((q) => (
                   <button
-                    key={q}
+                    key={q.prompt}
                     type="button"
-                    onClick={() => handleSend(q)}
-                    className="rounded-3xl border border-slate-300/80 bg-white px-5 py-3.5 text-left text-[13px] font-medium leading-snug text-slate-800 shadow-[0_2px_8px_rgba(15,23,42,0.05)] transition-all hover:-translate-y-0.5 hover:border-indigo-500 hover:bg-indigo-50/70 hover:text-indigo-900 hover:shadow-md cursor-pointer dark:border-white/15 dark:bg-[#131C3A] dark:text-slate-100 dark:shadow-none dark:hover:border-indigo-400/70 dark:hover:bg-indigo-500/15 dark:hover:text-white"
+                    onClick={() => handleSend(q.prompt)}
+                    className="rounded-xl sm:rounded-3xl border border-slate-300/80 bg-white px-2.5 py-2 sm:px-5 sm:py-3.5 text-left text-[11px] sm:text-[13px] font-semibold sm:font-medium leading-tight sm:leading-snug text-slate-800 shadow-[0_2px_8px_rgba(15,23,42,0.05)] transition-all hover:-translate-y-0.5 hover:border-indigo-500 hover:bg-indigo-50/70 hover:text-indigo-900 hover:shadow-md cursor-pointer dark:border-white/15 dark:bg-[#131C3A] dark:text-slate-100 dark:shadow-none dark:hover:border-indigo-400/70 dark:hover:bg-indigo-500/15 dark:hover:text-white"
                   >
-                    <span>{q}</span>
+                    <span className="sm:hidden line-clamp-2">{q.shortLabel}</span>
+                    <span className="hidden sm:inline">{q.prompt}</span>
                   </button>
                 ))}
               </div>
