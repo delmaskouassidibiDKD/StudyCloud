@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-18-v76';
+const DASHBOARD_BUILD_VERSION = '2026-12-25-v80';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -4336,7 +4336,7 @@ function renderDashboardHtml(data) {
   };
 
   return `<!DOCTYPE html>
-<html lang="fr" class="dark">
+<html lang="fr">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -4344,14 +4344,30 @@ function renderDashboardHtml(data) {
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <meta name="theme-color" content="#0c1220">
+  <meta name="theme-color" id="meta-theme-color" content="#F4F3EE">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Tableau de bord">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    // Initialisation synchrone du thème avant premier rendu (zéro flash visuel)
+    (function() {
+      try {
+        var saved = localStorage.getItem('studycloud_dash_theme');
+        var isDark = (saved === 'dark');
+        if (isDark) {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+        }
+        var meta = document.getElementById('meta-theme-color');
+        if (meta) meta.setAttribute('content', isDark ? '#0B1116' : '#F4F3EE');
+      } catch (e) {}
+    })();
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -4359,13 +4375,15 @@ function renderDashboardHtml(data) {
       theme: {
         extend: {
           fontFamily: {
-            sans: ['"Plus Jakarta Sans"', 'sans-serif'],
-            mono: ['"JetBrains Mono"', 'monospace'],
+            sans: ['"Plus Jakarta Sans"', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
           },
           colors: {
             brand: {
-              50: '#fff7ed',
-              500: '#f97316',
+              50: '#fdf8f0',
+              100: '#faecd6',
+              400: '#d8a65a',
+              500: '#c89545',
               600: '#ea580c',
               700: '#c2410c',
             }
@@ -4373,68 +4391,59 @@ function renderDashboardHtml(data) {
         }
       }
     };
-    let _lastSidebarToggle = 0;
-    function toggleSidebar(forceState) {
-      const now = Date.now();
-      const isForced = (typeof forceState === 'boolean');
-      if (!isForced && (now - _lastSidebarToggle < 200)) {
-        return; // Bloque les doubles déclenchements instantanés (onclick + pointerdown/click)
-      }
-      _lastSidebarToggle = now;
-
-      const drawer = document.getElementById('sidebar-drawer');
-      const backdrop = document.getElementById('sidebar-backdrop');
-      if (!drawer || !backdrop) return;
-      const isOpen = drawer.classList.contains('open');
-      const willOpen = isForced ? forceState : !isOpen;
-      if (willOpen) {
-        drawer.classList.add('open');
-        drawer.style.setProperty('transform', 'translateX(0)', 'important');
-        backdrop.classList.remove('hidden');
-        backdrop.style.display = 'block';
-      } else {
-        drawer.classList.remove('open');
-        drawer.style.setProperty('transform', 'translateX(-100%)', 'important');
-        backdrop.classList.add('hidden');
-        backdrop.style.display = 'none';
-      }
-    }
-    window.toggleSidebar = toggleSidebar;
   </script>
   <style>
-    body { font-family: 'Plus Jakarta Sans', sans-serif; background: radial-gradient(circle at top right, #0f172a 0%, #070b14 55%); }
-    .secret-masked { -webkit-text-security: disc; text-security: disc; }
-    .neo-card {
-      background: linear-gradient(180deg, rgba(17, 24, 39, 0.94), rgba(11, 16, 29, 0.96));
-      border: 1px solid rgba(51, 65, 85, 0.72);
-      border-radius: 1rem;
-      box-shadow: 0 12px 30px -10px rgba(0, 0, 0, 0.55);
-      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    /* ===================================================================== */
+    /* DESIGN SYSTEM STUDYCLOUD — MODERNE, AÉRÉ, DOUBLE THÈME CLAIR & SOMBRE */
+    /* ===================================================================== */
+    :root {
+      --sc-canvas: #F4F3EE;
+      --sc-sidebar: #FFFFFF;
+      --sc-topbar: rgba(244, 243, 238, 0.92);
+      --sc-surface: #FFFFFF;
+      --sc-surface-2: #F7F6F2;
+      --sc-surface-3: #EFECE5;
+      --sc-surface-hover: #F5F3EC;
+      --sc-border: #E6E4DC;
+      --sc-border-strong: #D6D3C9;
+      --sc-ink: #14181F;
+      --sc-ink-2: #3F4752;
+      --sc-ink-muted: #767E8A;
+      --sc-active-bg: #16242E;
+      --sc-active-ink: #FFFFFF;
+      --sc-accent: #C89B54;
+      --sc-accent-soft: rgba(200, 155, 84, 0.14);
+      --sc-shadow-card: 0 1px 2px rgba(20, 24, 31, 0.03), 0 8px 24px -16px rgba(20, 24, 31, 0.08);
+      --sc-shadow-sidebar: 1px 0 0 #E6E4DC;
+      --sc-scroll-track: #EFECE5;
+      --sc-scroll-thumb: #CBC7BC;
     }
-    .neo-card:hover {
-      border-color: rgba(71, 85, 105, 0.9);
+
+    html.dark {
+      --sc-canvas: #0B1116;
+      --sc-sidebar: #101821;
+      --sc-topbar: rgba(11, 17, 22, 0.90);
+      --sc-surface: #141E28;
+      --sc-surface-2: #192532;
+      --sc-surface-3: #1F2D3C;
+      --sc-surface-hover: #1C2937;
+      --sc-border: #223040;
+      --sc-border-strong: #304256;
+      --sc-ink: #F2F5F8;
+      --sc-ink-2: #C7D1DC;
+      --sc-ink-muted: #8494A6;
+      --sc-active-bg: #F4F3EE;
+      --sc-active-ink: #121820;
+      --sc-accent: #D6A75E;
+      --sc-accent-soft: rgba(214, 167, 94, 0.16);
+      --sc-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px -14px rgba(0, 0, 0, 0.48);
+      --sc-shadow-sidebar: 1px 0 0 #1E2B39;
+      --sc-scroll-track: #0F1720;
+      --sc-scroll-thumb: #2D3D4F;
     }
-    .accordion-content {
-      max-height: 0;
-      overflow: hidden;
-      transition: max-height 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    .accordion-content.open {
-      max-height: 500px;
-    }
-    .sidebar-drawer {
-      transform: translateX(-100%);
-      transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    .sidebar-drawer.open {
-      transform: translateX(0) !important;
-    }
-    /* Scrollbars confortables et visibles */
-    ::-webkit-scrollbar { width: 7px; height: 7px; }
-    ::-webkit-scrollbar-track { background: #070b14; }
-    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
-    ::-webkit-scrollbar-thumb:hover { background: #f97316; }
-    * { scrollbar-width: thin; scrollbar-color: #334155 #070b14; }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
     html, body {
       height: 100vh;
       height: 100dvh;
@@ -4443,15 +4452,360 @@ function renderDashboardHtml(data) {
       overflow: hidden !important;
       margin: 0;
       padding: 0;
+      font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      background-color: var(--sc-canvas);
+      color: var(--sc-ink);
+      -webkit-font-smoothing: antialiased;
       padding-bottom: env(safe-area-inset-bottom, 0px);
     }
+
+    .tabular-nums, .font-mono { font-variant-numeric: tabular-nums; }
+    .secret-masked { -webkit-text-security: disc; text-security: disc; }
+
+    /* Cartes architecturales propres (niveau unique d'élévation) */
+    .neo-card {
+      background: var(--sc-surface);
+      border: 1px solid var(--sc-border);
+      border-radius: 1rem;
+      box-shadow: var(--sc-shadow-card);
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+    }
+    .neo-card:hover {
+      border-color: var(--sc-border-strong);
+    }
+
+    /* Accordéons fluides */
+    .accordion-content {
+      max-height: 0;
+      overflow: hidden;
+      transition: max-height 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .accordion-content.open {
+      max-height: 640px;
+    }
+
+    /* Scrollbars raffinées */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--sc-scroll-thumb); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--sc-accent); }
+    * { scrollbar-width: thin; scrollbar-color: var(--sc-scroll-thumb) transparent; }
+
+    /* ===================================================================== */
+    /* ARCHITECTURE SIDEBAR : FIXE SUR ORDINATEUR, TIROIR FLUIDE SUR MOBILE   */
+    /* ===================================================================== */
+    #sidebar-drawer {
+      background: var(--sc-sidebar);
+      border-right: 1px solid var(--sc-border);
+      transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1), width 0.22s ease;
+      will-change: transform;
+    }
+
+    @media (min-width: 1024px) {
+      #sidebar-drawer {
+        position: relative !important;
+        transform: none !important;
+        width: 272px;
+        flex-shrink: 0;
+        box-shadow: none;
+        z-index: 20;
+      }
+      #sidebar-drawer.desktop-collapsed {
+        width: 0 !important;
+        min-width: 0 !important;
+        border-right-width: 0 !important;
+        overflow: hidden !important;
+      }
+      #sidebar-backdrop {
+        display: none !important;
+      }
+    }
+
+    @media (max-width: 1023px) {
+      #sidebar-drawer {
+        position: fixed !important;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: min(86vw, 312px) !important;
+        z-index: 70;
+        transform: translateX(-104%);
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+      }
+      #sidebar-drawer.mobile-drawer-open {
+        transform: translateX(0);
+      }
+      #sidebar-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        background: rgba(11, 17, 22, 0.56);
+        backdrop-filter: blur(4px);
+        -webkit-backdrop-filter: blur(4px);
+      }
+      #sidebar-backdrop.mobile-backdrop-open {
+        display: block !important;
+      }
+    }
+
+    /* Styles des liens de navigation latérale */
+    .sidebar-nav-item {
+      color: var(--sc-ink-2);
+      border: 1px solid transparent;
+      min-height: 38px;
+    }
+    .sidebar-nav-item:hover {
+      background: var(--sc-surface-hover);
+      color: var(--sc-ink);
+    }
+    .sidebar-nav-item.is-active {
+      background: var(--sc-active-bg) !important;
+      color: var(--sc-active-ink) !important;
+      box-shadow: 0 4px 14px -6px rgba(22, 36, 46, 0.45);
+    }
+    .sidebar-nav-item.is-active .nav-item-title,
+    .sidebar-nav-item.is-active .nav-item-icon {
+      color: var(--sc-active-ink) !important;
+    }
+    .sidebar-nav-item.is-active .nav-item-sub {
+      color: rgba(255, 255, 255, 0.72) !important;
+    }
+    html.dark .sidebar-nav-item.is-active .nav-item-sub {
+      color: rgba(18, 24, 32, 0.72) !important;
+    }
+    .sidebar-nav-item.is-active .nav-item-count {
+      background: rgba(255, 255, 255, 0.16) !important;
+      color: var(--sc-active-ink) !important;
+      border-color: transparent !important;
+    }
+    html.dark .sidebar-nav-item.is-active .nav-item-count {
+      background: rgba(18, 24, 32, 0.12) !important;
+      color: var(--sc-active-ink) !important;
+    }
+
+    /* ===================================================================== */
+    /* ADAPTATION HARMONISÉE DU MODE CLAIR SUR TOUTES LES 22 VUES & MODALES  */
+    /* Préserve strictement le contraste blanc sur les boutons & badges colorés */
+    /* ===================================================================== */
+    html:not(.dark) main .bg-slate-950,
+    html:not(.dark) main .bg-slate-950\/95,
+    html:not(.dark) main .bg-slate-950\/90,
+    html:not(.dark) main .bg-slate-950\/80,
+    html:not(.dark) main .bg-slate-950\/70,
+    html:not(.dark) main .bg-slate-950\/60,
+    html:not(.dark) main .bg-slate-950\/50,
+    html:not(.dark) main .bg-slate-950\/40,
+    html:not(.dark) [id^="modal-"] .bg-slate-950,
+    html:not(.dark) [id^="mod-"] .bg-slate-950 {
+      background-color: var(--sc-surface-2) !important;
+    }
+
+    html:not(.dark) main .bg-slate-900,
+    html:not(.dark) main .bg-slate-900\/95,
+    html:not(.dark) main .bg-slate-900\/90,
+    html:not(.dark) main .bg-slate-900\/85,
+    html:not(.dark) main .bg-slate-900\/80,
+    html:not(.dark) main .bg-slate-900\/70,
+    html:not(.dark) main .bg-slate-900\/60,
+    html:not(.dark) main .bg-slate-900\/50,
+    html:not(.dark) [id^="modal-"] .bg-slate-900,
+    html:not(.dark) [id^="mod-"] .bg-slate-900,
+    html:not(.dark) .bg-\[\#0d1424\],
+    html:not(.dark) .bg-\[\#0e1628\],
+    html:not(.dark) .bg-\[\#0b1120\],
+    html:not(.dark) .bg-\[\#090e1a\],
+    html:not(.dark) .bg-\[\#0c1220\],
+    html:not(.dark) .bg-\[\#0f172a\],
+    html:not(.dark) .bg-\[\#111827\],
+    html:not(.dark) .bg-\[\#0a101f\],
+    html:not(.dark) .bg-\[\#070b14\] {
+      background-color: var(--sc-surface) !important;
+    }
+
+    html:not(.dark) main .bg-slate-800,
+    html:not(.dark) main .bg-slate-800\/90,
+    html:not(.dark) main .bg-slate-800\/80,
+    html:not(.dark) main .bg-slate-800\/70,
+    html:not(.dark) main .bg-slate-800\/60,
+    html:not(.dark) main .bg-slate-800\/50,
+    html:not(.dark) main .bg-slate-800\/40,
+    html:not(.dark) main .bg-slate-800\/30,
+    html:not(.dark) [id^="modal-"] .bg-slate-800,
+    html:not(.dark) [id^="mod-"] .bg-slate-800 {
+      background-color: var(--sc-surface-2) !important;
+    }
+
+    html:not(.dark) main .bg-slate-700,
+    html:not(.dark) main .bg-slate-700\/80,
+    html:not(.dark) [id^="modal-"] .bg-slate-700,
+    html:not(.dark) [id^="mod-"] .bg-slate-700 {
+      background-color: var(--sc-surface-3) !important;
+    }
+
+    html:not(.dark) main .hover\:bg-slate-800:hover,
+    html:not(.dark) main .hover\:bg-slate-800\/80:hover,
+    html:not(.dark) main .hover\:bg-slate-800\/60:hover,
+    html:not(.dark) main .hover\:bg-slate-800\/50:hover,
+    html:not(.dark) main .hover\:bg-slate-800\/40:hover,
+    html:not(.dark) main .hover\:bg-slate-800\/30:hover,
+    html:not(.dark) main .hover\:bg-slate-700:hover,
+    html:not(.dark) [id^="modal-"] .hover\:bg-slate-700:hover,
+    html:not(.dark) [id^="mod-"] .hover\:bg-slate-700:hover {
+      background-color: var(--sc-surface-3) !important;
+    }
+
+    /* Bordures et séparateurs subtils en mode clair */
+    html:not(.dark) .border-slate-900,
+    html:not(.dark) .border-slate-800,
+    html:not(.dark) .border-slate-800\/90,
+    html:not(.dark) .border-slate-800\/80,
+    html:not(.dark) .border-slate-800\/60,
+    html:not(.dark) .border-slate-700,
+    html:not(.dark) .border-slate-700\/80,
+    html:not(.dark) .border-slate-700\/70,
+    html:not(.dark) .border-slate-600 {
+      border-color: var(--sc-border) !important;
+    }
+    html:not(.dark) .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
+    html:not(.dark) .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]),
+    html:not(.dark) .divide-slate-800\/60 > :not([hidden]) ~ :not([hidden]),
+    html:not(.dark) .divide-slate-700 > :not([hidden]) ~ :not([hidden]) {
+      border-color: var(--sc-border) !important;
+    }
+
+    /* Hiérarchie typographique lisible en mode clair (strictement exclue des boutons/fonds colorés) */
+    html:not(.dark) main .text-slate-100,
+    html:not(.dark) main .text-slate-200,
+    html:not(.dark) [id^="modal-"] .text-slate-100,
+    html:not(.dark) [id^="modal-"] .text-slate-200,
+    html:not(.dark) [id^="mod-"] .text-slate-100,
+    html:not(.dark) [id^="mod-"] .text-slate-200 {
+      color: var(--sc-ink) !important;
+    }
+    html:not(.dark) main .text-slate-300,
+    html:not(.dark) [id^="modal-"] .text-slate-300,
+    html:not(.dark) [id^="mod-"] .text-slate-300 {
+      color: var(--sc-ink-2) !important;
+    }
+    html:not(.dark) main .text-slate-400,
+    html:not(.dark) main .text-slate-500,
+    html:not(.dark) [id^="modal-"] .text-slate-400,
+    html:not(.dark) [id^="mod-"] .text-slate-400 {
+      color: var(--sc-ink-muted) !important;
+    }
+
+    /* .text-white -> encre foncée UNIQUEMENT sur éléments neutres (jamais sur boutons/badges pleins colorés ou gradients) */
+    html:not(.dark) main .text-white:not([class*="bg-orange-600"]):not([class*="bg-orange-500"]):not([class*="bg-amber-600"]):not([class*="bg-emerald-600"]):not([class*="bg-emerald-500"]):not([class*="bg-green-600"]):not([class*="bg-teal-600"]):not([class*="bg-blue-600"]):not([class*="bg-blue-500"]):not([class*="bg-sky-600"]):not([class*="bg-cyan-600"]):not([class*="bg-indigo-600"]):not([class*="bg-violet-600"]):not([class*="bg-purple-600"]):not([class*="bg-red-600"]):not([class*="bg-red-500"]):not([class*="bg-rose-600"]):not([class*="bg-pink-600"]):not([class*="bg-gradient-"]):not([class*="bg-black"]):not(.sc-keep-white),
+    html:not(.dark) main .text-white[class*="/10"],
+    html:not(.dark) main .text-white[class*="/15"],
+    html:not(.dark) main .text-white[class*="/20"],
+    html:not(.dark) main .text-white[class*="/25"],
+    html:not(.dark) main .text-white[class*="/30"],
+    html:not(.dark) [id^="modal-"] .text-white:not([class*="bg-orange-600"]):not([class*="bg-orange-500"]):not([class*="bg-emerald-600"]):not([class*="bg-blue-600"]):not([class*="bg-indigo-600"]):not([class*="bg-red-600"]):not([class*="bg-rose-600"]):not([class*="bg-gradient-"]):not([class*="bg-black"]):not(.sc-keep-white),
+    html:not(.dark) [id^="mod-"] .text-white:not([class*="bg-orange-600"]):not([class*="bg-orange-500"]):not([class*="bg-emerald-600"]):not([class*="bg-blue-600"]):not([class*="bg-indigo-600"]):not([class*="bg-red-600"]):not([class*="bg-rose-600"]):not([class*="bg-gradient-"]):not([class*="bg-black"]):not(.sc-keep-white) {
+      color: var(--sc-ink) !important;
+    }
+    /* Garantit que tout texte dans un bouton/badge PLEIN coloré (jamais les teintes /10 /15 /20) reste blanc éclatant */
+    html:not(.dark) [class*="bg-orange-600"]:not([class*="bg-orange-600/"]), html:not(.dark) [class*="bg-orange-600"]:not([class*="bg-orange-600/"]) *,
+    html:not(.dark) [class*="bg-orange-500"]:not([class*="bg-orange-500/"]), html:not(.dark) [class*="bg-orange-500"]:not([class*="bg-orange-500/"]) *,
+    html:not(.dark) [class*="bg-emerald-600"]:not([class*="bg-emerald-600/"]), html:not(.dark) [class*="bg-emerald-600"]:not([class*="bg-emerald-600/"]) *,
+    html:not(.dark) [class*="bg-green-600"]:not([class*="bg-green-600/"]), html:not(.dark) [class*="bg-green-600"]:not([class*="bg-green-600/"]) *,
+    html:not(.dark) [class*="bg-blue-600"]:not([class*="bg-blue-600/"]), html:not(.dark) [class*="bg-blue-600"]:not([class*="bg-blue-600/"]) *,
+    html:not(.dark) [class*="bg-indigo-600"]:not([class*="bg-indigo-600/"]), html:not(.dark) [class*="bg-indigo-600"]:not([class*="bg-indigo-600/"]) *,
+    html:not(.dark) [class*="bg-violet-600"]:not([class*="bg-violet-600/"]), html:not(.dark) [class*="bg-violet-600"]:not([class*="bg-violet-600/"]) *,
+    html:not(.dark) [class*="bg-purple-600"]:not([class*="bg-purple-600/"]), html:not(.dark) [class*="bg-purple-600"]:not([class*="bg-purple-600/"]) *,
+    html:not(.dark) [class*="bg-red-600"]:not([class*="bg-red-600/"]), html:not(.dark) [class*="bg-red-600"]:not([class*="bg-red-600/"]) *,
+    html:not(.dark) [class*="bg-rose-600"]:not([class*="bg-rose-600/"]), html:not(.dark) [class*="bg-rose-600"]:not([class*="bg-rose-600/"]) *,
+    html:not(.dark) [class*="bg-sky-600"]:not([class*="bg-sky-600/"]), html:not(.dark) [class*="bg-sky-600"]:not([class*="bg-sky-600/"]) *,
+    html:not(.dark) [class*="bg-teal-600"]:not([class*="bg-teal-600/"]), html:not(.dark) [class*="bg-teal-600"]:not([class*="bg-teal-600/"]) *,
+    html:not(.dark) [class*="bg-gradient-to-"][class*="text-white"],
+    html:not(.dark) [class*="bg-gradient-to-"][class*="text-white"] *,
+    html:not(.dark) .sc-keep-white, html:not(.dark) .sc-keep-white * {
+      color: #FFFFFF !important;
+    }
+    /* Exceptions boutons/badges fond clair à l'intérieur d'un gradient ou badge */
+    html:not(.dark) .bg-amber-500.text-slate-950,
+    html:not(.dark) .bg-amber-400.text-slate-950 {
+      color: #14181F !important;
+    }
+
+    /* Couleurs d'accent lisibles (contraste AA >= 4.5:1) sur fond blanc en mode clair */
+    html:not(.dark) main .text-amber-300, html:not(.dark) main .text-amber-400, html:not(.dark) [id^="mod-"] .text-amber-300 { color: #B45309 !important; }
+    html:not(.dark) main .text-orange-300, html:not(.dark) main .text-orange-400 { color: #C2410C !important; }
+    html:not(.dark) main .text-emerald-300, html:not(.dark) main .text-emerald-400 { color: #047857 !important; }
+    html:not(.dark) main .text-green-300, html:not(.dark) main .text-green-400 { color: #15803D !important; }
+    html:not(.dark) main .text-blue-300, html:not(.dark) main .text-blue-400 { color: #1D4ED8 !important; }
+    html:not(.dark) main .text-sky-300, html:not(.dark) main .text-sky-400 { color: #0369A1 !important; }
+    html:not(.dark) main .text-cyan-300, html:not(.dark) main .text-cyan-400 { color: #0E7490 !important; }
+    html:not(.dark) main .text-indigo-300, html:not(.dark) main .text-indigo-400 { color: #4338CA !important; }
+    html:not(.dark) main .text-violet-300, html:not(.dark) main .text-violet-400 { color: #6D28D9 !important; }
+    html:not(.dark) main .text-purple-300, html:not(.dark) main .text-purple-400 { color: #7E22CE !important; }
+    html:not(.dark) main .text-rose-300, html:not(.dark) main .text-rose-400, html:not(.dark) main .text-red-400 { color: #BE123C !important; }
+
+    /* Champs de formulaire nets dans les deux thèmes */
+    html:not(.dark) input:not([type="checkbox"]):not([type="radio"]),
+    html:not(.dark) select,
+    html:not(.dark) textarea {
+      background-color: var(--sc-surface-2) !important;
+      color: var(--sc-ink) !important;
+      border-color: var(--sc-border-strong) !important;
+    }
+    html:not(.dark) input:not([type="checkbox"]):not([type="radio"]):focus,
+    html:not(.dark) select:focus,
+    html:not(.dark) textarea:focus {
+      background-color: #FFFFFF !important;
+      border-color: #16242E !important;
+      box-shadow: 0 0 0 3px rgba(22, 36, 46, 0.08);
+    }
+
+    /* Tableaux modernes et aérés */
+    main table thead th {
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    html:not(.dark) main table thead {
+      background-color: var(--sc-surface-2) !important;
+    }
+    html:not(.dark) main table tbody tr:hover {
+      background-color: var(--sc-surface-hover) !important;
+    }
+
+    /* Aperçu PDF / Document toujours net sur fond papier clair */
+    #mod-preview-body iframe {
+      background: #FFFFFF;
+      border-radius: 0.75rem;
+    }
+
+    /* Impression & Export PDF ultra-propre */
+    @media print {
+      html, body {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+        background: #FFFFFF !important;
+        color: #14181F !important;
+      }
+      #sidebar-drawer, #sidebar-backdrop, #dashboard-top-header, #dashboard-update-banner, #toast {
+        display: none !important;
+      }
+      main {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+        padding: 0 !important;
+      }
+      .neo-card {
+        box-shadow: none !important;
+        border: 1px solid #D6D3C9 !important;
+        break-inside: avoid;
+      }
+    }
+
     /* Barre retour mobile masquée sur desktop */
     .mobile-back-bar { display: none; }
 
     /* ===================================================================== */
-    /* VERSION TÉLÉPHONE 100 % RESPONSIVE (< 768px)                           */
-    /* 1) Navigation Master -> Detail sur les vues divisées                  */
-    /* 2) Tableaux transformés automatiquement en cartes lisibles            */
+    /* VERSION TÉLÉPHONE 100 % RESPONSIVE (< 768px)                          */
     /* ===================================================================== */
     @media (max-width: 767px) {
       .mobile-split-grid {
@@ -4473,6 +4827,7 @@ function renderDashboardHtml(data) {
         display: block !important;
         flex: 1 1 0% !important;
         min-height: 0 !important;
+        -webkit-overflow-scrolling: touch;
       }
       .mobile-back-bar {
         display: flex !important;
@@ -4482,10 +4837,10 @@ function renderDashboardHtml(data) {
         top: -1rem;
         z-index: 20;
         margin: -1rem -1rem 0.85rem -1rem;
-        padding: 0.65rem 0.9rem;
-        background: rgba(12, 18, 32, 0.96);
+        padding: 0.7rem 0.9rem;
+        background: var(--sc-surface);
         backdrop-filter: blur(10px);
-        border-bottom: 1px solid rgba(51, 65, 85, 0.85);
+        border-bottom: 1px solid var(--sc-border);
       }
       /* Transformation Table -> Cartes modernes sur mobile */
       table.responsive-admin-table,
@@ -4502,20 +4857,20 @@ function renderDashboardHtml(data) {
         padding: 0.5rem;
       }
       table.responsive-admin-table tbody tr {
-        background: rgba(15, 23, 42, 0.92);
-        border: 1px solid rgba(51, 65, 85, 0.78);
+        background: var(--sc-surface);
+        border: 1px solid var(--sc-border);
         border-radius: 0.9rem;
-        padding: 0.65rem 0.85rem;
+        padding: 0.7rem 0.9rem;
         margin-bottom: 0.65rem;
-        box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.5);
+        box-shadow: var(--sc-shadow-card);
       }
       table.responsive-admin-table tbody td {
         display: flex !important;
         justify-content: space-between;
         align-items: flex-start;
         gap: 0.75rem;
-        padding: 0.35rem 0 !important;
-        border-bottom: 1px solid rgba(30, 41, 59, 0.7);
+        padding: 0.4rem 0 !important;
+        border-bottom: 1px solid var(--sc-border);
         text-align: right !important;
         white-space: normal !important;
       }
@@ -4525,11 +4880,9 @@ function renderDashboardHtml(data) {
       }
       table.responsive-admin-table tbody td[data-label]::before {
         content: attr(data-label);
-        font-size: 10px;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: #94a3b8;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: var(--sc-ink-muted);
         text-align: left;
         flex-shrink: 0;
         padding-top: 2px;
@@ -4543,86 +4896,137 @@ function renderDashboardHtml(data) {
         display: none !important;
       }
     }
+
+    @keyframes scSlideDown {
+      from { opacity: 0; transform: translate(-50%, -14px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+    .sc-update-enter {
+      animation: scSlideDown 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
   </style>
 </head>
-<body class="bg-[#070b14] text-slate-100 h-[100dvh] max-h-[100dvh] overflow-hidden antialiased flex flex-col selection:bg-orange-500 selection:text-white">
+<body class="h-[100dvh] max-h-[100dvh] overflow-hidden antialiased flex selection:bg-[#16242E] selection:text-white dark:selection:bg-[#D6A75E] dark:selection:text-[#121820]">
 
-  <!-- BANDEAU AUTOMATIQUE DE MISE À JOUR DU TABLEAU DE BORD -->
-  <div id="dashboard-update-banner" class="hidden fixed top-2.5 left-1/2 -translate-x-1/2 z-[100001] max-w-[94vw] px-3.5 py-2 rounded-2xl bg-gradient-to-r from-orange-600 via-amber-600 to-rose-600 text-white shadow-2xl border border-white/25 flex items-center gap-2.5 text-xs">
-    <span class="text-sm shrink-0">✨</span>
-    <span class="font-extrabold truncate">Nouvelle mise à jour du Tableau de bord disponible</span>
-    <button type="button" onclick="applyDashboardUpdateNow()" class="px-3 py-1 rounded-xl bg-white text-orange-700 hover:bg-orange-50 font-black text-[11px] shadow-sm cursor-pointer shrink-0">Mettre à jour</button>
-    <button type="button" onclick="dismissDashboardUpdateBanner()" class="p-1 rounded-lg hover:bg-white/20 text-white font-bold cursor-pointer shrink-0" title="Fermer">✕</button>
+  <!-- ==================================================================== -->
+  <!-- BANNIÈRE AUTOMATIQUE DE MISE À JOUR (IDENTIQUE À STUDYCLOUD)          -->
+  <!-- ==================================================================== -->
+  <div
+    id="dashboard-update-banner"
+    class="hidden fixed top-4 left-1/2 -translate-x-1/2 w-[92%] sm:w-auto sm:min-w-[420px] sm:max-w-lg z-[999999] sc-update-enter pointer-events-auto"
+    role="alert"
+    aria-live="polite"
+  >
+    <div class="relative overflow-hidden rounded-2xl bg-[#18181b]/95 backdrop-blur-2xl border border-orange-500/40 p-4 shadow-[0_16px_50px_rgba(0,0,0,0.85),0_0_25px_rgba(234,88,12,0.25)] text-white sc-keep-white">
+      <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500"></div>
+      <div class="flex items-start gap-3.5">
+        <button
+          type="button"
+          onclick="applyDashboardUpdateNow()"
+          id="btn-update-dashboard-icon"
+          title="Mettre à jour"
+          class="relative p-2.5 rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 hover:from-orange-400 hover:to-amber-500 text-white shadow-lg shadow-orange-500/30 shrink-0 flex items-center justify-center active:scale-95 transition-all cursor-pointer disabled:opacity-75"
+        >
+          <svg id="update-download-svg" class="w-5 h-5 text-white animate-bounce" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+          </svg>
+          <span class="absolute -top-1 -right-1 flex h-3 w-3">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-3 w-3 bg-amber-500"></span>
+          </span>
+        </button>
+
+        <div class="flex-1 min-w-0 pr-6">
+          <h4 class="font-extrabold text-sm text-white tracking-wide flex items-center gap-1.5">
+            <span>Mise à jour disponible</span>
+          </h4>
+          <p class="text-xs text-stone-300 mt-1 leading-relaxed">
+            Une nouvelle version du Tableau de bord StudyCloud est disponible avec des améliorations.
+          </p>
+          <div class="flex items-center gap-2.5 mt-3">
+            <button
+              type="button"
+              id="btn-update-dashboard"
+              onclick="applyDashboardUpdateNow()"
+              class="flex items-center justify-center gap-2 px-4 py-2 bg-gradient-to-r from-orange-600 via-amber-600 to-orange-600 hover:from-orange-500 hover:to-amber-500 active:scale-95 text-white font-bold text-xs rounded-xl shadow-lg shadow-orange-900/40 transition-all cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              <svg id="update-refresh-svg" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+              </svg>
+              <span id="btn-update-dashboard-label">Mettre à jour</span>
+            </button>
+            <button
+              type="button"
+              id="btn-dismiss-update-dashboard"
+              onclick="dismissDashboardUpdateBanner()"
+              class="px-3 py-2 text-stone-300 hover:text-white hover:bg-white/10 font-semibold text-xs rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Plus tard
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onclick="dismissDashboardUpdateBanner()"
+          class="absolute top-2.5 right-2.5 p-1.5 text-stone-400 hover:text-white hover:bg-white/10 rounded-full transition-colors cursor-pointer"
+          title="Fermer"
+          aria-label="Fermer la notification de mise à jour"
+        >
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- ==================================================================== -->
-  <!-- BARRE SUPÉRIEURE DE NAVIGATION (STICKY ET TOUJOURS ACCESSIBLE) -->
+  <!-- FOND OBSCURCI MOBILE LORSQUE LE MENU LATÉRAL EST OUVERT               -->
   <!-- ==================================================================== -->
-  <header class="sticky top-0 h-[60px] bg-[#0c1220]/95 backdrop-blur-md border-b border-slate-800 px-4 sm:px-6 flex items-center justify-between shrink-0 z-30">
-    <div class="flex items-center gap-3">
-      <!-- Bouton 3 traits (Menu Hamburger) -->
-      <button 
-        type="button"
-        id="btn-hamburger"
-        onclick="toggleSidebar()"
-        class="w-9 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center justify-center transition-all cursor-pointer shadow-sm active:scale-95 z-30"
-        title="Ouvrir le menu latéral"
-      >
-        <svg class="w-5 h-5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 6h16M4 12h16M4 18h16"></path>
-        </svg>
-      </button>
+  <div id="sidebar-backdrop" onclick="toggleSidebar(false)" class="hidden" aria-hidden="true"></div>
 
-      <!-- Logo & Titre -->
-      <div class="flex items-center gap-2.5 cursor-pointer" onclick="switchView('global')">
-        <img src="/icon-192.png" alt="StudyCloud" class="w-9 h-9 rounded-xl object-cover border border-orange-500/40 shadow-md shadow-orange-500/20 shrink-0 bg-slate-900" />
+  <!-- ==================================================================== -->
+  <!-- BARRE LATÉRALE GAUCHE MODERNE (FIXE DESKTOP + TIROIR FLUIDE MOBILE)   -->
+  <!-- ==================================================================== -->
+  <aside id="sidebar-drawer" class="flex flex-col h-full select-none">
+    <!-- Marque & Fermeture Mobile -->
+    <div class="px-4 py-4 flex items-center justify-between gap-2 shrink-0 border-b border-[var(--sc-border)]">
+      <button type="button" onclick="switchView('global')" class="flex items-center gap-2.5 text-left min-w-0 cursor-pointer group">
+        <div class="w-9 h-9 rounded-xl bg-[#16242E] dark:bg-[#1E2C3A] p-0.5 flex items-center justify-center shadow-sm shrink-0 overflow-hidden border border-black/10 dark:border-white/10">
+          <img src="/icon-192.png" alt="StudyCloud" class="w-full h-full rounded-[10px] object-cover" />
+        </div>
         <div class="min-w-0">
-          <div class="text-sm sm:text-base font-extrabold tracking-tight text-white flex items-center gap-2 leading-tight">
-            <span>StudyCloud</span>
-            <span class="hidden sm:inline text-[10px] px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-400 font-bold border border-orange-500/30" id="current-view-badge">Vue Globale</span>
-          </div>
-          <div class="text-[10px] font-bold text-orange-300/90 leading-tight tracking-wide">Tableau de bord</div>
+          <span class="block text-[15px] font-extrabold tracking-tight text-[var(--sc-ink)] leading-tight truncate">StudyCloud</span>
+          <span class="block text-[11px] font-medium text-[var(--sc-ink-muted)] leading-tight truncate">Administration</span>
         </div>
-      </div>
-    </div>
-
-    <div class="flex items-center gap-1.5 sm:gap-2">
-      <button type="button" onclick="triggerDashboardPwaInstall()" id="btn-install-dashboard-pwa" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-xs font-extrabold text-emerald-300 border border-emerald-500/40 transition-all flex items-center gap-1.5 cursor-pointer shadow-sm" title="Installer le Tableau de bord sur PC ou téléphone">
-        <span>📲</span> <span class="hidden sm:inline">Installer</span>
       </button>
-      <button onclick="switchView('users')" class="px-2.5 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 text-xs font-bold text-orange-400 border border-orange-500/30 transition-all flex items-center gap-1.5 cursor-pointer shadow-sm">
-        <span>👥</span> <span class="hidden lg:inline">Consommation Utilisateurs</span>
+      <button
+        type="button"
+        onclick="toggleSidebar(false)"
+        class="lg:hidden w-9 h-9 rounded-xl bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] text-[var(--sc-ink-2)] flex items-center justify-center cursor-pointer transition-colors"
+        title="Fermer le menu"
+        aria-label="Fermer le menu"
+      >
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
       </button>
-      <button onclick="manualRefreshLiveStats()" id="btn-manual-refresh" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 border border-slate-700 transition-all flex items-center gap-1.5 cursor-pointer">
-        <span id="refresh-spinner">🔄</span> <span class="hidden md:inline">Actualiser</span>
-      </button>
-      <a href="/api/overview" target="_blank" class="hidden sm:flex px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs font-bold text-white transition-all shadow-md shadow-orange-600/30 items-center gap-1.5">
-        <span>📡</span> <span class="hidden lg:inline">API JSON</span>
-      </a>
-    </div>
-  </header>
-
-  <!-- ==================================================================== -->
-  <!-- MENU LATÉRAL GAUCHE FLUIDE (DRAWER) -->
-  <!-- ==================================================================== -->
-  <div id="sidebar-backdrop" onclick="toggleSidebar(false)" class="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm hidden transition-opacity"></div>
-  
-  <aside id="sidebar-drawer" class="sidebar-drawer fixed top-0 left-0 bottom-0 z-50 w-72 sm:w-80 bg-[#0b1120]/98 backdrop-blur-xl border-r border-slate-800 flex flex-col shadow-2xl">
-    <div class="p-4 border-b border-slate-800/90 flex items-center justify-between">
-      <div class="flex items-center gap-2.5">
-        <img src="/icon-192.png" alt="StudyCloud" class="w-9 h-9 rounded-xl object-cover border border-orange-500/40 shadow-md shadow-orange-600/30 bg-slate-900" />
-        <div>
-          <span class="font-extrabold text-white text-sm block leading-tight">StudyCloud</span>
-          <span class="text-[10.5px] font-bold text-orange-300">Tableau de bord</span>
-        </div>
-      </div>
-      <button type="button" onclick="toggleSidebar(false)" class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold flex items-center justify-center cursor-pointer">
-        ✕
+      <button
+        type="button"
+        onclick="toggleDesktopSidebar()"
+        class="hidden lg:flex w-8 h-8 rounded-lg hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink-muted)] hover:text-[var(--sc-ink)] items-center justify-center cursor-pointer transition-colors"
+        title="Réduire le menu latéral"
+        aria-label="Réduire le menu latéral"
+      >
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h10M4 18h16"/></svg>
       </button>
     </div>
 
-    <div class="px-3 pt-3 pb-1.5">
+    <!-- Recherche rapide de menu -->
+    <div class="px-3.5 pt-3 pb-2 shrink-0">
       <div class="relative">
+        <svg class="w-3.5 h-3.5 text-[var(--sc-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+          <circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M20 20l-3.5-3.5"/>
+        </svg>
         <input
           type="text"
           id="sidebar-nav-search"
@@ -4639,463 +5043,458 @@ function renderDashboardHtml(data) {
           onfocus="this.removeAttribute('readonly')"
           oninput="filterSidebarNav()"
           placeholder="Rechercher un menu..."
-          class="w-full bg-slate-950/90 text-slate-200 placeholder-slate-500 text-xs rounded-xl pl-8 pr-3 py-2 border border-slate-800 focus:outline-none focus:border-orange-500"
+          class="w-full bg-[var(--sc-surface-2)] text-[var(--sc-ink)] placeholder-[var(--sc-ink-muted)] text-xs rounded-xl pl-8 pr-3 py-2 border border-[var(--sc-border)] focus:outline-none focus:border-[var(--sc-ink)] transition-colors"
         />
-        <span class="absolute left-2.5 top-2 text-slate-500 text-xs">🔍</span>
       </div>
     </div>
 
-    <nav id="sidebar-nav-list" class="p-3 pt-1.5 space-y-1 flex-1 overflow-y-auto text-xs font-bold">
-      <div class="sidebar-cat-label px-2 pt-1 pb-1 text-[9.5px] font-black uppercase tracking-widest text-slate-500">Pilotage</div>
-      <button 
-        onclick="switchView('global')" 
-        id="nav-btn-global"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-orange-600 text-white font-bold transition-all text-left shadow-md shadow-orange-600/20 cursor-pointer"
-      >
-        <span class="text-base">📊</span>
-        <span>Vue d'ensemble Globale</span>
-      </button>
-      <button 
-        onclick="switchView('statistiques')" 
-        id="nav-btn-statistiques"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="text-base">📈</span>
-        <span>Statistiques &amp; Métriques</span>
+    <!-- Liste de navigation classée par sections propres -->
+    <nav id="sidebar-nav-list" class="px-3 py-1.5 space-y-0.5 flex-1 min-h-0 overflow-y-auto overscroll-contain text-[13px] font-medium">
+      <div class="sidebar-cat-label px-2.5 pt-2 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Pilotage</div>
+
+      <button type="button" onclick="switchView('global')" id="nav-btn-global" class="sidebar-nav-item is-active w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span class="nav-item-title font-semibold truncate">Vue d'ensemble</span>
       </button>
 
-      <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-slate-500">Utilisateurs &amp; Stockage</div>
-      <button 
-        onclick="switchView('users')" 
-        id="nav-btn-users"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-orange-400 group-hover:scale-110 transition-transform">👥</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>Consommation Utilisateurs</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/30 font-mono">D1/R2</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Stockage facturé, réel &amp; purge compte</div>
-        </div>
+      <button type="button" onclick="switchView('statistiques')" id="nav-btn-statistiques" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19h16M7 16v-5m5 5V7m5 9v-3"/></svg>
+        <span class="nav-item-title font-semibold truncate">Statistiques &amp; Métriques</span>
       </button>
 
-      <button 
-        onclick="switchView('demandes')" 
-        id="nav-btn-demandes"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="text-base">📥</span>
-        <span>Demande de stockage</span>
-      </button>
+      <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Utilisateurs &amp; Stockage</div>
 
-      <button 
-        onclick="switchView('distribution')" 
-        id="nav-btn-distribution"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="text-base">🎁</span>
-        <span>Distribution de stockage</span>
-      </button>
-
-      <button 
-        onclick="switchView('alertes-stockage')" 
-        id="nav-btn-alertes-stockage"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-orange-400 group-hover:scale-110 transition-transform">📧</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>Alertes Stockage</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/30 font-mono">50-100%</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Seuils, emails ADN &amp; relances</div>
-        </div>
-      </button>
-
-      <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-slate-500">Facturation &amp; Apps</div>
-      <button 
-        onclick="switchView('active-subs')" 
-        id="nav-btn-active-subs"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-amber-400 group-hover:scale-110 transition-transform">📋</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white flex items-center justify-between gap-1.5">
-            <span class="truncate">Abonnements en cours</span>
-            <span id="sidebar-active-subs-count" class="text-[9px] px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-mono">0</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Annulation, réduction prorata &amp; relances</div>
-        </div>
-      </button>
-
-      <button 
-        onclick="switchView('abonnements')" 
-        id="nav-btn-abonnements"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-emerald-400 group-hover:scale-110 transition-transform">💳</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>Transactions &amp; Paiements</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-mono">Live</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Achats, réseaux, Paystack &amp; nettoyage</div>
-        </div>
-      </button>
-
-      <button 
-        onclick="switchView('apps-monetization')" 
-        id="nav-btn-apps-monetization"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-sky-400 group-hover:scale-110 transition-transform">📱</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>Applications &amp; Tarifs</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-sky-500/20 text-sky-400 border border-sky-500/30 font-mono">Paystack</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Moyennes, futures apps &amp; cartes prix</div>
-        </div>
-      </button>
-
-      <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-violet-400/90">Intelligence Artificielle</div>
-      <button 
-        onclick="switchView('ai-apps')" 
-        id="nav-btn-ai-apps"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-sky-400 group-hover:scale-110 transition-transform">🧩</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>Applications IA</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-mono">Hub</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">DKD Studio, Création, Moyennes, ClipTok...</div>
-        </div>
-      </button>
-
-      <button 
-        onclick="switchView('robot-rouge')" 
-        id="nav-btn-robot-rouge"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-red-500 group-hover:scale-110 transition-transform">🤖</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>Robot Rouge &amp; Fournisseurs</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-red-500/20 text-red-400 border border-red-500/30 font-mono">Clés API</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Workers AI, OpenAI, Claude, Gemini, DeepSeek</div>
-        </div>
-      </button>
-
-      <button 
-        onclick="switchView('openrouter')" 
-        id="nav-btn-openrouter"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-violet-400 group-hover:scale-110 transition-transform">⚡</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>OpenRouter &amp; Mode Puissant</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/35 font-mono">Multi-IA</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Modèles OpenRouter, clé, budgets &amp; tests</div>
-        </div>
-      </button>
-
-      <button 
-        onclick="switchView('facturation-ia')" 
-        id="nav-btn-facturation-ia"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-amber-400 group-hover:scale-110 transition-transform">🪙</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>Facturation &amp; Quotas IA</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 font-mono">Crédits</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Tokens/Crédit, Bienvenue &amp; Quotidien</div>
-        </div>
-      </button>
-
-      <button 
-        onclick="switchView('demandes-ia')" 
-        id="nav-btn-demandes-ia"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="text-base">📥</span>
-        <span>Demandes de crédits IA</span>
-      </button>
-
-      <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-orange-400/90">E-Commerce &amp; Boutiques</div>
-      <button 
-        onclick="switchView('gestion-boutiques')" 
-        id="nav-btn-gestion-boutiques"
-        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="flex items-center gap-3 min-w-0">
-          <span class="text-base group-hover:scale-110 transition-transform">🏪</span>
+      <button type="button" onclick="switchView('users')" id="nav-btn-users" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path stroke-linecap="round" stroke-linejoin="round" d="M22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>
           <span class="min-w-0">
-            <span class="block text-xs font-bold text-white truncate">Gestion des Boutiques</span>
-            <span class="block text-[10px] text-slate-400 font-normal truncate">Vérifications, dossiers 360° &amp; messages</span>
+            <span class="nav-item-title block font-semibold truncate">Utilisateurs</span>
+            <span class="nav-item-sub block text-[10.5px] text-[var(--sc-ink-muted)] truncate">Stockage D1/R2 &amp; comptes</span>
           </span>
         </span>
-        <span id="sidebar-gestion-boutiques-badge" class="hidden px-1.5 py-0.5 rounded-full bg-orange-500 text-white text-[9.5px] font-black shrink-0">0</span>
+        <span class="nav-item-count text-[10.5px] font-mono font-semibold text-[var(--sc-ink-muted)] shrink-0">${data.summary.totalUsers}</span>
       </button>
 
-      <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-slate-500">Modération &amp; Observation</div>
-      <button 
-        onclick="switchView('messages')" 
-        id="nav-btn-messages"
-        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="flex items-center gap-3 min-w-0">
-          <span class="text-base">💬</span>
-          <span class="truncate">Messages des utilisateurs</span>
+      <button type="button" onclick="switchView('demandes')" id="nav-btn-demandes" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"/></svg>
+        <span class="nav-item-title font-semibold truncate">Demandes de stockage</span>
+      </button>
+
+      <button type="button" onclick="switchView('distribution')" id="nav-btn-distribution" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M20 12v8a2 2 0 01-2 2H6a2 2 0 01-2-2v-8m16 0H4m16 0l-1.5-5.5A2 2 0 0016.6 5H7.4a2 2 0 00-1.9 1.5L4 12m8-7v17"/></svg>
+        <span class="nav-item-title font-semibold truncate">Distribution stockage</span>
+      </button>
+
+      <button type="button" onclick="switchView('alertes-stockage')" id="nav-btn-alertes-stockage" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 6 0 10-12 0v3.2c0 .5-.2 1-.6 1.4L4 17h5m6 0v1a3 3 0 11-6 0v-1"/></svg>
+        <span class="min-w-0">
+          <span class="nav-item-title block font-semibold truncate">Alertes Stockage</span>
+          <span class="nav-item-sub block text-[10.5px] text-[var(--sc-ink-muted)] truncate">Seuils 50–100% &amp; emails</span>
         </span>
-        <span id="sidebar-messages-unread-badge" class="hidden px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9.5px] font-black shrink-0">0</span>
       </button>
 
-      <button 
-        onclick="switchView('personal-issues')" 
-        id="nav-btn-personal-issues"
-        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="flex items-center gap-3 min-w-0">
-          <span class="text-base">🛠️</span>
-          <span class="truncate">Problèmes personnels</span>
+      <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Facturation &amp; Apps</div>
+
+      <button type="button" onclick="switchView('active-subs')" id="nav-btn-active-subs" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
+          <span class="nav-item-title font-semibold truncate">Abonnements en cours</span>
         </span>
-        <span id="sidebar-issues-unread-badge" class="hidden px-1.5 py-0.5 rounded-full bg-indigo-500 text-white text-[9.5px] font-black shrink-0">0</span>
+        <span id="sidebar-active-subs-count" class="nav-item-count text-[10.5px] font-mono font-semibold text-[var(--sc-ink-muted)] shrink-0">0</span>
       </button>
 
-      <button 
-        onclick="switchView('signalements')" 
-        id="nav-btn-signalements"
-        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="flex items-center gap-3 min-w-0">
-          <span class="text-base">🚩</span>
-          <span class="truncate">Signalements &amp; Retours</span>
+      <button type="button" onclick="switchView('abonnements')" id="nav-btn-abonnements" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path stroke-linecap="round" d="M2 10h20"/></svg>
+        <span class="nav-item-title font-semibold truncate">Transactions &amp; Paiements</span>
+      </button>
+
+      <button type="button" onclick="switchView('apps-monetization')" id="nav-btn-apps-monetization" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path stroke-linecap="round" d="M12 18h.01"/></svg>
+        <span class="nav-item-title font-semibold truncate">Applications &amp; Tarifs</span>
+      </button>
+
+      <button type="button" onclick="switchView('profil-pro')" id="nav-btn-profil-pro" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7h18M5 7v11a2 2 0 002 2h10a2 2 0 002-2V7M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2"/></svg>
+        <span class="nav-item-title font-semibold truncate">Forfaits &amp; Infos Pro</span>
+      </button>
+
+      <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Intelligence Artificielle</div>
+
+      <button type="button" onclick="switchView('ai-apps')" id="nav-btn-ai-apps" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+        <span class="nav-item-title font-semibold truncate">Applications IA</span>
+      </button>
+
+      <button type="button" onclick="switchView('robot-rouge')" id="nav-btn-robot-rouge" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="2.5"/><path stroke-linecap="round" d="M12 3v4M9 12h.01M15 12h.01M9 16h6"/></svg>
+        <span class="nav-item-title font-semibold truncate">Robot Rouge &amp; Clés IA</span>
+      </button>
+
+      <button type="button" onclick="switchView('openrouter')" id="nav-btn-openrouter" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+        <span class="nav-item-title font-semibold truncate">OpenRouter &amp; Multi-IA</span>
+      </button>
+
+      <button type="button" onclick="switchView('facturation-ia')" id="nav-btn-facturation-ia" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 7v10m3-7.5c0-1.1-1.3-2-3-2s-3 .9-3 2 1.3 2 3 2 3 .9 3 2-1.3 2-3 2-3-.9-3-2"/></svg>
+        <span class="nav-item-title font-semibold truncate">Facturation &amp; Quotas IA</span>
+      </button>
+
+      <button type="button" onclick="switchView('demandes-ia')" id="nav-btn-demandes-ia" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v8m-4-4h8M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+        <span class="nav-item-title font-semibold truncate">Demandes de crédits IA</span>
+      </button>
+
+      <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Boutiques &amp; Store</div>
+
+      <button type="button" onclick="switchView('gestion-boutiques')" id="nav-btn-gestion-boutiques" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 9l1.5-5h15L21 9M4 9v10a2 2 0 002 2h12a2 2 0 002-2V9M9 21V13h6v8"/></svg>
+          <span class="nav-item-title font-semibold truncate">Gestion des Boutiques</span>
         </span>
-        <span id="sidebar-reports-pending-badge" class="hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9.5px] font-black shrink-0">0</span>
+        <span id="sidebar-gestion-boutiques-badge" class="hidden px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px] font-bold font-mono shrink-0 sc-keep-white">0</span>
       </button>
 
-      <button 
-        onclick="switchView('obs-resources')" 
-        id="nav-btn-obs-resources"
-        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="flex items-center gap-3 min-w-0">
-          <span class="text-base group-hover:scale-110 transition-transform">📚</span>
+      <button type="button" onclick="switchView('obs-shops')" id="nav-btn-obs-shops" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span class="nav-item-title font-semibold truncate">Observation Boutiques</span>
+      </button>
+
+      <button type="button" onclick="switchView('dkd-store')" id="nav-btn-dkd-store" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12l1 13H5L6 7zM9 7V5a3 3 0 016 0v2"/></svg>
+          <span class="nav-item-title font-bold truncate">DKD store</span>
+        </span>
+        <span id="sidebar-dkd-sites-count" class="nav-item-count text-[10.5px] font-mono font-semibold text-[var(--sc-ink-muted)] shrink-0">0</span>
+      </button>
+
+      <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Modération &amp; Support</div>
+
+      <button type="button" onclick="switchView('obs-resources')" id="nav-btn-obs-resources" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19.5A2.5 2.5 0 016.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/></svg>
           <span class="min-w-0">
-            <span class="block text-xs font-bold text-white truncate">Publications (Ressources &amp; Liens)</span>
-            <span class="block text-[10px] text-slate-400 font-normal truncate">Valider, lire, modifier ou retirer</span>
+            <span class="nav-item-title block font-semibold truncate">Publications &amp; Liens</span>
+            <span class="nav-item-sub block text-[10.5px] text-[var(--sc-ink-muted)] truncate">Valider, lire ou retirer</span>
           </span>
         </span>
-        <span id="sidebar-publications-pending-badge" class="hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9.5px] font-black shrink-0">0</span>
+        <span id="sidebar-publications-pending-badge" class="hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-extrabold font-mono shrink-0">0</span>
       </button>
 
-      <button 
-        onclick="switchView('obs-shops')" 
-        id="nav-btn-obs-shops"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="text-base">🏪</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white truncate">Observation Boutiques</div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Produits, boutiques &amp; blocage</div>
-        </div>
+      <button type="button" onclick="switchView('messages')" id="nav-btn-messages" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>
+          <span class="nav-item-title font-semibold truncate">Messages utilisateurs</span>
+        </span>
+        <span id="sidebar-messages-unread-badge" class="hidden px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono shrink-0 sc-keep-white">0</span>
       </button>
 
-      <button 
-        onclick="switchView('dkd-store')" 
-        id="nav-btn-dkd-store"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base group-hover:scale-110 transition-transform">🛍️</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-extrabold flex items-center justify-between gap-1.5">
-            <span class="tracking-tight">
-              <span style="color:#4285F4">D</span><span style="color:#EA4335">K</span><span style="color:#FBBC05">D</span> <span style="color:#34A853">s</span><span style="color:#4285F4">t</span><span style="color:#EA4335">o</span><span style="color:#FBBC05">r</span><span style="color:#34A853">e</span>
-            </span>
-            <span id="sidebar-dkd-sites-count" class="text-[9px] px-1.5 py-0.2 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 font-mono">0</span>
-          </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Sites, logos, catégories &amp; ordre</div>
-        </div>
+      <button type="button" onclick="switchView('personal-issues')" id="nav-btn-personal-issues" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg>
+          <span class="nav-item-title font-semibold truncate">Problèmes personnels</span>
+        </span>
+        <span id="sidebar-issues-unread-badge" class="hidden px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold font-mono shrink-0 sc-keep-white">0</span>
       </button>
 
-      <button 
-        onclick="switchView('profil-pro')" 
-        id="nav-btn-profil-pro"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
-      >
-        <span class="text-base text-orange-400 group-hover:scale-110 transition-transform">🗂️</span>
-        <div class="flex-1 overflow-hidden">
-          <div class="text-xs font-bold text-white truncate">Cartes Stockage / IA &amp; Infos Pro</div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Forfaits Stockage, IA, contacts &amp; numéros</div>
-        </div>
+      <button type="button" onclick="switchView('signalements')" id="nav-btn-signalements" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1v19"/></svg>
+          <span class="nav-item-title font-semibold truncate">Signalements &amp; Retours</span>
+        </span>
+        <span id="sidebar-reports-pending-badge" class="hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-extrabold font-mono shrink-0">0</span>
       </button>
     </nav>
 
-    <div class="p-3 border-t border-slate-800 space-y-2">
-      <button type="button" onclick="triggerDashboardPwaInstall()" id="btn-install-dashboard-pwa-sidebar" class="w-full py-2 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer transition">
-        <span>📲</span> <span>Télécharger l'app Tableau de bord</span>
+    <!-- Pied du menu latéral : Sélecteur Clair/Sombre & Installer PWA -->
+    <div class="p-3 border-t border-[var(--sc-border)] space-y-2 shrink-0">
+      <button
+        type="button"
+        onclick="toggleDashboardTheme()"
+        id="sidebar-theme-toggle"
+        class="w-full px-3 py-2.5 rounded-xl bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] border border-[var(--sc-border)] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+      >
+        <span class="flex items-center gap-2.5 min-w-0">
+          <span id="sidebar-theme-icon" class="w-7 h-7 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)] flex items-center justify-center text-[var(--sc-ink)] shrink-0">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+          </span>
+          <span class="text-left min-w-0">
+            <span id="sidebar-theme-label" class="block text-xs font-bold text-[var(--sc-ink)] leading-tight">Mode Clair</span>
+            <span class="block text-[10.5px] text-[var(--sc-ink-muted)] leading-tight">Apparence</span>
+          </span>
+        </span>
+        <span id="sidebar-theme-pill" class="w-10 h-5 rounded-full bg-[#D6D3C9] dark:bg-[#C89B54] p-0.5 flex items-center transition-colors shrink-0">
+          <span id="sidebar-theme-knob" class="w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform duration-200"></span>
+        </span>
       </button>
-      <div class="text-[10.5px] text-slate-500 flex items-center justify-between px-1">
-        <span>StudyCloud • Tableau de bord</span>
-        <span class="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold">PWA Mobile</span>
-      </div>
+
+      <button
+        type="button"
+        onclick="triggerDashboardPwaInstall()"
+        id="btn-install-dashboard-pwa-sidebar"
+        class="w-full py-2 px-3 rounded-xl bg-transparent hover:bg-[var(--sc-surface-hover)] border border-[var(--sc-border)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+      >
+        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+        <span>Installer l'application</span>
+      </button>
     </div>
   </aside>
 
   <!-- ==================================================================== -->
-  <!-- ZONE PRINCIPALE DE CONTENU SANS ESPACE VIDE ET PARFAITEMENT SCROLLABLE -->
+  <!-- COLONNE PRINCIPALE DROITE (EN-TÊTE + CONTENU SCROLLABLE)              -->
   <!-- ==================================================================== -->
-  <main class="h-[calc(100dvh-60px)] max-h-[calc(100dvh-60px)] w-full max-w-[1700px] mx-auto p-2 sm:p-3 flex flex-col min-h-0 overflow-hidden">
+  <div id="app-main-col" class="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
 
-    <!-- ================================================================== -->
-    <!-- VUE 1 : ACCUEIL / VUE D'ENSEMBLE GLOBALE (DÉFILEMENT NATUREL) -->
-    <!-- ================================================================== -->
-    <div id="view-global" class="w-full h-full overflow-y-auto space-y-5 pb-12 pr-1 overscroll-contain" style="display: block;">
-
-      <!-- 4 CARRÉS EN HAUT : STATISTIQUES GLOBALES -->
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
-        
-        <div class="neo-card p-3.5 sm:p-4 flex flex-col justify-between border-l-4 border-l-blue-500">
-          <div class="flex items-center justify-between text-slate-400 text-[11px] font-bold mb-1">
-            <span>UTILISATEURS</span>
-            <span class="text-sm">👥</span>
-          </div>
-          <div>
-            <div id="stat-total-users" class="text-xl sm:text-2xl font-black text-white">${data.summary.totalUsers}</div>
-            <div class="text-[10px] text-blue-400 mt-0.5 font-medium">Comptes enregistrés dans D1</div>
-          </div>
-        </div>
-
-        <div class="neo-card p-3.5 sm:p-4 flex flex-col justify-between border-l-4 border-l-orange-500">
-          <div class="flex items-center justify-between text-slate-400 text-[11px] font-bold mb-1">
-            <span>VOLUME R2 (FICHIERS)</span>
-            <span class="text-sm">📦</span>
-          </div>
-          <div>
-            <div id="stat-volume-r2" class="text-xl sm:text-2xl font-black text-orange-400">${data.summary.totalR2Formatted}</div>
-            <div class="text-[10px] text-slate-400 mt-0.5 font-medium">
-              Limite Cloudflare : <span class="text-white font-bold">10 Go gratuits</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="neo-card p-3.5 sm:p-4 flex flex-col justify-between border-l-4 border-l-emerald-500">
-          <div class="flex items-center justify-between text-slate-400 text-[11px] font-bold mb-1">
-            <span>VOLUME D1 (BASE SQL)</span>
-            <span class="text-sm">🗄️</span>
-          </div>
-          <div>
-            <div id="stat-volume-d1" class="text-xl sm:text-2xl font-black text-emerald-400">${data.summary.totalD1Formatted}</div>
-            <div class="text-[10px] text-slate-400 mt-0.5 font-medium">
-              Limite Cloudflare : <span class="text-white font-bold">5 Go gratuits</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="neo-card p-3.5 sm:p-4 flex flex-col justify-between border-l-4 border-l-purple-500">
-          <div class="flex items-center justify-between text-slate-400 text-[11px] font-bold mb-1">
-            <span>COÛT CLOUDFLARE ESTIMÉ</span>
-            <span class="text-sm">💰</span>
-          </div>
-          <div>
-            <div class="text-xl sm:text-2xl font-black text-purple-400">0,00 $ / mois</div>
-            <div class="text-[10px] text-purple-300 mt-0.5 font-medium">Inclus dans les quotas gratuits</div>
-          </div>
-        </div>
-
-      </div>
-
-      <!-- TROIS LIGNES DE PROGRESSION DE LA CONSOMMATION GLOBALE -->
-      <div class="neo-card p-4 space-y-3">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pb-1 border-b border-slate-800/60">
-          <h3 class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>📈</span> Progression de la Consommation Réelle de l'Application
-          </h3>
-          <span id="live-indicator-badge" class="text-[10px] font-bold text-emerald-400 flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 rounded-full shrink-0">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Écoute en direct Cloudflare D1 & R2
-          </span>
-        </div>
-
-        <div class="space-y-1">
-          <div class="flex items-center justify-between text-xs">
-            <span class="font-bold text-slate-200">1. Consommation Globale (R2 + D1 combiné)</span>
-            <span id="bar-global-label" class="font-mono text-orange-400 font-bold">${data.summary.totalStorageFormatted} / 15 Go (${((data.summary.totalStorageBytes / (15 * 1024 * 1024 * 1024)) * 100).toFixed(3)}%)</span>
-          </div>
-          <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden p-0.5 border border-slate-700">
-            <div id="bar-global-fill" class="h-full bg-gradient-to-r from-orange-500 to-amber-400 rounded-full transition-all duration-500" style="width: ${Math.max(1, Math.min(100, (data.summary.totalStorageBytes / (15 * 1024 * 1024 * 1024)) * 100))}%;"></div>
-          </div>
-        </div>
-
-        <div class="space-y-1">
-          <div class="flex items-center justify-between text-xs">
-            <span class="font-bold text-slate-200">2. Consommation Cloudflare R2 (Fichiers & Documents)</span>
-            <span id="bar-r2-label" class="font-mono text-blue-400 font-bold">${data.summary.totalR2Formatted} / 10 Go gratuits (${((data.summary.totalR2Bytes / (10 * 1024 * 1024 * 1024)) * 100).toFixed(3)}%)</span>
-          </div>
-          <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden p-0.5 border border-slate-700">
-            <div id="bar-r2-fill" class="h-full bg-gradient-to-r from-blue-500 to-cyan-400 rounded-full transition-all duration-500" style="width: ${Math.max(1, Math.min(100, (data.summary.totalR2Bytes / (10 * 1024 * 1024 * 1024)) * 100))}%;"></div>
-          </div>
-        </div>
-
-        <div class="space-y-1">
-          <div class="flex items-center justify-between text-xs">
-            <span class="font-bold text-slate-200">3. Consommation Cloudflare D1 (Base SQLite & Données Texte)</span>
-            <span id="bar-d1-label" class="font-mono text-emerald-400 font-bold">${data.summary.totalD1Formatted} / 5 Go gratuits (${((data.summary.totalD1Bytes / (5 * 1024 * 1024 * 1024)) * 100).toFixed(3)}%)</span>
-          </div>
-          <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden p-0.5 border border-slate-700">
-            <div id="bar-d1-fill" class="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-500" style="width: ${Math.max(1, Math.min(100, (data.summary.totalD1Bytes / (5 * 1024 * 1024 * 1024)) * 100))}%;"></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- BARRE DE RECHERCHE -->
-      <div class="relative w-full">
-        <input 
-          type="text" 
-          id="global-search-input" 
-          name="sc_nofill_global_search"
-          autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
-          data-lpignore="true" data-1p-ignore="true" data-form-type="other" data-no-autofill="1"
-          readonly onfocus="this.removeAttribute('readonly')"
-          placeholder="Rechercher une table D1 ou un dossier R2 (nom, rôle, connexion UI...)" 
-          oninput="filterGlobalTables()"
-          class="w-full bg-[#111827] text-slate-200 placeholder-slate-500 text-xs sm:text-sm rounded-xl px-4 py-2.5 pl-10 border border-slate-700 focus:outline-none focus:border-orange-500 transition-colors shadow-sm"
+    <!-- EN-TÊTE ÉPURÉ & MODERNE -->
+    <header id="dashboard-top-header" class="h-[64px] bg-[var(--sc-topbar)] backdrop-blur-md border-b border-[var(--sc-border)] px-3.5 sm:px-6 flex items-center justify-between gap-3 shrink-0 z-30">
+      <div class="flex items-center gap-3 min-w-0">
+        <!-- Bouton menu mobile (< 1024px) -->
+        <button
+          type="button"
+          id="btn-hamburger"
+          onclick="toggleSidebar()"
+          class="lg:hidden w-10 h-10 rounded-xl bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink)] border border-[var(--sc-border)] flex items-center justify-center transition-all cursor-pointer shadow-xs active:scale-95 shrink-0"
+          title="Ouvrir le menu"
+          aria-label="Ouvrir le menu"
         >
-        <span class="absolute left-3.5 top-3 text-slate-500 text-xs">🔍</span>
-      </div>
+          <svg class="w-5 h-5 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/>
+          </svg>
+        </button>
 
-      <!-- SECTION TABLES CLOUDFLARE D1 (ACCORDÉONS) -->
-      <div class="neo-card overflow-hidden">
-        <div class="px-4 py-3 bg-[#0d1424] border-b border-slate-800 flex items-center justify-between">
-          <h3 class="text-xs sm:text-sm font-bold text-emerald-400 flex items-center gap-2">
-            <span>🗄️</span> Tables Base de Données Cloudflare D1
-            <span id="d1-tables-count-badge" class="text-xs font-normal text-slate-400">(${(data.tablesMeta || TABLES_METADATA).length} tables répertoriées)</span>
-          </h3>
-          <span class="text-[11px] text-slate-400 hidden sm:inline">Cliquez sur une table pour dérouler ses détails</span>
+        <!-- Bouton ré-ouverture sidebar desktop si réduite -->
+        <button
+          type="button"
+          id="btn-desktop-expand-sidebar"
+          onclick="toggleDesktopSidebar()"
+          class="hidden w-9 h-9 rounded-xl bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink)] border border-[var(--sc-border)] items-center justify-center cursor-pointer transition-colors shrink-0"
+          title="Afficher le menu latéral"
+        >
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/>
+          </svg>
+        </button>
+
+        <div class="min-w-0">
+          <h1 id="current-view-title" class="text-base sm:text-xl font-extrabold tracking-tight text-[var(--sc-ink)] truncate leading-tight">Vue d'ensemble</h1>
+          <div class="text-[11px] text-[var(--sc-ink-muted)] font-medium hidden sm:flex items-center gap-1.5 leading-tight mt-0.5">
+            <span>StudyCloud</span>
+            <span aria-hidden="true">·</span>
+            <span id="current-view-badge">Vue Globale</span>
+          </div>
         </div>
-        <div id="d1-tables-accordion-list" class="divide-y divide-slate-800/80"></div>
       </div>
 
-      <!-- SECTION DOSSIERS CLOUDFLARE R2 (ACCORDÉONS) -->
-      <div class="neo-card overflow-hidden">
-        <div class="px-4 py-3 bg-[#0d1424] border-b border-slate-800 flex items-center justify-between">
-          <h3 class="text-xs sm:text-sm font-bold text-orange-400 flex items-center gap-2">
-            <span>📦</span> Dossiers Stockage Objets Cloudflare R2
-            <span id="r2-folders-count-badge" class="text-xs font-normal text-slate-400">(${(data.r2Meta || R2_FOLDERS_METADATA).length} dossiers structurés)</span>
-          </h3>
-          <span class="text-[11px] text-slate-400 hidden sm:inline">Cliquez sur un dossier pour dérouler ses détails</span>
+      <div class="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onclick="toggleDashboardTheme()"
+          id="topbar-theme-btn"
+          class="w-9 h-9 sm:w-auto sm:px-3 sm:h-9 rounded-xl bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] border border-[var(--sc-border)] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          title="Basculer Mode Clair / Mode Sombre"
+        >
+          <span id="topbar-theme-icon" class="flex items-center justify-center">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+          </span>
+          <span id="topbar-theme-text" class="hidden md:inline">Sombre</span>
+        </button>
+
+        <button
+          type="button"
+          onclick="manualRefreshLiveStats()"
+          id="btn-manual-refresh"
+          class="h-9 px-3 rounded-xl bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] text-xs font-semibold text-[var(--sc-ink)] border border-[var(--sc-border)] transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          title="Actualiser les données en direct"
+        >
+          <svg id="refresh-spinner" class="w-3.5 h-3.5 text-[var(--sc-ink-2)]" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          <span class="hidden sm:inline">Actualiser</span>
+        </button>
+
+        <button
+          type="button"
+          onclick="switchView('users')"
+          class="hidden md:flex h-9 px-3.5 rounded-xl bg-[#16242E] hover:bg-[#223544] dark:bg-[#F4F3EE] dark:hover:bg-white text-white dark:text-[#121820] text-xs font-bold transition-all items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-xs sc-keep-white dark:!text-[#121820]"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+          <span>Utilisateurs</span>
+        </button>
+
+        <button
+          type="button"
+          onclick="triggerDashboardPwaInstall()"
+          id="btn-install-dashboard-pwa"
+          class="hidden xl:flex h-9 px-3 rounded-xl bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] text-xs font-semibold text-[var(--sc-ink-2)] border border-[var(--sc-border)] transition-all items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          title="Installer le Tableau de bord sur PC ou téléphone"
+        >
+          <span>Installer</span>
+        </button>
+
+        <a
+          href="/api/overview"
+          target="_blank"
+          class="hidden xl:flex h-9 px-3 rounded-xl bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] text-xs font-semibold text-[var(--sc-ink-2)] border border-[var(--sc-border)] transition-all items-center gap-1.5 whitespace-nowrap shrink-0"
+          title="Exporter les données brutes JSON"
+        >
+          <span>API JSON</span>
+        </a>
+      </div>
+    </header>
+
+    <!-- ================================================================== -->
+    <!-- ZONE PRINCIPALE DE CONTENU AÉRÉE ET PARFAITEMENT SCROLLABLE         -->
+    <!-- ================================================================== -->
+    <main class="flex-1 w-full max-w-[1640px] mx-auto p-3 sm:p-5 lg:p-6 flex flex-col min-h-0 overflow-hidden">
+
+      <!-- ================================================================ -->
+      <!-- VUE 1 : ACCUEIL / VUE D'ENSEMBLE GLOBALE                         -->
+      <!-- ================================================================ -->
+      <div id="view-global" class="w-full h-full overflow-y-auto space-y-5 pb-12 pr-0.5 overscroll-contain" style="display: block;">
+
+        <!-- 4 CARTES KPI ÉPURÉES (STYLE ARCHITECTURAL MODERNE) -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+
+          <div class="neo-card p-4 sm:p-5 flex flex-col justify-between gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-[var(--sc-ink-muted)]">Utilisateurs</span>
+              <span class="w-8 h-8 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] flex items-center justify-center shrink-0">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path stroke-linecap="round" stroke-linejoin="round" d="M22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>
+              </span>
+            </div>
+            <div>
+              <div id="stat-total-users" class="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--sc-ink)] tabular-nums">${data.summary.totalUsers}</div>
+              <div class="text-xs text-[var(--sc-ink-muted)] mt-1">Comptes enregistrés dans D1</div>
+            </div>
+          </div>
+
+          <div class="neo-card p-4 sm:p-5 flex flex-col justify-between gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-[var(--sc-ink-muted)]">Volume R2 (Fichiers)</span>
+              <span class="w-8 h-8 rounded-lg bg-[var(--sc-accent-soft)] text-[#A16207] dark:text-[#D6A75E] flex items-center justify-center shrink-0">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/></svg>
+              </span>
+            </div>
+            <div>
+              <div id="stat-volume-r2" class="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--sc-ink)] tabular-nums">${data.summary.totalR2Formatted}</div>
+              <div class="text-xs text-[var(--sc-ink-muted)] mt-1">Quota Cloudflare · <span class="font-semibold text-[var(--sc-ink-2)]">10 Go inclus</span></div>
+            </div>
+          </div>
+
+          <div class="neo-card p-4 sm:p-5 flex flex-col justify-between gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-[var(--sc-ink-muted)]">Volume D1 (Base SQL)</span>
+              <span class="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+              </span>
+            </div>
+            <div>
+              <div id="stat-volume-d1" class="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--sc-ink)] tabular-nums">${data.summary.totalD1Formatted}</div>
+              <div class="text-xs text-[var(--sc-ink-muted)] mt-1">Quota Cloudflare · <span class="font-semibold text-[var(--sc-ink-2)]">5 Go inclus</span></div>
+            </div>
+          </div>
+
+          <div class="neo-card p-4 sm:p-5 flex flex-col justify-between gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-[var(--sc-ink-muted)]">Coût Cloudflare estimé</span>
+              <span class="w-8 h-8 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] flex items-center justify-center shrink-0">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" d="M12 7v10m2.5-7.5c0-1-1.1-1.8-2.5-1.8s-2.5.8-2.5 1.8 1.1 1.7 2.5 1.8c1.4.1 2.5.8 2.5 1.8s-1.1 1.8-2.5 1.8-2.5-.8-2.5-1.8"/></svg>
+              </span>
+            </div>
+            <div>
+              <div class="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--sc-ink)] tabular-nums">0,00 $ <span class="text-sm font-semibold text-[var(--sc-ink-muted)]">/ mois</span></div>
+              <div class="text-xs text-emerald-700 dark:text-emerald-400 mt-1 font-medium">Dans les limites gratuites</div>
+            </div>
+          </div>
+
         </div>
-        <div id="r2-folders-accordion-list" class="divide-y divide-slate-800/80"></div>
-      </div>
 
-    </div>
+        <!-- PROGRESSION DE LA CONSOMMATION GLOBALE -->
+        <div class="neo-card p-5 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[var(--sc-border)]">
+            <div>
+              <h3 class="text-sm font-bold text-[var(--sc-ink)]">Consommation globale de l'infrastructure</h3>
+              <p class="text-xs text-[var(--sc-ink-muted)] mt-0.5">Suivi temps réel des capacités Cloudflare D1 et R2</p>
+            </div>
+            <span id="live-indicator-badge" class="text-xs font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5 shrink-0">
+              <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Synchronisation en direct
+            </span>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between text-xs gap-2">
+                <span class="font-semibold text-[var(--sc-ink)]">Total combiné (R2 + D1)</span>
+                <span id="bar-global-label" class="font-mono text-[11px] font-semibold text-[var(--sc-ink-2)] tabular-nums">${data.summary.totalStorageFormatted} / 15 Go (${((data.summary.totalStorageBytes / (15 * 1024 * 1024 * 1024)) * 100).toFixed(3)}%)</span>
+              </div>
+              <div class="w-full h-2 bg-[var(--sc-surface-3)] rounded-full overflow-hidden">
+                <div id="bar-global-fill" class="h-full bg-[#16242E] dark:bg-[#D6A75E] rounded-full transition-all duration-500" style="width: ${Math.max(1.5, Math.min(100, (data.summary.totalStorageBytes / (15 * 1024 * 1024 * 1024)) * 100))}%;"></div>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex items-center justify-between text-xs gap-2">
+                <span class="font-semibold text-[var(--sc-ink)]">Stockage R2 (Fichiers)</span>
+                <span id="bar-r2-label" class="font-mono text-[11px] font-semibold text-[var(--sc-ink-2)] tabular-nums">${data.summary.totalR2Formatted} / 10 Go (${((data.summary.totalR2Bytes / (10 * 1024 * 1024 * 1024)) * 100).toFixed(3)}%)</span>
+              </div>
+              <div class="w-full h-2 bg-[var(--sc-surface-3)] rounded-full overflow-hidden">
+                <div id="bar-r2-fill" class="h-full bg-[#C89B54] rounded-full transition-all duration-500" style="width: ${Math.max(1.5, Math.min(100, (data.summary.totalR2Bytes / (10 * 1024 * 1024 * 1024)) * 100))}%;"></div>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex items-center justify-between text-xs gap-2">
+                <span class="font-semibold text-[var(--sc-ink)]">Base SQL D1</span>
+                <span id="bar-d1-label" class="font-mono text-[11px] font-semibold text-[var(--sc-ink-2)] tabular-nums">${data.summary.totalD1Formatted} / 5 Go (${((data.summary.totalD1Bytes / (5 * 1024 * 1024 * 1024)) * 100).toFixed(3)}%)</span>
+              </div>
+              <div class="w-full h-2 bg-[var(--sc-surface-3)] rounded-full overflow-hidden">
+                <div id="bar-d1-fill" class="h-full bg-emerald-600 dark:bg-emerald-500 rounded-full transition-all duration-500" style="width: ${Math.max(1.5, Math.min(100, (data.summary.totalD1Bytes / (5 * 1024 * 1024 * 1024)) * 100))}%;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- BARRE DE RECHERCHE D1 / R2 -->
+        <div class="relative w-full max-w-2xl">
+          <svg class="w-4 h-4 text-[var(--sc-ink-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M20 20l-3.5-3.5"/>
+          </svg>
+          <input
+            type="text"
+            id="global-search-input"
+            name="sc_nofill_global_search"
+            autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+            data-lpignore="true" data-1p-ignore="true" data-form-type="other" data-no-autofill="1"
+            readonly onfocus="this.removeAttribute('readonly')"
+            placeholder="Rechercher une table D1 ou un dossier R2 (nom, rôle, connexion UI...)"
+            oninput="filterGlobalTables()"
+            class="w-full bg-[var(--sc-surface)] text-[var(--sc-ink)] placeholder-[var(--sc-ink-muted)] text-xs sm:text-sm rounded-xl px-4 py-2.5 pl-10 border border-[var(--sc-border)] focus:outline-none focus:border-[var(--sc-ink)] transition-colors shadow-xs"
+          >
+        </div>
+
+        <!-- SECTION TABLES CLOUDFLARE D1 (ACCORDÉONS) -->
+        <div class="neo-card overflow-hidden">
+          <div class="px-5 py-3.5 bg-[var(--sc-surface-2)] border-b border-[var(--sc-border)] flex items-center justify-between gap-2">
+            <h3 class="text-xs sm:text-sm font-bold text-[var(--sc-ink)] flex items-center gap-2">
+              <span>Tables Base de Données Cloudflare D1</span>
+              <span id="d1-tables-count-badge" class="text-xs font-normal text-[var(--sc-ink-muted)]">(${(data.tablesMeta || TABLES_METADATA).length} tables répertoriées)</span>
+            </h3>
+            <span class="text-xs text-[var(--sc-ink-muted)] hidden sm:inline">Cliquez sur une ligne pour voir les détails</span>
+          </div>
+          <div id="d1-tables-accordion-list" class="divide-y divide-[var(--sc-border)]"></div>
+        </div>
+
+        <!-- SECTION DOSSIERS CLOUDFLARE R2 (ACCORDÉONS) -->
+        <div class="neo-card overflow-hidden">
+          <div class="px-5 py-3.5 bg-[var(--sc-surface-2)] border-b border-[var(--sc-border)] flex items-center justify-between gap-2">
+            <h3 class="text-xs sm:text-sm font-bold text-[var(--sc-ink)] flex items-center gap-2">
+              <span>Dossiers Stockage Objets Cloudflare R2</span>
+              <span id="r2-folders-count-badge" class="text-xs font-normal text-[var(--sc-ink-muted)]">(${(data.r2Meta || R2_FOLDERS_METADATA).length} dossiers structurés)</span>
+            </h3>
+            <span class="text-xs text-[var(--sc-ink-muted)] hidden sm:inline">Cliquez sur un dossier pour dérouler</span>
+          </div>
+          <div id="r2-folders-accordion-list" class="divide-y divide-[var(--sc-border)]"></div>
+        </div>
+
+      </div>
 
     <!-- ================================================================== -->
     <!-- VUE 2 : TOUT LES UTILISATEURS (DIVISÉE EN 2, COLONNES SCROLLABLES INDÉPENDANTES, PAGE FIXE) -->
@@ -9948,6 +10347,7 @@ function renderDashboardHtml(data) {
     </div>
 
 </main>
+  </div><!-- /#app-main-col -->
 
   <!-- ================================================================== -->
   <!-- MODALE 1 : AJOUTER / MODIFIER UN MODÈLE IA (ROBOT ROUGE / EXTERNE) -->
@@ -11262,7 +11662,7 @@ function renderDashboardHtml(data) {
   </div>
 
   <!-- TOAST DE NOTIFICATION FLOTTANT -->
-  <div id="toast" class="fixed bottom-5 right-5 z-50 bg-emerald-600 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-2xl border border-emerald-400/40 hidden transition-opacity animate-bounce">
+  <div id="toast" class="fixed bottom-5 right-5 z-[99999] bg-[#16242E] dark:bg-[#F4F3EE] text-white dark:text-[#121820] sc-keep-white dark:!text-[#121820] font-semibold text-xs px-4 py-3 rounded-xl shadow-2xl border border-black/10 dark:border-white/15 hidden transition-all">
     Notification
   </div>
 
@@ -11416,10 +11816,11 @@ function formatBytes(bytes, decimals = 2) {
       setTimeout(() => t.classList.add('hidden'), 3500);
     }
 
+    let _lastSidebarToggle = 0;
     function toggleSidebar(forceState) {
       const now = Date.now();
       const isForced = (typeof forceState === 'boolean');
-      if (!isForced && (now - _lastSidebarToggle < 200)) {
+      if (!isForced && (now - _lastSidebarToggle < 180)) {
         return;
       }
       _lastSidebarToggle = now;
@@ -11427,22 +11828,104 @@ function formatBytes(bytes, decimals = 2) {
       const drawer = document.getElementById('sidebar-drawer');
       const backdrop = document.getElementById('sidebar-backdrop');
       if (!drawer || !backdrop) return;
-      const isOpen = drawer.classList.contains('open');
+
+      // Sur grand écran (>= 1024px), le menu latéral reste ancré à gauche
+      if (window.innerWidth >= 1024) {
+        drawer.classList.remove('mobile-drawer-open');
+        backdrop.classList.remove('mobile-backdrop-open');
+        backdrop.classList.add('hidden');
+        return;
+      }
+
+      const isOpen = drawer.classList.contains('mobile-drawer-open');
       const willOpen = isForced ? forceState : !isOpen;
 
       if (willOpen) {
-        drawer.classList.add('open');
-        drawer.style.setProperty('transform', 'translateX(0)', 'important');
+        drawer.classList.add('mobile-drawer-open');
         backdrop.classList.remove('hidden');
-        backdrop.style.display = 'block';
+        backdrop.classList.add('mobile-backdrop-open');
       } else {
-        drawer.classList.remove('open');
-        drawer.style.setProperty('transform', 'translateX(-100%)', 'important');
+        drawer.classList.remove('mobile-drawer-open');
+        backdrop.classList.remove('mobile-backdrop-open');
         backdrop.classList.add('hidden');
-        backdrop.style.display = 'none';
       }
     }
     window.toggleSidebar = toggleSidebar;
+
+    function toggleDesktopSidebar() {
+      const drawer = document.getElementById('sidebar-drawer');
+      const expandBtn = document.getElementById('btn-desktop-expand-sidebar');
+      if (!drawer) return;
+      const collapsed = drawer.classList.toggle('desktop-collapsed');
+      if (expandBtn) {
+        if (collapsed) {
+          expandBtn.classList.remove('hidden');
+          expandBtn.classList.add('lg:flex');
+        } else {
+          expandBtn.classList.add('hidden');
+          expandBtn.classList.remove('lg:flex');
+        }
+      }
+    }
+    window.toggleDesktopSidebar = toggleDesktopSidebar;
+
+    window.addEventListener('resize', function() {
+      if (window.innerWidth >= 1024) {
+        const drawer = document.getElementById('sidebar-drawer');
+        const backdrop = document.getElementById('sidebar-backdrop');
+        if (drawer) drawer.classList.remove('mobile-drawer-open');
+        if (backdrop) {
+          backdrop.classList.remove('mobile-backdrop-open');
+          backdrop.classList.add('hidden');
+        }
+      }
+    });
+
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape') {
+        toggleSidebar(false);
+      }
+    });
+
+    // =========================================================================
+    // THÈME DOUBLE MODE (CLAIR PAR DÉFAUT / SOMBRE PERSISTANT)
+    // =========================================================================
+    function syncDashboardThemeUI() {
+      const isDark = document.documentElement.classList.contains('dark');
+      const meta = document.getElementById('meta-theme-color');
+      if (meta) meta.setAttribute('content', isDark ? '#0B1116' : '#F4F3EE');
+
+      const sbLabel = document.getElementById('sidebar-theme-label');
+      const sbKnob = document.getElementById('sidebar-theme-knob');
+      const sbIcon = document.getElementById('sidebar-theme-icon');
+      const tbText = document.getElementById('topbar-theme-text');
+      const tbIcon = document.getElementById('topbar-theme-icon');
+
+      const sunSvg = '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>';
+      const moonSvg = '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>';
+
+      if (sbLabel) sbLabel.textContent = isDark ? 'Mode Sombre' : 'Mode Clair';
+      if (sbKnob) sbKnob.style.transform = isDark ? 'translateX(20px)' : 'translateX(0px)';
+      if (sbIcon) sbIcon.innerHTML = isDark ? moonSvg : sunSvg;
+      if (tbText) tbText.textContent = isDark ? 'Clair' : 'Sombre';
+      if (tbIcon) tbIcon.innerHTML = isDark ? sunSvg : moonSvg;
+    }
+
+    function toggleDashboardTheme(forceMode) {
+      const currentlyDark = document.documentElement.classList.contains('dark');
+      const nextDark = typeof forceMode === 'string' ? (forceMode === 'dark') : !currentlyDark;
+      if (nextDark) {
+        document.documentElement.classList.add('dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+      }
+      try {
+        localStorage.setItem('studycloud_dash_theme', nextDark ? 'dark' : 'light');
+      } catch (e) {}
+      syncDashboardThemeUI();
+    }
+    window.toggleDashboardTheme = toggleDashboardTheme;
+    syncDashboardThemeUI();
 
     function filterSidebarNav() {
       const q = String(document.getElementById('sidebar-nav-search')?.value || '').trim().toLowerCase();
@@ -11471,8 +11954,8 @@ function formatBytes(bytes, decimals = 2) {
 
     function buildMobileBackBarHtml(gridId, title) {
       return '<div class="mobile-back-bar">' +
-        '<button type="button" onclick="closeMobileSplitDetail(&quot;' + gridId + '&quot;)" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-black text-white flex items-center gap-1.5 cursor-pointer"><span>←</span><span>Retour à la liste</span></button>' +
-        '<span class="text-[11px] font-bold text-slate-400 truncate max-w-[160px]">' + escapeHtml(title || '') + '</span>' +
+        '<button type="button" onclick="closeMobileSplitDetail(&quot;' + gridId + '&quot;)" class="px-3 py-1.5 rounded-xl bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] border border-[var(--sc-border)] text-xs font-bold text-[var(--sc-ink)] flex items-center gap-1.5 cursor-pointer"><span>←</span><span>Retour</span></button>' +
+        '<span class="text-xs font-semibold text-[var(--sc-ink-muted)] truncate max-w-[180px]">' + escapeHtml(title || '') + '</span>' +
       '</div>';
     }
 
@@ -11483,56 +11966,60 @@ function formatBytes(bytes, decimals = 2) {
         if (elG) elG.classList.remove('mobile-show-detail');
       });
       const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store', 'gestion-boutiques'];
+      const activeNavKey = (viewName === 'obs-links') ? 'obs-resources' : viewName;
       ['global', 'users', 'demandes', 'demandes-ia', 'ai-apps', 'robot-rouge', 'openrouter', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store', 'gestion-boutiques'].forEach(v => {
         const el = document.getElementById('view-' + v);
         const navBtn = document.getElementById('nav-btn-' + v);
-        if (!el) return;
-        if (v === viewName) {
-          el.classList.remove('hidden');
-          el.style.display = flexViews.includes(v) ? 'flex' : 'block';
-          if (navBtn) {
-            navBtn.className = "sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-orange-600 text-white font-bold transition-all text-left shadow-md shadow-orange-600/20 cursor-pointer";
+        if (el) {
+          if (v === viewName) {
+            el.classList.remove('hidden');
+            el.style.display = flexViews.includes(v) ? 'flex' : 'block';
+          } else {
+            el.classList.add('hidden');
+            el.style.display = 'none';
           }
-        } else {
-          el.classList.add('hidden');
-          el.style.display = 'none';
-          if (navBtn) {
-            navBtn.className = "sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer";
+        }
+        if (navBtn) {
+          if (v === activeNavKey) {
+            navBtn.classList.add('is-active');
+          } else {
+            navBtn.classList.remove('is-active');
           }
         }
       });
 
+      const titles = {
+        global: "Vue d'ensemble",
+        users: 'Utilisateurs & Stockage',
+        demandes: 'Demandes de stockage',
+        'demandes-ia': 'Demandes de crédits IA',
+        'ai-apps': 'Applications IA',
+        'robot-rouge': 'Robot Rouge & Fournisseurs IA',
+        'openrouter': 'OpenRouter & Mode Puissant',
+        distribution: 'Distribution de stockage',
+        messages: 'Messages des utilisateurs',
+        'personal-issues': 'Problèmes personnels',
+        signalements: 'Signalements & Retours',
+        'obs-resources': 'Publications (Ressources & Liens)',
+        'obs-shops': 'Observation Boutiques',
+        'obs-links': 'Publications (Ressources & Liens)',
+        'active-subs': 'Abonnements en cours',
+        abonnements: 'Transactions & Paiements',
+        'apps-monetization': 'Applications & Tarifs',
+        statistiques: 'Statistiques & Métriques',
+        'profil-pro': 'Forfaits & Infos Pro',
+        'alertes-stockage': 'Alertes Stockage',
+        'facturation-ia': 'Facturation & Quotas IA',
+        'dkd-store': 'DKD store',
+        'gestion-boutiques': 'Gestion des Boutiques'
+      };
+      const label = titles[viewName] || viewName;
       const badge = document.getElementById('current-view-badge');
-      if (badge) {
-        const titles = {
-          global: 'Vue Globale',
-          users: 'Tous les Utilisateurs',
-          demandes: 'Demandes de Stockage',
-          'demandes-ia': 'Demandes de Crédits IA',
-          'ai-apps': 'Applications IA — Hub Multi-Modèles',
-          'robot-rouge': 'Robot Rouge & Fournisseurs IA',
-          'openrouter': 'OpenRouter & Mode Puissant',
-          distribution: 'Distribution de Stockage',
-          messages: 'Messages des utilisateurs (Chat Direct)',
-          'personal-issues': 'Problèmes personnels signalés',
-          signalements: 'Signalements & Modération',
-          'obs-resources': 'Observation Ressources',
-          'obs-shops': 'Observation Boutiques & Produits',
-          'obs-links': 'Observation Liens publics',
-          'active-subs': 'Abonnements en cours, Relances & Blocages',
-          abonnements: 'Transactions & Paiements Paystack',
-          'apps-monetization': 'Applications Monétisées & Cartes de Prix',
-          statistiques: 'Statistiques & Métriques',
-          'profil-pro': 'Cartes Stockage / IA & Infos Pro',
-          'alertes-stockage': 'Planification Alertes Stockage',
-          'facturation-ia': 'Facturation & Quotas IA (Formule 2)',
-          'dkd-store': 'DKD store — Sites, Pépites & Catégories',
-          'gestion-boutiques': 'Gestion des Boutiques — Vérifications, Dossiers & Messages'
-        };
-        badge.textContent = titles[viewName] || viewName;
-      }
+      if (badge) badge.textContent = label;
+      const titleEl = document.getElementById('current-view-title');
+      if (titleEl) titleEl.textContent = label;
 
-      // Ferme systématiquement le tiroir mobile et masque le backdrop
+      // Ferme systématiquement le tiroir mobile lors du changement de vue
       toggleSidebar(false);
 
       try {
@@ -11795,12 +12282,12 @@ function formatBytes(bytes, decimals = 2) {
         return \`
           <div 
             onclick="selectUser('\${u.id}')"
-            class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
+            class="px-3 py-2.5 cursor-pointer transition-colors flex items-center justify-between gap-2 \${isSelected ? 'bg-[var(--sc-surface-3)] dark:bg-[#1E2D3D] ring-1 ring-inset ring-[var(--sc-border-strong)]' : 'hover:bg-[var(--sc-surface-hover)]'}"
           >
-            <div class="flex items-center gap-2 overflow-hidden">
-              <div class="relative w-8 h-8 rounded-lg bg-slate-800 text-orange-400 font-bold flex items-center justify-center text-xs shrink-0 border border-slate-700">
-                \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-lg object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
-                <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-950 \${u.isOnline ? 'bg-emerald-500' : 'bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+            <div class="flex items-center gap-2.5 overflow-hidden">
+              <div class="relative w-9 h-9 rounded-full bg-[var(--sc-surface-3)] text-[var(--sc-ink)] font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
+                \${u.avatar_url ? '<img src="' + u.avatar_url + '" class="w-full h-full rounded-full object-cover" onerror="this.remove()">' : u.name.charAt(0).toUpperCase()}
+                <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
               </div>
               <div class="truncate">
                 <div class="font-bold text-white truncate text-xs flex items-center gap-1 flex-wrap">
@@ -28287,22 +28774,79 @@ function formatBytes(bytes, decimals = 2) {
     }, 10000);
 
     // =========================================================================
-    // DÉTECTION AUTOMATIQUE DE MISE À JOUR DU TABLEAU DE BORD (BANDEAU HAUT)
+    // DÉTECTION AUTOMATIQUE DE MISE À JOUR (MÊME LOGIQUE & RÉACTIVITÉ QUE STUDYCLOUD)
     // =========================================================================
-    var dismissedDashboardUpdateVer = '';
+    var DASH_UPDATE_SNOOZE_MS = 10 * 60 * 1000; // 10 min sur "Plus tard" pour la même version (réapparaît dès nouvelle version ou réouverture)
     var pendingDashboardUpdateVer = '';
+    var dashUpdateRegRef = null;
+    var dashUserInitiatedUpdate = false;
+    var dashReloadingUpdate = false;
 
-    async function checkDashboardAppUpdate() {
+    function isDashBuildSnoozed(verKey) {
+      if (!verKey) return false;
+      try {
+        var raw = sessionStorage.getItem('sc_dash_update_snooze_' + verKey);
+        if (!raw) return false;
+        var ts = Number(raw);
+        return isFinite(ts) && (Date.now() - ts < DASH_UPDATE_SNOOZE_MS);
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function showDashboardUpdateBanner(detectedVer) {
+      if (detectedVer) pendingDashboardUpdateVer = String(detectedVer);
+      var keyId = pendingDashboardUpdateVer || 'sw-waiting';
+      if (isDashBuildSnoozed(keyId)) return;
+      try { localStorage.setItem('studycloud_dash_update_pending', 'true'); } catch (e) {}
+      var banner = document.getElementById('dashboard-update-banner');
+      if (banner) banner.classList.remove('hidden');
+    }
+
+    function hideDashboardUpdateBanner() {
+      var banner = document.getElementById('dashboard-update-banner');
+      if (banner) banner.classList.add('hidden');
+    }
+
+    async function purgeDashboardCachesAndReload() {
+      if (dashReloadingUpdate) return;
+      dashReloadingUpdate = true;
+      try { localStorage.removeItem('studycloud_dash_update_pending'); } catch (e) {}
+      try {
+        if ('caches' in window && navigator.onLine !== false) {
+          var keys = await caches.keys();
+          await Promise.all(keys.map(function(k) { return caches.delete(k).catch(function() {}); }));
+        }
+      } catch (e) {}
+      try {
+        var u = new URL(window.location.href);
+        u.searchParams.set('_sc_r', String(Date.now()));
+        window.location.replace(u.pathname + u.search + (window.location.hash || ''));
+      } catch (e) {
+        window.location.replace(window.location.pathname + '?_sc_r=' + Date.now() + (window.location.hash || ''));
+      }
+    }
+
+    async function checkDashboardAppUpdate(reg) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        var activeReg = reg || dashUpdateRegRef;
+        if (activeReg && typeof activeReg.update === 'function') {
+          activeReg.update().catch(function() {});
+        }
+      } catch (e) {}
       try {
         var r = await fetch('/api/dashboard-version?_t=' + Date.now(), { cache: 'no-store' });
         if (!r.ok) return;
         var j = await r.json().catch(function() { return null; });
         var serverVer = j && j.version ? String(j.version) : '';
-        if (serverVer && typeof CURRENT_DASHBOARD_VERSION !== 'undefined' && serverVer !== CURRENT_DASHBOARD_VERSION) {
-          pendingDashboardUpdateVer = serverVer;
-          if (dismissedDashboardUpdateVer !== serverVer) {
-            var banner = document.getElementById('dashboard-update-banner');
-            if (banner) banner.classList.remove('hidden');
+        if (serverVer && typeof CURRENT_DASHBOARD_VERSION !== 'undefined') {
+          if (serverVer !== CURRENT_DASHBOARD_VERSION) {
+            showDashboardUpdateBanner(serverVer);
+          } else {
+            pendingDashboardUpdateVer = serverVer;
+            try { localStorage.removeItem('studycloud_dash_update_pending'); } catch (e) {}
+            hideDashboardUpdateBanner();
           }
         }
       } catch (e) {}
@@ -28310,41 +28854,112 @@ function formatBytes(bytes, decimals = 2) {
     window.checkDashboardAppUpdate = checkDashboardAppUpdate;
 
     function dismissDashboardUpdateBanner() {
-      dismissedDashboardUpdateVer = pendingDashboardUpdateVer || 'dismissed';
-      var banner = document.getElementById('dashboard-update-banner');
-      if (banner) banner.classList.add('hidden');
+      var keyId = pendingDashboardUpdateVer || 'sw-waiting';
+      try {
+        sessionStorage.setItem('sc_dash_update_snooze_' + keyId, String(Date.now()));
+      } catch (e) {}
+      hideDashboardUpdateBanner();
     }
     window.dismissDashboardUpdateBanner = dismissDashboardUpdateBanner;
 
     async function applyDashboardUpdateNow() {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      dashUserInitiatedUpdate = true;
+
+      var btn = document.getElementById('btn-update-dashboard');
+      var iconBtn = document.getElementById('btn-update-dashboard-icon');
+      var lbl = document.getElementById('btn-update-dashboard-label');
+      var spinSvg = document.getElementById('update-refresh-svg');
+      var dlSvg = document.getElementById('update-download-svg');
+      if (btn) btn.disabled = true;
+      if (iconBtn) iconBtn.disabled = true;
+      if (lbl) lbl.textContent = 'Actualisation...';
+      if (spinSvg) spinSvg.classList.add('animate-spin');
+      if (dlSvg) { dlSvg.classList.remove('animate-bounce'); dlSvg.classList.add('animate-pulse'); }
+
+      var fallbackTimer = setTimeout(function() {
+        purgeDashboardCachesAndReload();
+      }, 2500);
+
       try {
-        if ('caches' in window) {
-          var keys = await caches.keys();
-          await Promise.all(keys.map(function(k) { return caches.delete(k); }));
-        }
         if ('serviceWorker' in navigator) {
-          var regs = await navigator.serviceWorker.getRegistrations();
-          for (var i = 0; i < regs.length; i++) {
-            try {
-              if (regs[i].waiting) regs[i].waiting.postMessage({ type: 'SKIP_WAITING' });
-              await regs[i].update();
-            } catch (e2) {}
+          var reg = dashUpdateRegRef || (await navigator.serviceWorker.getRegistration().catch(function() { return null; }));
+          dashUpdateRegRef = reg;
+          if (reg) {
+            if (reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              return;
+            }
+            if (typeof reg.update === 'function') {
+              await reg.update().catch(function() {});
+            }
+            if (reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              return;
+            }
+            if (reg.installing) {
+              var inst = reg.installing;
+              inst.addEventListener('statechange', function() {
+                if (inst.state === 'installed') {
+                  inst.postMessage({ type: 'SKIP_WAITING' });
+                }
+              });
+              return;
+            }
           }
         }
       } catch (e) {}
-      var target = window.location.pathname + '?_v=' + Date.now() + (window.location.hash || '');
-      window.location.replace(target);
+
+      clearTimeout(fallbackTimer);
+      purgeDashboardCachesAndReload();
     }
     window.applyDashboardUpdateNow = applyDashboardUpdateNow;
 
-    setTimeout(checkDashboardAppUpdate, 4000);
-    setInterval(checkDashboardAppUpdate, 45000);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', function() {
+        if (!dashUserInitiatedUpdate) return;
+        purgeDashboardCachesAndReload();
+      });
+      navigator.serviceWorker.ready.then(function(registration) {
+        dashUpdateRegRef = registration;
+        if (navigator.onLine !== false && typeof registration.update === 'function') {
+          registration.update().catch(function() {});
+        }
+        if (registration.waiting) {
+          showDashboardUpdateBanner('sw-waiting');
+        }
+        registration.addEventListener('updatefound', function() {
+          var newWorker = registration.installing;
+          if (!newWorker) return;
+          newWorker.addEventListener('statechange', function() {
+            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+              showDashboardUpdateBanner('sw-installed-' + Date.now());
+            }
+          });
+        });
+      }).catch(function() {});
+    }
+
+    // Vérification immédiate + périodique (45s) + retour onglet + focus + reconnexion + activité (30s)
+    checkDashboardAppUpdate();
+    setInterval(function() {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        checkDashboardAppUpdate();
+      }
+    }, 45000);
     document.addEventListener('visibilitychange', function() {
       if (document.visibilityState === 'visible') checkDashboardAppUpdate();
     });
-    window.addEventListener('focus', function() {
+    window.addEventListener('focus', function() { checkDashboardAppUpdate(); });
+    window.addEventListener('online', function() { checkDashboardAppUpdate(); });
+    window.addEventListener('hashchange', function() { checkDashboardAppUpdate(); });
+    var _lastDashInteractionCheck = 0;
+    window.addEventListener('pointerdown', function() {
+      var now = Date.now();
+      if (now - _lastDashInteractionCheck < 30000) return;
+      _lastDashInteractionCheck = now;
       checkDashboardAppUpdate();
-    });
+    }, { passive: true });
 
     // =========================================================================
     // GARDE ANTI-AUTOFILL : EMPÊCHE TOUTE SAISIE AUTOMATIQUE DANS LES RECHERCHES
@@ -32005,8 +32620,8 @@ export default {
         scope: '/',
         display: 'standalone',
         orientation: 'any',
-        background_color: '#070b14',
-        theme_color: '#0c1220',
+        background_color: '#F4F3EE',
+        theme_color: '#F4F3EE',
         icons: [
           { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
           { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
