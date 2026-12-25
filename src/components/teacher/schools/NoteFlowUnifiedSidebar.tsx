@@ -562,20 +562,16 @@ export const NoteFlowUnifiedSidebar: React.FC<NoteFlowUnifiedSidebarProps> = ({
         {renderSidebarBody(false)}
       </aside>
 
-      {/* Mobile Drawer — portail dégagé au-dessus de la barre basse StudyCloud (comme MaintPro / Axio) */}
+      {/* Mobile Drawer — portail plein écran au-dessus de la barre basse StudyCloud avec safe-area iPhone & Android */}
       {mobileOpen &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className={`md:hidden fixed inset-x-0 top-0 ${
-              viewerExpandLevel >= 3
-                ? 'bottom-0'
-                : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))]'
-            } z-[100040] bg-slate-950/60 backdrop-blur-[1px] flex`}
+            className="md:hidden fixed inset-0 z-[100040] bg-slate-950/65 backdrop-blur-[1.5px] flex"
             onClick={onCloseMobile}
           >
             <div
-              className={`w-72 max-w-[85vw] h-full border-r shadow-2xl ${tk.border}`}
+              className={`w-72 max-w-[85vw] h-full border-r shadow-2xl flex flex-col pt-[env(safe-area-inset-top,0px)] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] ${tk.sidebar} ${tk.border}`}
               onClick={(e) => e.stopPropagation()}
             >
               {renderSidebarBody(true)}

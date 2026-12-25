@@ -271,7 +271,7 @@ export function ForgotPasswordFlow({
                               ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-400'
                               : isCurrent
                                 ? 'bg-[#EA580C] border-orange-400/50 text-white'
-                                : 'bg-[#090E1A] border-white/20 text-white/60'
+                                : 'bg-white/[0.08] border-white/25 text-white/70'
                           }`}
                         >
                           {isDone ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : item.num}
@@ -349,12 +349,12 @@ export function ForgotPasswordFlow({
                           placeholder="exemple@gmail.com"
                           required
                           disabled={isBlocked || isLoading}
-                          className={`w-full h-11 pl-3.5 pr-10 rounded-[4px] text-sm font-medium text-white placeholder-white/35 outline-none transition-colors bg-[#090E1A] ${
+                          className={`w-full h-11 pl-3.5 pr-10 rounded-[4px] text-sm font-medium text-white placeholder-white/50 outline-none transition-colors bg-white/[0.10] ${
                             accountEmail.trim().length > 0 && !isValidEmail(accountEmail) && (accountEmail.includes('@') || accountEmailTouched)
-                              ? 'border border-red-500/80 focus:ring-1 focus:ring-red-500/40'
+                              ? 'border border-red-400 focus:ring-1 focus:ring-red-400/40'
                               : accountEmail.trim().length > 0 && isValidEmail(accountEmail)
-                                ? 'border border-emerald-500/75 focus:ring-1 focus:ring-emerald-500/40'
-                                : 'border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35'
+                                ? 'border border-emerald-400 focus:ring-1 focus:ring-emerald-400/40'
+                                : 'border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40'
                           }`}
                         />
                         {accountEmail.trim().length > 0 && isValidEmail(accountEmail) && (
@@ -431,13 +431,13 @@ export function ForgotPasswordFlow({
                   <form onSubmit={handleVerifyAnswers} className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {/* Question 1 */}
-                      <div className="p-4 rounded-[4px] bg-[#090E1A] border border-white/12 flex flex-col justify-between gap-2.5">
+                      <div className="p-4 rounded-[4px] bg-white/[0.07] border border-white/20 flex flex-col justify-between gap-2.5">
                         <div className="flex items-start justify-between gap-2">
-                          <label className="text-xs font-semibold text-white/85 leading-snug">
+                          <label className="text-xs font-semibold text-white/90 leading-snug">
                             <span className="text-orange-400 font-bold">Q1 · </span>
                             {question1}
                           </label>
-                          <span className={`text-[10px] font-mono font-semibold shrink-0 tabular-nums ${answer1.length >= 30 ? 'text-amber-400' : 'text-white/45'}`}>
+                          <span className={`text-[10px] font-mono font-semibold shrink-0 tabular-nums ${answer1.length >= 30 ? 'text-amber-300' : 'text-white/55'}`}>
                             {answer1.length}/30
                           </span>
                         </div>
@@ -449,19 +449,19 @@ export function ForgotPasswordFlow({
                           placeholder="Votre réponse secrète (max 30 car.) *"
                           required
                           autoFocus
-                          className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/35 bg-[#0F172A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                          className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
                         />
                       </div>
 
                       {/* Question 2 */}
                       {question2 && (
-                        <div className="p-4 rounded-[4px] bg-[#090E1A] border border-white/12 flex flex-col justify-between gap-2.5">
+                        <div className="p-4 rounded-[4px] bg-white/[0.07] border border-white/20 flex flex-col justify-between gap-2.5">
                           <div className="flex items-start justify-between gap-2">
-                            <label className="text-xs font-semibold text-white/85 leading-snug">
+                            <label className="text-xs font-semibold text-white/90 leading-snug">
                               <span className="text-orange-400 font-bold">Q2 · </span>
                               {question2}
                             </label>
-                            <span className={`text-[10px] font-mono font-semibold shrink-0 tabular-nums ${answer2.length >= 30 ? 'text-amber-400' : 'text-white/45'}`}>
+                            <span className={`text-[10px] font-mono font-semibold shrink-0 tabular-nums ${answer2.length >= 30 ? 'text-amber-300' : 'text-white/55'}`}>
                               {answer2.length}/30
                             </span>
                           </div>
@@ -471,15 +471,15 @@ export function ForgotPasswordFlow({
                             onChange={(e) => setAnswer2(e.target.value.slice(0, 30))}
                             maxLength={30}
                             placeholder="Votre réponse secrète (max 30 car.) *"
-                            className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/35 bg-[#0F172A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                            className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
                           />
                         </div>
                       )}
                     </div>
 
                     {error && (
-                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/12 border border-red-500/35 text-red-200 text-xs">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/15 border border-red-400/45 text-red-100 text-xs">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
                         <span>{error}</span>
                       </div>
                     )}
@@ -488,7 +488,7 @@ export function ForgotPasswordFlow({
                       <button
                         type="button"
                         onClick={() => setStep('email')}
-                        className="h-11 px-4 rounded-[4px] font-semibold text-xs text-white/75 hover:text-white bg-[#090E1A] hover:bg-white/[0.06] border border-white/15 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                        className="h-11 px-4 rounded-[4px] font-semibold text-xs text-white/85 hover:text-white bg-white/[0.08] hover:bg-white/[0.15] border border-white/22 transition-colors cursor-pointer inline-flex items-center gap-1.5"
                       >
                         <ArrowLeft className="w-3.5 h-3.5" />
                         <span>Changer d’email</span>
@@ -519,12 +519,12 @@ export function ForgotPasswordFlow({
               {/* ── STEP 3 : CONFIRMATION ET ENVOI DU CODE SUR L'EMAIL DU COMPTE ── */}
               {step === 'target-email' && (
                 <div>
-                  <div className="pb-4 mb-6 border-b border-white/10">
+                  <div className="pb-4 mb-6 border-b border-white/12">
                     <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-400 mb-1">
                       Étape 3 sur 4 · Identité confirmée
                     </p>
                     <h2 className="text-2xl font-bold text-white tracking-tight">Envoi du code de réinitialisation</h2>
-                    <p className="text-xs sm:text-sm text-white/55 mt-1 leading-relaxed">
+                    <p className="text-xs sm:text-sm text-white/65 mt-1 leading-relaxed">
                       Vos réponses sont validées. Le code à 6 chiffres sera envoyé à l’adresse associée à votre compte.
                     </p>
                   </div>
@@ -532,20 +532,20 @@ export function ForgotPasswordFlow({
                   <div className="space-y-4">
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-xs font-semibold text-white/80 block">
+                        <label className="text-xs font-semibold text-white/90 block">
                           Email de votre compte
                         </label>
-                        <span className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1">
+                        <span className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           Compte vérifié
                         </span>
                       </div>
-                      <div className="h-11 px-3.5 rounded-[4px] bg-[#090E1A] border border-emerald-500/40 flex items-center justify-between gap-3">
+                      <div className="h-11 px-3.5 rounded-[4px] bg-white/[0.08] border border-emerald-400/50 flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span className="w-6 h-6 rounded-[3px] bg-white flex items-center justify-center shrink-0">
                             <GmailBrandLogo size={15} />
                           </span>
-                          <span className="text-sm font-mono font-semibold text-white/90 truncate select-none">
+                          <span className="text-sm font-mono font-semibold text-white truncate select-none">
                             {accountEmail}
                           </span>
                         </div>
@@ -553,24 +553,24 @@ export function ForgotPasswordFlow({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between text-xs px-3.5 py-2.5 rounded-[4px] bg-[#090E1A] border border-white/10">
-                      <span className="text-white/55">Réclamations effectuées aujourd’hui :</span>
+                    <div className="flex items-center justify-between text-xs px-3.5 py-2.5 rounded-[4px] bg-white/[0.07] border border-white/18">
+                      <span className="text-white/65">Réclamations effectuées aujourd’hui :</span>
                       <span className="font-mono font-bold text-orange-400">{attemptsToday} / 4</span>
                     </div>
 
                     {error && (
-                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/12 border border-red-500/35 text-red-200 text-xs">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/15 border border-red-400/45 text-red-100 text-xs">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
                         <span>{error}</span>
                       </div>
                     )}
 
-                    <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/10">
+                    <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/12">
                       <button
                         type="button"
                         onClick={onCancel}
                         disabled={isLoading}
-                        className="h-11 px-4 rounded-[4px] font-semibold text-sm text-white/80 bg-[#090E1A] hover:bg-white/[0.06] border border-white/15 transition-colors text-center cursor-pointer disabled:opacity-50"
+                        className="h-11 px-4 rounded-[4px] font-semibold text-sm text-white/85 bg-white/[0.08] hover:bg-white/[0.15] border border-white/22 transition-colors text-center cursor-pointer disabled:opacity-50"
                       >
                         Annuler
                       </button>
@@ -598,12 +598,12 @@ export function ForgotPasswordFlow({
               {/* ── STEP 4 : SAISIE DU CODE ET NOUVEAU MOT DE PASSE ── */}
               {step === 'reset-code' && (
                 <div>
-                  <div className="pb-4 mb-6 border-b border-white/10">
+                  <div className="pb-4 mb-6 border-b border-white/12">
                     <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1">
                       Étape 4 sur 4 · Finalisation
                     </p>
                     <h2 className="text-2xl font-bold text-white tracking-tight">Nouveau mot de passe</h2>
-                    <p className="text-xs sm:text-sm text-white/55 mt-1 leading-relaxed">
+                    <p className="text-xs sm:text-sm text-white/65 mt-1 leading-relaxed">
                       Saisissez le code à 6 chiffres reçu par email et choisissez votre nouveau mot de passe.
                     </p>
                   </div>
@@ -611,20 +611,20 @@ export function ForgotPasswordFlow({
                   <form onSubmit={handleFinalReset} className="space-y-4">
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-xs font-semibold text-white/80 block">
+                        <label className="text-xs font-semibold text-white/90 block">
                           Adresse email du compte
                         </label>
-                        <span className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1">
+                        <span className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           Compte certifié
                         </span>
                       </div>
-                      <div className="h-11 px-3.5 rounded-[4px] bg-[#090E1A] border border-emerald-500/40 flex items-center justify-between gap-3">
+                      <div className="h-11 px-3.5 rounded-[4px] bg-white/[0.08] border border-emerald-400/50 flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span className="w-6 h-6 rounded-[3px] bg-white flex items-center justify-center shrink-0">
                             <GmailBrandLogo size={15} />
                           </span>
-                          <span className="text-sm font-mono font-semibold text-white/90 truncate select-none">
+                          <span className="text-sm font-mono font-semibold text-white truncate select-none">
                             {accountEmail}
                           </span>
                         </div>
@@ -634,7 +634,7 @@ export function ForgotPasswordFlow({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className="text-xs font-semibold text-white/80 mb-1.5 block">
+                        <label className="text-xs font-semibold text-white/90 mb-1.5 block">
                           Code à 6 chiffres <span className="text-orange-400">*</span>
                         </label>
                         <input
@@ -645,12 +645,12 @@ export function ForgotPasswordFlow({
                           placeholder="482910"
                           required
                           autoFocus
-                          className="w-full h-11 px-3.5 rounded-[4px] text-center text-base font-mono font-bold tracking-[0.28em] text-orange-400 placeholder-white/30 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                          className="w-full h-11 px-3.5 rounded-[4px] text-center text-base font-mono font-bold tracking-[0.28em] text-orange-300 placeholder-white/40 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
                         />
                       </div>
 
                       <div>
-                        <label className="text-xs font-semibold text-white/80 mb-1.5 block">
+                        <label className="text-xs font-semibold text-white/90 mb-1.5 block">
                           Nouveau mot de passe <span className="text-orange-400">*</span>
                         </label>
                         <div className="relative">
@@ -660,7 +660,7 @@ export function ForgotPasswordFlow({
                             onChange={(e) => setNewPassword(e.target.value)}
                             placeholder="••••••••"
                             required
-                            className="w-full h-11 pl-3.5 pr-10 rounded-[4px] text-sm font-medium text-white placeholder-white/35 bg-[#090E1A] border border-white/15 hover:border-white/25 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/35 outline-none transition-colors"
+                            className="w-full h-11 pl-3.5 pr-10 rounded-[4px] text-sm font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
                             autoComplete="off"
                             data-lpignore="true"
                             data-1p-ignore="true"
@@ -669,7 +669,7 @@ export function ForgotPasswordFlow({
                           <button
                             type="button"
                             onClick={() => setShowPassword((v) => !v)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white cursor-pointer"
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-white/60 hover:text-white cursor-pointer"
                           >
                             {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
@@ -678,22 +678,22 @@ export function ForgotPasswordFlow({
                     </div>
 
                     {/* Exigences mot de passe pleine largeur (aligné, sans trou vide) */}
-                    <div className="px-3.5 py-2.5 rounded-[4px] bg-[#090E1A] border border-white/10 space-y-1.5">
-                      <p className="text-[11px] font-semibold text-white/60">Le mot de passe doit comporter :</p>
+                    <div className="px-3.5 py-2.5 rounded-[4px] bg-white/[0.07] border border-white/18 space-y-1.5">
+                      <p className="text-[11px] font-semibold text-white/75">Le mot de passe doit comporter :</p>
                       <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-3 gap-y-1 text-[11px]">
-                        <span className={`flex items-center gap-1.5 font-medium ${newPassword.length >= 6 ? 'text-emerald-400' : 'text-white/45'}`}>
+                        <span className={`flex items-center gap-1.5 font-medium ${newPassword.length >= 6 ? 'text-emerald-300' : 'text-white/65'}`}>
                           <span>{newPassword.length >= 6 ? '✓' : '—'}</span>
                           <span>Min. 6 caractères</span>
                         </span>
-                        <span className={`flex items-center gap-1.5 font-medium ${/[a-zA-Z]/.test(newPassword) ? 'text-emerald-400' : 'text-white/45'}`}>
+                        <span className={`flex items-center gap-1.5 font-medium ${/[a-zA-Z]/.test(newPassword) ? 'text-emerald-300' : 'text-white/65'}`}>
                           <span>{/[a-zA-Z]/.test(newPassword) ? '✓' : '—'}</span>
                           <span>Des lettres (a-z)</span>
                         </span>
-                        <span className={`flex items-center gap-1.5 font-medium ${/[0-9]/.test(newPassword) ? 'text-emerald-400' : 'text-white/45'}`}>
+                        <span className={`flex items-center gap-1.5 font-medium ${/[0-9]/.test(newPassword) ? 'text-emerald-300' : 'text-white/65'}`}>
                           <span>{/[0-9]/.test(newPassword) ? '✓' : '—'}</span>
                           <span>Des chiffres (0-9)</span>
                         </span>
-                        <span className={`flex items-center gap-1.5 font-medium ${/[^a-zA-Z0-9]/.test(newPassword) ? 'text-emerald-400' : 'text-white/45'}`}>
+                        <span className={`flex items-center gap-1.5 font-medium ${/[^a-zA-Z0-9]/.test(newPassword) ? 'text-emerald-300' : 'text-white/65'}`}>
                           <span>{/[^a-zA-Z0-9]/.test(newPassword) ? '✓' : '—'}</span>
                           <span>Spécial (@, #, !)</span>
                         </span>
@@ -701,8 +701,8 @@ export function ForgotPasswordFlow({
                     </div>
 
                     {error && (
-                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/12 border border-red-500/35 text-red-200 text-xs">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/15 border border-red-400/45 text-red-100 text-xs">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
                         <span>{error}</span>
                       </div>
                     )}
@@ -711,7 +711,7 @@ export function ForgotPasswordFlow({
                       <button
                         type="button"
                         onClick={onCancel}
-                        className="h-11 px-4 rounded-[4px] font-semibold text-xs text-white/75 hover:text-white bg-[#090E1A] hover:bg-white/[0.06] border border-white/15 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                        className="h-11 px-4 rounded-[4px] font-semibold text-xs text-white/85 hover:text-white bg-white/[0.08] hover:bg-white/[0.15] border border-white/22 transition-colors cursor-pointer inline-flex items-center gap-1.5"
                       >
                         <ArrowLeft className="w-3.5 h-3.5" />
                         <span>Annuler</span>

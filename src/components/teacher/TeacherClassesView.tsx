@@ -3400,7 +3400,7 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
     <div 
       className={`w-full flex flex-col md:flex-row overflow-hidden font-sans select-none transition-all duration-300 ${
         viewerExpandLevel >= 2
-          ? 'fixed inset-0 z-[60] w-screen h-screen min-h-screen'
+          ? 'fixed inset-0 z-[60] w-full h-dvh min-h-0'
           : 'relative w-full h-full min-h-0 flex-1'
       } ${selectedSchoolInside ? 'bg-[#eef2f6] dark:bg-[#0b1120]' : 'bg-[#091226]'}`}
     >

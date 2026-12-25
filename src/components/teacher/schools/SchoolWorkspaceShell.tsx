@@ -1117,11 +1117,11 @@ export const SchoolWorkspaceShell: React.FC<SchoolWorkspaceShellProps> = ({
         {renderLeftSidebarBody(() => {})}
       </aside>
 
-      {/* TIROIR LATÉRAL MOBILE (< md) */}
+      {/* TIROIR LATÉRAL MOBILE (< md) — au-dessus de la barre basse avec safe-area iPhone & Android */}
       {typeof document !== 'undefined' &&
         createPortal(
           <div
-            className={`md:hidden fixed inset-0 z-[100020] flex transition-opacity duration-200 ${
+            className={`md:hidden fixed inset-0 z-[100040] flex transition-opacity duration-200 ${
               mobileSidebarOpen
                 ? 'opacity-100 pointer-events-auto bg-black/65 backdrop-blur-[1.5px]'
                 : 'opacity-0 pointer-events-none bg-black/0'
@@ -1129,7 +1129,7 @@ export const SchoolWorkspaceShell: React.FC<SchoolWorkspaceShellProps> = ({
             onClick={() => setMobileSidebarOpen(false)}
           >
             <div
-              className={`nf-school-shell ${isBlack ? 'nf-dark' : ''} w-[276px] max-w-[85vw] h-full border-r shadow-2xl transition-transform duration-200 ${tk.sidebar} ${
+              className={`nf-school-shell ${isBlack ? 'nf-dark' : ''} w-[276px] max-w-[85vw] h-full border-r shadow-2xl pt-[env(safe-area-inset-top,0px)] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] transition-transform duration-200 ${tk.sidebar} ${
                 mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
               }`}
               onClick={(e) => e.stopPropagation()}

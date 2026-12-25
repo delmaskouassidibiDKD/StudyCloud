@@ -7,6 +7,15 @@
   --sc-sab: env(safe-area-inset-bottom, 0px);
   --sc-sal: env(safe-area-inset-left, 0px);
   --sc-sar: env(safe-area-inset-right, 0px);
+  --sc-header-h: calc(76px + env(safe-area-inset-top, 0px));
+  --sc-bottom-nav-h: calc(64px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 768px) {
+  :root {
+    --sc-header-h: 74px;
+    --sc-bottom-nav-h: 0px;
+  }
 }
 
 html,
@@ -49,7 +58,7 @@ html[data-sc-auth="1"] body {
   background-size: cover;
   background-position: center center;
   background-repeat: no-repeat;
-  background-attachment: fixed;
+  background-attachment: scroll;
 }
 
 body.profile-active:not(.dark) {
@@ -58,7 +67,14 @@ body.profile-active:not(.dark) {
   background-size: cover;
   background-position: center center;
   background-repeat: no-repeat;
-  background-attachment: fixed;
+  background-attachment: scroll;
+}
+
+@media (min-width: 768px) {
+  .studycloud-profile-bg,
+  body.profile-active:not(.dark) {
+    background-attachment: fixed;
+  }
 }
 
 .studycloud-clouds-bg {

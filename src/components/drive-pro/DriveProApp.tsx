@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -1625,134 +1626,137 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
           </aside>
         )}
 
-        {/* TIROIR MOBILE / TABLETTE (Combine Rail + Catégories + Storage — dégagé au-dessus de la barre basse StudyCloud) */}
-        {mobileDrawerOpen && (
-          <div className={`fixed inset-x-0 top-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} z-50 lg:hidden flex`}>
-            <div className="absolute inset-0 bg-black/65" onClick={() => setMobileDrawerOpen(false)} />
-            <div className="relative z-10 w-[280px] max-w-[85vw] h-full bg-[#1B2632] border-r border-[#293746] flex flex-col justify-between p-4 pb-5 overflow-y-auto shadow-2xl">
-              <div className="space-y-5">
-                <div className="flex items-center justify-between pb-3 border-b border-[#293746]">
-                  <div className="flex items-center gap-2.5">
-                    <DriveProTopLogo size={22} />
-                    <span className="text-[14px] font-semibold text-[#E7EDF2]">Espace Cloud Pro</span>
+        {/* TIROIR MOBILE / TABLETTE (Portail au-dessus de la barre basse StudyCloud avec safe-area iPhone & Android) */}
+        {mobileDrawerOpen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div className="fixed inset-0 z-[100040] lg:hidden flex">
+              <div className="absolute inset-0 bg-black/65 backdrop-blur-[1.5px]" onClick={() => setMobileDrawerOpen(false)} />
+              <div className="relative z-10 w-[280px] max-w-[85vw] h-full bg-[#1B2632] border-r border-[#293746] flex flex-col justify-between px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] overflow-y-auto shadow-2xl">
+                <div className="space-y-5">
+                  <div className="flex items-center justify-between pb-3 border-b border-[#293746]">
+                    <div className="flex items-center gap-2.5">
+                      <DriveProTopLogo size={22} />
+                      <span className="text-[14px] font-semibold text-[#E7EDF2]">Espace Cloud Pro</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMobileDrawerOpen(false)}
+                      className="p-1.5 rounded bg-[#18222D] text-[#9AAAB6] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setMobileDrawerOpen(false)}
-                    className="p-1.5 rounded bg-[#18222D] text-[#9AAAB6] cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={!canWriteInCurrentFolder}
+                      onClick={() => {
+                        setMobileDrawerOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                      className="flex-1 h-9 rounded-md bg-[#D96B27] disabled:opacity-45 text-white text-[12.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Importer un fichier</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canWriteInCurrentFolder}
+                      onClick={() => {
+                        setMobileDrawerOpen(false);
+                        setNewFolderOpen(true);
+                      }}
+                      className="h-9 px-3 rounded-md bg-[#1F2C39] border border-[#293746] disabled:opacity-45 text-[#F4B94F] cursor-pointer"
+                      title="Nouveau dossier"
+                    >
+                      <FolderPlus className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div>
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#7E94A6] px-2 mb-1.5">
+                      Navigation
+                    </div>
+                    <div className="space-y-0.5">
+                      {railItems.map((it) => {
+                        const active = activeSection === it.id;
+                        return (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => selectSection(it.id)}
+                            className={`w-full px-2.5 py-2 rounded-md flex items-center justify-between text-[13px] cursor-pointer ${
+                              active ? 'bg-[#D96B27]/20 text-[#E7EDF2] font-medium' : 'text-[#9AAAB6] hover:bg-[#263744]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5">
+                              <span className={active ? 'text-[#E37835]' : 'text-[#7E94A6]'}>{it.icon}</span>
+                              <span>{it.label}</span>
+                            </span>
+                            {it.badge !== undefined && it.badge > 0 && (
+                              <span className="text-[11px] px-1.5 rounded bg-[#D96B27] text-white">{it.badge}</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#7E94A6] px-2 mb-1.5">
+                      {lang === 'fr' ? 'DOSSIERS' : 'FOLDERS'}
+                    </div>
+                    <div className="space-y-0.5">
+                      {SIDEBAR_CATEGORIES.map((cat) => {
+                        const active = activeSection === 'files' && activeCategory === cat.id;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => selectCategory(cat.id)}
+                            className={`w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-[13px] cursor-pointer ${
+                              active ? 'bg-[#263744] text-[#E7EDF2] font-medium' : 'text-[#9AAAB6] hover:bg-[#243440]'
+                            }`}
+                          >
+                            <DriveProMiniFolderIcon color={cat.color} />
+                            <span>{lang === 'fr' ? cat.labelFr : cat.labelEn}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
-                <div className="flex gap-2">
+                <div className="pt-4 mt-6 border-t border-[#293746]">
+                  <div className="flex items-center justify-between text-[12px] mb-1.5">
+                    <span className="text-[#9AAAB6]">{lang === 'fr' ? 'Stockage' : 'Storage'}</span>
+                    <span className="text-[#E7EDF2] font-semibold">{storagePercent}%</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-[#141E27] overflow-hidden mb-1.5">
+                    <div className="h-full" style={{ width: `${Math.min(100, storagePercent)}%`, backgroundColor: storageBarColor }} />
+                  </div>
+                  {bootstrap && (
+                    <div className="text-[11px] text-[#6C8090] mb-3">
+                      {formatDriveBytes(bootstrap.storage.totalUsedBytes)} / {formatDriveBytes(bootstrap.storage.totalAllowedBytes)}
+                    </div>
+                  )}
                   <button
                     type="button"
-                    disabled={!canWriteInCurrentFolder}
                     onClick={() => {
                       setMobileDrawerOpen(false);
-                      fileInputRef.current?.click();
+                      handleOpenUpgrade();
                     }}
-                    className="flex-1 h-9 rounded-md bg-[#D96B27] disabled:opacity-45 text-white text-[12.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="w-full h-9 rounded-md bg-[#18222D] hover:bg-[#263744] border border-[#354857] text-[#E7EDF2] text-[12.5px] font-medium cursor-pointer"
                   >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Importer un fichier</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!canWriteInCurrentFolder}
-                    onClick={() => {
-                      setMobileDrawerOpen(false);
-                      setNewFolderOpen(true);
-                    }}
-                    className="h-9 px-3 rounded-md bg-[#1F2C39] border border-[#293746] disabled:opacity-45 text-[#F4B94F] cursor-pointer"
-                    title="Nouveau dossier"
-                  >
-                    <FolderPlus className="w-4 h-4" />
+                    {lang === 'fr' ? 'Augmenter' : 'Upgrade'}
                   </button>
                 </div>
-
-                <div>
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#7E94A6] px-2 mb-1.5">
-                    Navigation
-                  </div>
-                  <div className="space-y-0.5">
-                    {railItems.map((it) => {
-                      const active = activeSection === it.id;
-                      return (
-                        <button
-                          key={it.id}
-                          type="button"
-                          onClick={() => selectSection(it.id)}
-                          className={`w-full px-2.5 py-2 rounded-md flex items-center justify-between text-[13px] cursor-pointer ${
-                            active ? 'bg-[#D96B27]/20 text-[#E7EDF2] font-medium' : 'text-[#9AAAB6] hover:bg-[#263744]'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5">
-                            <span className={active ? 'text-[#E37835]' : 'text-[#7E94A6]'}>{it.icon}</span>
-                            <span>{it.label}</span>
-                          </span>
-                          {it.badge !== undefined && it.badge > 0 && (
-                            <span className="text-[11px] px-1.5 rounded bg-[#D96B27] text-white">{it.badge}</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#7E94A6] px-2 mb-1.5">
-                    {lang === 'fr' ? 'DOSSIERS' : 'FOLDERS'}
-                  </div>
-                  <div className="space-y-0.5">
-                    {SIDEBAR_CATEGORIES.map((cat) => {
-                      const active = activeSection === 'files' && activeCategory === cat.id;
-                      return (
-                        <button
-                          key={cat.id}
-                          type="button"
-                          onClick={() => selectCategory(cat.id)}
-                          className={`w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-[13px] cursor-pointer ${
-                            active ? 'bg-[#263744] text-[#E7EDF2] font-medium' : 'text-[#9AAAB6] hover:bg-[#243440]'
-                          }`}
-                        >
-                          <DriveProMiniFolderIcon color={cat.color} />
-                          <span>{lang === 'fr' ? cat.labelFr : cat.labelEn}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
               </div>
-
-              <div className="pt-4 mt-6 border-t border-[#293746]">
-                <div className="flex items-center justify-between text-[12px] mb-1.5">
-                  <span className="text-[#9AAAB6]">{lang === 'fr' ? 'Stockage' : 'Storage'}</span>
-                  <span className="text-[#E7EDF2] font-semibold">{storagePercent}%</span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-[#141E27] overflow-hidden mb-1.5">
-                  <div className="h-full" style={{ width: `${Math.min(100, storagePercent)}%`, backgroundColor: storageBarColor }} />
-                </div>
-                {bootstrap && (
-                  <div className="text-[11px] text-[#6C8090] mb-3">
-                    {formatDriveBytes(bootstrap.storage.totalUsedBytes)} / {formatDriveBytes(bootstrap.storage.totalAllowedBytes)}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileDrawerOpen(false);
-                    handleOpenUpgrade();
-                  }}
-                  className="w-full h-9 rounded-md bg-[#18222D] hover:bg-[#263744] border border-[#354857] text-[#E7EDF2] text-[12.5px] font-medium cursor-pointer"
-                >
-                  {lang === 'fr' ? 'Augmenter' : 'Upgrade'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+            </div>,
+            document.body
+          )}
 
         {/* ================================================================= */}
         {/* ZONE DE TRAVAIL PRINCIPALE                                        */}

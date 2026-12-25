@@ -8506,15 +8506,27 @@ a:hover{transform:translateY(-2px)}
         return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
       }
       
+      function escapeAuthHtml(raw: string): string {
+        return String(raw || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
       function htmlResponse(title: string, message: string, success: boolean, userId?: string, token?: string, returnUrl?: string): Response {
+        const safeTitle = escapeAuthHtml(title);
+        const safeMessage = escapeAuthHtml(message);
         const safeReturnUrl = returnUrl || 'https://studycloud.dkd-technologies.com/';
+        const safeReturnAttr = escapeAuthHtml(safeReturnUrl);
         const html = `<!DOCTYPE html>
 <html lang="fr">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#0f0c29">
-    <title>${title} - StudyCloud</title>
+    <title>${safeTitle} - StudyCloud</title>
     <style>
         html, body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -8577,9 +8589,9 @@ a:hover{transform:translateY(-2px)}
 <body>
     <div class="card">
         <div class="badge">${success ? 'Email confirmé' : 'Action requise'}</div>
-        <h1>${title}</h1>
-        <p>${message}</p>
-        <a id="returnApp" class="btn" href="${safeReturnUrl}">${success ? 'Accéder à StudyCloud' : 'Retourner sur StudyCloud'}</a>
+        <h1>${safeTitle}</h1>
+        <p>${safeMessage}</p>
+        <a id="returnApp" class="btn" href="${safeReturnAttr}">${success ? 'Accéder à StudyCloud' : 'Retourner sur StudyCloud'}</a>
         <p class="hint" id="hintText">${success ? 'Redirection automatique vers StudyCloud en cours… Si vous utilisez l’application installée sur iPhone, vous pouvez aussi revenir dessus directement.' : 'Appuyez sur le bouton ci-dessus pour revenir sur StudyCloud.'}</p>
     </div>
 
@@ -8696,7 +8708,7 @@ a:hover{transform:translateY(-2px)}
               </h2>
 
               <p style="margin:0 0 16px 0;color:#334155;font-size:15px;line-height:1.6;">
-                Bonjour <strong>${name}</strong>,
+                Bonjour <strong>${escapeAuthHtml(name)}</strong>,
               </p>
 
               <p style="margin:0 0 24px 0;color:#475569;font-size:15px;line-height:1.6;">
@@ -9872,6 +9884,14 @@ a:hover{transform:translateY(-2px)}
         if (!isSchemaInitialized) await ensureDatabaseSchema(env.DB);
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
 
+        // Protection anti-spam / anti-abus d'inscription par IP (max 10 tentatives / 15 min)
+        const regIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const regIpKey = `register_ip_${regIp}`;
+        if (await isRateLimitedD1(env.DB, regIpKey, 10)) {
+          return errorResponse('Trop de tentatives d’inscription depuis cet appareil. Veuillez patienter 15 minutes avant de réessayer.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, regIpKey, 15 * 60 * 1000);
+
         const body: any = await request.json();
         const {
           name,
@@ -10797,9 +10817,15 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
 
-      // POST /api/auth/forgot-password/init — Demande de questions de sécurité avec quota 4/jour
+      // POST /api/auth/forgot-password/init — Demande de questions de sécurité avec quota 4/jour + anti-énumération IP
       if (path === '/api/auth/forgot-password/init' && method === 'POST') {
         await ensurePasswordResetsTable(env.DB);
+        const fpInitIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const fpInitKey = `fp_init_ip_${fpInitIp}`;
+        if (await isRateLimitedD1(env.DB, fpInitKey, 15)) {
+          return errorResponse('Trop de demandes de récupération. Veuillez patienter 15 minutes.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, fpInitKey, 15 * 60 * 1000);
         const body: any = await request.json();
         const { email } = body;
         if (!email) return errorResponse('Email requis', 400, origin);
@@ -11027,6 +11053,24 @@ a:hover{transform:translateY(-2px)}
         const { code, redirectUri, action } = body;
         if (!code) return errorResponse('Code Google OAuth requis', 400, origin);
 
+        // Valider que redirectUri pointe uniquement vers un domaine officiel StudyCloud (ou dev local)
+        let safeGoogleRedirectUri = `${new URL(request.url).origin}/auth/google/callback`;
+        if (typeof redirectUri === 'string' && redirectUri.trim()) {
+          try {
+            const parsedUri = new URL(redirectUri.trim());
+            const host = parsedUri.hostname.toLowerCase();
+            const isTrustedHost =
+              host === 'studycloud.dkd-technologies.com' ||
+              host === 'api-worker.dkd-technologies.com' ||
+              host.endsWith('.dkd-technologies.com') ||
+              host === 'localhost' ||
+              host === '127.0.0.1';
+            if ((parsedUri.protocol === 'https:' || host === 'localhost' || host === '127.0.0.1') && isTrustedHost) {
+              safeGoogleRedirectUri = redirectUri.trim();
+            }
+          } catch {}
+        }
+
         // Échanger le code contre un access token Google
         const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
           method: 'POST',
@@ -11035,7 +11079,7 @@ a:hover{transform:translateY(-2px)}
             code,
             client_id: GOOGLE_CLIENT_ID,
             client_secret: GOOGLE_CLIENT_SECRET,
-            redirect_uri: redirectUri || `${new URL(request.url).origin}/auth/google/callback`,
+            redirect_uri: safeGoogleRedirectUri,
             grant_type: 'authorization_code',
           }),
         });
@@ -11048,6 +11092,9 @@ a:hover{transform:translateY(-2px)}
         });
         const profile: any = await profileRes.json();
         if (!profile.id || !profile.email) return errorResponse('Impossible de récupérer le profil Google', 400, origin);
+        if (profile.verified_email === false) {
+          return errorResponse('Votre adresse email Google doit être vérifiée pour accéder à StudyCloud.', 403, origin);
+        }
 
         // Trouver ou créer l'utilisateur
         const cleanGoogleEmail = profile.email.toLowerCase().trim();

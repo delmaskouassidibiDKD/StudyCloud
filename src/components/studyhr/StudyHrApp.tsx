@@ -478,11 +478,15 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
 
   const currentOrgSummary = workspace?.organization || organizations.find((o) => o.id === activeOrgId) || null;
 
-  // Sidebar content reused for desktop + mobile drawer (modern executive navy palette, zero bottom clipping)
-  const renderSidebarContent = () => (
+  // Sidebar content reused for desktop + mobile drawer (modern executive navy palette, zero bottom clipping on Android & iPhone)
+  const renderSidebarContent = (isMobileDrawer = false) => (
     <div className="flex flex-col h-full min-h-0 bg-gradient-to-b from-[#0E1A2B] via-[#122238] to-[#0B1524] border-r border-[#1F3552] text-[#EDF3FA]">
       {/* Brand + Company Switcher */}
-      <div className="px-3.5 pt-3.5 pb-3 border-b border-[#1E334E] shrink-0">
+      <div
+        className={`px-3.5 pb-3 border-b border-[#1E334E] shrink-0 ${
+          isMobileDrawer ? 'pt-[calc(0.875rem+env(safe-area-inset-top,0px))]' : 'pt-3.5'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <StudyHr3DIcon size={34} className="shrink-0" />
@@ -615,12 +619,16 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
         ))}
       </nav>
 
-      {/* Bottom Utility Footer (compact & 100% visible inside host viewport) */}
-      <div className="px-3 py-2.5 border-t border-[#1E334E] bg-[#0A1320]/60 space-y-1 shrink-0">
+      {/* Bottom Utility Footer (compact & 100% visible inside host viewport, safe-area aware on iPhone & Android) */}
+      <div
+        className={`px-3 pt-2.5 border-t border-[#1E334E] bg-[#0A1320]/60 space-y-1 shrink-0 ${
+          isMobileDrawer ? 'pb-[max(1rem,env(safe-area-inset-bottom,0px))]' : 'pb-2.5'
+        }`}
+      >
         <button
           type="button"
           onClick={toggleTheme}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[#C6D6E8] hover:bg-white/[0.08] hover:text-white transition-colors"
+          className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[12px] font-medium text-[#C6D6E8] hover:bg-white/[0.08] hover:text-white transition-colors"
         >
           <span className="flex items-center gap-2">
             {isDark ? <Sun className="w-3.5 h-3.5 text-[#E2B86B]" /> : <Moon className="w-3.5 h-3.5 text-[#93B4D8]" />}
@@ -631,7 +639,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
         <button
           type="button"
           onClick={handleExitApp}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[#C6D6E8] hover:bg-white/[0.08] hover:text-white transition-colors"
+          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[12px] font-medium text-[#C6D6E8] hover:bg-white/[0.08] hover:text-white transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5 text-[#84A2C2]" />
           Retour à StudyCloud
@@ -643,19 +651,19 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
   return (
     <div className="h-full w-full flex-1 min-h-0 flex bg-[#F4F3EE] dark:bg-[#0B1116] text-[#14181F] dark:text-[#F2F5F8] overflow-hidden">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-[262px] shrink-0 h-full min-h-0">{renderSidebarContent()}</aside>
+      <aside className="hidden lg:block w-[262px] shrink-0 h-full min-h-0">{renderSidebarContent(false)}</aside>
 
-      {/* Mobile Drawer */}
+      {/* Mobile Drawer — portail plein écran au-dessus de la barre basse StudyCloud (z-100040) */}
       {mobileMenuOpen &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[99980] lg:hidden bg-black/55 backdrop-blur-[1px] flex"
+            className="fixed inset-0 z-[100040] lg:hidden bg-black/60 backdrop-blur-[1.5px] flex"
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) setMobileMenuOpen(false);
             }}
           >
-            <div className="w-[278px] max-w-[85vw] h-full shadow-2xl">{renderSidebarContent()}</div>
+            <div className="w-[280px] max-w-[85vw] h-full shadow-2xl">{renderSidebarContent(true)}</div>
           </div>,
           document.body
         )}
@@ -783,7 +791,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
           className={`flex-1 min-h-0 ${
             section === 'ai_assistant'
               ? 'overflow-hidden p-0 flex flex-col'
-              : 'overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-8'
+              : 'overflow-y-auto overscroll-y-contain touch-pan-y px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-[max(2.5rem,env(safe-area-inset-bottom,0px))]'
           }`}
         >
           {loadError ? (

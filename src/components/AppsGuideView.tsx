@@ -652,9 +652,9 @@ export const AppsGuideView: React.FC<AppsGuideViewProps> = ({ onBack }) => {
 
   return (
     <div className="fixed inset-x-0 top-0 bottom-0 left-0 md:left-64 z-40 w-full md:w-[calc(100%-16rem)] bg-[#F8FAFC] dark:bg-[#0B0F19] text-slate-900 dark:text-slate-100 flex flex-col overflow-hidden">
-      {/* En-tête fixe propre */}
-      <header className="shrink-0 bg-white dark:bg-[#0F172A] border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5">
-        <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
+      {/* En-tête fixe propre — pleine largeur sur ordinateur, respecte le safe-area mobile */}
+      <header className="shrink-0 bg-white dark:bg-[#0F172A] border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 pt-[calc(0.875rem+env(safe-area-inset-top,0px))] pb-3.5 md:py-3.5">
+        <div className="w-full flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -677,18 +677,18 @@ export const AppsGuideView: React.FC<AppsGuideViewProps> = ({ onBack }) => {
             </div>
           </div>
 
-          <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0">
+          <span className="hidden sm:inline-flex items-center px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0">
             {filteredApps.length} / {appsCatalog.length} apps
           </span>
         </div>
       </header>
 
-      {/* Contenu défilant */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 pb-28 md:pb-10">
-        <div className="max-w-4xl mx-auto space-y-4">
+      {/* Contenu défilant — occupe toute la largeur sur ordinateur, 1 colonne fluide sur téléphone */}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain touch-pan-y px-4 sm:px-6 lg:px-8 py-4 sm:py-5 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] md:pb-10">
+        <div className="w-full space-y-4">
           {/* Barre de recherche + filtres par catégorie */}
-          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-3 shadow-xs">
-            <div className="relative">
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="relative flex-1 lg:max-w-xl">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -709,7 +709,7 @@ export const AppsGuideView: React.FC<AppsGuideViewProps> = ({ onBack }) => {
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
               {CATEGORY_TABS.map((cat) => {
                 const active = selectedCategory === cat.id;
                 return (
@@ -730,7 +730,7 @@ export const AppsGuideView: React.FC<AppsGuideViewProps> = ({ onBack }) => {
             </div>
           </div>
 
-          {/* Liste verticale des applications avec menu déroulant explicatif */}
+          {/* Grille responsive : 1 colonne sur mobile, 2 colonnes sur ordinateur portable, 3 colonnes sur grand écran */}
           {filteredApps.length === 0 ? (
             <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center">
               <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
@@ -748,7 +748,7 @@ export const AppsGuideView: React.FC<AppsGuideViewProps> = ({ onBack }) => {
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-3 items-start">
               {filteredApps.map((app) => {
                 const isOpen = expandedId === app.id;
                 return (

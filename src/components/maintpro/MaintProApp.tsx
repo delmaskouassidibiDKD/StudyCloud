@@ -1610,24 +1610,21 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
         {renderSidebarInner(false)}
       </aside>
 
-      {/* Tiroir Mobile / Tablette dégagé au-dessus de la barre basse StudyCloud */}
-      {isMobileSidebarOpen && (
-        <div
-          className={`fixed inset-x-0 top-0 ${
-            viewerExpandLevel >= 3
-              ? 'bottom-0'
-              : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'
-          } z-[110] lg:hidden flex`}
-        >
-          <div
-            className="absolute inset-0 bg-slate-950/60"
-            onClick={() => setIsMobileSidebarOpen(false)}
-          />
-          <div className="relative z-10 w-[272px] max-w-[84vw] h-full shadow-2xl">
-            {renderSidebarInner(true)}
-          </div>
-        </div>
-      )}
+      {/* Tiroir Mobile / Tablette en portail au-dessus de la barre basse StudyCloud (safe-area iPhone & Android) */}
+      {isMobileSidebarOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[100040] lg:hidden flex">
+            <div
+              className="absolute inset-0 bg-slate-950/65 backdrop-blur-[1.5px]"
+              onClick={() => setIsMobileSidebarOpen(false)}
+            />
+            <div className="relative z-10 w-[272px] max-w-[84vw] h-full shadow-2xl bg-[#111827] pt-[env(safe-area-inset-top,0px)] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+              {renderSidebarInner(true)}
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Zone de travail principale */}
       <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">

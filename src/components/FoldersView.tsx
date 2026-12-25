@@ -37,7 +37,7 @@ const StudyHrApp = lazyWithRetry(() => import('./studyhr/StudyHrApp').then(m => 
 const DriveProApp = lazyWithRetry(() => import('./drive-pro/DriveProApp').then(m => ({ default: m.DriveProApp })), 'DriveProApp');
 
 const FoldersSubViewFallback: React.FC = () => (
-  <div className="fixed inset-x-0 top-[64px] md:top-[68px] bottom-16 md:bottom-0 md:left-64 z-30 flex items-center justify-center bg-[#FDFBF7] dark:bg-[#0b0f19]">
+  <div className="fixed inset-x-0 top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0 md:left-64 z-30 flex items-center justify-center bg-[#FDFBF7] dark:bg-[#0b0f19]">
     <div className="w-9 h-9 border-4 border-orange-500 border-t-transparent rounded-full animate-spin" />
   </div>
 );
@@ -564,18 +564,27 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   }, [isActive, viewMode, maxPageIndex, openedAppSite]);
 
   // Sur mobile, bloquer strictement tout défilement vertical parasite sur l'écran d'accueil
+  // et toujours restaurer un défilement propre à la sortie (ne jamais laisser overflow='hidden' bloqué sur Profil)
   useEffect(() => {
-    if (!isActive || viewMode !== 'home') return;
-    const prevOverflow = document.body.style.overflow;
-    const prevOverscroll = document.body.style.overscrollBehavior;
+    if (!isActive || viewMode !== 'home') {
+      if (document.body.style.overflow === 'hidden') {
+        document.body.style.overflow = '';
+      }
+      if (document.body.style.overscrollBehavior === 'none') {
+        document.body.style.overscrollBehavior = '';
+      }
+      return;
+    }
     document.body.style.overflow = 'hidden';
     document.body.style.overscrollBehavior = 'none';
 
     return () => {
-      document.body.style.overflow = prevOverflow;
-      document.body.style.overscrollBehavior = prevOverscroll;
+      document.body.style.overflow = '';
+      document.body.style.overscrollBehavior = '';
     };
   }, [isActive, viewMode]);
+
+  const topHeaderRef = useRef<HTMLDivElement | null>(null);
 
   // Sécurité globale : réinitialiser immédiatement l'état de glissement si le pointeur sort de la fenêtre ou relâche ailleurs
   useEffect(() => {
@@ -1546,12 +1555,53 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   const isDedicatedView = viewMode === 'files-menu' || viewMode === 'page1-files-menu' || viewMode.startsWith('matiere-') || viewMode === 'red-robot-menu' || viewMode === 'dkd-store' || viewMode === 'teacher-classes-menu' || viewMode === 'maintpro-menu' || viewMode === 'studyhr-menu' || viewMode === 'cloud-pro-menu';
   const isDarkHeader = isDarkMode || Boolean(dashboardWallpaper && viewMode === 'home');
 
+  // Mesure dynamique universelle de la hauteur réelle de l'en-tête StudyCloud (tous téléphones iPhone/Android & PC)
+  // Empêche toute superposition entre la barre supérieure StudyCloud et l'en-tête d'Axio, NoteFlow, MaintPro, DrivePro
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const syncHeaderHeight = () => {
+      const root = document.documentElement;
+      if (viewerExpandLevel >= 1) {
+        root.style.setProperty('--sc-header-h', '0px');
+        return;
+      }
+      const el = topHeaderRef.current;
+      if (el) {
+        const h = Math.ceil(el.getBoundingClientRect().height);
+        if (h >= 52) {
+          root.style.setProperty('--sc-header-h', `${h}px`);
+          return;
+        }
+      }
+      root.style.setProperty(
+        '--sc-header-h',
+        window.innerWidth >= 768 ? '76px' : 'calc(76px + env(safe-area-inset-top, 0px))'
+      );
+    };
+
+    syncHeaderHeight();
+    const rafId = window.requestAnimationFrame(syncHeaderHeight);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && topHeaderRef.current) {
+      ro = new ResizeObserver(syncHeaderHeight);
+      ro.observe(topHeaderRef.current);
+    }
+    window.addEventListener('resize', syncHeaderHeight);
+    window.addEventListener('orientationchange', syncHeaderHeight);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', syncHeaderHeight);
+      window.removeEventListener('orientationchange', syncHeaderHeight);
+    };
+  }, [viewerExpandLevel, viewMode, isActive]);
+
   return (
     <div className={`flex flex-col ${isDedicatedView
-        ? `w-full h-full min-h-0 flex-1 items-stretch text-left p-0 ${viewerExpandLevel >= 1 ? 'pt-0 md:pt-0' : 'pt-[calc(64px+env(safe-area-inset-top,0px))] md:pt-[68px]'} pb-0 overflow-hidden`
+        ? `w-full h-full min-h-0 flex-1 items-stretch text-left p-0 ${viewerExpandLevel >= 1 ? 'pt-0 md:pt-0' : 'pt-[var(--sc-header-h)]'} pb-0 overflow-hidden`
         : viewMode === 'home'
-          ? 'items-center justify-start h-full max-h-full overflow-hidden touch-pan-x select-none overscroll-none px-1 sm:px-4 text-center pt-[calc(64px+env(safe-area-inset-top,0px))] md:pt-[68px] pb-[calc(68px+env(safe-area-inset-bottom,0px))] md:pb-24'
-          : 'items-center justify-start min-h-[75vh] overflow-y-auto px-1 sm:px-4 text-center pt-[calc(64px+env(safe-area-inset-top,0px))] md:pt-[68px] pb-[calc(68px+env(safe-area-inset-bottom,0px))] md:pb-24'
+          ? 'items-center justify-start h-full max-h-full overflow-hidden touch-pan-x select-none overscroll-none px-1 sm:px-4 text-center pt-[var(--sc-header-h)] pb-[var(--sc-bottom-nav-h)] md:pb-24'
+          : 'items-center justify-start min-h-[75vh] overflow-y-auto px-1 sm:px-4 text-center pt-[var(--sc-header-h)] pb-[var(--sc-bottom-nav-h)] md:pb-24'
       } ${dashboardWallpaper && viewMode === 'home'
         ? 'bg-transparent text-white'
         : 'bg-[#FDFBF7] dark:bg-[#0a0e17] text-stone-900 dark:text-white'
@@ -1610,9 +1660,10 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
       {/* Fixed Header bar with action buttons — respecte le creux/Dynamic Island iPhone & Android */}
       <div
+        ref={topHeaderRef}
         aria-hidden={viewerExpandLevel >= 1}
         style={viewerExpandLevel >= 1 ? { display: 'none' } : undefined}
-        className={`fixed top-0 left-0 right-0 ${viewerExpandLevel >= 2 ? 'md:left-0' : 'md:left-64'} z-40 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] md:px-6 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 min-h-[calc(64px+env(safe-area-inset-top,0px))] md:pt-2 md:min-h-[68px] md:h-[68px] flex items-center justify-between gap-2 md:gap-4 ${viewerExpandLevel >= 1 ? '!hidden pointer-events-none' : ''
+        className={`fixed top-0 left-0 right-0 ${viewerExpandLevel >= 2 ? 'md:left-0' : 'md:left-64'} z-40 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] md:px-6 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 min-h-[calc(76px+env(safe-area-inset-top,0px))] md:pt-2 md:pb-2 md:min-h-[76px] flex items-center justify-between gap-2 md:gap-4 ${viewerExpandLevel >= 1 ? '!hidden pointer-events-none' : ''
         } ${dashboardWallpaper && viewMode === 'home'
           ? 'bg-transparent border-b-2 border-white/50 text-white shadow-sm'
           : isDarkHeader
@@ -1723,8 +1774,8 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             </span>
           </div>
 
-          {/* Abonnement - Fusée animée en décollage (Visible Mobile & Desktop) */}
-          <div className="flex flex-col items-center justify-center min-w-[68px] sm:min-w-[76px]">
+          {/* Abonnement - Fusée animée en décollage agrandie (Visible Mobile & Desktop) */}
+          <div className="flex flex-col items-center justify-center min-w-[68px] sm:min-w-[78px]">
             <button
               type="button"
               onClick={() => {
@@ -1732,13 +1783,13 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                 setPreviousViewMode(viewMode === 'abondamment' ? 'home' : viewMode);
                 setViewMode('abondamment');
               }}
-              className={`p-1.5 sm:p-2 rounded-2xl border transition-all cursor-pointer active:scale-95 flex items-center justify-center group ${isDarkHeader
-                  ? 'bg-slate-900/70 hover:bg-slate-800/85 text-amber-400 border-white/15 backdrop-blur-xl shadow-md hover:border-orange-400/50'
-                  : 'bg-white/85 hover:bg-white text-orange-600 border-stone-200/90 shadow-sm hover:border-orange-300'
+              className={`w-10 h-10 sm:w-11 sm:h-11 p-1 rounded-2xl border transition-all cursor-pointer active:scale-95 flex items-center justify-center group ${isDarkHeader
+                  ? 'bg-slate-900/75 hover:bg-slate-800/90 text-amber-400 border-white/20 backdrop-blur-xl shadow-md hover:border-orange-400/60'
+                  : 'bg-white/90 hover:bg-white text-orange-600 border-stone-200/95 shadow-sm hover:border-orange-300'
                 }`}
               title="Abonnement & Stockage"
             >
-              <LaunchingRocketIcon className="w-5 h-5 drop-shadow-[0_0_6px_rgba(249,115,22,0.55)] group-hover:scale-110 transition-transform" />
+              <LaunchingRocketIcon className="w-7 h-7 sm:w-8 sm:h-8 drop-shadow-[0_0_8px_rgba(249,115,22,0.65)] group-hover:scale-110 transition-transform" />
             </button>
             <span className={`text-[10px] sm:text-[10.5px] font-bold tracking-tight text-center leading-none mt-1.5 whitespace-nowrap ${isDarkHeader
                 ? 'text-white drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.9)]'
@@ -2607,7 +2658,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       {viewMode === 'level-menu' && <LevelMenuView onBack={() => setViewMode('home')} />}
       {viewMode === 'calculator-menu' && <CalculatorMenuView onBack={() => setViewMode('home')} />}
       {viewMode === 'teacher-classes-menu' && (
-        <div className={`fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 bottom-0 ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[calc(64px+env(safe-area-inset-top,0px))] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
+        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[var(--sc-bottom-nav-h)] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[var(--sc-header-h)]'} overflow-hidden transition-all duration-300`}>
           <AppAccessGate
             appKey="moyennes"
             fallbackTitle="NoteFlow"
@@ -2627,7 +2678,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         </div>
       )}
       {viewMode === 'maintpro-menu' && (
-        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[calc(64px+env(safe-area-inset-top,0px))] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
+        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[var(--sc-bottom-nav-h)] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[var(--sc-header-h)]'} overflow-hidden transition-all duration-300`}>
           <AppAccessGate
             appKey="maintpro"
             fallbackTitle="StudyCloud Maintenance"
@@ -2655,7 +2706,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         </div>
       )}
       {viewMode === 'studyhr-menu' && (
-        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[calc(64px+env(safe-area-inset-top,0px))] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
+        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[var(--sc-bottom-nav-h)] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[var(--sc-header-h)]'} overflow-hidden transition-all duration-300`}>
           <AppAccessGate
             appKey="axio"
             fallbackTitle="Axio"
@@ -2685,7 +2736,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         </div>
       )}
       {viewMode === 'cloud-pro-menu' && (
-        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[calc(64px+env(safe-area-inset-top,0px))] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
+        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[var(--sc-bottom-nav-h)] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[var(--sc-header-h)]'} overflow-hidden transition-all duration-300`}>
           <AppAccessGate
             appKey="drive_pro"
             fallbackTitle="Espace Cloud Pro"
@@ -2733,7 +2784,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         />
       )}
       {viewMode === 'red-robot-menu' && (
-        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[calc(64px+env(safe-area-inset-top,0px))] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
+        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[var(--sc-bottom-nav-h)] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[var(--sc-header-h)]'} overflow-hidden transition-all duration-300`}>
           <AppAccessGate
             appKey="red_robot"
             fallbackTitle="Applications IA & Studio IA"

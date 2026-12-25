@@ -146,8 +146,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) =
   const displayAvatar = isCustomUploaded ? userAvatar : genericAvatar;
 
   return (
-    <div className="w-full min-h-[calc(100dvh-60px)] md:min-h-[calc(100dvh-40px)] flex flex-col justify-center items-center px-4 sm:px-6 md:px-8 lg:px-12 pt-[calc(1.5rem+env(safe-area-inset-top,0px))] md:py-8 pb-[calc(7rem+env(safe-area-inset-bottom,0px))] sm:pb-32 md:pb-8 relative">
-      <div className="w-full max-w-5xl lg:max-w-6xl my-auto grid grid-cols-1 md:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+    <div className="w-full min-h-full flex flex-col justify-start md:justify-center items-center px-4 sm:px-6 md:px-8 lg:px-12 pt-[calc(1.25rem+env(safe-area-inset-top,0px))] md:py-8 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] sm:pb-32 md:pb-10 relative">
+      <div className="w-full max-w-5xl lg:max-w-6xl md:my-auto grid grid-cols-1 md:grid-cols-12 gap-5 md:gap-6 lg:gap-8 items-stretch">
         {/* Colonne GAUCHE : Profil utilisateur (md: 5 cols) */}
         <div className="md:col-span-5 w-full flex flex-col">
           <div className="w-full h-full bg-white/90 dark:bg-stone-900/90 backdrop-blur-md border-3 border-stone-800 dark:border-stone-700 rounded-3xl p-6 sm:p-8 md:p-9 shadow-[6px_6px_0px_0px_#1c1917] dark:shadow-none flex flex-col items-center justify-center text-center space-y-4 transition-all">

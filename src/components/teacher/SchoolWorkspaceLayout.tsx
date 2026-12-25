@@ -629,20 +629,20 @@ export const SchoolWorkspaceLayout: React.FC<SchoolWorkspaceLayoutProps> = ({
         {renderSidebarContent()}
       </aside>
 
-      {/* TIROIR LATÉRAL MOBILE (< md) — portail au-dessus de la barre basse + glissement fluide */}
+      {/* TIROIR LATÉRAL MOBILE (< md) — portail au-dessus de la barre basse + safe-area iPhone & Android */}
       {typeof document !== 'undefined' &&
         createPortal(
           <div
-            className={`md:hidden fixed inset-0 z-[100010] flex transition-opacity duration-300 ease-out ${
+            className={`md:hidden fixed inset-0 z-[100040] flex transition-opacity duration-300 ease-out ${
               isMobileSidebarOpen
-                ? 'opacity-100 pointer-events-auto bg-slate-900/50 backdrop-blur-[1.5px]'
+                ? 'opacity-100 pointer-events-auto bg-slate-900/55 backdrop-blur-[1.5px]'
                 : 'opacity-0 pointer-events-none bg-slate-900/0'
             }`}
             onClick={() => setIsMobileSidebarOpen(false)}
             aria-hidden={!isMobileSidebarOpen}
           >
             <div
-              className={`w-[268px] max-w-[82vw] h-full bg-white dark:bg-[#111827] shadow-2xl border-r border-slate-300 dark:border-slate-700 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+              className={`w-[268px] max-w-[82vw] h-full bg-white dark:bg-[#111827] shadow-2xl border-r border-slate-300 dark:border-slate-700 pt-[env(safe-area-inset-top,0px)] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
                 isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
               }`}
               onClick={(e) => e.stopPropagation()}

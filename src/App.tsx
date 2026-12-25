@@ -312,7 +312,7 @@ export default function App() {
   const isCloudSkyTab = currentTab === 'upload' || currentTab === 'shared';
   const isProfileTab = currentTab === 'settings';
 
-  // Synchroniser le fond d'écran Ciel & Nuages avec le body
+  // Synchroniser le fond d'écran Ciel & Nuages avec le body + déverrouiller systématiquement le scroll hors accueil
   useEffect(() => {
     if (isCloudSkyTab) {
       document.body.classList.add('clouds-active');
@@ -324,11 +324,15 @@ export default function App() {
     } else {
       document.body.classList.remove('profile-active');
     }
+    if (currentTab !== 'folders') {
+      document.body.style.overflow = '';
+      document.body.style.overscrollBehavior = '';
+    }
     return () => {
       document.body.classList.remove('profile-active');
       document.body.classList.remove('clouds-active');
     };
-  }, [isCloudSkyTab, isProfileTab]);
+  }, [isCloudSkyTab, isProfileTab, currentTab]);
 
   // Verrouillage strict en mode portrait sur mobile
   useEffect(() => {
@@ -2497,7 +2501,7 @@ export default function App() {
   });
 
   return (
-    <div className={`min-h-dvh ${currentTab === 'folders' ? 'h-dvh max-h-dvh overflow-hidden' : ''} ${isCloudSkyTab ? 'studycloud-clouds-bg' : isProfileTab ? 'studycloud-profile-bg' : currentTab === 'library' ? 'bg-[#F0F4FA]' : currentTab === 'folders' ? 'bg-[#FDFBF7] dark:bg-[#0a0e17]' : 'bg-[#E9D7C9]'} dark:bg-[#0b0f19] flex flex-col md:flex-row font-sans text-stone-900 dark:text-slate-100`}>
+    <div className={`min-h-dvh ${currentTab === 'folders' || isProfileTab ? 'h-dvh max-h-dvh overflow-hidden md:h-auto md:max-h-none md:overflow-visible' : ''} ${isCloudSkyTab ? 'studycloud-clouds-bg' : isProfileTab ? 'studycloud-profile-bg' : currentTab === 'library' ? 'bg-[#F0F4FA]' : currentTab === 'folders' ? 'bg-[#FDFBF7] dark:bg-[#0a0e17]' : 'bg-[#E9D7C9]'} dark:bg-[#0b0f19] flex flex-col md:flex-row font-sans text-stone-900 dark:text-slate-100`}>
       {/* Bannière flottante de statut réseau (carrée, noire, petit nuage barré, sans message supplémentaire) */}
       {networkBanner && (
         <div
@@ -2520,8 +2524,8 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <div className={`flex-1 min-w-0 max-w-full flex flex-col ${currentTab === 'teacher-classes' ? `h-dvh max-h-dvh overflow-hidden ${viewerExpandLevel >= 3 ? 'pb-0' : 'pb-[calc(64px+env(safe-area-inset-bottom,0px))]'} md:pb-0 md:h-auto md:max-h-none md:overflow-visible` : currentTab === 'folders' || currentTab === 'my-subscriptions' ? 'h-dvh max-h-dvh overflow-hidden pb-0 md:pb-0 md:h-auto md:max-h-none md:overflow-visible' : currentTab === 'library' ? 'min-h-dvh pb-0' : 'min-h-dvh pb-20 md:pb-0'} ${viewerExpandLevel >= 2 ? 'md:ml-0' : 'md:ml-64'} ${isCloudSkyTab || isProfileTab || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'bg-transparent' : currentTab === 'library' ? 'bg-[#FAF8F6]' : currentTab === 'folders' ? 'bg-transparent' : 'bg-[#E9D7C9]'} dark:bg-[#0b0f19]`}>
-        <main className={`flex-1 min-w-0 max-w-full ${currentTab === 'library' || isCloudSkyTab || currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'p-0 w-full h-full overflow-hidden' : isProfileTab ? 'p-0 w-full h-full min-h-full flex flex-col overflow-y-auto' : 'p-6 md:p-8 max-w-7xl w-full mx-auto'}`}>
+      <div className={`flex-1 min-w-0 max-w-full flex flex-col ${currentTab === 'teacher-classes' ? `h-dvh max-h-dvh overflow-hidden ${viewerExpandLevel >= 3 ? 'pb-0' : 'pb-[var(--sc-bottom-nav-h)]'} md:pb-0 md:h-auto md:max-h-none md:overflow-visible` : currentTab === 'folders' || currentTab === 'my-subscriptions' || isProfileTab ? 'h-dvh max-h-dvh overflow-hidden pb-0 md:pb-0 md:h-auto md:max-h-none md:overflow-visible' : currentTab === 'library' ? 'min-h-dvh pb-0' : 'min-h-dvh pb-20 md:pb-0'} ${viewerExpandLevel >= 2 ? 'md:ml-0' : 'md:ml-64'} ${isCloudSkyTab || isProfileTab || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'bg-transparent' : currentTab === 'library' ? 'bg-[#FAF8F6]' : currentTab === 'folders' ? 'bg-transparent' : 'bg-[#E9D7C9]'} dark:bg-[#0b0f19]`}>
+        <main className={`flex-1 min-w-0 max-w-full ${currentTab === 'library' || isCloudSkyTab || currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'p-0 w-full h-full overflow-hidden' : isProfileTab ? 'p-0 w-full flex-1 min-h-0 h-full flex flex-col overflow-y-auto overscroll-y-contain touch-pan-y [-webkit-overflow-scrolling:touch]' : 'p-6 md:p-8 max-w-7xl w-full mx-auto'}`}>
           {/* Onglets principaux en Keep-Alive persistant : affichage instantané (0 ms) sans aucun chargement */}
           {mountedCoreTabs.folders && (
             <div className={currentTab === 'folders' ? 'contents' : 'hidden'}>

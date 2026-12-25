@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { 
   Upload, 
   Share2, 
@@ -203,6 +203,45 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, foldersCou
   // Sur mobile : la barre de navigation reste visible à l'étape 2 (comme sur l'Image 3) et ne se masque qu'au niveau 3
   const isMobileBottomNavHidden = viewerExpandLevel >= 3;
 
+  const mobileBottomNavRef = useRef<HTMLDivElement | null>(null);
+
+  // Détection dynamique universelle de la hauteur réelle de la barre basse mobile (Android, iPhone, encoche, zoom texte)
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const syncBottomNavHeight = () => {
+      const root = document.documentElement;
+      if (window.innerWidth >= 768 || isMobileBottomNavHidden) {
+        root.style.setProperty('--sc-bottom-nav-h', '0px');
+        return;
+      }
+      const el = mobileBottomNavRef.current;
+      if (el) {
+        const h = Math.ceil(el.getBoundingClientRect().height);
+        if (h >= 44) {
+          root.style.setProperty('--sc-bottom-nav-h', `${h}px`);
+          return;
+        }
+      }
+      root.style.setProperty('--sc-bottom-nav-h', 'calc(64px + env(safe-area-inset-bottom, 0px))');
+    };
+
+    syncBottomNavHeight();
+    const rafId = window.requestAnimationFrame(syncBottomNavHeight);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && mobileBottomNavRef.current) {
+      ro = new ResizeObserver(syncBottomNavHeight);
+      ro.observe(mobileBottomNavRef.current);
+    }
+    window.addEventListener('resize', syncBottomNavHeight);
+    window.addEventListener('orientationchange', syncBottomNavHeight);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', syncBottomNavHeight);
+      window.removeEventListener('orientationchange', syncBottomNavHeight);
+    };
+  }, [isMobileBottomNavHidden]);
+
   return (
     <>
       {/* Desktop Sidebar - Couleur pure #1F4761 en Jour / #070a13 en Sombre */}
@@ -370,6 +409,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, foldersCou
 
       {/* Bottom Navigation Bar Mobile — s'étend proprement jusqu'au bas physique (Home Indicator iPhone & Android) */}
       <div 
+        ref={mobileBottomNavRef}
         aria-hidden={isMobileBottomNavHidden}
         style={isMobileBottomNavHidden ? { display: 'none' } : undefined}
         className={`mobile-fixed-bottom bottom-nav bg-[#070a13]/98 backdrop-blur-xl border-t border-white/10 px-2 pt-1.5 z-[99999] flex items-center justify-around shadow-[0px_-4px_20px_rgba(0,0,0,0.5)] md:!hidden transition-colors duration-200 ${

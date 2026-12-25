@@ -511,37 +511,37 @@ export function EmailPendingVerification({
               </div>
 
               {/* Adresse email ciblée */}
-              <div className="rounded-[4px] px-4 py-3 mb-5 bg-[#090E1A] border border-white/15 flex items-center justify-between gap-3">
+              <div className="rounded-[4px] px-4 py-3 mb-5 bg-white/[0.08] border border-white/22 flex items-center justify-between gap-3">
                 <span className="text-sm sm:text-base font-mono font-bold text-orange-400 break-all select-all">
                   {email}
                 </span>
-                <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-[3px] bg-white/[0.06] border border-white/10 text-white/65 shrink-0">
+                <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-[3px] bg-white/[0.08] border border-white/18 text-white/75 shrink-0">
                   En attente
                 </span>
               </div>
 
               {/* Bannières Message / Erreur */}
               {message && (
-                <div className="mb-4 p-3.5 rounded-[4px] bg-emerald-500/12 border border-emerald-500/35 text-emerald-200 text-xs sm:text-sm font-medium flex items-start gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
+                <div className="mb-4 p-3.5 rounded-[4px] bg-emerald-500/15 border border-emerald-400/45 text-emerald-100 text-xs sm:text-sm font-medium flex items-start gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-300 mt-0.5" />
                   <span>{message}</span>
                 </div>
               )}
 
               {error && (
-                <div className="mb-4 p-3.5 rounded-[4px] bg-red-500/12 border border-red-500/35 text-red-200 text-xs sm:text-sm font-medium flex items-start gap-2.5">
-                  <AlertTriangle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+                <div className="mb-4 p-3.5 rounded-[4px] bg-red-500/15 border border-red-400/45 text-red-100 text-xs sm:text-sm font-medium flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-red-300 mt-0.5" />
                   <span>{error}</span>
                 </div>
               )}
 
               {/* Aide lorsque le délai de 70s est écoulé */}
               {!isBlocked && secondsLeft === 0 && (
-                <div className="mb-4 p-3.5 rounded-[4px] bg-[#090E1A] border border-white/15 text-white/80 space-y-1">
+                <div className="mb-4 p-3.5 rounded-[4px] bg-white/[0.08] border border-white/20 text-white/85 space-y-1">
                   <p className="font-semibold text-xs sm:text-sm text-white">
                     Vous n’avez pas encore reçu l’email ?
                   </p>
-                  <p className="text-xs text-white/55 leading-relaxed">
+                  <p className="text-xs text-white/65 leading-relaxed">
                     Vérifiez votre dossier Spams / Courriers indésirables ou cliquez ci-dessous pour envoyer un nouveau lien.
                   </p>
                 </div>
@@ -549,25 +549,25 @@ export function EmailPendingVerification({
 
               {/* Blocage temporaire ou compteur de renvois */}
               {isBlocked ? (
-                <div className="mb-5 p-4 rounded-[4px] bg-amber-500/10 border border-amber-500/35 text-amber-200 space-y-2.5">
-                  <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-amber-300">
-                    <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                <div className="mb-5 p-4 rounded-[4px] bg-amber-500/12 border border-amber-400/45 text-amber-100 space-y-2.5">
+                  <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-amber-200">
+                    <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
                     <span>
                       Limite de 5 renvois atteinte (Palier {blockStage} : {blockStage === 2 ? '3 heures' : blockStage === 3 ? '24 heures' : '1 heure'})
                     </span>
                   </div>
-                  <p className="text-xs leading-relaxed text-amber-200/80">
+                  <p className="text-xs leading-relaxed text-amber-100/85">
                     Vous avez demandé 5 renvois sans confirmation. Par mesure de sécurité anti-spam, le renvoi est suspendu pendant {blockStage === 2 ? '3 heures' : blockStage === 3 ? '24 heures' : '1 heure'}.
                   </p>
-                  <div className="flex items-center justify-between pt-2 border-t border-amber-500/20 text-xs">
-                    <span className="font-semibold text-amber-300">Temps d’attente restant :</span>
-                    <span className="font-mono font-bold text-white bg-amber-500/20 px-2.5 py-1 rounded-[3px] border border-amber-500/35 tabular-nums">
+                  <div className="flex items-center justify-between pt-2 border-t border-amber-400/25 text-xs">
+                    <span className="font-semibold text-amber-200">Temps d’attente restant :</span>
+                    <span className="font-mono font-bold text-white bg-amber-500/25 px-2.5 py-1 rounded-[3px] border border-amber-400/45 tabular-nums">
                       {formatBlockedTime()}
                     </span>
                   </div>
                 </div>
               ) : (
-                <div className="mb-5 p-3.5 rounded-[4px] bg-[#090E1A] border border-white/12 flex flex-col gap-2.5">
+                <div className="mb-5 p-3.5 rounded-[4px] bg-white/[0.08] border border-white/20 flex flex-col gap-2.5">
                   <div className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
                       <span className="text-white/60">Renvois effectués :</span>
