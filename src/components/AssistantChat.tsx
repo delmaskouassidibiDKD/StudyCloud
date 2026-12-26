@@ -16,6 +16,10 @@ import {
   MAX_CONVERSATION_MEMORY_FILES,
   subscribeSessionDocuments,
   getSessionDocumentsSnapshot,
+  getPrimarySessionDocument,
+  getPrioritySessionFileId,
+  setPrioritySessionFileId,
+  hydrateSessionDocumentsFromAgent,
   ingestFileIntoSession,
   syncSessionDocumentsFromServer,
   syncSelectionToServer,
@@ -2289,10 +2293,10 @@ export function hasExplicitCreationIntent(userText: string): boolean {
   if (!t) return false;
 
   // 1. Verbes et mots d'action impératifs ou déclaratifs de création explicite
-  // Inclut maintenant "création", "faire", "donne", "besoin", etc.
-  const hasStrongCreationCommand = /(?<![\p{L}\p{N}])(?:cr[eé][eé]r?|cr[eé]ez|cr[eé]ations?|g[eé]n[eé]r(?:er|e|ez)?|g[eé]n[eé]rations?|fais(?:-moi)?|fait(?:-moi)?|faites(?:-moi)?|con[çc]ois|conception|construi[st]|construisez|fabrique|fabriquer|produi[st]|produisez|pr[eé]pare(?:-moi)?|pr[eé]parez(?:-moi)?|lance(?:-moi)?|lancez(?:-moi)?|r[eé]dige(?:-moi)?|r[eé]digez(?:-moi)?|donne(?:-moi)?|propose(?:-moi)?|ponds(?:-moi)?|sort(?:-moi)?)(?![\p{L}\p{N}])/iu.test(t) ||
-    /\b(?:peux-tu|pourrais-tu|merci\s+de)\s+(?:me\s+)?(?:faire|cr[eé]er|g[eé]n[eé]rer|pr[eé]parer|concevoir|construire|fabriquer|produire|sortir|pondre|donner)\b/i.test(t) ||
-    /\b(?:je\s+(?:veux|voudrais|souhaite|aimerais)|besoin\s+de)\s+(?:(?:cr[eé]er|g[eé]n[eé]rer|faire|avoir)\s+)?(?:un|une|des|\d+)?\b/i.test(t);
+  // Inclut aussi les formulations naturelles courantes ("tu peux me faire...", "est-ce que tu peux créer...", "réalise...")
+  const hasStrongCreationCommand = /(?<![\p{L}\p{N}])(?:cr[eé][eé]r?|cr[eé]es?|cr[eé]ez|cr[eé]ations?|g[eé]n[eé]r(?:er|e|es|ez)?|g[eé]n[eé]rations?|fais(?:-moi)?|fait(?:-moi)?|faites(?:-moi)?|fass(?:e|es)|con[çc]ois|conception|construi[st]|construisez|fabrique|fabriquer|produi[st]|produisez|pr[eé]pare(?:-moi)?|pr[eé]parez(?:-moi)?|lance(?:-moi)?|lancer|lancez(?:-moi)?|r[eé]dige(?:-moi)?|r[eé]digez(?:-moi)?|r[eé]alise(?:-moi)?|r[eé]aliser|[ée]labore(?:-moi)?|[ée]laborer|dresse(?:-moi)?|donne(?:-moi)?|propose(?:-moi)?|ponds(?:-moi)?|sort(?:-moi)?)(?![\p{L}\p{N}])/iu.test(t) ||
+    /\b(?:peux-tu|pourrais-tu|tu\s+peux|tu\s+pourrais|est-ce\s+que\s+tu\s+(?:peux|pourrais)|merci\s+de|stp|s['’]il\s+te\s+pla[îi]t)\s+(?:me\s+|nous\s+)?(?:faire|cr[eé]er|g[eé]n[eé]rer|pr[eé]parer|concevoir|construire|fabriquer|produire|lancer|r[eé]aliser|[ée]laborer|sortir|pondre|donner)\b/i.test(t) ||
+    /\b(?:je\s+(?:veux|voudrais|souhaite|aimerais)|besoin\s+d['’]?(?:un|une|des|de)?)\s+(?:(?:que\s+tu\s+)?(?:cr[eé]es?|cr[eé]er|g[eé]n[eé]res?|g[eé]n[eé]rer|fasses?|faire|lances?|lancer|avoir)\s+)?(?:un|une|des|\d+)?\b/i.test(t);
 
   // 2. Détection de questions explicatives / discussions / métas / salutations (JAMAIS une création sauf commande forte sur un outil précis)
   const isDiscussionOrMetaQuery = /^(?:pourquoi|comment|qu['’]est-ce|quand|qui|o[uù]|est-ce\s+que|peux-tu\s+m['’]expliquer|peux-tu\s+m['’]aider|aide-moi\s+[àa]\s+(?:comprendre|r[eé]soudre)|c['’]est\s+quoi|dis-moi|je\s+ne\s+comprends\s+pas|r[eé]sous|d[eé]taille|salut|bonjour|coucou|hello|que\s+penses-tu|donne\s+ton\s+avis|analyse|v[eé]rifie|corrige|j['’]ai\s+une\s+question)\b/i.test(t) ||
@@ -2433,9 +2437,11 @@ export function detectAllCreationFormats(
 
   // 6. Document PDF (Infographie retirée des outils de création)
 
-  // 7. Document PDF
-  if (/(?<![\p{L}\p{N}])(?:documents?\s+pdf|polycopi[eé]s?|polycopies?|g[eé]n[eé]rer\s+un\s+pdf|cr[eé]er\s+un\s+pdf|faire\s+un\s+pdf|export\s+pdf)(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('pdf', /(?<![\p{L}\p{N}])(?:documents?\s+pdf|polycopi[eé]s?|polycopies?|export\s+pdf)(?![\p{L}\p{N}])/iu);
+  // 7. Document PDF (uniquement si l'utilisateur demande de CRÉER/EXPORTER un PDF,
+  // JAMAIS lorsqu'il cible un fichier source existant comme "carte mentale sur le document PDF" !)
+  const explicitPdfOutputRegex = /(?<![\p{L}\p{N}])(?:polycopi[eé]s?|polycopies?|export(?:er)?\s+(?:en\s+)?pdf|(?:g[eé]n[eé]r(?:er|e|ez)|cr[eé](?:er|e|ez)|fais(?:-moi)?|faire|produi(?:s|re)|pr[eé]par(?:er|e|ez)|r[eé]dig(?:er|e|ez))\s+(?:un|une|le|mon)?\s*(?:document\s+)?pdf)(?![\p{L}\p{N}])/iu;
+  if (explicitPdfOutputRegex.test(t)) {
+    addFormat('pdf', explicitPdfOutputRegex);
   }
 
   // 8. Exercices Écrits
@@ -2476,8 +2482,8 @@ function detectCreationFormat(userText: string, requestedType?: string): string 
 }
 
 
-// Détection si l'utilisateur a choisi un document particulier (par numéro #1/#2/fichier numéro N, ordinal, ou nom) ou une synthèse globale
-function detectTargetDocumentChoice(text: string, docs: any[]): { isAllDocs: boolean; targetedDoc: any | null } {
+// Détection si l'utilisateur a choisi un document particulier (par numéro #1/#2/fichier numéro N, ordinal, type, ou nom) ou une synthèse globale
+export function detectTargetDocumentChoice(text: string, docs: any[]): { isAllDocs: boolean; targetedDoc: any | null } {
   if (!text || !Array.isArray(docs) || docs.length === 0) return { isAllDocs: false, targetedDoc: null };
   const raw = String(text || '').trim();
   const lower = raw.toLowerCase();
@@ -2564,6 +2570,14 @@ function detectTargetDocumentChoice(text: string, docs: any[]): { isAllDocs: boo
     }
   }
 
+  // 2b. Détection du "dernier fichier" / "fichier le plus récent"
+  if (
+    docs.length > 0 &&
+    /\b(?:dernier\s+(?:fichier|document|doc|cours|pdf|file)|fichier\s+le\s+plus\s+recent|document\s+le\s+plus\s+recent|last\s+file|latest\s+file)\b/i.test(norm)
+  ) {
+    return { isAllDocs: false, targetedDoc: docs[docs.length - 1] };
+  }
+
   // 3. Détection explicite d'un ancien fichier ("fichier précédent", "ancien fichier", "celui d'avant")
   if (
     docs.length > 1 &&
@@ -2574,6 +2588,32 @@ function detectTargetDocumentChoice(text: string, docs: any[]): { isAllDocs: boo
       return { isAllDocs: false, targetedDoc: nonPriority[nonPriority.length - 1] };
     }
     if (docs[0]) return { isAllDocs: false, targetedDoc: docs[0] };
+  }
+
+  // 3b. Détection explicite par TYPE de fichier ("le fichier PDF", "le document Word", "cette image", "l'audio", "la vidéo", "le PowerPoint", "l'Excel")
+  if (docs.length > 1) {
+    const typeMatchers: Array<{ promptRx: RegExp; fileRx: RegExp; mimePrefix?: string }> = [
+      { promptRx: /\b(?:le|ce|du|mon|au|sur\s+le)?\s*(?:fichier\s+|document\s+)?pdf\b/i, fileRx: /\.pdf$/i, mimePrefix: 'application/pdf' },
+      { promptRx: /\b(?:le|ce|du|mon)?\s*(?:fichier\s+|document\s+)?(?:word|docx|doc)\b/i, fileRx: /\.(?:docx?|odt|rtf)$/i },
+      { promptRx: /\b(?:le|ce|du|mon)?\s*(?:fichier\s+|presentation\s+)?(?:powerpoint|pptx?|diapo|slides?)\b/i, fileRx: /\.(?:pptx?|odp)$/i },
+      { promptRx: /\b(?:le|ce|du|mon)?\s*(?:fichier\s+|tableau\s+)?(?:excel|xlsx?|csv)\b/i, fileRx: /\.(?:xlsx?|csv|ods)$/i },
+      { promptRx: /\b(?:l|la|cette|mon|ma|sur\s+l|de\s+l)?\s*(?:image|photo|capture|screenshot)\b/i, fileRx: /\.(?:png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i, mimePrefix: 'image/' },
+      { promptRx: /\b(?:l|le|ce|mon)?\s*(?:fichier\s+)?(?:audio|mp3|vocal|enregistrement|son)\b/i, fileRx: /\.(?:mp3|wav|ogg|m4a|flac|aac)$/i, mimePrefix: 'audio/' },
+      { promptRx: /\b(?:la|cette|ma|le\s+fichier)?\s*(?:video|mp4)\b/i, fileRx: /\.(?:mp4|mov|mkv|avi|webm)$/i, mimePrefix: 'video/' },
+    ];
+    for (const tm of typeMatchers) {
+      if (tm.promptRx.test(norm)) {
+        const matchedByType = docs.filter((d) => {
+          const fname = String(d?.name || d?.title || d?.fileName || '').trim();
+          const mime = String(d?.mimeType || d?.type || '').toLowerCase();
+          return tm.fileRx.test(fname) || Boolean(tm.mimePrefix && mime.startsWith(tm.mimePrefix));
+        });
+        // Si ce type distingue un sous-ensemble des fichiers de la conversation, cibler le plus récent de ce type
+        if (matchedByType.length > 0 && matchedByType.length < docs.length) {
+          return { isAllDocs: false, targetedDoc: matchedByType[matchedByType.length - 1] };
+        }
+      }
+    }
   }
 
   // 4. Détection par correspondance exacte ou normalisée du nom de fichier
@@ -4457,23 +4497,48 @@ export function AssistantChat({
     return unsubscribe;
   }, []);
 
+  // Suivi anti-boucle : mémorise pour quelle conversation on a déjà auto-restauré le fichier principal après rechargement/retour
+  const autoRestoredPrimaryConvRef = useRef<string>('');
+  const userExplicitlyClearedPrimaryRef = useRef<boolean>(false);
+
   // Synchronisation serveur au montage / F5 / changement de conversation (D1 + CreationAgent DO SQLite)
   useEffect(() => {
     if (!currentConversationId) return;
     let cancelled = false;
+    autoRestoredPrimaryConvRef.current = '';
+    userExplicitlyClearedPrimaryRef.current = false;
     setActiveSessionConversationId(currentConversationId);
     setSessionDocs(getSessionDocumentsSnapshot(currentConversationId).documents);
     setCreationAgentFiles([]);
+    const persistedPrio = getPrioritySessionFileId(currentConversationId);
+    setAgentPriorityFileId(persistedPrio || null);
     setIsLinkedFilesPanelOpen(false);
     if (currentUserId && currentUserId !== 'default-user') {
-      syncSessionDocumentsFromServer(currentConversationId, currentUserId);
+      syncSessionDocumentsFromServer(currentConversationId, currentUserId).then((docs) => {
+        if (cancelled || currentConversationIdRef.current !== currentConversationId) return;
+        const primaryDoc = getPrimarySessionDocument(currentConversationId);
+        if (primaryDoc?.fileId) {
+          setAgentPriorityFileId((prev) => prev || primaryDoc.fileId);
+        }
+        if (Array.isArray(docs) && docs.length > 0) {
+          setSessionDocs(docs);
+        }
+      }).catch(() => {});
       listCreationAgentFiles(currentConversationId)
         .then((files) => {
           if (cancelled || currentConversationIdRef.current !== currentConversationId) return;
-          if (Array.isArray(files)) {
+          if (Array.isArray(files) && files.length > 0) {
             setCreationAgentFiles(files);
-            const prio = files.find((f) => f.isPriority)?.fileId;
-            if (prio) setAgentPriorityFileId(prio);
+            // Par défaut : fichier explicitement prioritaire, sinon le DERNIER fichier envoyé dans la conversation
+            const prio =
+              files.find((f) => f.isPriority)?.fileId ||
+              files[files.length - 1]?.fileId ||
+              null;
+            if (prio) {
+              setAgentPriorityFileId(prio);
+              setPrioritySessionFileId(currentConversationId, prio);
+            }
+            hydrateSessionDocumentsFromAgent(currentConversationId, files, prio);
           }
         })
         .catch(() => {});
@@ -4485,9 +4550,11 @@ export function AssistantChat({
 
   // Liste unifiée et chronologique (#1, #2, #3...) de tous les fichiers liés à cette conversation (D1 + CreationAgent DO)
   const linkedConversationFiles = useMemo(() => {
+    const persistedPrio = getPrioritySessionFileId(currentConversationId);
     const activePriorityCandidate =
       (resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '') ||
       agentPriorityFileId ||
+      persistedPrio ||
       '';
     const byId = new Map<
       string,
@@ -4580,7 +4647,7 @@ export function AssistantChat({
       });
     });
 
-    // 2. Fichiers persistés en D1 (ai_session_documents) — UNIQUEMENT ceux réellement envoyés et prêts (status === 'ready')
+    // 2. Fichiers persistés en D1 (conversation_documents) — UNIQUEMENT ceux réellement envoyés et prêts (status === 'ready')
     sessionDocs.forEach((d, i) => {
       if (d.status !== 'ready') return;
       const fid = String(d.fileId || d.id || '').trim();
@@ -4606,14 +4673,80 @@ export function AssistantChat({
       .sort((a, b) => a.orderTs - b.orderTs)
       .slice(0, MAX_CONVERSATION_MEMORY_FILES);
 
+    // Garantir qu'il y a TOUJOURS exactement 1 fichier principal actif dès que la conversation a >= 1 fichier lié :
+    // priorité au fichier explicitement sélectionné/prioritaire, sinon au DERNIER fichier envoyé !
+    let resolvedPriorityKey = '';
+    if (ordered.length > 0) {
+      if (activePriorityCandidate) {
+        const directMatch = ordered.find(
+          (it) =>
+            it.fileId === activePriorityCandidate ||
+            it.id === activePriorityCandidate ||
+            it.fileName.toLowerCase() === activePriorityCandidate.toLowerCase()
+        );
+        if (directMatch) resolvedPriorityKey = directMatch.fileId;
+      }
+      if (!resolvedPriorityKey) {
+        const flagged = [...ordered].reverse().find((it) => it.isPriority);
+        resolvedPriorityKey = flagged ? flagged.fileId : ordered[ordered.length - 1].fileId;
+      }
+    }
+
     return ordered.map((item, idx) => ({
       ...item,
       index: idx + 1,
-      isPriority: activePriorityCandidate
-        ? item.fileId === activePriorityCandidate || item.id === activePriorityCandidate
-        : Boolean(item.isPriority),
+      isPriority: Boolean(resolvedPriorityKey && item.fileId === resolvedPriorityKey),
     }));
-  }, [creationAgentFiles, sessionDocs, resolvedActiveItem, agentPriorityFileId, importingFileIds]);
+  }, [creationAgentFiles, sessionDocs, resolvedActiveItem, agentPriorityFileId, importingFileIds, currentConversationId]);
+
+  // Fichier principal actif de la conversation (prioritaire explicite ou dernier fichier envoyé)
+  const primaryLinkedConversationFile = useMemo(() => {
+    if (linkedConversationFiles.length === 0) return null;
+    return (
+      linkedConversationFiles.find((f) => f.isPriority) ||
+      linkedConversationFiles[linkedConversationFiles.length - 1] ||
+      null
+    );
+  }, [linkedConversationFiles]);
+
+  // Auto-restauration du fichier principal après rechargement (F5) ou retour dans une conversation existante :
+  // tant que la conversation contient un fichier lié, il reste actif et coché comme fichier principal !
+  useEffect(() => {
+    if (!currentConversationId || !primaryLinkedConversationFile) return;
+    if (resolvedActiveItem) {
+      autoRestoredPrimaryConvRef.current = currentConversationId;
+      return;
+    }
+    if (userExplicitlyClearedPrimaryRef.current) return;
+
+    // Toujours synchroniser l'ID prioritaire dans sessionDocumentService (pour RightMenu et AssistantChat)
+    if (agentPriorityFileId !== primaryLinkedConversationFile.fileId) {
+      setAgentPriorityFileId(primaryLinkedConversationFile.fileId);
+    }
+    if (getPrioritySessionFileId(currentConversationId) !== primaryLinkedConversationFile.fileId) {
+      setPrioritySessionFileId(currentConversationId, primaryLinkedConversationFile.fileId);
+    }
+
+    // Si on retrouve le fichier dans le panneau Fichiers à gauche, le re-cocher automatiquement une fois
+    if (autoRestoredPrimaryConvRef.current !== currentConversationId && onPreviewFile && Array.isArray(studyMenuFiles) && studyMenuFiles.length > 0) {
+      const matchedStudyFile = studyMenuFiles.find(
+        (sf: any) =>
+          String(sf?.id || '') === primaryLinkedConversationFile.fileId ||
+          String(sf?.name || '').trim().toLowerCase() === primaryLinkedConversationFile.fileName.trim().toLowerCase()
+      );
+      if (matchedStudyFile) {
+        autoRestoredPrimaryConvRef.current = currentConversationId;
+        onPreviewFile(matchedStudyFile);
+      }
+    }
+  }, [
+    currentConversationId,
+    primaryLinkedConversationFile,
+    resolvedActiveItem,
+    studyMenuFiles,
+    onPreviewFile,
+    agentPriorityFileId,
+  ]);
 
   // Nettoyer recentlySentFileIds dès qu'un fichier quitte la sélection active (ainsi sa re-sélection future déclenche bien l'alerte doublon rouge)
   useEffect(() => {
@@ -5109,13 +5242,14 @@ export function AssistantChat({
         }
       }
 
-      if (isHead || !agentPriorityFileId) {
-        setAgentPriorityFileId(stableId);
-        if (creationAgentCtrlRef.current?.isConnected()) {
-          creationAgentCtrlRef.current.setPriorityFile(stableId).catch(() => {});
-        } else if (canUseAgent) {
-          setPriorityFileInCreationAgent(convId, stableId).catch(() => {});
-        }
+      // Le dernier fichier envoyé/importé devient automatiquement le fichier principal actif de la conversation !
+      userExplicitlyClearedPrimaryRef.current = false;
+      setAgentPriorityFileId(stableId);
+      setPrioritySessionFileId(convId, stableId);
+      if (creationAgentCtrlRef.current?.isConnected()) {
+        creationAgentCtrlRef.current.setPriorityFile(stableId).catch(() => {});
+      } else if (canUseAgent) {
+        setPriorityFileInCreationAgent(convId, stableId).catch(() => {});
       }
 
       const lowerSentName = fileName.toLowerCase();
@@ -6696,9 +6830,42 @@ export function AssistantChat({
   }, [currentUserId]);
 
   const handleCreationAgentFilesState = useCallback((files: CreationAgentFileSummary[], priorityId: string | null) => {
-    setCreationAgentFiles(Array.isArray(files) ? files : []);
-    setAgentPriorityFileId(priorityId || null);
+    const safeFiles = Array.isArray(files) ? files : [];
+    setCreationAgentFiles(safeFiles);
+    const effectivePrio =
+      priorityId ||
+      safeFiles.find((f) => f.isPriority)?.fileId ||
+      (safeFiles.length > 0 ? safeFiles[safeFiles.length - 1].fileId : null);
+    setAgentPriorityFileId(effectivePrio || null);
+    const convId = currentConversationIdRef.current;
+    if (convId && safeFiles.length > 0) {
+      hydrateSessionDocumentsFromAgent(convId, safeFiles, effectivePrio);
+    }
   }, []);
+
+  const handleSelectPriorityLinkedFile = useCallback((f: { fileId: string; fileName: string }) => {
+    const convId = currentConversationIdRef.current;
+    if (!convId || !f?.fileId) return;
+    userExplicitlyClearedPrimaryRef.current = false;
+    setAgentPriorityFileId(f.fileId);
+    setPrioritySessionFileId(convId, f.fileId);
+    if (creationAgentCtrlRef.current?.isConnected()) {
+      creationAgentCtrlRef.current.setPriorityFile(f.fileId).catch(() => {});
+    } else if (currentUserId && currentUserId !== 'default-user') {
+      setPriorityFileInCreationAgent(convId, f.fileId).catch(() => {});
+    }
+    if (currentUserId && currentUserId !== 'default-user') {
+      syncSelectionToServer(convId, currentUserId, [f.fileId]).catch(() => {});
+    }
+    const matchedStudyFile = (studyMenuFiles || []).find(
+      (sf: any) =>
+        String(sf?.id || '') === f.fileId ||
+        String(sf?.name || '').trim().toLowerCase() === String(f.fileName || '').trim().toLowerCase()
+    );
+    if (matchedStudyFile && onPreviewFile) {
+      onPreviewFile(matchedStudyFile);
+    }
+  }, [currentUserId, studyMenuFiles, onPreviewFile]);
 
   const handleCreationAgentError = useCallback((errMsg: string) => {
     const active = activeAgentStreamRef.current;
@@ -6888,10 +7055,11 @@ export function AssistantChat({
       }
     }
 
-    // Si l'utilisateur a ciblé explicitement un ancien fichier de la conversation (ex: "#1", "fichier numéro 1", ou par son nom) :
+    // Si l'utilisateur a ciblé explicitement un fichier de la conversation (ou en mode création directe sur le fichier principal) :
     // récupérer son texte intégral depuis le cache RAM -> CreationAgent DO SQLite -> studyMenuFiles -> perception D1, SANS mélanger les autres fichiers !
-    if (params.explicitTargetOnly) {
-      const targetItem = params.resolvedActiveItem || (Array.isArray(params.allDocs) ? params.allDocs[0] : null);
+    if (params.explicitTargetOnly || collectedDocsList.length === 0) {
+      const fallbackPrimary = primaryLinkedConversationFile || null;
+      const targetItem = params.resolvedActiveItem || (Array.isArray(params.allDocs) ? params.allDocs[0] : null) || fallbackPrimary;
       const targetFileId = targetItem ? resolveItemStableFileId(targetItem) : '';
       const targetFileName = String(targetItem?.name || targetItem?.title || targetItem?.fileName || params.mainDocName || 'Document ciblé').trim();
       if (collectedDocsList.length === 0 && (targetFileId || targetFileName)) {
@@ -6905,6 +7073,7 @@ export function AssistantChat({
             const agentFile = await getCreationAgentFileText(params.targetConvId, targetFileId);
             if (agentFile?.found && typeof agentFile.content === 'string' && agentFile.content.trim().length >= 20) {
               targetText = agentFile.content.trim();
+              setCachedSessionExtractedText(params.targetConvId, targetFileId, targetText);
             }
           } catch {}
         }
@@ -6921,6 +7090,9 @@ export function AssistantChat({
               pushDocImages(extracted?.documentImages);
               if (extracted?.textContent && !isPlaceholderExtractedText(extracted.textContent)) {
                 targetText = extracted.textContent.trim();
+                if (params.targetConvId && targetFileId) {
+                  setCachedSessionExtractedText(params.targetConvId, targetFileId, targetText);
+                }
               }
             } catch {}
           }
@@ -6939,10 +7111,11 @@ export function AssistantChat({
           collectedDocsList.push({ name: targetFileName, text: targetText.trim() });
         }
       }
-    } else if (Array.isArray(sessionDocs) && sessionDocs.length > 0) {
-      // Collecte des fichiers actuellement sélectionnés / en mémoire (hors ciblage explicite d'un seul fichier)
+    }
+    if (!params.explicitTargetOnly && collectedDocsList.length === 0 && Array.isArray(sessionDocs) && sessionDocs.length > 0) {
+      // Collecte de repli des fichiers actuellement sélectionnés / en mémoire (le plus récent en priorité)
       const selectedOnly = sessionDocs.filter((d) => d.isSelected);
-      const docsToCollect = selectedOnly.length > 0 ? selectedOnly : sessionDocs.slice(-MAX_CONVERSATION_ATTACHED_FILES);
+      const docsToCollect = (selectedOnly.length > 0 ? selectedOnly : sessionDocs.slice(-MAX_CONVERSATION_ATTACHED_FILES)).slice().reverse();
       for (const sDoc of docsToCollect) {
         if (!sDoc?.fileId && !sDoc?.fileName) continue;
         const sName = String(sDoc.fileName || 'Document en mémoire').trim();
@@ -7493,17 +7666,31 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       isBackground: false,
       skipChatHistory: true,
       mode: 'agent_creation',
-      attachedFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
-      attachedFileName: params.mainDocName,
+      attachedFileId:
+        resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) ||
+        primaryLinkedConversationFile?.fileId ||
+        getPrimarySessionDocument(params.targetConvId)?.fileId ||
+        undefined,
+      attachedFileName: params.mainDocName || primaryLinkedConversationFile?.fileName || undefined,
       attachedFileContent: combinedCleanAttachedText,
-      primaryFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
-      primaryFileName: params.mainDocName || undefined,
+      primaryFileId:
+        resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) ||
+        primaryLinkedConversationFile?.fileId ||
+        getPrimarySessionDocument(params.targetConvId)?.fileId ||
+        undefined,
+      primaryFileName: params.mainDocName || primaryLinkedConversationFile?.fileName || undefined,
       preferPrimaryOnly: Boolean(
-        (!params.attachedResources || params.attachedResources.length === 0) &&
+        params.explicitTargetOnly ||
+        ((!params.attachedResources || params.attachedResources.length === 0) &&
         (!params.allDocs || params.allDocs.length <= 1) &&
-        collectedDocsList.length <= 1
+        collectedDocsList.length <= 1)
       ),
-      sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
+      sessionDocumentIds: Array.from(
+        new Set([
+          ...linkedConversationFiles.map((d) => d.fileId),
+          ...sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
+        ].filter(Boolean))
+      ),
       perceptionReport: undefined,
       imageBase64: activeImageInfo?.base64,
       mimeType: activeImageInfo?.mimeType,
@@ -8169,7 +8356,8 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
 
     try {
       // 1. Rassemblement et vérification préalable de tous les documents
-      // PRIORITÉ : Document ouvert à l'écran (orange) EN PREMIER, puis pièces jointes additionnelles (bleu)
+      // PRIORITÉ : Document ouvert à l'écran (orange) EN PREMIER, puis pièces jointes additionnelles (bleu),
+      // puis AUTOMATICALLY le fichier principal lié à la conversation (dernier envoyé ou coché prioritaire) si l'écran vient de recharger !
       const allDocs: any[] = [];
       const hasValidActiveItem = Boolean(
         resolvedActiveItem &&
@@ -8193,6 +8381,27 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
             }
           }
         }
+      }
+      // Si aucun fichier n'est ouvert à l'écran (ex. après rechargement F5 ou retour sur la conversation),
+      // promouvoir automatiquement le fichier principal lié à la conversation (prioritaire ou dernier envoyé) !
+      if (allDocs.length === 0 && primaryLinkedConversationFile) {
+        const matchedStudy = (studyMenuFiles || []).find(
+          (f: any) =>
+            String(f?.id || '') === primaryLinkedConversationFile.fileId ||
+            String(f?.name || '').trim().toLowerCase() === primaryLinkedConversationFile.fileName.trim().toLowerCase()
+        );
+        allDocs.push({
+          ...(matchedStudy || {}),
+          id: matchedStudy?.id || primaryLinkedConversationFile.fileId,
+          fileId: primaryLinkedConversationFile.fileId,
+          name: primaryLinkedConversationFile.fileName,
+          fileName: primaryLinkedConversationFile.fileName,
+          title: primaryLinkedConversationFile.fileName,
+          mimeType: matchedStudy?.type || matchedStudy?.mimeType || primaryLinkedConversationFile.mimeType || '',
+          type: matchedStudy?.type || primaryLinkedConversationFile.mimeType || '',
+          isPriority: true,
+          isSessionRestoredPrimary: true,
+        });
       }
 
       // Traitement / importation à la demande uniquement au moment de l'envoi du message si un fichier sélectionné n'a pas encore été envoyé
@@ -8310,12 +8519,22 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       if (hasAttachedDoc) {
         if (primaryDoc) {
           const pStableId = resolveItemStableFileId(primaryDoc);
-          const cachedSessionText = pStableId ? getCachedSessionExtractedText(targetConvId, pStableId) : '';
+          let cachedSessionText = pStableId ? getCachedSessionExtractedText(targetConvId, pStableId) : '';
+          // Si le cache RAM est vide (après F5), hydrater immédiatement depuis CreationAgent DO SQLite (< 5 ms)
+          if ((!cachedSessionText || cachedSessionText.length < 40) && pStableId && targetConvId && !requiresFreshAnalysis) {
+            try {
+              const agentTxt = await getCreationAgentFileText(targetConvId, pStableId);
+              if (agentTxt?.found && typeof agentTxt.content === 'string' && agentTxt.content.trim().length >= 20) {
+                cachedSessionText = agentTxt.content.trim();
+                setCachedSessionExtractedText(targetConvId, pStableId, cachedSessionText);
+              }
+            } catch {}
+          }
           if (isVideoItem(primaryDoc)) {
             activeVideoInfo = await extractVideoContentFromItem(primaryDoc);
           } else if (isAudioItem(primaryDoc)) {
             activeAudioInfo = await extractAudioContentFromItem(primaryDoc);
-          } else if (isDocumentItem(primaryDoc)) {
+          } else if (isDocumentItem(primaryDoc) || Boolean(cachedSessionText && cachedSessionText.length >= 20)) {
             if (cachedSessionText && !requiresFreshAnalysis) {
               activeDocumentInfo = {
                 textContent: cachedSessionText,
@@ -8446,10 +8665,12 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       const docChoice = isFromRightMenuCard && resolvedActiveItem
         ? { isAllDocs: false, targetedDoc: resolvedActiveItem }
         : detectTargetDocumentChoice(userText, targetableConversationDocs);
-      const hasMultipleDocs = allDocs.length > 1;
-      // Si plusieurs documents sont activement joints et qu'aucun document précis n'a été spécifié ni une synthèse globale :
-      // On demande poliment à l'utilisateur, on l'oriente pédagogiquement pour l'aider à choisir, et on applique fidèlement son choix
-      const needsMultiDocClarification = hasMultipleDocs && !docChoice.targetedDoc && !docChoice.isAllDocs;
+      // RÈGLE PRODUIT STUDYCLOUD :
+      // Même s'il y a plusieurs fichiers dans la conversation, le FICHIER PRINCIPAL ACTIF (dernier envoyé ou coché prioritaire)
+      // est TOUJOURS utilisé automatiquement par défaut, sans jamais bloquer la création !
+      // Si l'utilisateur précise explicitement un autre fichier (#2, 2e/3e fichier, type PDF/Word/image, nom),
+      // docChoice.targetedDoc cible ce fichier exact. Si il demande "tous les fichiers", docChoice.isAllDocs combine tout.
+      const needsMultiDocClarification = false;
 
       // Détection d'un document actif, joint ou mémorisé dans cette session de conversation
       const readySessionMemoryDocs = sessionDocs.filter((d) => d.status === 'ready');
@@ -8486,15 +8707,24 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
 
       if (activityTimerRef.current) clearInterval(activityTimerRef.current);
       const startTimestamp = Date.now();
-      const activeDocName = primaryDoc ? (primaryDoc.name || primaryDoc.title || primaryDoc.fileName || '') : (resolvedActiveItem?.name || resolvedActiveItem?.title || readySessionMemoryDocs[0]?.fileName || '');
+      const latestSessionDoc =
+        primaryLinkedConversationFile ||
+        getPrimarySessionDocument(targetConvId) ||
+        readySessionMemoryDocs[readySessionMemoryDocs.length - 1] ||
+        null;
+      const activeDocName = primaryDoc
+        ? (primaryDoc.name || primaryDoc.title || primaryDoc.fileName || '')
+        : (resolvedActiveItem?.name || resolvedActiveItem?.title || latestSessionDoc?.fileName || '');
       const initialDocNames: string[] = allDocs.length > 0
         ? allDocs.map((d: any) => d?.name || d?.title || d?.fileName).filter(Boolean)
+        : latestSessionDoc?.fileName
+        ? [latestSessionDoc.fileName]
         : readySessionMemoryDocs.map((d) => d.fileName).filter(Boolean);
       const docNames = initialDocNames;
       const attachedFileName = initialDocNames.join(', ');
       const mainDocName = hasAttachedDoc
         ? (primaryDoc?.name || primaryDoc?.title || primaryDoc?.fileName || resolvedActiveName || undefined)
-        : (readySessionMemoryDocs[0]?.fileName || undefined);
+        : (latestSessionDoc?.fileName || undefined);
 
       // ══════════════════════════════════════════════════════════════════════════
       // ORCHESTRATION PAR L'IA SÉLECTIONNÉE & POOL DES 3 AGENTS EN PARALLÈLE
@@ -8528,15 +8758,21 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
 
         const dispatchedTasks: Array<{ id: string; title: string; toolType: string; formatLabel: string; isQueued: boolean }> = [];
 
-        // Respect strict du document ciblé par l'étudiant (ex: "Fais un quiz sur le 2e fichier")
-        const chosenTargetDoc = docChoice?.targetedDoc || null;
-        const effectiveTargetDocs = chosenTargetDoc ? [chosenTargetDoc] : allDocs;
+        // Respect strict du document ciblé par l'étudiant (ex: "Fais une carte mentale sur le 2e fichier" ou "sur le fichier PDF"),
+        // sinon utilisation automatique du FICHIER PRINCIPAL ACTIF (= dernier fichier envoyé ou coché prioritaire) !
+        const defaultPrimaryForAgent = primaryDoc || latestSessionDoc || null;
+        const chosenTargetDoc = docChoice?.isAllDocs
+          ? null
+          : (docChoice?.targetedDoc || defaultPrimaryForAgent);
+        const effectiveTargetDocs = docChoice?.isAllDocs
+          ? (targetableConversationDocs.length > 0 ? targetableConversationDocs : allDocs)
+          : (chosenTargetDoc ? [chosenTargetDoc] : allDocs);
         const effectiveTargetDocName = chosenTargetDoc
           ? (chosenTargetDoc.name || chosenTargetDoc.title || chosenTargetDoc.fileName || mainDocName || '')
           : (mainDocName || '');
         const isSameTargetAsPrimary = !chosenTargetDoc || (
           primaryDoc &&
-          ((chosenTargetDoc.id && primaryDoc.id && chosenTargetDoc.id === primaryDoc.id) ||
+          ((resolveItemStableFileId(chosenTargetDoc) && resolveItemStableFileId(chosenTargetDoc) === resolveItemStableFileId(primaryDoc)) ||
             (chosenTargetDoc.name && primaryDoc.name && chosenTargetDoc.name === primaryDoc.name))
         );
 
@@ -8595,7 +8831,7 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
               activeImageInfo: isSameTargetAsPrimary ? activeImageInfo : undefined,
               activeAudioInfo: isSameTargetAsPrimary ? activeAudioInfo : undefined,
               activeVideoInfo: isSameTargetAsPrimary ? activeVideoInfo : undefined,
-              explicitTargetOnly: Boolean(chosenTargetDoc),
+              explicitTargetOnly: Boolean(chosenTargetDoc && !docChoice?.isAllDocs),
             });
           });
 
@@ -9046,12 +9282,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         shouldSendRawDocBase64
       );
       const agentCtrl = creationAgentCtrlRef.current;
+      // IMPORTANT : Jamais envoyer une demande explicite de création (carte mentale, QCM, fiche, etc.) dans le flux chat
+      // WebSocket CreationAgent : les créations doivent TOUJOURS passer par le vrai pipeline d'agents spécialisés !
       const canUseNativeCreationAgent = Boolean(
         agentCtrl &&
         agentCtrl.conversationId === targetConvId &&
         agentCtrl.isConnected() &&
         !hasRawBinaryMediaNeedingVision &&
         !hasDispatchedAgents &&
+        !isExplicitCreationRequest &&
         !isExplicitOverride
       );
 
@@ -9089,9 +9328,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               }
             }
             effectivePriorityId = primaryDocStableId;
-          } else if (sessionDocs.length > 0) {
-            // Aucun fichier orange actif : synchroniser les fichiers en MÉMOIRE (émeraude) pour que l'IA puisse expliquer le cours !
-            const topMemDoc = sessionDocs.find((d) => d.status === 'ready') || sessionDocs[0];
+          } else if (linkedConversationFiles.length > 0 || sessionDocs.length > 0) {
+            // Aucun fichier orange actif : synchroniser le fichier PRINCIPAL en MÉMOIRE (prioritaire ou dernier envoyé) pour que l'IA l'utilise directement !
+            const topMemDoc =
+              primaryLinkedConversationFile ||
+              getPrimarySessionDocument(targetConvId) ||
+              sessionDocs.filter((d) => d.status === 'ready').slice(-1)[0] ||
+              sessionDocs[sessionDocs.length - 1];
             if (topMemDoc?.fileId) {
               const syncKey = `${targetConvId}::${topMemDoc.fileId}`;
               effectivePriorityId = topMemDoc.fileId;
@@ -10050,21 +10293,67 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
     const formatTitle = CREATION_NAME_MAP[normFmt] || detail?.cardTitle || CREATION_FORMAT_LABELS[normFmt] || "Support d'apprentissage";
 
-    // Cibler en priorité le document ouvert affiché dans le Studio de Créations (sauf en mode idée libre)
+    // Cibler en priorité le document actif (ou le fichier principal lié de la conversation = dernier envoyé / coché prioritaire)
     const isCustomSource = detail?.sourceMode === 'custom';
     const targetDocs: any[] = [];
     if (!isCustomSource) {
-      if (resolvedActiveItem && (resolvedActiveItem.name || resolvedActiveItem.title || resolvedActiveItem.fileName)) {
+      const requestedPrioId = String(detail?.primaryFileId || '').trim();
+      if (requestedPrioId) {
+        const matchedLinked = linkedConversationFiles.find(
+          (f) => f.fileId === requestedPrioId || f.id === requestedPrioId
+        );
+        if (matchedLinked) {
+          const matchedStudy = (studyMenuFiles || []).find(
+            (sf: any) =>
+              String(sf?.id || '') === matchedLinked.fileId ||
+              String(sf?.name || '').trim().toLowerCase() === matchedLinked.fileName.trim().toLowerCase()
+          );
+          targetDocs.push({
+            ...(matchedStudy || {}),
+            ...matchedLinked,
+            id: matchedStudy?.id || matchedLinked.fileId,
+            fileId: matchedLinked.fileId,
+            name: matchedLinked.fileName,
+            fileName: matchedLinked.fileName,
+            isSessionSelected: true,
+          });
+        }
+      }
+
+      if (targetDocs.length === 0 && resolvedActiveItem && (resolvedActiveItem.name || resolvedActiveItem.title || resolvedActiveItem.fileName)) {
         targetDocs.push({ ...resolvedActiveItem, isOrangeActive: true });
-      } else if (Array.isArray(attachedResources) && attachedResources.length > 0) {
-        targetDocs.push({ ...attachedResources[0], isAttachedChat: true });
+      }
+
+      if (targetDocs.length === 0 && primaryLinkedConversationFile) {
+        const matchedStudy = (studyMenuFiles || []).find(
+          (sf: any) =>
+            String(sf?.id || '') === primaryLinkedConversationFile.fileId ||
+            String(sf?.name || '').trim().toLowerCase() === primaryLinkedConversationFile.fileName.trim().toLowerCase()
+        );
+        targetDocs.push({
+          ...(matchedStudy || {}),
+          ...primaryLinkedConversationFile,
+          id: matchedStudy?.id || primaryLinkedConversationFile.fileId,
+          fileId: primaryLinkedConversationFile.fileId,
+          name: primaryLinkedConversationFile.fileName,
+          fileName: primaryLinkedConversationFile.fileName,
+          isSessionSelected: true,
+        });
       }
 
       if (targetDocs.length === 0) {
-        const sessionPrimary = (sessionDocs || []).find((d: any) => d?.isSelected) || (sessionDocs || [])[0];
+        const sessionPrimary =
+          getPrimarySessionDocument(currentConversationIdRef.current) ||
+          (sessionDocs || []).filter((d: any) => d?.isSelected).slice(-1)[0] ||
+          (sessionDocs || []).filter((d: any) => d?.status === 'ready').slice(-1)[0] ||
+          (sessionDocs || []).slice(-1)[0];
         if (sessionPrimary) {
           targetDocs.push({ ...sessionPrimary, isSessionSelected: true });
         }
+      }
+
+      if (targetDocs.length === 0 && Array.isArray(attachedResources) && attachedResources.length > 0) {
+        targetDocs.push({ ...attachedResources[0], isAttachedChat: true });
       }
     }
 
@@ -10164,6 +10453,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         sourceMode: detail?.sourceMode,
         userPrompt: typeof detail?.userPrompt === 'string' ? detail.userPrompt.trim() : undefined,
         customImageBase64: detail?.customImageBase64,
+        explicitTargetOnly: !isCustomSource && targetDocs.length === 1,
       });
     });
 
@@ -10547,11 +10837,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                     <div
                       key={f.fileId}
                       data-testid={`linked-file-row-${f.index}`}
-                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-xs transition-colors ${
+                      onClick={() => handleSelectPriorityLinkedFile(f)}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-xs transition-colors cursor-pointer ${
                         f.isPriority
-                          ? 'bg-orange-500/10 border-orange-500/40'
-                          : 'bg-[#23252b] border-zinc-700/70'
+                          ? 'bg-orange-500/12 border-orange-500/50'
+                          : 'bg-[#23252b] border-zinc-700/70 hover:border-orange-500/40'
                       }`}
+                      title={f.isPriority ? 'Fichier principal actif pour l\'IA et les créations' : 'Cliquer pour définir comme fichier principal actif'}
                     >
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <span className="inline-flex items-center justify-center min-w-[24px] h-5 px-1.5 rounded-md bg-zinc-900/90 border border-zinc-700 text-[10.5px] font-extrabold text-orange-400 shrink-0">
@@ -10563,10 +10855,22 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             <span className="font-bold text-zinc-100 truncate text-[11.5px]" title={f.fileName}>
                               {f.fileName}
                             </span>
-                            {f.isPriority && (
-                              <span className="px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 text-[9px] font-extrabold uppercase shrink-0">
-                                Prioritaire
+                            {f.isPriority ? (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 text-[9px] font-extrabold uppercase shrink-0">
+                                <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                Principal
                               </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectPriorityLinkedFile(f);
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-orange-500/20 border border-zinc-600 hover:border-orange-500/40 text-zinc-300 hover:text-orange-300 text-[9px] font-bold transition cursor-pointer shrink-0"
+                              >
+                                Définir principal
+                              </button>
                             )}
                           </div>
                           <div className="text-[9.5px] text-zinc-400">
@@ -11328,7 +11632,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               const remainingMemorySlots = (hasExplicitSelection || composerSelectionDismissed)
                 ? 0
                 : MAX_CONVERSATION_ATTACHED_FILES;
-              const memorizedOnlyDocs = sessionDocs
+              // Inclure TOUS les fichiers liés (CreationAgent DO + D1) avec le fichier principal (prioritaire ou dernier envoyé) EN TÊTE,
+              // pour qu'après rechargement (F5) le fichier principal reste toujours affiché et coché !
+              const memorizedOnlyDocs = (linkedConversationFiles.length > 0 ? linkedConversationFiles : sessionDocs)
                 .filter((d) => {
                   if (d.status !== 'ready') return false;
                   const isSameAsActive =
@@ -11341,6 +11647,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       (r: any) => String(r?.name || '').toLowerCase() === d.fileName.toLowerCase()
                     );
                   return !isSameAsActive && !isSameAsAttached;
+                })
+                .sort((a: any, b: any) => {
+                  const aPrio = a.isPriority || (primaryLinkedConversationFile && a.fileId === primaryLinkedConversationFile.fileId) ? 1 : 0;
+                  const bPrio = b.isPriority || (primaryLinkedConversationFile && b.fileId === primaryLinkedConversationFile.fileId) ? 1 : 0;
+                  if (aPrio !== bPrio) return bPrio - aPrio;
+                  return Number(b.orderTs || 0) - Number(a.orderTs || 0);
                 })
                 .slice(0, remainingMemorySlots);
               const hasAnyContextChip = Boolean(
@@ -11681,27 +11993,44 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                         );
                       })}
 
-                      {memorizedOnlyDocs.map((memDoc) => {
+                      {memorizedOnlyDocs.map((memDoc: any) => {
                         const isMemError = memDoc.status === 'error';
+                        const isMemPrimary = Boolean(
+                          memDoc.isPriority ||
+                          (primaryLinkedConversationFile && memDoc.fileId === primaryLinkedConversationFile.fileId)
+                        );
                         return (
                           <div
                             key={memDoc.id || memDoc.fileId}
                             onClick={() => handleInspectIndividualFile(memDoc)}
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg max-w-[215px] sm:max-w-[260px] shrink-0 border cursor-pointer transition-colors ${
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[235px] sm:max-w-[280px] shrink-0 border cursor-pointer transition-colors ${
                               isMemError
                                 ? 'bg-rose-950/30 border-rose-500/30 text-rose-300 hover:bg-rose-950/50'
-                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/20'
+                                : isMemPrimary
+                                  ? 'bg-orange-500/12 border-orange-500/45 text-orange-200 hover:bg-orange-500/20'
+                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/20'
                             }`}
                             title={
                               isMemError
                                 ? (memDoc.errorMessage || "Document non indexé")
-                                : `Fichier envoyé à l'IA — cliquez pour l'ouvrir individuellement`
+                                : isMemPrimary
+                                  ? `Fichier principal actif pour l'IA et les créations — cliquez pour l'ouvrir`
+                                  : `Fichier envoyé à l'IA — cliquez pour l'ouvrir individuellement`
                             }
                           >
-                            <Eye className="w-3 h-3 text-emerald-400 shrink-0" />
-                            <span className="text-[10px] font-semibold truncate">
+                            <span className={`inline-flex items-center justify-center w-4 h-4 rounded shrink-0 ${
+                              isMemPrimary ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/50' : 'text-emerald-400'
+                            }`}>
+                              <Check className="w-2.5 h-2.5 stroke-[3]" />
+                            </span>
+                            <span className="text-[10px] sm:text-[11px] font-bold truncate">
                               {memDoc.fileName}
                             </span>
+                            {isMemPrimary && !isMemError && (
+                              <span className="text-[8.5px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 shrink-0">
+                                Principal
+                              </span>
+                            )}
                             {isMemError && (
                               <span className="text-[8px] font-bold uppercase px-1 py-0.2 rounded bg-rose-500/20 text-rose-300 shrink-0">
                                 Erreur
@@ -11715,7 +12044,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                                 // Retirer UNIQUEMENT du contexte du chat — ne JAMAIS supprimer de "Fichiers importés"
                                 handleRemoveSessionDoc(memDoc);
                               }}
-                              className="ml-0.5 text-emerald-300/80 hover:text-white p-0.5 rounded-full hover:bg-emerald-700/40 transition-colors cursor-pointer"
+                              className="ml-0.5 text-zinc-300/80 hover:text-white p-0.5 rounded-full hover:bg-zinc-700/50 transition-colors cursor-pointer"
                               title="Retirer ce fichier de la conversation (reste dans Fichiers importés)"
                             >
                               <X className="w-3 h-3" />
@@ -12016,19 +12345,26 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         conversationId={currentConversationId || 'default'}
         priorityFileId={
           (resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '') ||
-          (Array.isArray(attachedResources) && attachedResources[0] ? resolveItemStableFileId(attachedResources[0]) : '') ||
+          primaryLinkedConversationFile?.fileId ||
           agentPriorityFileId ||
-          sessionDocs[0]?.fileId ||
+          getPrimarySessionDocument(currentConversationId)?.fileId ||
+          (Array.isArray(attachedResources) && attachedResources[0] ? resolveItemStableFileId(attachedResources[0]) : '') ||
           null
         }
         assistantName={currentModelDisplay || 'Agent Delmas'}
         selectedModel={selectedModel}
         powerLevel={activeCreationModelObj?.supports_power_levels ? powerLevel : 'standard'}
-        activeDocumentName={resolvedActiveName || sessionDocs[0]?.fileName || null}
+        activeDocumentName={
+          resolvedActiveName ||
+          primaryLinkedConversationFile?.fileName ||
+          getPrimarySessionDocument(currentConversationId)?.fileName ||
+          null
+        }
         activeDocumentSummary={(() => {
           const primaryId =
             (resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '') ||
-            sessionDocs[0]?.fileId ||
+            primaryLinkedConversationFile?.fileId ||
+            getPrimarySessionDocument(currentConversationId)?.fileId ||
             '';
           const cached =
             primaryId && currentConversationId

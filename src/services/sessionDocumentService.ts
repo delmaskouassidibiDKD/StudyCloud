@@ -45,17 +45,177 @@ export interface SessionDocumentsSnapshot {
   documents: ClientSessionDocument[];
   readyDocuments: ClientSessionDocument[];
   processingDocuments: ClientSessionDocument[];
+  primaryDocument: ClientSessionDocument | null;
+  priorityFileId: string | null;
   isAnyProcessing: boolean;
 }
 
 type Listener = (snapshot: SessionDocumentsSnapshot) => void;
 
 const storeByConv = new Map<string, ClientSessionDocument[]>();
+const priorityFileByConv = new Map<string, string>();
 const extractedTextByKey = new Map<string, string>();
 const extractedImagesByKey = new Map<string, Array<{ base64: string; mimeType: string; name?: string }>>();
 const listeners = new Set<Listener>();
 const inFlightIngest = new Map<string, Promise<ClientSessionDocument | null>>();
 let activeConvId = '';
+
+function readPersistedPriorityFileId(conversationId: string): string {
+  const clean = String(conversationId || '').trim();
+  if (!clean) return '';
+  const mem = priorityFileByConv.get(clean);
+  if (mem) return mem;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = String(localStorage.getItem(`studycloud_conv_priority_file_${clean}`) || '').trim();
+      if (saved) {
+        priorityFileByConv.set(clean, saved);
+        return saved;
+      }
+    }
+  } catch {}
+  return '';
+}
+
+export function getPrioritySessionFileId(conversationId?: string): string {
+  const cid = String(conversationId || activeConvId || '').trim();
+  if (!cid) return '';
+  return readPersistedPriorityFileId(cid);
+}
+
+export function setPrioritySessionFileId(conversationId: string, fileId: string | null): void {
+  const cleanConv = String(conversationId || '').trim();
+  if (!cleanConv) return;
+  const cleanFile = String(fileId || '').trim();
+  if (cleanFile) {
+    priorityFileByConv.set(cleanConv, cleanFile);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`studycloud_conv_priority_file_${cleanConv}`, cleanFile);
+      }
+    } catch {}
+  } else {
+    priorityFileByConv.delete(cleanConv);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(`studycloud_conv_priority_file_${cleanConv}`);
+      }
+    } catch {}
+  }
+  notify(cleanConv);
+}
+
+export function resolvePrimaryFromList(
+  conversationId: string,
+  readyDocuments: ClientSessionDocument[]
+): ClientSessionDocument | null {
+  if (!Array.isArray(readyDocuments) || readyDocuments.length === 0) return null;
+  const prioId = readPersistedPriorityFileId(conversationId);
+  if (prioId) {
+    const byPrio = readyDocuments.find((d) => d.fileId === prioId || d.id === prioId);
+    if (byPrio) return byPrio;
+  }
+  // Sinon, prendre le DERNIER fichier sélectionné (ordre chronologique croissant -> dernier envoyé en tête)
+  const selectedReady = readyDocuments.filter((d) => d.isSelected);
+  if (selectedReady.length > 0) {
+    return selectedReady[selectedReady.length - 1];
+  }
+  // Sinon, le DERNIER fichier envoyé dans cette conversation
+  return readyDocuments[readyDocuments.length - 1];
+}
+
+export function getPrimarySessionDocument(conversationId?: string): ClientSessionDocument | null {
+  const cid = String(conversationId || activeConvId || '').trim();
+  if (!cid) return null;
+  return buildSnapshot(cid).primaryDocument;
+}
+
+/**
+ * Hydrate la mémoire locale `sessionDocumentService` à partir des fichiers persistés
+ * dans le Durable Object `CreationAgent` (ex. juste après un F5 ou changement d'appareil),
+ * afin que RightMenu, AssistantChat et la barre de fichiers voient immédiatement tous les fichiers liés
+ * et cochent automatiquement le fichier principal (prioritaire ou dernier envoyé).
+ */
+export function hydrateSessionDocumentsFromAgent(
+  conversationId: string,
+  agentFiles: Array<{
+    fileId: string;
+    fileName: string;
+    mimeType?: string;
+    charCount?: number;
+    pageCount?: number;
+    isPriority?: boolean;
+    keywords?: string[];
+    addedAt?: number;
+    lastUsedAt?: number;
+  }>,
+  priorityFileId?: string | null
+): ClientSessionDocument[] {
+  const cleanConv = String(conversationId || '').trim();
+  if (!cleanConv || !Array.isArray(agentFiles) || agentFiles.length === 0) {
+    return storeByConv.get(cleanConv) || [];
+  }
+  const current = storeByConv.get(cleanConv) || [];
+  const mergedMap = new Map<string, ClientSessionDocument>();
+  for (const d of current) {
+    const k = String(d.fileId || d.id || '').trim();
+    if (k) mergedMap.set(k, d);
+  }
+
+  let detectedPrio = String(priorityFileId || '').trim();
+  for (let i = 0; i < agentFiles.length; i++) {
+    const af = agentFiles[i];
+    const fid = String(af?.fileId || '').trim();
+    const fname = String(af?.fileName || '').trim();
+    if (!fid || !fname) continue;
+    if (af.isPriority && !detectedPrio) detectedPrio = fid;
+    const addedIso = af.addedAt ? new Date(af.addedAt).toISOString() : new Date(Date.now() - (agentFiles.length - i) * 1000).toISOString();
+    const usedIso = af.lastUsedAt ? new Date(af.lastUsedAt).toISOString() : addedIso;
+    const prev = mergedMap.get(fid);
+    mergedMap.set(fid, {
+      id: prev?.id || fid,
+      conversationId: cleanConv,
+      fileId: fid,
+      fileName: fname,
+      mimeType: prev?.mimeType || af.mimeType || '',
+      status: prev?.status === 'extracting' || prev?.status === 'indexing' ? prev.status : 'ready',
+      charCount: Math.max(Number(prev?.charCount || 0), Number(af.charCount || 0)),
+      pageCount: Math.max(Number(prev?.pageCount || 0), Number(af.pageCount || 0)),
+      keywords: (prev?.keywords && prev.keywords.length > 0) ? prev.keywords : (Array.isArray(af.keywords) ? af.keywords : []),
+      isSelected: Boolean(prev?.isSelected || af.isPriority || fid === detectedPrio),
+      errorMessage: '',
+      createdAt: prev?.createdAt || addedIso,
+      updatedAt: usedIso,
+    });
+  }
+
+  const ordered = sortConversationDocumentsChronologically(Array.from(mergedMap.values())).slice(0, MAX_CONVERSATION_MEMORY_FILES);
+  const readyOrdered = ordered.filter((d) => d.status === 'ready');
+  // Si aucun prioritaire explicite, le DERNIER fichier envoyé est promu principal par défaut
+  const effectivePrio =
+    detectedPrio && readyOrdered.some((d) => d.fileId === detectedPrio)
+      ? detectedPrio
+      : readyOrdered.length > 0
+      ? readyOrdered[readyOrdered.length - 1].fileId
+      : '';
+
+  if (effectivePrio) {
+    priorityFileByConv.set(cleanConv, effectivePrio);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`studycloud_conv_priority_file_${cleanConv}`, effectivePrio);
+      }
+    } catch {}
+  }
+
+  const normalizedFinal = ordered.map((d) => ({
+    ...d,
+    isSelected: effectivePrio ? (d.fileId === effectivePrio || d.isSelected) : d.isSelected,
+  }));
+  storeByConv.set(cleanConv, normalizedFinal);
+  notify(cleanConv);
+  return normalizedFinal;
+}
 
 export function sortConversationDocumentsChronologically(
   docs: ClientSessionDocument[]
@@ -209,6 +369,9 @@ export function markSessionDocumentReadyLocally(params: {
     updatedAt: new Date().toISOString(),
   };
   upsertLocalDoc(cleanConv, readyDoc, cleanUser);
+  if (params.isSelected !== false) {
+    setPrioritySessionFileId(cleanConv, fileId);
+  }
   return readyDoc;
 }
 
@@ -223,6 +386,12 @@ export function clearSessionDocumentsForConversation(conversationId: string): vo
   const clean = String(conversationId || '').trim();
   if (!clean) return;
   storeByConv.delete(clean);
+  priorityFileByConv.delete(clean);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(`studycloud_conv_priority_file_${clean}`);
+    }
+  } catch {}
   for (const k of Array.from(extractedTextByKey.keys())) {
     if (k.startsWith(`${clean}::`)) extractedTextByKey.delete(k);
   }
@@ -264,11 +433,14 @@ function buildSnapshot(conversationId: string): SessionDocumentsSnapshot {
   ).slice(0, MAX_CONVERSATION_MEMORY_FILES);
   const readyDocuments = docs.filter((d) => d.status === 'ready');
   const processingDocuments = docs.filter((d) => d.status === 'extracting' || d.status === 'indexing');
+  const primaryDocument = resolvePrimaryFromList(conversationId, readyDocuments);
   return {
     conversationId,
     documents: docs,
     readyDocuments,
     processingDocuments,
+    primaryDocument,
+    priorityFileId: primaryDocument ? primaryDocument.fileId : null,
     isAnyProcessing: processingDocuments.length > 0,
   };
 }
@@ -671,6 +843,14 @@ export async function ingestFileIntoSession(params: {
         const orderedKept = sortConversationDocumentsChronologically(kept);
         storeByConv.set(cleanConv, orderedKept);
         cleanupEvictedSessionDocs(cleanConv, evicted, cleanUser);
+        if (isSelected) {
+          priorityFileByConv.set(cleanConv, fileId);
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(`studycloud_conv_priority_file_${cleanConv}`, fileId);
+            }
+          } catch {}
+        }
         notify(cleanConv);
         return orderedKept.find((d) => d.fileId === fileId) || (res.document ? normalizeServerDoc(res.document, cleanConv) : null);
       }
@@ -787,6 +967,26 @@ export async function removeSessionDocumentFromMemory(
   const removed = current.filter((d) => d.id === cleanDoc || d.fileId === cleanDoc);
   const filtered = current.filter((d) => d.id !== cleanDoc && d.fileId !== cleanDoc);
   storeByConv.set(cleanConv, filtered);
+  const curPrio = readPersistedPriorityFileId(cleanConv);
+  if (curPrio && (curPrio === cleanDoc || removed.some((r) => r.fileId === curPrio || r.id === curPrio))) {
+    const readyLeft = filtered.filter((d) => d.status === 'ready');
+    const nextPrio = readyLeft.length > 0 ? readyLeft[readyLeft.length - 1].fileId : '';
+    if (nextPrio) {
+      priorityFileByConv.set(cleanConv, nextPrio);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(`studycloud_conv_priority_file_${cleanConv}`, nextPrio);
+        }
+      } catch {}
+    } else {
+      priorityFileByConv.delete(cleanConv);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem(`studycloud_conv_priority_file_${cleanConv}`);
+        }
+      } catch {}
+    }
+  }
   extractedTextByKey.delete(`${cleanConv}::${cleanDoc}`);
   extractedImagesByKey.delete(`${cleanConv}::${cleanDoc}`);
   for (const r of removed) {

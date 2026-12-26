@@ -986,13 +986,15 @@ export async function loadSessionDocumentsContext(params: {
 
   if (!db || !conversationId || !userId) return empty;
   const allDocs = await listSessionDocuments(db, conversationId, userId);
-  const readyDocs = allDocs.filter((d) => d.status === "ready" && d.charCount >= 20);
+  const readyDocs = allDocs.filter(
+    (d) => d.status === "ready" && (d.charCount >= 10 || (d.preview && d.preview.trim().length >= 10))
+  );
   if (readyDocs.length === 0) return empty;
 
   const normPrimaryId = String(primaryFileId || "").trim();
   const normPrimaryName = String(primaryFileName || "").trim().toLowerCase();
 
-  // Tri de priorité : 1) Fichier principal explicitement actif (orange), 2) Fichiers actuellement sélectionnés, 3) Mémoire de session antérieure
+  // Tri de priorité : 1) Fichier principal explicitement ciblé, 2) Fichiers actuellement sélectionnés (le plus récent en tête), 3) Dernier fichier envoyé dans la conversation
   const sortedDocs = [...readyDocs].sort((a, b) => {
     const aPrimary =
       (normPrimaryId && (a.fileId === normPrimaryId || a.id === normPrimaryId)) ||
@@ -1006,7 +1008,9 @@ export async function loadSessionDocumentsContext(params: {
         : 0;
     if (aPrimary !== bPrimary) return bPrimary - aPrimary;
     if (a.isSelected !== b.isSelected) return a.isSelected ? -1 : 1;
-    return b.updatedAt.localeCompare(a.updatedAt);
+    const bRef = b.updatedAt || b.createdAt || "";
+    const aRef = a.updatedAt || a.createdAt || "";
+    return bRef.localeCompare(aRef);
   });
 
   const selectedList = preferPrimaryOnly ? [sortedDocs[0]] : sortedDocs;
@@ -1030,7 +1034,7 @@ export async function loadSessionDocumentsContext(params: {
     })
   );
 
-  const validEntries = loadedTexts.filter((e) => e.text.length >= 20);
+  const validEntries = loadedTexts.filter((e) => e.text.length >= 10);
   if (validEntries.length === 0) return empty;
 
   // Échantillonnage équilibré début / milieu / fin pour conserver l'essentiel d'un long document
@@ -1108,7 +1112,7 @@ export async function loadSessionDocumentsContext(params: {
   for (let i = 0; i < validEntries.length; i++) {
     const { doc, text } = validEntries[i];
     const budget = budgets[i];
-    if (budget < 120) continue;
+    if (budget < 10) continue;
     const excerpt = sampleBalanced(text, budget);
 
     if (validEntries.length === 1) {
@@ -1126,7 +1130,7 @@ export async function loadSessionDocumentsContext(params: {
 
   const combinedText = blocks.join("\n\n");
   return {
-    hasDocuments: combinedText.length >= 20,
+    hasDocuments: combinedText.length >= 10,
     combinedText,
     primaryDocName: validEntries[0].doc.fileName,
     primaryFileId: validEntries[0].doc.fileId,

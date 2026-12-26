@@ -54,6 +54,35 @@ let isQueuePausedForCredits = false;
 let watchdogTimer: ReturnType<typeof setInterval> | null = null;
 let lastWakeSyncAt = 0;
 
+/**
+ * Détecte STRICTEMENT une vraie insuffisance de crédits IA.
+ * Ne doit JAMAIS classer en « Crédit insuffisant » une erreur de document vide/illisible
+ * (« Aucun crédit n'a été prélevé »), un remboursement, ou un modèle payant-uniquement.
+ */
+export function isGenuineInsufficientCreditsError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err?.code || '').trim().toUpperCase();
+  if (
+    code === 'EMPTY_SOURCE_DOCUMENT' ||
+    code === 'CREATION_REJECTED_REFUNDED' ||
+    code === 'PURCHASED_CREDITS_REQUIRED' ||
+    code === 'MODEL_NOT_ASSIGNED_TO_APP' ||
+    code === 'STORAGE_LIMIT_EXCEEDED' ||
+    err?.refunded === true ||
+    err?.isPurchasedCreditsRequired === true
+  ) {
+    return false;
+  }
+  if (err?.isInsufficientCredits === true || code === 'INSUFFICIENT_CREDITS' || err?.status === 402) {
+    return true;
+  }
+  const msg = String(err?.message || err?.error || '').toLowerCase();
+  if (/aucun\s+cr[ée]dit|0\s+cr[ée]dit\s+pr[ée]lev|non\s+factur|rembours/i.test(msg)) {
+    return false;
+  }
+  return /cr[ée]dits?\s*(?:ia\s*)?(?:insuffisant|[ée]puis[ée])|solde\s+de\s+cr[ée]dits?\s+(?:ia\s+)?(?:insuffisant|[ée]puis[ée])|0\s+cr[ée]dit\s+restant/i.test(msg);
+}
+
 function notifyCreationCompleted(creationId: string, title: string, resultCreation?: any): void {
   if (typeof window === 'undefined' || !creationId) return;
   if (notifiedCompletedCreations.has(creationId)) return;
@@ -207,6 +236,8 @@ export const aiBackgroundManager = {
     },
     executor?: TaskExecutor
   ): { status: 'running' | 'queued'; isQueued: boolean } {
+    // Une nouvelle demande explicite lève tout verrou obsolète de pause crédits
+    isQueuePausedForCredits = false;
     const activeTasks = this.getActiveTasks().filter(t => t.taskId !== taskData.taskId && t.creationId !== taskData.creationId);
     const runningCount = activeTasks.filter(t => t.status === 'running' && Boolean(t.creationId || t.toolType)).length;
     const willRunNow = runningCount < MAX_CONCURRENT_REQUESTS;
@@ -336,7 +367,7 @@ export const aiBackgroundManager = {
         })
         .catch((err: any) => {
           console.error('[aiBackgroundManager] Échec tâche IA:', err);
-          const isCredit = err?.isInsufficientCredits || err?.code === 'INSUFFICIENT_CREDITS' || String(err?.message || '').toLowerCase().includes('crédit');
+          const isCredit = isGenuineInsufficientCreditsError(err);
           if (isCredit) {
             this.handleInsufficientCredits(target.taskId, err?.message || 'Crédit insuffisant');
           } else {
@@ -410,10 +441,7 @@ export const aiBackgroundManager = {
           this.ensureCloudPollerStarted();
         })
         .catch((err: any) => {
-          const isCredit =
-            err?.isInsufficientCredits ||
-            err?.code === 'INSUFFICIENT_CREDITS' ||
-            String(err?.message || '').toLowerCase().includes('crédit');
+          const isCredit = isGenuineInsufficientCreditsError(err);
           if (isCredit) {
             const unmark = safeGetStorage().map((t) =>
               t.taskId === taskId ? { ...t, cloudDispatched: false } : t

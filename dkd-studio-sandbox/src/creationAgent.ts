@@ -465,11 +465,16 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     const effectiveConvId = this.getMeta("conversation_id") || incomingConvId;
     const files = this.loadFileSummaries();
     const countRows = this.sql<{ cnt: number }>`SELECT COUNT(*) as cnt FROM creation_artifacts`;
-    const priority = files.find((f) => f.isPriority) || files[0] || null;
+    // Par défaut, si aucun fichier n'est explicitement marqué prioritaire, le DERNIER fichier envoyé est promu principal !
+    let priority = files.find((f) => f.isPriority) || files[files.length - 1] || null;
+    if (priority && !priority.isPriority) {
+      this.sql`UPDATE creation_files SET is_priority = CASE WHEN file_id = ${priority.fileId} THEN 1 ELSE 0 END`;
+      priority = { ...priority, isPriority: true };
+    }
 
     this.patchState({
       conversationId: effectiveConvId,
-      files,
+      files: this.loadFileSummaries(),
       priorityFileId: priority ? priority.fileId : null,
       creationsCount: Number(countRows[0]?.cnt || 0),
     });
@@ -715,7 +720,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     `;
 
     const files = this.syncFilesIntoState();
-    const priority = files.find((f) => f.isPriority) || files[0] || null;
+    const priority = files.find((f) => f.isPriority) || files[files.length - 1] || null;
     return {
       ok: true,
       files,
@@ -736,7 +741,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     this.sql`UPDATE creation_files SET is_priority = CASE WHEN file_id = ${fileId} THEN 1 ELSE 0 END`;
     this.sql`UPDATE creation_files SET last_used_at = ${now} WHERE file_id = ${fileId}`;
     const files = this.syncFilesIntoState();
-    const priority = files.find((f) => f.isPriority) || files[0] || null;
+    const priority = files.find((f) => f.isPriority) || files[files.length - 1] || null;
     return { ok: true, files, priorityFileId: priority ? priority.fileId : null };
   }
 
@@ -746,14 +751,15 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     const fileId = String(input?.fileId || "").trim();
     if (fileId) {
       this.sql`DELETE FROM creation_files WHERE file_id = ${fileId}`;
-      // Si le fichier supprimé était prioritaire, promouvoir automatiquement le plus récent restant
+      // Si le fichier supprimé était prioritaire, promouvoir automatiquement le DERNIER fichier restant (le plus récent)
       const remaining = this.loadFileSummaries();
       if (remaining.length > 0 && !remaining.some((f) => f.isPriority)) {
-        this.sql`UPDATE creation_files SET is_priority = 1 WHERE file_id = ${remaining[0].fileId}`;
+        const latestRemaining = remaining[remaining.length - 1];
+        this.sql`UPDATE creation_files SET is_priority = 1 WHERE file_id = ${latestRemaining.fileId}`;
       }
     }
     const files = this.syncFilesIntoState();
-    const priority = files.find((f) => f.isPriority) || files[0] || null;
+    const priority = files.find((f) => f.isPriority) || files[files.length - 1] || null;
     return { ok: true, files, priorityFileId: priority ? priority.fileId : null };
   }
 

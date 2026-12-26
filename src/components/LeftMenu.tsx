@@ -959,10 +959,18 @@ export function LeftMenu({
   };
 
   const handleDeleteImportedFile = async (fileId: string) => {
+    const deletedCandidate =
+      dbStudyFiles.find(f => f.id === fileId) ||
+      pendingStudyUploads.find(f => f.id === fileId) ||
+      dbSourceFiles.find(f => f.id === fileId) ||
+      (activePreviewItem?.id === fileId ? activePreviewItem : null) ||
+      attachedResources.find(res => res.id === fileId) ||
+      { id: fileId };
     setDbStudyFiles(prev => prev.filter(f => f.id !== fileId));
     setPendingStudyUploads(prev => prev.filter(f => f.id !== fileId));
     setDbSourceFiles(prev => prev.filter(f => f.id !== fileId));
     deleteFileBlob(fileId);
+    purgeDeletedFileFromSession(deletedCandidate);
     try {
       await Promise.allSettled([
         StudyCloudAPI.deleteStudyFile(fileId),
@@ -983,12 +991,24 @@ export function LeftMenu({
   const handleDeleteSelected = async () => {
     if (selectedIds.length === 0) return;
     const idsToDelete = [...selectedIds];
+    const deletedCandidates = idsToDelete.map(
+      id =>
+        dbStudyFiles.find(f => f.id === id) ||
+        pendingStudyUploads.find(f => f.id === id) ||
+        dbSourceFiles.find(f => f.id === id) ||
+        (activePreviewItem?.id === id ? activePreviewItem : null) ||
+        attachedResources.find(res => res.id === id) ||
+        { id }
+    );
     setDbStudyFiles(prev => prev.filter(f => !idsToDelete.includes(f.id)));
     setPendingStudyUploads(prev => prev.filter(f => !idsToDelete.includes(f.id)));
     setDbSourceFiles(prev => prev.filter(f => !idsToDelete.includes(f.id)));
 
     idsToDelete.forEach(id => {
       deleteFileBlob(id);
+    });
+    deletedCandidates.forEach(candidate => {
+      purgeDeletedFileFromSession(candidate);
     });
     await Promise.allSettled(
       idsToDelete.flatMap(id => [
@@ -1025,7 +1045,9 @@ export function LeftMenu({
     return 0;
   };
 
-  const purgeDeselectedFileFromSession = (fileLike: any) => {
+  // Purge serveur uniquement lors de la SUPPRESSION effective d'un fichier
+  // (jamais sur une simple désélection d'aperçu : l'extraction reste liée à la conversation).
+  const purgeDeletedFileFromSession = (fileLike: any) => {
     if (!fileLike) return;
     const convId =
       getActiveSessionConversationId() ||
@@ -1072,9 +1094,7 @@ export function LeftMenu({
   // Ce processus s'effectue de manière successive (FIFO). S'il n'y a plus de fichier joint, la sélection est vidée.
   const handleDeselectActiveItem = () => {
     if (!setActivePreviewItem) return;
-    if (activePreviewItem) {
-      purgeDeselectedFileFromSession(activePreviewItem);
-    }
+    // On ferme uniquement l'aperçu sans détruire l'extraction mémorisée dans la conversation.
     if (attachedResources && attachedResources.length > 0) {
       const nextPrimary = attachedResources[0];
       handleOpenPreviewFile(nextPrimary, Boolean(!nextPrimary.matiere));
@@ -1148,10 +1168,10 @@ export function LeftMenu({
               return;
             }
 
-            // 2. Si le fichier est déjà joint en bleu, un nouveau clic le désélectionne (retire du contexte)
+            // 2. Si le fichier est déjà joint en bleu, un nouveau clic le retire de la barre d'aperçu
+            // sans supprimer son extraction mémorisée dans la conversation
             if (isAttached) {
               setAttachedResources(prev => prev.filter(res => res.id !== f.id));
-              purgeDeselectedFileFromSession(f);
               return;
             }
 
@@ -1674,7 +1694,6 @@ export function LeftMenu({
               onClick={(e) => {
                 e.stopPropagation();
                 setAttachedResources(prev => prev.filter(res => res.id !== menuCoords.file.id));
-                purgeDeselectedFileFromSession(menuCoords.file);
                 setOpenMenuId(null);
                 setMenuCoords(null);
               }}

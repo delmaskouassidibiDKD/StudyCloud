@@ -242,19 +242,44 @@ export async function reserveCreditsAtomically(params: {
       return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: 0 };
     }
 
-    const paidAvail = round2(Number(row.purchased_remaining || 0));
-    const totalAvail = round2(
-      Number(row.credits_balance !== undefined && row.credits_balance !== null ? row.credits_balance : row.remaining_credits || 0)
+    const paidAvail = round2(Math.max(0, Number(row.purchased_remaining || 0)));
+    const rawTotal = round2(
+      Math.max(
+        Number(row.credits_balance !== undefined && row.credits_balance !== null ? row.credits_balance : 0) || 0,
+        Number(row.remaining_credits !== undefined && row.remaining_credits !== null ? row.remaining_credits : 0) || 0
+      )
     );
-    const giftAvail = round2(
-      row.gift_remaining !== undefined && row.gift_remaining !== null
-        ? Number(row.gift_remaining)
-        : Math.max(0, totalAvail - paidAvail)
-    );
+    const hasNullGift = row.gift_remaining === undefined || row.gift_remaining === null;
+    const storedGift = hasNullGift ? 0 : round2(Math.max(0, Number(row.gift_remaining) || 0));
+    const giftAvail = hasNullGift
+      ? round2(Math.max(0, rawTotal - paidAvail))
+      : round2(Math.max(storedGift, Math.max(0, rawTotal - paidAvail)));
+    const totalAvail = round2(Math.max(rawTotal, giftAvail + paidAvail));
 
     const eligibleAvail = purchasedOnly ? paidAvail : round2(giftAvail + paidAvail);
     if (eligibleAvail < 0.01) {
       return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: totalAvail };
+    }
+
+    // Auto-réparation atomique si gift_remaining était NULL ou désynchronisé par rapport à credits_balance
+    if (hasNullGift || round2(storedGift + paidAvail) + 0.005 < totalAvail) {
+      await db
+        .prepare(`
+          UPDATE user_ai_credits
+          SET
+            gift_remaining = ?,
+            purchased_remaining = ?,
+            credits_balance = ?,
+            remaining_credits = ?,
+            updated_at = datetime('now')
+          WHERE user_id = ?
+            AND COALESCE(is_blocked, 0) = 0
+            AND (gift_remaining IS NULL OR ROUND(COALESCE(gift_remaining, 0), 2) = ?)
+            AND ROUND(COALESCE(purchased_remaining, 0), 2) = ?
+        `)
+        .bind(giftAvail, paidAvail, totalAvail, totalAvail, userId, storedGift, paidAvail)
+        .run()
+        .catch(() => null);
     }
 
     const actualHold = round2(Math.min(targetHold, eligibleAvail));

@@ -74,13 +74,41 @@ export function detectExplicitTargetFile<T extends TargetableFileEntry>(
     }
   }
 
-  // 2. "fichier précédent" / "ancien fichier" -> le fichier non-prioritaire le plus récent
+  // 2. "dernier fichier" -> le fichier le plus récemment envoyé (dernier de la liste chronologique)
+  if (/\b(dernier fichier|dernier document|fichier le plus recent|document le plus recent|last file|latest file)\b/.test(normPrompt)) {
+    return { file: files[files.length - 1], order: files.length };
+  }
+
+  // 2b. "fichier précédent" / "ancien fichier" -> le fichier non-prioritaire le plus récent
   if (/\b(fichier precedent|document precedent|ancien fichier|fichier d avant|precedent fichier)\b/.test(normPrompt)) {
     const nonPrio = files
       .map((file, idx) => ({ file, order: idx + 1 }))
       .filter((x) => !x.file.isPriority);
     if (nonPrio.length > 0) {
       return nonPrio[nonPrio.length - 1];
+    }
+  }
+
+  // 2c. Ciblage par TYPE de fichier explicite (PDF, Word/DOCX, PowerPoint/PPTX, Excel, Image/Photo, Audio, Vidéo)
+  // Uniquement si un ou plusieurs fichiers correspondent à ce type (prend le plus récent correspondant)
+  const typeMatchers: Array<{ promptRx: RegExp; fileRx: RegExp }> = [
+    { promptRx: /\b(?:le|ce|du|mon|au|sur le)?\s*(?:fichier\s+)?pdf\b/, fileRx: /\.pdf$/i },
+    { promptRx: /\b(?:le|ce|du|mon)?\s*(?:fichier\s+|document\s+)?(?:word|docx|doc)\b/, fileRx: /\.(?:docx?|odt|rtf)$/i },
+    { promptRx: /\b(?:le|ce|du|mon)?\s*(?:fichier\s+|presentation\s+)?(?:powerpoint|pptx?|diapo|slides?)\b/, fileRx: /\.(?:pptx?|odp)$/i },
+    { promptRx: /\b(?:le|ce|du|mon)?\s*(?:fichier\s+|tableau\s+)?(?:excel|xlsx?|csv)\b/, fileRx: /\.(?:xlsx?|csv|ods)$/i },
+    { promptRx: /\b(?:l|la|cette|mon|ma|sur l|de l)?\s*(?:image|photo|capture|screenshot)\b/, fileRx: /\.(?:png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i },
+    { promptRx: /\b(?:l|le|ce|mon)?\s*(?:fichier\s+)?(?:audio|mp3|vocal|enregistrement|son)\b/, fileRx: /\.(?:mp3|wav|ogg|m4a|flac|aac|webm)$/i },
+    { promptRx: /\b(?:la|cette|ma|le\s+fichier)?\s*(?:video|mp4)\b/, fileRx: /\.(?:mp4|mov|mkv|avi|webm)$/i },
+  ];
+  for (const tm of typeMatchers) {
+    if (tm.promptRx.test(normPrompt)) {
+      const matching = files
+        .map((file, idx) => ({ file, order: idx + 1 }))
+        .filter((x) => tm.fileRx.test(x.file.fileName || ""));
+      // Si tous les fichiers de la conversation sont de ce même type (ex: 3 PDF), ne pas écraser la priorité !
+      if (matching.length > 0 && matching.length < files.length) {
+        return matching[matching.length - 1];
+      }
     }
   }
 

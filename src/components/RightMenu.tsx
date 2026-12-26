@@ -11,7 +11,7 @@ import DotField from './DotField';
 import MagicRings from './MagicRings';
 import { SkeletonWaveBox } from './SkeletonWave';
 import { getCurrentUserId } from '../services/userSync';
-import { StudyCloudAPI, formatConsumedCreditsDisplay, convertTokensToCredits, getActiveTokensPerCredit, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
+import { StudyCloudAPI, formatConsumedCreditsDisplay, convertTokensToCredits, getActiveTokensPerCredit, getAiBillingConfig, getUserAiCreditsLive, computeEffectiveAiCreditBalance } from '../services/api';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
 import {
   subscribeSessionDocuments,
@@ -277,7 +277,7 @@ export function RightMenu({
     try {
       // 1. Vérification du solde de crédits en direct dans D1
       const creditRes = await getUserAiCreditsLive(uid);
-      const balance = Number(creditRes?.credits?.balance ?? (creditRes?.credits as any)?.credits_balance ?? 0);
+      const balance = creditRes?.credits ? computeEffectiveAiCreditBalance(creditRes.credits) : 0;
 
       if (creditRes?.success && balance <= 0) {
         // Le solde est CONFIRMÉ insuffisant en base : on réaffiche le message en rouge avec pulsation
@@ -783,9 +783,17 @@ export function RightMenu({
 
   const isStudioCardsBlocked = isActiveDocIndexing || isChatAiBusy;
 
+  const effectivePrimarySessionDoc = useMemo(() => {
+    return (
+      sessionDocSnap.primaryDocument ||
+      sessionDocSnap.readyDocuments[sessionDocSnap.readyDocuments.length - 1] ||
+      null
+    );
+  }, [sessionDocSnap.primaryDocument, sessionDocSnap.readyDocuments]);
+
   const effectiveDocName = useMemo(() => {
-    return resolvedDocName || sessionDocSnap.readyDocuments[0]?.fileName || '';
-  }, [resolvedDocName, sessionDocSnap.readyDocuments]);
+    return resolvedDocName || effectivePrimarySessionDoc?.fileName || '';
+  }, [resolvedDocName, effectivePrimarySessionDoc]);
 
   // Effet machine à écrire pour le titre de proposition IA (comme quand l'IA écrit à l'arrivée dans le chat)
   const [displayedSubtitle, setDisplayedSubtitle] = useState<string>('');
@@ -1120,12 +1128,18 @@ export function RightMenu({
     setLivePercent(14);
     setLiveStatusText("Analyse du document et préparation...");
 
+    const effectivePrimaryFileId =
+      (activePreviewItem ? resolveItemStableFileId(activePreviewItem) : '') ||
+      effectivePrimarySessionDoc?.fileId ||
+      '';
+
     window.dispatchEvent(new CustomEvent('studycloud-trigger-creation', {
       detail: {
         prompt: promptToSend,
         toolType: card.toolType,
         cardTitle: card.title,
         docName: effectiveDocName,
+        primaryFileId: effectivePrimaryFileId || undefined,
         isCreation: true,
         hasDocument: true,
         directLaunch: true,

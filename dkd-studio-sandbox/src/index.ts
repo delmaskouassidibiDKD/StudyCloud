@@ -2501,7 +2501,7 @@ export default {
     if (url.pathname === "/api/models" && request.method === "GET") {
       const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
       const requestedApp = String(url.searchParams.get("app") || "dkd-studio").trim() || "dkd-studio";
-      const { models, maintenance } = await resolveStudioCatalog(env, requestedApp);
+      const { models, maintenance } = await resolveStudioCatalog(env, { appId: requestedApp });
       const credits = auth.verified ? await getUserCreditsSnapshot(env.DB, auth.userId) : null;
 
       const publicModels = [

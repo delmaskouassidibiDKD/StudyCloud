@@ -2277,8 +2277,12 @@ export default {
             userBilling = await getUserAiCredits(db, userId, billingConfig);
 
             // Vérification stricte du solde : si compte bloqué, ou (hors OpenRouter qui vérifie uniquement le crédit acheté) 0 crédit restant
+            const effectiveCreditsTotal = Math.max(
+              Number(userBilling.credits_balance || 0),
+              Number(userBilling.gift_remaining || 0) + Number(userBilling.purchased_remaining || 0)
+            );
             const isBlockedAccount = (userBilling as any).is_blocked === 1;
-            if (isBlockedAccount || (!isOpenRouterRequested && userBilling.credits_balance <= 0)) {
+            if (isBlockedAccount || (!isOpenRouterRequested && effectiveCreditsTotal <= 0)) {
               const isBlocked = isBlockedAccount;
               const errorMsg = isBlocked
                 ? "Votre compte a été suspendu par l'administration StudyCloud. Veuillez contacter le support."
@@ -2364,24 +2368,30 @@ export default {
 
         const readAppAssignmentFlags = async (appId: string, modelIdToCheck: string) => {
           if (!db || !modelIdToCheck) return { matched: false };
+          const appsToTry = appId === "creation-ia" ? ["creation-ia", "assistant-delmas"] : [appId];
           try {
-            const flagRow: any = await db
-              .prepare(
-                `SELECT supports_power_levels, direct_file_mode, paid_credits_only
-                 FROM ai_app_model_assignments
-                 WHERE app_id = ? AND model_id = ? AND is_enabled = 1
-                 LIMIT 1`
-              )
-              .bind(appId, modelIdToCheck)
-              .first()
-              .catch(() => null);
-            if (flagRow) {
-              appModelSupportsPowerLevels = Number(flagRow.supports_power_levels || 0) === 1;
-              appModelDirectFileMode = Number(flagRow.direct_file_mode ?? 1) === 1;
-              appModelPaidCreditsOnly = Number(flagRow.paid_credits_only || 0) === 1;
-              return { matched: true };
+            for (const candApp of appsToTry) {
+              const flagRow: any = await db
+                .prepare(
+                  `SELECT supports_power_levels, direct_file_mode, paid_credits_only
+                   FROM ai_app_model_assignments
+                   WHERE app_id = ? AND model_id = ? AND is_enabled = 1
+                   LIMIT 1`
+                )
+                .bind(candApp, modelIdToCheck)
+                .first()
+                .catch(() => null);
+              if (flagRow) {
+                appModelSupportsPowerLevels = Number(flagRow.supports_power_levels || 0) === 1;
+                appModelDirectFileMode = Number(flagRow.direct_file_mode ?? 1) === 1;
+                appModelPaidCreditsOnly = Number(flagRow.paid_credits_only || 0) === 1;
+                return { matched: true };
+              }
             }
           } catch {}
+          if (modelIdToCheck.toLowerCase().endsWith(":free")) {
+            appModelPaidCreditsOnly = false;
+          }
           return { matched: false };
         };
 
@@ -2543,15 +2553,23 @@ export default {
 
           orModelCfg = await getOpenRouterModelConfig(db, desiredOrModelId);
           const { userPaidCredits, userGiftCredits } = computeUserCreditsBreakdown();
+          const isFreeOpenRouterModel = desiredOrModelId.toLowerCase().endsWith(":free");
+          const effectivePaidOnlyForGuard =
+            appModelPaidCreditsOnly !== undefined
+              ? appModelPaidCreditsOnly
+              : !isFreeOpenRouterModel;
           const guardCheck = await checkOpenRouterGuardrails({
             db,
             env: env as any,
             userId,
-            userCreditsBalance: userBilling.credits_balance,
+            userCreditsBalance: Math.max(
+              Number(userBilling.credits_balance || 0),
+              userPaidCredits + userGiftCredits
+            ),
             userPurchasedCredits: userPaidCredits,
             globalCfg: orGlobalCfg,
             modelCfg: orModelCfg,
-            paidCreditsOnly: appModelPaidCreditsOnly !== undefined ? appModelPaidCreditsOnly : true,
+            paidCreditsOnly: effectivePaidOnlyForGuard,
           });
 
           if (!guardCheck.allowed) {
@@ -2694,10 +2712,11 @@ export default {
 
         // Réservation atomique de crédits AVANT toute exécution IA (zéro solde négatif / zéro course sur 3 créations parallèles)
         if (db && userId && userId !== "default-user") {
+          const isFreeModelTarget = String(targetModel || "").toLowerCase().endsWith(":free");
           const enforcePaidOnlyReserve =
             appModelPaidCreditsOnly !== undefined
               ? appModelPaidCreditsOnly
-              : Boolean(useOpenRouterPowerPath && isOpenRouterRequested);
+              : Boolean(useOpenRouterPowerPath && isOpenRouterRequested && !isFreeModelTarget);
           const reserveRes = await reserveCreditsAtomically({
             db,
             userId,
