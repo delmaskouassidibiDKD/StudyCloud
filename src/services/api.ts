@@ -1860,8 +1860,14 @@ export const StudyCloudAPI = {
     return requestAuth('/api/auth/register', { method: 'POST', body: JSON.stringify(data) });
   },
 
-  async resendVerification(email: string) {
-    return requestAuth('/api/auth/resend-verification', { method: 'POST', body: JSON.stringify({ email }) });
+  async resendVerification(email: string, pollSecret?: string) {
+    const secret = (pollSecret ?? localStorage.getItem('sc_pending_verification_poll_secret') ?? '').trim();
+    const headers: Record<string, string> = secret ? { 'X-Verification-Poll-Secret': secret } : {};
+    return requestAuth('/api/auth/resend-verification', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ email }),
+    });
   },
 
   async verifyEmail(token: string) {
@@ -1871,10 +1877,12 @@ export const StudyCloudAPI = {
     });
   },
 
-  async checkVerificationStatus(email: string, signal?: AbortSignal) {
+  async checkVerificationStatus(email: string, signal?: AbortSignal, pollSecret?: string) {
+    const secret = (pollSecret ?? localStorage.getItem('sc_pending_verification_poll_secret') ?? '').trim();
+    const headers: Record<string, string> = secret ? { 'X-Verification-Poll-Secret': secret } : {};
     return requestAuth(
       `/api/auth/check-verification-status?email=${encodeURIComponent(email)}&_t=${Date.now()}`,
-      { method: 'GET', cache: 'no-store', signal }
+      { method: 'GET', cache: 'no-store', signal, headers }
     );
   },
 

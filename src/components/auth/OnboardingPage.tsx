@@ -783,7 +783,7 @@ export function OnboardingPage() {
             paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
           }}
         >
-          <div className="relative z-10 w-full max-w-xl bg-[#12163b]/72 backdrop-blur-md border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
+          <div className="relative z-10 w-full max-w-xl bg-[#141a42] border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
             <div className="w-full h-1 bg-emerald-500" />
             <div className="p-6 sm:p-8 space-y-5">
               <div className="flex items-center justify-between gap-3 pb-4 border-b border-white/12">
@@ -920,8 +920,8 @@ export function OnboardingPage() {
           paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom, 0px))',
         }}
       >
-        {/* Cadre principal pleine largeur maîtrisée, structuré, carré et sans défilement inutile sur PC */}
-        <div className="relative z-10 w-full max-w-[1320px] bg-[#12163b]/68 backdrop-blur-md border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
+        {/* Cadre principal pleine largeur maîtrisée, structuré, carré et sans clignotement GPU */}
+        <div className="relative z-10 w-full max-w-[1320px] bg-[#141a42] border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
           {/* Barre fine de progression en haut du cadre */}
           <div className="w-full h-1 bg-white/10">
             <div

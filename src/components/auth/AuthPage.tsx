@@ -422,6 +422,11 @@ export function AuthPage({ onBack }: AuthPageProps) {
         const isLogin = mode === 'login' || !!res.isLogin;
         localStorage.setItem('sc_pending_verification_email', targetEmail);
         localStorage.setItem('sc_pending_verification_is_login', isLogin ? '1' : '0');
+        if (res.pollSecret) {
+          localStorage.setItem('sc_pending_verification_poll_secret', String(res.pollSecret));
+        } else {
+          localStorage.removeItem('sc_pending_verification_poll_secret');
+        }
         // Initialiser ou réinitialiser le compteur de renvois
         const initialCount = (res.resendCount !== undefined ? res.resendCount : 0).toString();
         localStorage.setItem(`sc_resend_count_${targetEmail}`, initialCount);
@@ -528,7 +533,21 @@ export function AuthPage({ onBack }: AuthPageProps) {
     const redirectUri = `${window.location.origin}${window.location.pathname}`;
     const scope = 'openid email profile';
     const responseType = 'code';
-    const state = action;
+    // Nonce cryptographique CSRF pour sécuriser le retour OAuth Google
+    let nonce = '';
+    try {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    } catch {
+      nonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+    }
+    const state = `${action}:${nonce}`;
+    const stateRecord = JSON.stringify({ state, exp: Date.now() + 10 * 60 * 1000 });
+    try {
+      sessionStorage.setItem('sc_google_oauth_state', stateRecord);
+      localStorage.setItem('sc_google_oauth_state', stateRecord);
+    } catch {}
     const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=${responseType}&scope=${encodeURIComponent(scope)}&state=${encodeURIComponent(state)}&prompt=select_account`;
 
     window.location.href = authUrl;
@@ -604,6 +623,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
         onBackToLogin={() => {
           localStorage.removeItem('sc_pending_verification_email');
           localStorage.removeItem('sc_pending_verification_is_login');
+          localStorage.removeItem('sc_pending_verification_poll_secret');
           localStorage.removeItem('sc_onboarding_expired_notice');
           localStorage.removeItem('sc_verification_expired_notice');
           setError(null);
@@ -613,6 +633,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
         onEmailVerified={(token, user) => {
           localStorage.removeItem('sc_pending_verification_email');
           localStorage.removeItem('sc_pending_verification_is_login');
+          localStorage.removeItem('sc_pending_verification_poll_secret');
           localStorage.removeItem('sc_onboarding_expired_notice');
           localStorage.removeItem('sc_verification_expired_notice');
           setError(null);
@@ -657,11 +678,11 @@ export function AuthPage({ onBack }: AuthPageProps) {
           paddingRight: 'max(1rem, env(safe-area-inset-right, 0px))',
         }}
       >
-        {/* Cadre principal bleu StudyCloud structuré, carré et professionnel */}
-        <div className="relative z-10 w-full max-w-5xl bg-[#12163b]/60 backdrop-blur-md border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+        {/* Cadre principal bleu StudyCloud structuré, carré et sans clignotement GPU */}
+        <div className="relative z-10 w-full max-w-5xl bg-[#141a42] border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
           <div className="grid grid-cols-1 md:grid-cols-12">
             {/* Colonne gauche (Panneau institutionnel StudyCloud — desktop) */}
-            <aside className="hidden md:flex md:col-span-5 flex-col justify-between bg-[#0e1233]/65 border-r border-white/12 p-7 lg:p-9">
+            <aside className="hidden md:flex md:col-span-5 flex-col justify-between bg-[#101538] border-r border-white/12 p-7 lg:p-9">
               <div>
                 {/* Identité StudyCloud officielle */}
                 <div className="flex items-center gap-3 pb-6 mb-6 border-b border-white/12 notranslate select-none">

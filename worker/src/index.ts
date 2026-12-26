@@ -226,9 +226,6 @@ const ALLOWED_CORS_ORIGIN_PATTERNS: RegExp[] = [
   /^https:\/\/([a-z0-9-]+\.)?dkd-technologies\.com$/i,
   /^https:\/\/([a-z0-9-]+\.)?delmaskouassidibi\.workers\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?studycloud\.workers\.dev$/i,
-  /^https:\/\/([a-z0-9-]+\.)?pages\.dev$/i,
-  /^https:\/\/([a-z0-9-]+\.)+run\.app$/i,
-  /^https:\/\/([a-z0-9-]+\.)+googleusercontent\.com$/i,
   /^https?:\/\/localhost(:\d+)?$/i,
   /^https?:\/\/127\.0\.0\.1(:\d+)?$/i,
 ];
@@ -236,6 +233,105 @@ const ALLOWED_CORS_ORIGIN_PATTERNS: RegExp[] = [
 function isTrustedOrigin(origin?: string | null): boolean {
   if (!origin || origin === '*') return false;
   return ALLOWED_CORS_ORIGIN_PATTERNS.some((re) => re.test(origin.trim()));
+}
+
+function redactEmailForLog(email?: string | null): string {
+  const clean = String(email || '').trim().toLowerCase();
+  const at = clean.indexOf('@');
+  if (at <= 0) return 'redacted';
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  return `${local.slice(0, 2)}***@${domain}`;
+}
+
+function logSecurityEvent(
+  event: string,
+  details: { ip?: string; userId?: string; email?: string; reason?: string; stage?: number }
+): void {
+  try {
+    console.warn(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        category: 'studycloud_security',
+        event,
+        ip: details.ip || undefined,
+        userId: details.userId || undefined,
+        email: details.email ? redactEmailForLog(details.email) : undefined,
+        reason: details.reason || undefined,
+        stage: typeof details.stage === 'number' ? details.stage : undefined,
+      })
+    );
+  } catch {}
+}
+
+const DISPOSABLE_EMAIL_DOMAINS = new Set<string>([
+  'mailinator.com',
+  'yopmail.com',
+  'yopmail.fr',
+  'yopmail.net',
+  'guerrillamail.com',
+  'guerrillamail.org',
+  'guerrillamail.net',
+  'guerrillamailblock.com',
+  'sharklasers.com',
+  'grr.la',
+  'pokemail.net',
+  'spam4.me',
+  'tempmail.com',
+  'temp-mail.org',
+  'tempmailo.com',
+  'tmpmail.org',
+  'tmpmail.net',
+  '10minutemail.com',
+  '10minutemail.net',
+  'trashmail.com',
+  'trashmail.net',
+  'dispostable.com',
+  'fakeinbox.com',
+  'getnada.com',
+  'nada.email',
+  'maildrop.cc',
+  'mohmal.com',
+  'throwawaymail.com',
+  'getairmail.com',
+  'mintemail.com',
+  'mytemp.email',
+  'emailondeck.com',
+  'mailnesia.com',
+  'tempinbox.com',
+  'burnermail.io',
+]);
+
+function isDisposableEmailAddress(email: string): boolean {
+  const clean = String(email || '').trim().toLowerCase();
+  const at = clean.lastIndexOf('@');
+  if (at <= 0) return false;
+  const domain = clean.slice(at + 1);
+  if (DISPOSABLE_EMAIL_DOMAINS.has(domain)) return true;
+  for (const blocked of DISPOSABLE_EMAIL_DOMAINS) {
+    if (domain.endsWith('.' + blocked)) return true;
+  }
+  return false;
+}
+
+function generateSecureHexToken(byteLen = 32): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function ensureEmailVerifPollSecretColumn(db: D1Database): Promise<void> {
+  const g = globalThis as any;
+  if (g.__scEvPollSecretColReady) return;
+  try {
+    await db.prepare('ALTER TABLE email_verifications ADD COLUMN poll_secret_hash TEXT').run();
+    g.__scEvPollSecretColReady = true;
+  } catch (e: any) {
+    const msg = String(e?.message || e || '').toLowerCase();
+    if (msg.includes('duplicate column')) {
+      g.__scEvPollSecretColReady = true;
+    }
+  }
 }
 
 function securityHeaders(): Record<string, string> {
@@ -250,7 +346,7 @@ function securityHeaders(): Record<string, string> {
 function corsHeaders(origin = '*'): Record<string, string> {
   const base: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-StudyCloud-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, X-StudyCloud-Import-Token, X-StudyHR-Tenant, x-secure-token, x-original-size-bytes, x-original-size, x-file-id, x-thumbnail-data, x-upload-source, Cache-Control, Pragma',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-StudyCloud-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, X-StudyCloud-Import-Token, X-Verification-Poll-Secret, X-StudyHR-Tenant, x-secure-token, x-original-size-bytes, x-original-size, x-file-id, x-thumbnail-data, x-upload-source, Cache-Control, Pragma',
     'Vary': 'Origin',
     ...securityHeaders(),
   };
@@ -4651,10 +4747,10 @@ function renderProductSharePageHtml(product: any, sellerShop: any, sellerUser: a
   </main>
 
   <script>
-    const PRODUCT_ID = ${JSON.stringify(String(product.id))};
-    const PRODUCT_TITLE = ${JSON.stringify(String(product.title))};
-    const SELLER_ID = ${JSON.stringify(String(product.seller_id || 'default-seller'))};
-    const SELLER_NAME = ${JSON.stringify(String(product.seller_name || 'Vendeur'))};
+    const PRODUCT_ID = ${JSON.stringify(String(product.id)).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')};
+    const PRODUCT_TITLE = ${JSON.stringify(String(product.title)).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')};
+    const SELLER_ID = ${JSON.stringify(String(product.seller_id || 'default-seller')).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')};
+    const SELLER_NAME = ${JSON.stringify(String(product.seller_name || 'Vendeur')).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')};
     const TOTAL_SLIDES = ${imageSlides.length};
 
     // TOAST
@@ -4662,7 +4758,13 @@ function renderProductSharePageHtml(product: any, sellerShop: any, sellerUser: a
     function showToast(msg) {
       const toast = document.getElementById('toastEl');
       if (!toast) return;
-      toast.innerHTML = '<span>🛒</span> <span>' + msg + '</span>';
+      toast.textContent = '';
+      const iconSpan = document.createElement('span');
+      iconSpan.textContent = '🛒';
+      const msgSpan = document.createElement('span');
+      msgSpan.textContent = ' ' + String(msg || '');
+      toast.appendChild(iconSpan);
+      toast.appendChild(msgSpan);
       toast.classList.add('show');
       if (toastTimer) clearTimeout(toastTimer);
       toastTimer = setTimeout(() => {
@@ -7639,7 +7741,9 @@ export default {
     const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
     const isSignedWebhook =
       path === '/api/paystack/webhook' ||
+      path === '/api/payments/paystack/webhook' ||
       path === '/api/resend/webhook' ||
+      path === '/api/webhooks/resend' ||
       path === '/api/billing/webhook' ||
       path.startsWith('/api/billing/paystack/webhook');
     if (isMutating && path.startsWith('/api/') && !isSignedWebhook && !isLocalOrInternal) {
@@ -8375,9 +8479,10 @@ a:hover{transform:translateY(-2px)}
 
           gSessCache[tokenHash] = { ok: true, exp: nowMs + 10000 };
           return { payload, token, tokenHash, isExpired, remainingSec, userRow: uRow };
-        } catch {
-          if (isExpired) return null;
-          return { payload, token, tokenHash, isExpired, remainingSec, userRow: null };
+        } catch (dbErr) {
+          // Sécurité M8 (fail-closed) : ne jamais accepter une session si le contrôle de révocation / blocage D1 échoue
+          console.error('[resolveValidatedToken] Erreur contrôle D1 (fail-closed):', dbErr);
+          return null;
         }
       }
 
@@ -8570,6 +8675,7 @@ a:hover{transform:translateY(-2px)}
       function validatePasswordFormat(pwd: string): { valid: boolean; error?: string } {
         if (!pwd || typeof pwd !== 'string') return { valid: false, error: 'Mot de passe requis' };
         if (pwd.length < 6) return { valid: false, error: 'Le mot de passe doit comporter au moins 6 caractères' };
+        if (pwd.length > 128) return { valid: false, error: 'Le mot de passe ne doit pas dépasser 128 caractères' };
         if (!/[a-zA-Z]/.test(pwd)) return { valid: false, error: 'Le mot de passe doit contenir des lettres' };
         if (!/[0-9]/.test(pwd)) return { valid: false, error: 'Le mot de passe doit contenir des chiffres' };
         if (!/[^a-zA-Z0-9]/.test(pwd)) return { valid: false, error: 'Le mot de passe doit contenir au moins un caractère spécial (ex: @, #, $, !, etc.)' };
@@ -8730,6 +8836,8 @@ a:hover{transform:translateY(-2px)}
             "Content-Type": "text/html;charset=UTF-8",
             "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
             "Pragma": "no-cache",
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'self'",
             ...corsHeaders('*'),
           },
           status: success ? 200 : 400,
@@ -10116,6 +10224,16 @@ a:hover{transform:translateY(-2px)}
 
         const cleanEmail = email.toLowerCase().trim();
 
+        // Anti-faux-comptes : rejeter les domaines email jetables / temporaires connus
+        if (isDisposableEmailAddress(cleanEmail)) {
+          logSecurityEvent('auth_disposable_email_blocked', { ip: regIp, email: cleanEmail });
+          return errorResponse(
+            "Les adresses email temporaires ou jetables ne sont pas autorisées. Veuillez utiliser une adresse email personnelle ou professionnelle valide.",
+            400,
+            origin
+          );
+        }
+
         // REJET IMMÉDIAT SI L'E-MAIL EST BLOQUÉ
         if (await isEmailOrUserBlocked(env.DB, cleanEmail)) {
           return jsonResponse({
@@ -10158,8 +10276,11 @@ a:hover{transform:translateY(-2px)}
           referralCode: referralCode ? String(referralCode).trim() : '',
         });
 
-        // Création du token de confirmation (valable 70 secondes, calé exactement sur le décompteur)
-        const verificationToken = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
+        // Création du token de confirmation (valable 70 secondes) + secret de polling lié exclusivement à cette session navigateur
+        await ensureEmailVerifPollSecretColumn(env.DB);
+        const verificationToken = generateSecureHexToken(32);
+        const pollSecret = generateSecureHexToken(32);
+        const pollSecretHash = await hashToken(pollSecret);
         const expiresAt = new Date(Date.now() + 70 * 1000).toISOString();
 
         // Nettoyer les anciennes demandes pour cet email
@@ -10167,44 +10288,38 @@ a:hover{transform:translateY(-2px)}
 
         // Stocker TOUTES les données temporairement dans email_verifications.payload
         // AUCUNE insertion dans la table users tant que l'email n'est pas confirmé !
-        try {
-          await env.DB.prepare(`
-            INSERT INTO email_verifications (id, user_id, email, token, payload, resend_count, block_stage, last_sent_at, expires_at)
-            VALUES (?, ?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, ?)
-          `).bind(generateId(), userId, cleanEmail, verificationToken, registrationPayload, expiresAt).run();
-        } catch (insertErr: any) {
-          if (String(insertErr).includes('FOREIGN KEY') || String(insertErr).includes('SQLITE_CONSTRAINT')) {
-            // L'ancienne table D1 avait encore la contrainte FOREIGN KEY : suppression et recréation immédiate
-            try {
-              await env.DB.prepare("DROP TABLE IF EXISTS email_verifications").run();
-            } catch (e) {}
-            await ensureEmailVerificationsTable(env.DB);
-            await env.DB.prepare(`
-              INSERT INTO email_verifications (id, user_id, email, token, payload, resend_count, block_stage, last_sent_at, expires_at)
-              VALUES (?, ?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, ?)
-            `).bind(generateId(), userId, cleanEmail, verificationToken, registrationPayload, expiresAt).run();
-          } else {
-            throw insertErr;
-          }
-        }
+        await env.DB.prepare(`
+          INSERT INTO email_verifications (id, user_id, email, token, payload, poll_secret_hash, resend_count, block_stage, last_sent_at, expires_at)
+          VALUES (?, ?, ?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, ?)
+        `).bind(generateId(), userId, cleanEmail, verificationToken, registrationPayload, pollSecretHash, expiresAt).run();
 
         const clientOrigin = request.headers.get('Origin') || 'https://studycloud.dkd-technologies.com';
         await sendConfirmationEmail(cleanEmail, name.trim(), verificationToken, clientOrigin, false);
 
-        return jsonResponse({
+        const regResp = jsonResponse({
           success: true,
           requiresVerification: true,
           email: cleanEmail,
+          pollSecret,
           resendCount: 0,
           maxCount: 5,
           nextAllowedAt: new Date(Date.now() + 70 * 1000).toISOString(),
           message: 'Un email de confirmation vous a été envoyé.',
         }, 201, origin);
+        regResp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        return regResp;
       }
 
-      // POST /api/auth/resend-verification — Renvoi avec rate-limit 70s & blocage progressif (1h -> 3h -> 24h) après 5 tentatives
+      // POST /api/auth/resend-verification — Renvoi sécurisé (requiert session de vérification active + pollSecret + anti-flood IP)
       if (path === '/api/auth/resend-verification' && method === 'POST') {
-        const body: any = await request.json();
+        const resendIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const resendIpKey = `resend_verif_ip_${resendIp}`;
+        if (await isRateLimitedD1(env.DB, resendIpKey, 15)) {
+          return errorResponse('Action temporairement limitée. Veuillez patienter quelques minutes avant de réessayer.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, resendIpKey, 15 * 60 * 1000);
+
+        const body: any = await request.json().catch(() => ({}));
         const { email } = body;
         if (!email) return errorResponse('Email requis', 400, origin);
         if (!isValidEmail(email)) return errorResponse('Format d\'adresse email invalide (ex: exemple@gmail.com)', 400, origin);
@@ -10218,10 +10333,27 @@ a:hover{transform:translateY(-2px)}
             error: BLOCKED_ACCOUNT_MESSAGE,
           }, 403, origin);
         }
-        const user: any = await env.DB.prepare('SELECT id, name, email_verified FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
-        const verif: any = await env.DB.prepare('SELECT * FROM email_verifications WHERE LOWER(TRIM(email)) = ? ORDER BY created_at DESC LIMIT 1').bind(cleanEmail).first();
 
-        if (!user && !verif) return errorResponse('Aucune demande en attente pour cet email', 404, origin);
+        await ensureEmailVerifPollSecretColumn(env.DB);
+        const user: any = await env.DB.prepare('SELECT id, name, email_verified FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
+        const verif: any = await env.DB.prepare('SELECT * FROM email_verifications WHERE LOWER(TRIM(email)) = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').bind(cleanEmail).first();
+
+        // Sécurité C1 : ne JAMAIS créer un nouveau lien de connexion sans tentative préalable authentifiée (supprime le bypass sans mot de passe)
+        if (!verif) {
+          return errorResponse('Aucune demande de vérification en attente pour cet email. Veuillez recommencer la connexion ou l’inscription.', 404, origin);
+        }
+
+        const rawPollSecret = (request.headers.get('X-Verification-Poll-Secret') || '').trim();
+        const expectedPollHash = String(verif.poll_secret_hash || '').trim();
+        const providedPollHash = rawPollSecret ? await hashToken(rawPollSecret) : '';
+        if (!expectedPollHash || !providedPollHash || !timingSafeEqualStr(providedPollHash, expectedPollHash)) {
+          logSecurityEvent('auth_poll_secret_rejected', { ip: resendIp, email: cleanEmail, reason: 'resend_verification' });
+          return jsonResponse({
+            success: false,
+            unauthorizedPoll: true,
+            error: 'Session de vérification expirée ou invalide. Veuillez relancer votre connexion ou inscription.',
+          }, 401, origin);
+        }
 
         let userName = user?.name || 'Étudiant';
         const isLoginFlow = user ? user.email_verified === 1 : false;
@@ -10237,135 +10369,133 @@ a:hover{transform:translateY(-2px)}
         const RESEND_COOLDOWN_MS = 70 * 1000;
         const TOKEN_EXPIRY_MS = 70 * 1000;
 
-        if (verif) {
-          // 1. Vérification si l'utilisateur est actuellement bloqué (progressif: 1h -> 3h -> 24h)
-          if (verif.blocked_until) {
-            const blockedTime = new Date(verif.blocked_until).getTime();
-            if (blockedTime > now) {
-              const remainingMs = blockedTime - now;
-              const remainingMin = Math.ceil(remainingMs / 60000);
-              const stage = verif.block_stage || 1;
-              const stageHours = stage === 1 ? 1 : stage === 2 ? 3 : 24;
-              return jsonResponse({
-                success: false,
-                error: `Limite temporaire d'envoi atteinte. Veuillez patienter ${remainingMin} minute(s) avant de réessayer.`,
-                isBlocked: true,
-                blockedUntil: verif.blocked_until,
-                blockStage: stage,
-                resendCount: verif.resend_count || 5,
-                maxCount: 5,
-                remainingMs,
-              }, 429, origin);
-            }
+        // 1. Vérification si l'utilisateur est actuellement bloqué (progressif: 1h -> 3h -> 24h)
+        if (verif.blocked_until) {
+          const blockedTime = new Date(verif.blocked_until).getTime();
+          if (blockedTime > now) {
+            const remainingMs = blockedTime - now;
+            const remainingMin = Math.ceil(remainingMs / 60000);
+            const stage = verif.block_stage || 1;
+            return jsonResponse({
+              success: false,
+              error: `Limite temporaire d'envoi atteinte. Veuillez patienter ${remainingMin} minute(s) avant de réessayer.`,
+              isBlocked: true,
+              blockedUntil: verif.blocked_until,
+              blockStage: stage,
+              resendCount: verif.resend_count || 5,
+              maxCount: 5,
+              remainingMs,
+            }, 429, origin);
           }
-
-          // 2. Vérification du décompte de 70 secondes entre deux renvois
-          if (verif.last_sent_at) {
-            const lastSentTime = new Date(verif.last_sent_at).getTime();
-            const elapsed = now - lastSentTime;
-            if (elapsed < RESEND_COOLDOWN_MS) {
-              const remainingSec = Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000);
-              return jsonResponse({
-                success: false,
-                error: `Veuillez patienter ${remainingSec} seconde(s) avant de renvoyer l'email.`,
-                isCooldown: true,
-                nextAllowedAt: new Date(lastSentTime + RESEND_COOLDOWN_MS).toISOString(),
-                remainingMs: RESEND_COOLDOWN_MS - elapsed,
-                resendCount: verif.resend_count ?? 0,
-                maxCount: 5,
-              }, 429, origin);
-            }
-          }
-
-          // 3. Calcul du nouveau compteur & paliers de blocage progressif (1h -> 3h -> 24h)
-          let currentCount = verif.resend_count ?? 0;
-          let currentStage = verif.block_stage || 0;
-
-          // Si un blocage précédent vient d'expirer, on réinitialise le compteur de renvois pour le nouveau cycle
-          if (verif.blocked_until && new Date(verif.blocked_until).getTime() <= now) {
-            currentCount = 0;
-          }
-
-          const newCount = currentCount + 1;
-          let blockedUntil: string | null = null;
-          let isNowBlocked = false;
-          let nextStage = currentStage;
-
-          if (newCount >= 5) {
-            // Palier suivant : 1 (1h) -> 2 (3h) -> 3 (24h) -> puis répétition du cycle (1h -> 3h -> 24h...)
-            isNowBlocked = true;
-            nextStage = (currentStage % 3) + 1;
-            let blockDurationMs = 1 * 3600 * 1000; // 1 heure (Palier 1)
-            if (nextStage === 2) {
-              blockDurationMs = 3 * 3600 * 1000; // 3 heures (Palier 2)
-            } else if (nextStage === 3) {
-              blockDurationMs = 24 * 3600 * 1000; // 24 heures (Palier 3)
-            }
-            blockedUntil = new Date(now + blockDurationMs).toISOString();
-          }
-
-          const newToken = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
-          const newExpiresAt = new Date(now + TOKEN_EXPIRY_MS).toISOString();
-          const nextAllowedAt = new Date(now + RESEND_COOLDOWN_MS).toISOString();
-
-          await env.DB.prepare(`
-            UPDATE email_verifications SET
-              token = ?,
-              resend_count = ?,
-              block_stage = ?,
-              last_sent_at = CURRENT_TIMESTAMP,
-              blocked_until = ?,
-              expires_at = ?
-            WHERE id = ?
-          `).bind(newToken, newCount, nextStage, blockedUntil, newExpiresAt, verif.id).run();
-
-          const clientOrigin = request.headers.get('Origin') || 'https://studycloud.dkd-technologies.com';
-          await sendConfirmationEmail(cleanEmail, userName, newToken, clientOrigin, isLoginFlow);
-
-          const stageHours = nextStage === 1 ? 1 : nextStage === 2 ? 3 : 24;
-          return jsonResponse({
-            success: true,
-            message: isNowBlocked
-              ? `Email envoyé. Limite temporaire atteinte, prochain renvoi disponible dans ${stageHours} heure${stageHours > 1 ? 's' : ''}.`
-              : 'Email de confirmation renvoyé !',
-            resendCount: newCount,
-            maxCount: 5,
-            isBlocked: isNowBlocked,
-            blockedUntil,
-            blockStage: nextStage,
-            nextAllowedAt,
-          }, 200, origin);
-        } else {
-          const newToken = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
-          const newExpiresAt = new Date(now + TOKEN_EXPIRY_MS).toISOString();
-          await env.DB.prepare(`
-            INSERT INTO email_verifications (id, user_id, email, token, resend_count, block_stage, last_sent_at, expires_at)
-            VALUES (?, ?, ?, ?, 1, 0, CURRENT_TIMESTAMP, ?)
-          `).bind(generateId(), user?.id || generateId(), cleanEmail, newToken, newExpiresAt).run();
-
-          const clientOrigin = request.headers.get('Origin') || 'https://studycloud.dkd-technologies.com';
-          await sendConfirmationEmail(cleanEmail, userName, newToken, clientOrigin, isLoginFlow);
-
-          return jsonResponse({
-            success: true,
-            message: 'Email de confirmation renvoyé !',
-            resendCount: 1,
-            maxCount: 5,
-            isBlocked: false,
-            blockedUntil: null,
-            blockStage: 0,
-            nextAllowedAt: new Date(now + RESEND_COOLDOWN_MS).toISOString(),
-          }, 200, origin);
         }
+
+        // 2. Vérification du décompte de 70 secondes entre deux renvois
+        if (verif.last_sent_at) {
+          const lastSentTime = new Date(verif.last_sent_at).getTime();
+          const elapsed = now - lastSentTime;
+          if (elapsed < RESEND_COOLDOWN_MS) {
+            const remainingSec = Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000);
+            return jsonResponse({
+              success: false,
+              error: `Veuillez patienter ${remainingSec} seconde(s) avant de renvoyer l'email.`,
+              isCooldown: true,
+              nextAllowedAt: new Date(lastSentTime + RESEND_COOLDOWN_MS).toISOString(),
+              remainingMs: RESEND_COOLDOWN_MS - elapsed,
+              resendCount: verif.resend_count ?? 0,
+              maxCount: 5,
+            }, 429, origin);
+          }
+        }
+
+        // 3. Calcul du nouveau compteur & paliers de blocage progressif (1h -> 3h -> 24h)
+        let currentCount = verif.resend_count ?? 0;
+        let currentStage = verif.block_stage || 0;
+
+        if (verif.blocked_until && new Date(verif.blocked_until).getTime() <= now) {
+          currentCount = 0;
+        }
+
+        const newCount = currentCount + 1;
+        let blockedUntil: string | null = null;
+        let isNowBlocked = false;
+        let nextStage = currentStage;
+
+        if (newCount >= 5) {
+          isNowBlocked = true;
+          nextStage = (currentStage % 3) + 1;
+          let blockDurationMs = 1 * 3600 * 1000;
+          if (nextStage === 2) {
+            blockDurationMs = 3 * 3600 * 1000;
+          } else if (nextStage === 3) {
+            blockDurationMs = 24 * 3600 * 1000;
+          }
+          blockedUntil = new Date(now + blockDurationMs).toISOString();
+        }
+
+        const newToken = generateSecureHexToken(32);
+        const newExpiresAt = new Date(now + TOKEN_EXPIRY_MS).toISOString();
+        const nextAllowedAt = new Date(now + RESEND_COOLDOWN_MS).toISOString();
+
+        await env.DB.prepare(`
+          UPDATE email_verifications SET
+            token = ?,
+            resend_count = ?,
+            block_stage = ?,
+            last_sent_at = CURRENT_TIMESTAMP,
+            blocked_until = ?,
+            expires_at = ?
+          WHERE id = ?
+        `).bind(newToken, newCount, nextStage, blockedUntil, newExpiresAt, verif.id).run();
+
+        const clientOrigin = request.headers.get('Origin') || 'https://studycloud.dkd-technologies.com';
+        await sendConfirmationEmail(cleanEmail, userName, newToken, clientOrigin, isLoginFlow);
+
+        const stageHours = nextStage === 1 ? 1 : nextStage === 2 ? 3 : 24;
+        return jsonResponse({
+          success: true,
+          message: isNowBlocked
+            ? `Email envoyé. Limite temporaire atteinte, prochain renvoi disponible dans ${stageHours} heure${stageHours > 1 ? 's' : ''}.`
+            : 'Email de confirmation renvoyé !',
+          resendCount: newCount,
+          maxCount: 5,
+          isBlocked: isNowBlocked,
+          blockedUntil,
+          blockStage: nextStage,
+          nextAllowedAt,
+        }, 200, origin);
       }
 
-      // GET /api/auth/check-verification-status — Polling cross-device pour détecter la confirmation en direct (smartphone -> ordinateur)
-      // GET /api/auth/check-verification-status?email=... — Polling automatique de confirmation
+      // GET /api/auth/check-verification-status — Polling cross-device sécurisé par secret de session (X-Verification-Poll-Secret)
       if (path === '/api/auth/check-verification-status' && method === 'GET') {
+        const pollIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const pollIpKey = `poll_verif_ip_${pollIp}`;
+        if (await isRateLimitedD1(env.DB, pollIpKey, 180)) {
+          return errorResponse('Trop de requêtes de vérification. Veuillez patienter quelques instants.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, pollIpKey, 5 * 60 * 1000);
+
         const emailParam = url.searchParams.get('email');
         const userIdParam = url.searchParams.get('userId');
         if (!emailParam && !userIdParam) return errorResponse('Email ou userId requis', 400, origin);
         const cleanEmail = (emailParam || '').toLowerCase().trim();
+
+        const withNoStore = (resp: Response) => {
+          resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+          resp.headers.set('Pragma', 'no-cache');
+          return resp;
+        };
+
+        const rawPollSecret = (request.headers.get('X-Verification-Poll-Secret') || '').trim();
+        if (!rawPollSecret || rawPollSecret.length < 32) {
+          logSecurityEvent('auth_poll_secret_rejected', { ip: pollIp, email: cleanEmail, reason: 'missing_poll_secret' });
+          return withNoStore(jsonResponse({
+            success: false,
+            confirmed: false,
+            clicked: false,
+            unauthorizedPoll: true,
+            error: 'Session de vérification requise.',
+          }, 401, origin));
+        }
 
         if (await isEmailOrUserBlocked(env.DB, cleanEmail, userIdParam)) {
           return jsonResponse({
@@ -10376,8 +10506,9 @@ a:hover{transform:translateY(-2px)}
           }, 403, origin);
         }
 
+        await ensureEmailVerifPollSecretColumn(env.DB);
+
         // 1. Récupérer TOUJOURS la demande de vérification la plus RÉCENTE pour cet email
-        // IMPORTANT : Ne JAMAIS filtrer sur confirmed=1, afin d'inspecter la tentative en cours !
         let latestVerif: any = null;
         try {
           latestVerif = await env.DB.prepare(`
@@ -10395,24 +10526,29 @@ a:hover{transform:translateY(-2px)}
           } catch (e2) {}
         }
 
-        const withNoStore = (resp: Response) => {
-          resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-          resp.headers.set('Pragma', 'no-cache');
-          return resp;
-        };
-
-        // 2. Si aucune demande trouvée, aucune vérification en attente
+        // 2. Si aucune demande trouvée, rejeter sans révéler d'état
         if (!latestVerif) {
           return withNoStore(jsonResponse({
-            success: true,
+            success: false,
             confirmed: false,
             clicked: false,
-            resendCount: 0,
-            maxCount: 5,
-            isBlocked: false,
-            blockedUntil: null,
-            blockStage: 0,
-          }, 200, origin));
+            unauthorizedPoll: true,
+            error: 'Aucune vérification active.',
+          }, 401, origin));
+        }
+
+        // 2b. Sécurité C1 : vérifier en temps constant que le pollSecret appartient bien au navigateur qui a initié la connexion/inscription
+        const expectedPollHash = String(latestVerif.poll_secret_hash || '').trim();
+        const providedPollHash = await hashToken(rawPollSecret);
+        if (!expectedPollHash || !timingSafeEqualStr(providedPollHash, expectedPollHash)) {
+          logSecurityEvent('auth_poll_secret_rejected', { ip: pollIp, email: cleanEmail, reason: 'invalid_poll_secret' });
+          return withNoStore(jsonResponse({
+            success: false,
+            confirmed: false,
+            clicked: false,
+            unauthorizedPoll: true,
+            error: 'Session de vérification invalide ou expirée.',
+          }, 401, origin));
         }
 
         // 3. Vérifier si CETTE tentative précise a été validée par clic sur le lien de l'email
@@ -10455,17 +10591,19 @@ a:hover{transform:translateY(-2px)}
           const user = await env.DB.prepare('SELECT * FROM users WHERE id = ? OR LOWER(TRIM(email)) = ?').bind(latestVerif.user_id, cleanEmail).first();
           if (user && latestVerif.confirmed_jwt) {
             const jwtToken = latestVerif.confirmed_jwt;
-            // Invalider le JWT stocké en table de vérification dès sa livraison (usage unique)
-            try {
-              await env.DB.prepare('UPDATE email_verifications SET confirmed_jwt = NULL WHERE id = ?').bind(latestVerif.id).run();
-            } catch (e3) {}
-            return withNoStore(jsonResponse({
-              success: true,
-              confirmed: true,
-              clicked: true,
-              token: jwtToken,
-              user: sanitizeUser(user),
-            }, 200, origin, buildSessionCookie(jwtToken)));
+            // Consommation atomique à usage unique : une seule requête peut recevoir le JWT
+            const claimed: any = await env.DB.prepare(
+              'UPDATE email_verifications SET confirmed_jwt = NULL WHERE id = ? AND confirmed_jwt IS NOT NULL RETURNING id'
+            ).bind(latestVerif.id).first().catch(() => null);
+            if (claimed?.id) {
+              return withNoStore(jsonResponse({
+                success: true,
+                confirmed: true,
+                clicked: true,
+                token: jwtToken,
+                user: sanitizeUser(user),
+              }, 200, origin, buildSessionCookie(jwtToken)));
+            }
           }
         }
 
@@ -10720,6 +10858,13 @@ a:hover{transform:translateY(-2px)}
 
       // POST /api/auth/exchange-verify-ticket — Échange à usage unique après clic sur l'email (fiable sur iPhone Safari/Mail)
       if (path === '/api/auth/exchange-verify-ticket' && method === 'POST') {
+        const evIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const evIpKey = `ev_ticket_ip_${evIp}`;
+        if (await isRateLimitedD1(env.DB, evIpKey, 20)) {
+          return errorResponse('Action temporairement limitée. Veuillez patienter quelques minutes.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, evIpKey, 15 * 60 * 1000);
+
         const body: any = await request.json().catch(() => ({}));
         const rawTicket = String(body?.ticket || '').trim();
         if (!rawTicket || !rawTicket.startsWith('ev_') || rawTicket.length < 24) {
@@ -10763,6 +10908,9 @@ a:hover{transform:translateY(-2px)}
               error: BLOCKED_ACCOUNT_MESSAGE,
             }, 403, origin);
           }
+
+          // Sécurité C1 : purger immédiatement tout confirmed_jwt résiduel dans email_verifications pour cet utilisateur
+          await env.DB.prepare('UPDATE email_verifications SET confirmed_jwt = NULL WHERE user_id = ?').bind(user.id).run().catch(() => {});
 
           const jwtToken = await createJWT({ userId: user.id, email: user.email, name: user.name });
           const tokenHash = await hashToken(jwtToken);
@@ -11038,6 +11186,7 @@ a:hover{transform:translateY(-2px)}
             `).bind(cleanEmail, nextStage, nextLockedUntilMs, now).run();
 
             const waitText = formatWaitDurationFr(lockDurationMs);
+            logSecurityEvent('auth_login_locked', { ip: loginIp, email: cleanEmail, stage: nextStage });
             return jsonResponse({
               success: false,
               isLoginLocked: true,
@@ -11062,35 +11211,42 @@ a:hover{transform:translateY(-2px)}
               updated_at = CURRENT_TIMESTAMP
           `).bind(cleanEmail, nextStreak, currentStage, now).run();
 
+          logSecurityEvent('auth_login_failed', { ip: loginIp, email: cleanEmail, stage: currentStage });
           return errorResponse('Mot de passe incorrect. Veuillez vérifier votre saisie ou réinitialiser votre mot de passe.', 401, origin);
         }
         await env.DB.prepare('DELETE FROM login_lockouts WHERE email = ?').bind(cleanEmail).run().catch(() => {});
 
         const user = existingUser;
 
-        // Générer le token de confirmation de connexion (valable 70 secondes, identique au décompteur)
-        const verificationToken = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
+        // Générer le token de confirmation de connexion (valable 70 secondes) + secret de polling lié à cette session navigateur
+        await ensureEmailVerifPollSecretColumn(env.DB);
+        const verificationToken = generateSecureHexToken(32);
+        const pollSecret = generateSecureHexToken(32);
+        const pollSecretHash = await hashToken(pollSecret);
         const expiresAt = new Date(Date.now() + 70 * 1000).toISOString();
 
         await env.DB.prepare('DELETE FROM email_verifications WHERE user_id = ? OR LOWER(TRIM(email)) = ?').bind(user.id, cleanEmail).run();
         await env.DB.prepare(`
-          INSERT INTO email_verifications (id, user_id, email, token, resend_count, block_stage, last_sent_at, expires_at)
-          VALUES (?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, ?)
-        `).bind(generateId(), user.id, cleanEmail, verificationToken, expiresAt).run();
+          INSERT INTO email_verifications (id, user_id, email, token, poll_secret_hash, resend_count, block_stage, last_sent_at, expires_at)
+          VALUES (?, ?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, ?)
+        `).bind(generateId(), user.id, cleanEmail, verificationToken, pollSecretHash, expiresAt).run();
 
         const clientOrigin = request.headers.get('Origin') || 'https://studycloud.dkd-technologies.com';
         await sendConfirmationEmail(cleanEmail, user.name, verificationToken, clientOrigin, true);
 
-        return jsonResponse({
+        const loginResp = jsonResponse({
           success: true,
           requiresVerification: true,
           isLogin: true,
           email: cleanEmail,
+          pollSecret,
           resendCount: 0,
           maxCount: 5,
           nextAllowedAt: new Date(Date.now() + 70 * 1000).toISOString(),
           message: 'Un email de confirmation de connexion vous a été envoyé.',
         }, 200, origin);
+        loginResp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        return loginResp;
       }
 
       // POST /api/auth/forgot-password/request — Récupération standard OWASP ASVS / NIST SP 800-63B (Option A)
@@ -11418,6 +11574,13 @@ a:hover{transform:translateY(-2px)}
 
       // POST /api/auth/google — Échange du code Google OAuth
       if (path === '/api/auth/google' && method === 'POST') {
+        const googleIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const googleIpKey = `google_auth_ip_${googleIp}`;
+        if (await isRateLimitedD1(env.DB, googleIpKey, 25)) {
+          return errorResponse('Action temporairement limitée. Veuillez patienter quelques minutes avant de réessayer.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, googleIpKey, 15 * 60 * 1000);
+
         const body: any = await request.json();
         const { code, redirectUri, action } = body;
         if (!code) return errorResponse('Code Google OAuth requis', 400, origin);
@@ -11461,7 +11624,7 @@ a:hover{transform:translateY(-2px)}
         });
         const profile: any = await profileRes.json();
         if (!profile.id || !profile.email) return errorResponse('Impossible de récupérer le profil Google', 400, origin);
-        if (profile.verified_email === false) {
+        if (profile.verified_email !== true) {
           return errorResponse('Votre adresse email Google doit être vérifiée pour accéder à StudyCloud.', 403, origin);
         }
 
@@ -11772,6 +11935,8 @@ a:hover{transform:translateY(-2px)}
             String(chRow.rp_id)
           ).run();
 
+          const regPkIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+          logSecurityEvent('auth_passkey_registered', { ip: regPkIp, userId: String(authPayload.userId) });
           const resp = jsonResponse({
             success: true,
             passkey: {
@@ -11940,6 +12105,7 @@ a:hover{transform:translateY(-2px)}
           await upsertAuthSession(env.DB, user.id, tokenHash, sessionExpiresAt);
 
           const safeUser = sanitizeUser(user);
+          logSecurityEvent('auth_passkey_login_ok', { ip: reqIp, userId: String(user.id), email: String(user.email || '') });
           const resp = jsonResponse({
             success: true,
             token,
@@ -11948,7 +12114,12 @@ a:hover{transform:translateY(-2px)}
           }, 200, origin, buildSessionCookie(token));
           resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
           return resp;
-        } catch {
+        } catch (pkErr: any) {
+          logSecurityEvent('auth_passkey_login_failed', {
+            ip: reqIp,
+            userId: String(passkeyRow.user_id || ''),
+            reason: String(pkErr?.message || 'verify_failed').slice(0, 60),
+          });
           return errorResponse('Vérification de la clé d’accès refusée.', 401, origin);
         }
       }
@@ -11982,6 +12153,8 @@ a:hover{transform:translateY(-2px)}
         if (!deleted?.id) {
           return errorResponse('Clé d’accès introuvable.', 404, origin);
         }
+        const delIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        logSecurityEvent('auth_passkey_deleted', { ip: delIp, userId: String(authPayload.userId) });
         return jsonResponse({ success: true, deleted: true }, 200, origin);
       }
 
@@ -12171,6 +12344,15 @@ a:hover{transform:translateY(-2px)}
             code: 'REGISTRATION_EXPIRED_DELETED',
             error: "Votre session d'inscription a expiré. Par mesure de sécurité, l'inscription a été interrompue. Veuillez recommencer depuis l'accueil.",
           }, 410, origin);
+        }
+
+        // Sécurité M7 : interdit l'écrasement d'un mot de passe déjà défini ou la rétrogradation d'un compte actif
+        if (String(existingSecUser.password_hash || '').trim().length > 0) {
+          return errorResponse(
+            'Votre mot de passe est déjà configuré. Utilisez la procédure « Mot de passe oublié » pour le modifier.',
+            409,
+            origin
+          );
         }
 
         const body: any = await request.json();
@@ -12518,6 +12700,12 @@ a:hover{transform:translateY(-2px)}
       if (path === '/api/auth/welcome-email' && method === 'POST') {
         const payload = await getAuthUser(request);
         if (!payload?.userId) return errorResponse('Token invalide', 401, origin);
+
+        const welcomeRlKey = `welcome_email_${String(payload.userId)}`;
+        if (await isRateLimitedD1(env.DB, welcomeRlKey, 3)) {
+          return errorResponse('Action temporairement limitée. Veuillez patienter avant de renvoyer cet email.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, welcomeRlKey, 60 * 60 * 1000);
 
         const user: any = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(payload.userId).first();
         if (!user || !user.email) return errorResponse('Utilisateur ou email introuvable', 404, origin);
@@ -21476,90 +21664,13 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
 
-      // Connexion / Inscription rapide depuis la page autonome de partage (JWT + cookie HttpOnly + anti-brute-force D1)
+      // Sécurité C2 : ancienne route d'authentification rapide retirée (contournait la vérification email et le verrouillage progressif)
       if (path === '/api/shares/quick-auth' && method === 'POST') {
-        const body: any = await request.json().catch(() => ({}));
-        const { mode, email, password, name, school, country } = body;
-        if (!email || !password) return errorResponse('Email et mot de passe requis', 400, origin);
-        if (!isValidEmail(email)) return errorResponse('Format d\'adresse email invalide', 400, origin);
-
-        const cleanEmail = email.toLowerCase().trim();
-        if (await isEmailOrUserBlocked(env.DB, cleanEmail)) {
-          return jsonResponse({
-            success: false,
-            accountBlocked: true,
-            code: 'ACCOUNT_BLOCKED',
-            error: BLOCKED_ACCOUNT_MESSAGE,
-          }, 403, origin);
-        }
-
-        const qaIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
-        const qaKey = `quick_auth_${cleanEmail}_${qaIp}`;
-        const qaIpKey = `quick_auth_ip_${qaIp}`;
-        if ((await isRateLimitedD1(env.DB, qaKey, 8)) || (await isRateLimitedD1(env.DB, qaIpKey, 25))) {
-          return errorResponse('Trop de tentatives. Veuillez patienter 10 minutes.', 429, origin);
-        }
-
-        if (mode === 'login') {
-          const user: any = await env.DB.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
-          if (!user) {
-            await recordRateLimitHitD1(env.DB, qaKey, 10 * 60 * 1000);
-            await recordRateLimitHitD1(env.DB, qaIpKey, 10 * 60 * 1000);
-            return errorResponse('Identifiants incorrects', 401, origin);
-          }
-          const valid = user.password_hash ? await verifyPassword(password, user.password_hash) : false;
-          if (!valid) {
-            await recordRateLimitHitD1(env.DB, qaKey, 10 * 60 * 1000);
-            await recordRateLimitHitD1(env.DB, qaIpKey, 10 * 60 * 1000);
-            return errorResponse('Identifiants incorrects', 401, origin);
-          }
-          await clearRateLimitD1(env.DB, qaKey);
-          const jwtToken = await createJWT({ userId: user.id, email: user.email, name: user.name });
-          const tokenHash = await hashToken(jwtToken);
-          const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
-          await upsertAuthSession(env.DB, user.id, tokenHash, sessionExpiresAt);
-          return jsonResponse({
-            success: true,
-            message: 'Connexion réussie',
-            userId: user.id,
-            name: user.name,
-            email: user.email,
-            token: jwtToken,
-          }, 200, origin, buildSessionCookie(jwtToken));
-        } else {
-          const existing: any = await env.DB.prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
-          if (existing) return errorResponse('Un compte existe déjà avec cet email. Veuillez vous connecter.', 409, origin);
-
-          const pwdCheck = validatePasswordFormat(password);
-          if (!pwdCheck.valid) return errorResponse(pwdCheck.error || 'Mot de passe trop faible', 400, origin);
-
-          const newUserId = generateId();
-          const pwdHash = await hashPassword(password);
-          const cleanName = (name || cleanEmail.split('@')[0] || 'Étudiant').trim();
-          const cleanCountry = country || "Côte d'Ivoire";
-          const cleanSchool = school || 'CME';
-
-          await env.DB.prepare(`
-            INSERT INTO users (id, name, email, password_hash, school, country, email_verified, is_onboarded, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 1, 1, CURRENT_TIMESTAMP)
-          `).bind(newUserId, cleanName, cleanEmail, pwdHash, cleanSchool, cleanCountry).run();
-
-          await env.DB.prepare('INSERT OR IGNORE INTO user_preferences (user_id) VALUES (?)').bind(newUserId).run();
-
-          const jwtToken = await createJWT({ userId: newUserId, email: cleanEmail, name: cleanName });
-          const tokenHash = await hashToken(jwtToken);
-          const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
-          await upsertAuthSession(env.DB, newUserId, tokenHash, sessionExpiresAt);
-
-          return jsonResponse({
-            success: true,
-            message: 'Compte créé avec succès',
-            userId: newUserId,
-            name: cleanName,
-            email: cleanEmail,
-            token: jwtToken,
-          }, 201, origin, buildSessionCookie(jwtToken));
-        }
+        return errorResponse(
+          'Cette ancienne méthode de connexion a été désactivée par sécurité. Veuillez vous connecter directement depuis StudyCloud.',
+          410,
+          origin
+        );
       }
 
       // Enregistrer directement les fichiers d'un partage dans l'espace StudyCloud de l'utilisateur
@@ -27032,6 +27143,8 @@ a:hover{transform:translateY(-2px)}
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'public, max-age=180',
+            'X-Frame-Options': 'DENY',
+            'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'self'",
             ...corsHeaders(origin)
           }
         });
@@ -27040,16 +27153,22 @@ a:hover{transform:translateY(-2px)}
       if (path === '/api/seller-follows') {
         await ensureShopAndProductTables(env.DB);
         if (method === 'GET') {
-          const userId = url.searchParams.get('userId');
+          const authUid = await extractRequestUserId();
+          const userId = authUid && authUid !== 'default-user' ? authUid : url.searchParams.get('userId');
           if (!userId) return errorResponse('userId requis', 400, origin);
           const { results } = await env.DB.prepare('SELECT seller_id FROM seller_follows WHERE user_id = ?').bind(userId).all();
           const followedSellerIds = (results || []).map((r: any) => r.seller_id);
           return jsonResponse({ success: true, followedSellerIds }, 200, origin);
         }
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { userId, sellerId, action } = body;
-          if (!userId || !sellerId) return errorResponse('userId et sellerId requis', 400, origin);
+          const authUid = await extractRequestUserId();
+          if (!authUid || authUid === 'default-user') {
+            return errorResponse('Authentification requise pour suivre une boutique.', 401, origin);
+          }
+          const body: any = await request.json().catch(() => ({}));
+          const { sellerId, action } = body;
+          const userId = authUid;
+          if (!sellerId) return errorResponse('sellerId requis', 400, origin);
           if (String(userId) === String(sellerId)) {
             return errorResponse('Vous ne pouvez pas vous abonner à votre propre boutique.', 400, origin);
           }
@@ -28058,10 +28177,18 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/published-documents/') && path.endsWith('/interact') && method === 'POST') {
+        const interactIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const interactIpKey = `pub_doc_interact_ip_${interactIp}`;
+        if (await isRateLimitedD1(env.DB, interactIpKey, 60)) {
+          return errorResponse('Trop de requêtes. Veuillez patienter quelques instants.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, interactIpKey, 15 * 60 * 1000);
+
         const id = path.split('/')[3];
         const body: any = await request.json().catch(() => ({}));
-        const { userId, type } = body;
-        const interactionType = type || 'view';
+        const authUid = await extractRequestUserId().catch(() => null);
+        const userId = authUid && authUid !== 'default-user' ? authUid : null;
+        const interactionType = body?.type === 'download' ? 'download' : 'view';
 
         if (userId && id) {
           try {

@@ -762,6 +762,13 @@ export function verifyAdminApiAuth(
       ''
   ).trim();
   if (!providedKey || !timingSafeEqualString(providedKey, expectedSecret)) {
+    const reqIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+    console.warn(JSON.stringify({
+      ts: new Date().toISOString(),
+      event: 'admin_auth_failed',
+      ip: reqIp,
+      path: new URL(request.url).pathname,
+    }));
     return {
       ok: false,
       status: 401,
@@ -5295,7 +5302,8 @@ export async function handlePaystackBillingRoutes(
         const parsedOrigin = new URL(body.returnOrigin);
         if (
           parsedOrigin.hostname === 'studycloud.dkd-technologies.com' ||
-          parsedOrigin.hostname.endsWith('.workers.dev') ||
+          parsedOrigin.hostname.endsWith('.dkd-technologies.com') ||
+          parsedOrigin.hostname.endsWith('.delmaskouassidibi.workers.dev') ||
           parsedOrigin.hostname === 'localhost' ||
           parsedOrigin.hostname === '127.0.0.1'
         ) {
@@ -8303,11 +8311,12 @@ export async function handlePaystackBillingRoutes(
   if (path === '/api/webhooks/resend' && method === 'POST') {
     const rawBody = await request.text();
     const resendWebhookSecret = String(rawEnv?.RESEND_WEBHOOK_SECRET || '').trim();
-    if (resendWebhookSecret) {
-      const svixCheck = await verifyResendSvixSignature(rawBody, request.headers, resendWebhookSecret);
-      if (!svixCheck.valid) {
-        return errorResponse('Signature webhook Resend invalide ou expirée.', 401, origin);
-      }
+    if (!resendWebhookSecret) {
+      return errorResponse('Webhook Resend non configuré côté serveur.', 503, origin);
+    }
+    const svixCheck = await verifyResendSvixSignature(rawBody, request.headers, resendWebhookSecret);
+    if (!svixCheck.valid) {
+      return errorResponse('Signature webhook Resend invalide ou expirée.', 401, origin);
     }
     let body: any = {};
     try {

@@ -59,8 +59,21 @@ html[data-sc-auth="1"] body {
   overflow-x: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  backface-visibility: hidden;
   scroll-padding-top: 76px;
   scroll-padding-bottom: 140px;
+}
+
+/* Empêche le remplissage automatique Chrome/Safari/Android de faire clignoter les champs en noir ou blanc */
+html[data-sc-auth="1"] input:-webkit-autofill,
+html[data-sc-auth="1"] input:-webkit-autofill:hover,
+html[data-sc-auth="1"] input:-webkit-autofill:focus,
+html[data-sc-auth="1"] select:-webkit-autofill,
+html[data-sc-auth="1"] textarea:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #1e2654 inset !important;
+  -webkit-text-fill-color: #ffffff !important;
+  caret-color: #ffffff !important;
+  transition: background-color 99999s ease-in-out 0s;
 }
 
 /* Quand un champ est actif / clavier ouvert sur mobile : aligne en haut et libère l'espace bas pour remonter tous les champs */

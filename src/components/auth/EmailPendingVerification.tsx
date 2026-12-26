@@ -191,7 +191,8 @@ export function EmailPendingVerification({
     }
 
     try {
-      const res: any = await StudyCloudAPI.checkVerificationStatus(email, controller.signal);
+      const pollSecret = localStorage.getItem('sc_pending_verification_poll_secret') || '';
+      const res: any = await StudyCloudAPI.checkVerificationStatus(email, controller.signal, pollSecret);
       if (res && res.confirmed && res.token && res.user && isMountedRef.current) {
         isAutoDetectedRef.current = true;
         setIsAutoDetected(true);
@@ -199,6 +200,7 @@ export function EmailPendingVerification({
 
         localStorage.removeItem('sc_pending_verification_email');
         localStorage.removeItem('sc_pending_verification_is_login');
+        localStorage.removeItem('sc_pending_verification_poll_secret');
         localStorage.removeItem('sc_onboarding_expired_notice');
         localStorage.removeItem('sc_verification_expired_notice');
         localStorage.removeItem('dkd_verification_status');
@@ -233,9 +235,13 @@ export function EmailPendingVerification({
           setError("La confirmation n'a pas encore été reçue. Cliquez sur le lien dans votre email puis réessayez.");
         }
       }
-    } catch {
+    } catch (pollErr: any) {
       if (forceManual && isMountedRef.current) {
-        setError("Impossible de vérifier pour le moment. Vérifiez votre connexion internet et réessayez.");
+        if (pollErr?.status === 401 || pollErr?.data?.unauthorizedPoll) {
+          setError("Votre session de vérification a expiré. Cliquez sur « Retour à la connexion » pour demander un nouveau lien.");
+        } else {
+          setError("Impossible de vérifier pour le moment. Vérifiez votre connexion internet et réessayez.");
+        }
       }
     } finally {
       window.clearTimeout(timeoutId);
@@ -338,7 +344,8 @@ export function EmailPendingVerification({
     setMessage(null);
 
     try {
-      const res: any = await StudyCloudAPI.resendVerification(email);
+      const pollSecret = localStorage.getItem('sc_pending_verification_poll_secret') || '';
+      const res: any = await StudyCloudAPI.resendVerification(email, pollSecret);
 
       if (res.success) {
         const newCount = typeof res.resendCount === 'number' ? res.resendCount : (resendCount + 1);
@@ -419,11 +426,11 @@ export function EmailPendingVerification({
           paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
         }}
       >
-        {/* Cadre principal structuré, carré et professionnel */}
-        <div className="relative z-10 w-full max-w-4xl bg-[#12163b]/65 backdrop-blur-md border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+        {/* Cadre principal structuré, carré et sans clignotement GPU */}
+        <div className="relative z-10 w-full max-w-4xl bg-[#141a42] border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
           <div className="grid grid-cols-1 md:grid-cols-12">
             {/* Colonne gauche (Guide de vérification structuré) */}
-            <aside className="md:col-span-5 bg-[#0e1233]/70 border-b md:border-b-0 md:border-r border-white/12 p-6 sm:p-8 flex flex-col justify-between gap-6">
+            <aside className="md:col-span-5 bg-[#101538] border-b md:border-b-0 md:border-r border-white/12 p-6 sm:p-8 flex flex-col justify-between gap-6">
               <div>
                 {/* Marque StudyCloud officielle */}
                 <div className="flex items-center gap-2.5 pb-5 mb-5 border-b border-white/10 notranslate select-none">

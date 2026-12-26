@@ -138,19 +138,17 @@ export default function App() {
     try {
       const p = new URLSearchParams(window.location.search);
       if (p.get('code')) return 'Connexion sécurisée avec votre compte Google en cours...';
-      if (p.get('ev_ticket') || p.get('verify_token') || (p.get('verified') === '1' && p.get('token'))) return 'Validation de votre adresse email en cours...';
+      if (p.get('ev_ticket') || p.get('verify_token')) return 'Validation de votre adresse email en cours...';
     } catch { }
     return null;
   });
 
-  // Gérer le callback Google OAuth et la confirmation email (ev_ticket, verify_token ou redirect)
+  // Gérer le callback Google OAuth et la confirmation email (ev_ticket ou verify_token)
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
     const googleCode = urlParams.get('code');
     const evTicket = urlParams.get('ev_ticket');
     const verifyToken = urlParams.get('verify_token');
-    const verified = urlParams.get('verified');
-    const authToken = urlParams.get('token');
 
     // Détection d'un lien d'invitation / parrainage (?ref=171765542 ou hash #register)
     const refParam = urlParams.get('ref') || urlParams.get('referral') || urlParams.get('code_parrainage') || urlParams.get('code');
@@ -163,10 +161,45 @@ export default function App() {
 
     if (googleCode && !isAuthenticated) {
       const redirectUri = `${window.location.origin}${window.location.pathname}`;
-      const action = urlParams.get('state') || localStorage.getItem('sc_google_auth_mode') || 'login';
-      const savedReferral = sessionStorage.getItem('sc_referral_code') || undefined;
+      const returnedState = (urlParams.get('state') || '').trim();
+      let expectedState = '';
+      try {
+        const rawSession = sessionStorage.getItem('sc_google_oauth_state') || localStorage.getItem('sc_google_oauth_state') || '';
+        sessionStorage.removeItem('sc_google_oauth_state');
+        localStorage.removeItem('sc_google_oauth_state');
+        if (rawSession) {
+          const parsed = JSON.parse(rawSession);
+          if (parsed && typeof parsed.state === 'string' && (!parsed.exp || Date.now() <= Number(parsed.exp))) {
+            expectedState = parsed.state;
+          }
+        }
+      } catch {
+        try {
+          sessionStorage.removeItem('sc_google_oauth_state');
+          localStorage.removeItem('sc_google_oauth_state');
+        } catch {}
+      }
+      const fallbackAction = localStorage.getItem('sc_google_auth_mode') || 'login';
       localStorage.removeItem('sc_google_auth_mode');
       window.history.replaceState({}, '', window.location.pathname);
+
+      // Protection CSRF OAuth : le paramètre state retourné par Google doit correspondre exactement au nonce émis par cette session
+      if (!expectedState || !returnedState || returnedState !== expectedState) {
+        localStorage.setItem(
+          'sc_verification_expired_notice',
+          'Votre session de connexion Google a expiré ou est invalide. Veuillez réessayer.'
+        );
+        window.dispatchEvent(new Event('studycloud_auth_redirect'));
+        setIsProcessingAuth(null);
+        return;
+      }
+
+      const action = returnedState.startsWith('register:')
+        ? 'register'
+        : returnedState.startsWith('login:')
+        ? 'login'
+        : fallbackAction;
+      const savedReferral = sessionStorage.getItem('sc_referral_code') || undefined;
       StudyCloudAPI.googleAuth({ code: googleCode, redirectUri, action, referralCode: savedReferral })
         .then((res: any) => {
           if (res.success && res.token && res.user) {
@@ -198,6 +231,10 @@ export default function App() {
       // L'utilisateur a annulé la connexion Google (?error=access_denied)
       window.history.replaceState({}, '', window.location.pathname);
       localStorage.removeItem('sc_google_auth_mode');
+      try {
+        sessionStorage.removeItem('sc_google_oauth_state');
+        localStorage.removeItem('sc_google_oauth_state');
+      } catch {}
       setIsProcessingAuth(null);
     } else if (urlParams.get('verify_error') === 'expired') {
       window.history.replaceState({}, '', window.location.pathname);
@@ -212,6 +249,7 @@ export default function App() {
           if (res.success && res.token && res.user) {
             localStorage.removeItem('sc_pending_verification_email');
             localStorage.removeItem('sc_pending_verification_is_login');
+            localStorage.removeItem('sc_pending_verification_poll_secret');
             loginWithToken(res.token, res.user);
           } else {
             localStorage.setItem('sc_verification_expired_notice', res.error || 'Ce lien de confirmation a déjà été utilisé ou a expiré.');
@@ -234,6 +272,7 @@ export default function App() {
           if (res.success && res.token && res.user) {
             localStorage.removeItem('sc_pending_verification_email');
             localStorage.removeItem('sc_pending_verification_is_login');
+            localStorage.removeItem('sc_pending_verification_poll_secret');
             loginWithToken(res.token, res.user);
           } else {
             localStorage.setItem('sc_verification_expired_notice', res.error || 'Votre lien de confirmation a expiré (validité 70 secondes). Veuillez réclamer un nouveau lien ci-dessous.');
@@ -245,21 +284,6 @@ export default function App() {
           localStorage.setItem('sc_verification_expired_notice', err.message || 'Votre lien de confirmation a expiré (validité 70 secondes). Veuillez réclamer un nouveau lien ci-dessous.');
           window.dispatchEvent(new Event('studycloud_auth_redirect'));
         })
-        .finally(() => {
-          setIsProcessingAuth(null);
-        });
-    } else if (verified === '1' && authToken) {
-      // Redirection après validation depuis le Worker
-      localStorage.removeItem('sc_pending_verification_email');
-      localStorage.removeItem('sc_pending_verification_is_login');
-      window.history.replaceState({}, '', window.location.pathname);
-      StudyCloudAPI.getMe(authToken)
-        .then((res: any) => {
-          if (res.success && res.data) {
-            loginWithToken(authToken, res.data);
-          }
-        })
-        .catch(console.error)
         .finally(() => {
           setIsProcessingAuth(null);
         });
@@ -2356,7 +2380,13 @@ export default function App() {
   // 1. Écran de chargement lors de la vérification du token JWT ou du retour Google / Email
   if (authLoading || isProcessingAuth) {
     return (
-      <div className="min-h-dvh flex flex-col items-center justify-center bg-[#0f0c29]">
+      <div
+        className="min-h-dvh flex flex-col items-center justify-center"
+        style={{
+          backgroundColor: '#0f0c29',
+          backgroundImage: 'linear-gradient(135deg, #0f0c29 0%, #1a1a3e 40%, #24243e 70%, #0f2027 100%)',
+        }}
+      >
         <div className="flex flex-col items-center gap-4">
           <div
             className="w-16 h-16 rounded-2xl flex items-center justify-center shadow-2xl"
@@ -2469,10 +2499,22 @@ export default function App() {
     return <AuthPage />;
   }
 
-  // 3. Si mot de passe ou questions de sécurité non définis (ex: premier accès via Google) : configuration de sécurité D'ABORD
+  // 3. Si mot de passe non défini (ex: premier accès via Google) : configuration du mot de passe D'ABORD
+  const authTransitionFallback = (
+    <div
+      className="fixed inset-0 z-[99997] flex items-center justify-center"
+      style={{
+        backgroundColor: '#0f0c29',
+        backgroundImage: 'linear-gradient(135deg, #0f0c29 0%, #1a1a3e 40%, #24243e 70%, #0f2027 100%)',
+      }}
+    >
+      <div className="w-8 h-8 rounded-full border-3 border-orange-500 border-t-transparent animate-spin" />
+    </div>
+  );
+
   if (needsSecuritySetup) {
     return (
-      <React.Suspense fallback={<AppViewFallback />}>
+      <React.Suspense fallback={authTransitionFallback}>
         <GoogleSecuritySetupPage />
       </React.Suspense>
     );
@@ -2481,7 +2523,7 @@ export default function App() {
   // 4. Ensuite, questions personnelles d'onboarding (nom, école, filière, niveau, pays, téléphone, photo/logo)
   if (needsOnboarding) {
     return (
-      <React.Suspense fallback={<AppViewFallback />}>
+      <React.Suspense fallback={authTransitionFallback}>
         <OnboardingPage />
       </React.Suspense>
     );

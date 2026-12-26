@@ -169,8 +169,8 @@ export function GoogleSecuritySetupPage() {
           paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
         }}
       >
-        {/* Cadre principal structuré, carré et professionnel */}
-        <div className="relative z-10 w-full max-w-6xl bg-[#12163b]/68 backdrop-blur-md border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
+        {/* Cadre principal structuré, carré et sans clignotement GPU */}
+        <div className="relative z-10 w-full max-w-6xl bg-[#141a42] border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
           {/* Compte à rebours toujours EN HAUT — grand, encadré et en rouge (mobile & ordinateur) */}
           <div
             className="w-full px-4 sm:px-6 py-3 bg-red-600/20 border-b-2 border-red-500 flex flex-wrap items-center justify-between gap-3"

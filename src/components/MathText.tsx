@@ -611,11 +611,11 @@ function renderKaTeXSafe(mathExpr: string, displayMode: boolean): string | null 
       if (!secondTry.includes('katex-error') && !secondTry.includes('#cc0000')) {
         return secondTry;
       }
-      return `<span class="inline-math font-semibold text-inherit select-text">${latexToReadableUnicode(trimmed)}</span>`;
+      return `<span class="inline-math font-semibold text-inherit select-text">${String(latexToReadableUnicode(trimmed) || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')}</span>`;
     }
     return html;
   } catch {
-    return `<span class="inline-math font-semibold text-inherit select-text">${latexToReadableUnicode(trimmed)}</span>`;
+    return `<span class="inline-math font-semibold text-inherit select-text">${String(latexToReadableUnicode(trimmed) || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')}</span>`;
   }
 }
 

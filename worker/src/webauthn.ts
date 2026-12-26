@@ -239,13 +239,14 @@ export function derToRawEcdsaP256(der: Uint8Array): Uint8Array {
       seqLen = (seqLen << 8) | der[offset++];
     }
   }
-  if (offset + seqLen > der.length) throw new Error('INVALID_DER_SEQ_BOUNDS');
+  if (offset + seqLen !== der.length) throw new Error('INVALID_DER_SEQ_BOUNDS');
+  const seqEnd = offset + seqLen;
 
   const readInt32 = (): Uint8Array => {
-    if (offset >= der.length || der[offset++] !== 0x02) throw new Error('INVALID_DER_INT_TAG');
-    if (offset >= der.length) throw new Error('INVALID_DER_INT_LEN');
+    if (offset >= seqEnd || der[offset++] !== 0x02) throw new Error('INVALID_DER_INT_TAG');
+    if (offset >= seqEnd) throw new Error('INVALID_DER_INT_LEN');
     const intLen = der[offset++];
-    if (intLen === 0 || offset + intLen > der.length) throw new Error('INVALID_DER_INT_BOUNDS');
+    if (intLen === 0 || offset + intLen > seqEnd) throw new Error('INVALID_DER_INT_BOUNDS');
     let slice = der.slice(offset, offset + intLen);
     offset += intLen;
     while (slice.length > 32 && slice[0] === 0x00) {
@@ -259,6 +260,7 @@ export function derToRawEcdsaP256(der: Uint8Array): Uint8Array {
 
   const r = readInt32();
   const s = readInt32();
+  if (offset !== seqEnd) throw new Error('INVALID_DER_TRAILING_BYTES');
   return concatBytes(r, s);
 }
 
@@ -407,8 +409,8 @@ export async function verifyPasskeyAssertion(params: {
   const view = new DataView(authData.buffer, authData.byteOffset, authData.byteLength);
   const newSignCount = view.getUint32(33, false);
 
-  // W3C anti-clone check: if both stored & new counters are non-zero, counter MUST strictly increase
-  if (params.storedSignCount > 0 && newSignCount > 0 && newSignCount <= params.storedSignCount) {
+  // W3C anti-clone check: if stored counter > 0, new counter MUST strictly increase (rejects reset-to-0 & replay)
+  if (params.storedSignCount > 0 && newSignCount <= params.storedSignCount) {
     throw new Error('CLONED_AUTHENTICATOR_DETECTED');
   }
 

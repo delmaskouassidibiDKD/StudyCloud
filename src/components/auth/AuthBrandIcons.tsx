@@ -124,6 +124,11 @@ export const AUTH_CANVAS_STYLE: React.CSSProperties = {
     'linear-gradient(135deg, #0f0c29 0%, #1a1a3e 40%, #24243e 70%, #0f2027 100%)',
 };
 
+// Compteur partagé pour maintenir le fond bleu StudyCloud sans jamais relâcher une seule frame entre deux écrans d'authentification
+let activeAuthViewportLocks = 0;
+let pendingAuthUnlockRaf: number | null = null;
+let savedInitialThemeColor: string | null = null;
+
 /**
  * Verrouille la couleur du body & theme-color sur le bleu StudyCloud pendant les écrans d'authentification,
  * ET adapte dynamiquement la fenêtre visible au clavier virtuel sur Android & iPhone (visualViewport + auto-scroll du champ actif).
@@ -132,11 +137,17 @@ export function useAuthViewportLock(): void {
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const html = document.documentElement;
-    const prevAttr = html.dataset.scAuth;
+    if (pendingAuthUnlockRaf !== null) {
+      window.cancelAnimationFrame(pendingAuthUnlockRaf);
+      pendingAuthUnlockRaf = null;
+    }
+    activeAuthViewportLocks += 1;
     html.dataset.scAuth = '1';
 
     const metaTheme = document.querySelector('meta[name="theme-color"]');
-    const prevThemeColor = metaTheme?.getAttribute('content') || '#070a13';
+    if (savedInitialThemeColor === null) {
+      savedInitialThemeColor = metaTheme?.getAttribute('content') || '#070a13';
+    }
     if (metaTheme) {
       metaTheme.setAttribute('content', '#0f0c29');
     }
@@ -297,18 +308,22 @@ export function useAuthViewportLock(): void {
       document.removeEventListener('focusin', handleFocusIn, true);
       document.removeEventListener('focusout', handleFocusOut, true);
 
-      html.style.removeProperty('--sc-auth-vv-height');
-      html.style.removeProperty('--sc-auth-vv-top');
-      html.style.removeProperty('--sc-auth-kb-height');
-      delete html.dataset.scAuthKb;
-
-      if (prevAttr) {
-        html.dataset.scAuth = prevAttr;
-      } else {
-        delete html.dataset.scAuth;
-      }
-      if (metaTheme) {
-        metaTheme.setAttribute('content', prevThemeColor);
+      activeAuthViewportLocks = Math.max(0, activeAuthViewportLocks - 1);
+      if (activeAuthViewportLocks === 0) {
+        pendingAuthUnlockRaf = window.requestAnimationFrame(() => {
+          pendingAuthUnlockRaf = null;
+          if (activeAuthViewportLocks === 0) {
+            html.style.removeProperty('--sc-auth-vv-height');
+            html.style.removeProperty('--sc-auth-vv-top');
+            html.style.removeProperty('--sc-auth-kb-height');
+            delete html.dataset.scAuthKb;
+            delete html.dataset.scAuth;
+            if (metaTheme && savedInitialThemeColor) {
+              metaTheme.setAttribute('content', savedInitialThemeColor);
+            }
+            savedInitialThemeColor = null;
+          }
+        });
       }
     };
   }, []);
@@ -324,8 +339,8 @@ function isOfficialStudyCloudHost(hostname: string): boolean {
     h === 'www.studycloud.dkd-technologies.com' ||
     h.endsWith('.dkd-technologies.com') ||
     h === 'studycloud.delmaskouassidibi.workers.dev' ||
-    h.endsWith('.workers.dev') ||
-    h.endsWith('.pages.dev') ||
+    h.endsWith('.delmaskouassidibi.workers.dev') ||
+    h.endsWith('.studycloud.workers.dev') ||
     h === 'localhost' ||
     h === '127.0.0.1' ||
     h === '::1' ||

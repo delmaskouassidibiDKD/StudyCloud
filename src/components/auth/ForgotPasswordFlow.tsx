@@ -429,8 +429,8 @@ export function ForgotPasswordFlow({
           paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
         }}
       >
-        {/* Cadre principal structuré, carré et conforme aux standards OWASP */}
-        <div className="relative z-10 w-full max-w-5xl bg-[#12163b]/68 backdrop-blur-md border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
+        {/* Cadre principal structuré, carré et sans clignotement GPU */}
+        <div className="relative z-10 w-full max-w-5xl bg-[#141a42] border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
           {/* Compte à rebours toujours EN HAUT à l'étape de saisie du code — grand, encadré et en rouge */}
           {step === 'verify' && codeExpiresAtMs > 0 && (
             <div
