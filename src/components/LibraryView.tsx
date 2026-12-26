@@ -399,6 +399,7 @@ interface ProductItem {
 }
 
 interface LibraryViewProps {
+  isActive?: boolean;
   folders: SharedFolder[];
   searchQuery: string;
   setSearchQuery: (q: string) => void;
@@ -410,6 +411,7 @@ interface LibraryViewProps {
 const DEFAULT_PRODUCTS: ProductItem[] = [];
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
+  isActive = true,
   folders,
   searchQuery,
   setSearchQuery,
@@ -892,13 +894,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   });
   const [isCartViewOpen, setIsCartViewOpen] = useState(false);
 
-  // Gestion du bouton matériel / virtuel retour d'Android
-  useBackHandler(Boolean(selectedDetailProduct), () => setSelectedDetailProduct(null), 'library-detail-product');
-  useBackHandler(isCartViewOpen, () => setIsCartViewOpen(false), 'library-cart');
-  useBackHandler(showMatiereModal, () => setShowMatiereModal(false), 'library-matiere');
-  useBackHandler(showSchoolsModal, () => setShowSchoolsModal(false), 'library-schools');
-  useBackHandler(showFiliereModal, () => setShowFiliereModal(false), 'library-filiere');
-  useBackHandler(showMenuModal, () => setShowMenuModal(false), 'library-menu');
+  // Gestion unifiée du bouton retour (Android + iPhone/iOS), actif uniquement quand Explorer est affiché
+  useBackHandler(isActive && Boolean(selectedDetailProduct), () => setSelectedDetailProduct(null), 'library-detail-product');
+  useBackHandler(isActive && isCartViewOpen, () => setIsCartViewOpen(false), 'library-cart');
+  useBackHandler(isActive && showMatiereModal, () => setShowMatiereModal(false), 'library-matiere');
+  useBackHandler(isActive && showSchoolsModal, () => setShowSchoolsModal(false), 'library-schools');
+  useBackHandler(isActive && showFiliereModal, () => setShowFiliereModal(false), 'library-filiere');
+  useBackHandler(isActive && showMenuModal, () => setShowMenuModal(false), 'library-menu');
 
   const isFirstCartSyncRef = useRef(true);
   useEffect(() => {

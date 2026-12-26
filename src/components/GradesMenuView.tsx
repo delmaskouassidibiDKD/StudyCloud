@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useBackHandler } from '../services/backNavigation';
 import { ArrowLeft, Plus, Trash2, Edit2, Award, BookOpen, Check, X, Calculator, Sparkles } from 'lucide-react';
 import { triggerDebouncedCloudBackup } from '../services/userSync';
 import { StudyCloudAPI } from '../services/api';
@@ -52,6 +53,8 @@ export const GradesMenuView: React.FC<GradesMenuViewProps> = ({ onBack }) => {
 
   const [editingSubGrade, setEditingSubGrade] = useState<{ itemId: string; index: number; value: string; max: string; coefficient: string } | null>(null);
   const [showCalcStepsModal, setShowCalcStepsModal] = useState(false);
+  useBackHandler(showAddModal, () => setShowAddModal(false), 'grades-add-modal');
+  useBackHandler(showCalcStepsModal, () => setShowCalcStepsModal(false), 'grades-calc-steps-modal');
   const [showAddLineConfirm, setShowAddLineConfirm] = useState(false);
 
   // Synchronisation des matières depuis le menu "Matière" (seulement pour compléter les sujets manquants)

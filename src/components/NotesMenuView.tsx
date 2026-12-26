@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useBackHandler } from '../services/backNavigation';
 import { ArrowLeft, Plus, X, Trash2, Image as ImageIcon, Pin, Palette, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { triggerDebouncedCloudBackup, getCurrentUserId } from '../services/userSync';
@@ -82,6 +83,7 @@ export const NotesMenuView: React.FC<NotesMenuViewProps> = ({ onBack }) => {
   // Mode: 'list' ou 'editor'
   const [viewMode, setViewMode] = useState<'list' | 'editor'>('list');
   const [activeNote, setActiveNote] = useState<NoteItem | null>(null);
+  useBackHandler(Boolean(activeNote), () => setActiveNote(null), 'notes-active-note');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showColorPicker, setShowColorPicker] = useState(false);
 

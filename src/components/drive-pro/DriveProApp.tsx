@@ -33,6 +33,7 @@ import { getWorkerApiUrl } from '../../services/api';
 import studentLogo from '../../assets/student-logo.jpg';
 import proLogo from '../../assets/pro-logo.jpg';
 import { DriveProAPI, DriveProApiError } from '../../services/driveProApi';
+import { useBackHandler } from '../../services/backNavigation';
 import { DriveProTopLogo } from './DriveProAppIcon';
 import { DriveProFileIcon, DriveProFolderIcon, DriveProMiniFolderIcon } from './DriveProFileIcons';
 import { DriveProDateRange, DriveProFilesSection } from './DriveProFilesSection';
@@ -222,6 +223,51 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
 
   // Toast discret
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Retour étape par étape (Android + iPhone/iOS) à l'intérieur d'Espace Cloud Pro
+  useBackHandler(
+    activeSection !== 'files',
+    () => {
+      setActiveSection('files');
+      setCurrentFolderId(null);
+    },
+    'drivepro-section'
+  );
+  useBackHandler(
+    activeSection === 'files' && activeCategory !== 'files' && !currentFolderId,
+    () => setActiveCategory('files'),
+    'drivepro-category'
+  );
+  useBackHandler(
+    activeSection === 'files' && Boolean(currentFolderId),
+    () => {
+      if (breadcrumbs.length >= 2) {
+        setCurrentFolderId(breadcrumbs[breadcrumbs.length - 2].id);
+      } else {
+        setCurrentFolderId(null);
+      }
+    },
+    `drivepro-folder-${currentFolderId || 'root'}`
+  );
+  useBackHandler(Boolean(previewTarget), () => setPreviewTarget(null), 'drivepro-preview');
+  useBackHandler(Boolean(shareTarget), () => setShareTarget(null), 'drivepro-share-modal');
+  useBackHandler(moveTargets.length > 0, () => setMoveTargets([]), 'drivepro-move-modal');
+  useBackHandler(Boolean(renameTarget), () => setRenameTarget(null), 'drivepro-rename-modal');
+  useBackHandler(newFolderOpen, () => setNewFolderOpen(false), 'drivepro-newfolder-modal');
+  useBackHandler(Boolean(confirmState), () => setConfirmState(null), 'drivepro-confirm-modal');
+  useBackHandler(Boolean(pendingCollisionBatch), () => setPendingCollisionBatch(null), 'drivepro-collision-modal');
+  useBackHandler(Boolean(contextMenu), () => setContextMenu(null), 'drivepro-context-menu');
+  useBackHandler(mobileDrawerOpen, () => setMobileDrawerOpen(false), 'drivepro-mobile-drawer');
+  useBackHandler(
+    profileMenuOpen || notifPopoverOpen || uploadMenuOpen || globalSearchOpen,
+    () => {
+      setProfileMenuOpen(false);
+      setNotifPopoverOpen(false);
+      setUploadMenuOpen(false);
+      setGlobalSearchOpen(false);
+    },
+    'drivepro-topbar-popover'
+  );
 
   // Refs DOM
   const fileInputRef = useRef<HTMLInputElement>(null);

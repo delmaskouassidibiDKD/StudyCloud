@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useBackHandler } from '../services/backNavigation';
 import {
   Sparkles,
   Zap,
@@ -39,6 +40,7 @@ export const AiSubscriptionsView: React.FC<AiSubscriptionsViewProps> = ({
 
   // Navigation interne pour afficher directement les formules connectées au worker tableau de bord
   const [showPricingView, setShowPricingView] = useState(false);
+  useBackHandler(showPricingView, () => setShowPricingView(false), 'aisubs-pricing-view');
 
   // Onglets pour l'utilisateur : "Demandes en cours" vs "Achats validés & Refus"
   const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');

@@ -19,9 +19,11 @@ import {
 } from '../utils/wallpaperHelper';
 import { CloudStorageAPI } from '../services/cloudStorageService';
 import { invalidateCloudQueries } from '../services/queryClient';
+import { useBackHandler } from '../services/backNavigation';
 
 export const WallpaperSelectorDrawer: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
+  useBackHandler(isOpen, () => setIsOpen(false), 'wallpaper-selector-drawer');
   const [currentWallpaper, setCurrentWallpaper] = useState<string>(() => {
     try {
       const saved = localStorage.getItem('studycloud_dashboard_wallpaper');

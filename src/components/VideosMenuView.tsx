@@ -33,6 +33,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { CloudStorageAPI } from '../services/cloudStorageService';
+import { useBackHandler } from '../services/backNavigation';
 import { CloudDataStore, isItemDeleted, markItemDeleted, unmarkItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
 import { LocalSyncReplication } from '../services/localSyncReplication';
 import { useVideosList } from '../hooks/useCloudQueries';
@@ -364,6 +365,9 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
   // États pour "Le déplacer / Créer une copie"
   const [isTransferPromptOpen, setIsTransferPromptOpen] = useState(false);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  useBackHandler(Boolean(selectedVideo), () => setSelectedVideo(null), 'videos-viewer');
+  useBackHandler(isTransferModalOpen, () => setIsTransferModalOpen(false), 'videos-transfer-modal');
+  useBackHandler(isSelectionMode, () => { setIsSelectionMode(false); setSelectedItemIds([]); }, 'videos-selection');
   const [transferMode, setTransferMode] = useState<'move' | 'copy'>('move');
   const [itemsToTransfer, setItemsToTransfer] = useState<FileItem[]>([]);
   const [classeur3DFolders, setClasseur3DFolders] = useState<ClasseurCreatedFolder[]>([]);

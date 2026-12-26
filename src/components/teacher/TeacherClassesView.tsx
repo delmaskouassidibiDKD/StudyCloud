@@ -61,6 +61,7 @@ import { TeacherTransferView } from './TeacherTransferView';
 import { TeacherAnimatedBackground } from './TeacherAnimatedBackground';
 import { SmartFloatingPopover } from './SmartFloatingPopover';
 import { useAuth } from '../../context/AuthContext';
+import { useBackHandler } from '../../services/backNavigation';
 import {
   TeacherGradebookAPI,
   generateTeacherEntityId,
@@ -991,6 +992,34 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
     () => initialResolvedNav.selectedAverageCardInside
   );
   const classAveragesScrollRef = useRef<HTMLDivElement>(null);
+
+  // Retour étape par étape (Android + iPhone/iOS) à l'intérieur de NoteFlow
+  useBackHandler(activeNavTab !== 'dashboard', () => setActiveNavTab('dashboard'), 'noteflow-nav-tab');
+  useBackHandler(
+    Boolean(selectedSchoolInside),
+    () => {
+      setSelectedSubjectInside(null);
+      setSelectedAverageCardInside(null);
+      setEnteredClassId(null);
+      setSelectedSchoolInside(null);
+    },
+    'noteflow-school'
+  );
+  useBackHandler(
+    Boolean(enteredClassId),
+    () => {
+      setSelectedSubjectInside(null);
+      setSelectedAverageCardInside(null);
+      setEnteredClassId(null);
+    },
+    'noteflow-class'
+  );
+  useBackHandler(Boolean(selectedSubjectInside), () => setSelectedSubjectInside(null), 'noteflow-subject');
+  useBackHandler(Boolean(selectedAverageCardInside), () => setSelectedAverageCardInside(null), 'noteflow-average');
+  useBackHandler(isTransferViewOpen, () => setIsTransferViewOpen(false), 'noteflow-transfer');
+  useBackHandler(mobileSidebarOpen, () => setMobileSidebarOpen(false), 'noteflow-mobile-sidebar');
+  useBackHandler(createSchoolModalOpen, () => setCreateSchoolModalOpen(false), 'noteflow-create-school');
+  useBackHandler(schoolAiDrawerOpen, () => setSchoolAiDrawerOpen(false), 'noteflow-ai-drawer');
 
   // Mémoriser les derniers IDs de navigation pour ne réinitialiser les sous-vues QUE sur vrai changement utilisateur
   // (jamais au montage initial ni lors d'un rafraîchissement des données serveur)

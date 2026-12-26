@@ -21,6 +21,7 @@ import { DkdStore3DIcon } from './DkdStore3DIcon';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
 import { useAuth } from '../context/AuthContext';
+import { useBackHandler } from '../services/backNavigation';
 import {
   getDkdStorePublicData,
   DkdStoreSite,
@@ -227,6 +228,19 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [isIframeLoading, setIsIframeLoading] = useState<boolean>(true);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  // Retour étape par étape (Android + iPhone/iOS) dans DKD Store
+  useBackHandler(
+    selectedCategoryId !== 'all' || selectedSubcategoryId !== 'all',
+    () => {
+      if (selectedSubcategoryId !== 'all') setSelectedSubcategoryId('all');
+      else setSelectedCategoryId('all');
+    },
+    'dkdstore-category'
+  );
+  useBackHandler(Boolean(selectedSiteForDetail), () => setSelectedSiteForDetail(null), 'dkdstore-site-detail');
+  useBackHandler(Boolean(lightboxImageUrl), () => setLightboxImageUrl(null), 'dkdstore-lightbox');
+  useBackHandler(Boolean(activeSite), () => setActiveSite(null), 'dkdstore-active-site');
 
   // 5. GESTION DE L'AGRANDISSEMENT ET DU ZOOM
   const viewerExpandLevel = useViewerExpandLevel();

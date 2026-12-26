@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useBackHandler } from '../services/backNavigation';
 import { ArrowLeft, Plus, Calendar as CalendarIcon, Trash2, Clock, MapPin, X, Edit2 } from 'lucide-react';
 import FullCalendar from '@fullcalendar/react';
 import dayGridPlugin from '@fullcalendar/daygrid';
@@ -109,6 +110,8 @@ export const CalendarMenuView: React.FC<CalendarMenuViewProps> = ({ onBack }) =>
 
   // Modal State for Viewing / Deleting Event
   const [selectedEvent, setSelectedEvent] = useState<CalendarEventItem | null>(null);
+  useBackHandler(isAddModalOpen, () => setIsAddModalOpen(false), 'calendar-add-modal');
+  useBackHandler(Boolean(selectedEvent), () => setSelectedEvent(null), 'calendar-selected-event');
 
   // Quick Jump State
   const currentYear = new Date().getFullYear();

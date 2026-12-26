@@ -27,6 +27,7 @@ import {
   Briefcase,
 } from 'lucide-react';
 import { studyHrApi } from '../../services/studyHrApi';
+import { useBackHandler } from '../../services/backNavigation';
 import { DelmasRobot } from '../DelmasRobot';
 import { ViewerSuperExpandButton } from '../ViewerSuperExpandButton';
 import {
@@ -150,6 +151,13 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
   const [previewDoc, setPreviewDoc] = useState<StudyHrDocument | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
+
+  // Retour étape par étape (Android + iPhone/iOS) à l'intérieur d'Axio
+  useBackHandler(section !== 'dashboard', () => setSection('dashboard'), 'axio-section');
+  useBackHandler(Boolean(selectedEmployeeId), () => setSelectedEmployeeId(null), 'axio-employee-detail');
+  useBackHandler(Boolean(previewDoc), () => setPreviewDoc(null), 'axio-doc-preview');
+  useBackHandler(mobileMenuOpen, () => setMobileMenuOpen(false), 'axio-mobile-menu');
+  useBackHandler(orgMenuOpen, () => setOrgMenuOpen(false), 'axio-org-menu');
 
   // Instant search
   const [searchQuery, setSearchQuery] = useState('');

@@ -11,6 +11,7 @@ import { storeFileBlob, getFileBlobUrl, deleteFileBlob, getFileBlob, MAX_FILE_SI
 import { persistRawFile } from './PublishFileView';
 import { UploadQueue } from '../services/uploadQueue';
 import { CloudDataStore, isItemDeleted, markItemDeleted } from '../services/cloudDataStore';
+import { useBackHandler } from '../services/backNavigation';
 import { ImageCardPreview } from './ImageCardPreview';
 import { DocumentCardPreview } from './DocumentCardPreview';
 import { ModernAudioPlayer } from './ModernAudioPlayer';
@@ -526,6 +527,8 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
   }, [showFilesMenuDropdown, showMobileMatiereDropdown]);
   const [sortBy, setSortBy] = useState<'recent' | 'oldest' | 'size'>('recent');
   const [selectedFile, setSelectedFile] = useState<ImportedItem | null>(null);
+  useBackHandler(Boolean(selectedFile), () => setSelectedFile(null), 'files-menu-viewer');
+  useBackHandler(isSelectionMode, () => { setIsSelectionMode(false); setSelectedFileIds([]); }, 'files-menu-selection');
   const [isViewerMaximized, setIsViewerMaximized] = useState(false);
   const viewerExpandLevel = useViewerExpandLevel();
 

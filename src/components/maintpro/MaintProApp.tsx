@@ -113,6 +113,7 @@ import { MaintAiChatView, type MaintAiActionExecResult } from './MaintAiChatView
 import { MaintGuideView } from './MaintGuideView';
 import { exportWeeklyReportPdf } from '../../utils/maintproExport';
 import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
+import { useBackHandler } from '../../services/backNavigation';
 
 interface MaintProAppProps {
   onBack: () => void;
@@ -193,6 +194,22 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
 
   // Modale Urgence Panne
   const [isUrgencyOpen, setIsUrgencyOpen] = useState(false);
+
+  // Retour étape par étape (Android + iPhone/iOS) à l'intérieur de MaintPro
+  useBackHandler(activeSection !== 'dashboard', () => setActiveSection('dashboard'), 'maintpro-section');
+  useBackHandler(Boolean(activeDetailTaskId), () => setActiveDetailTaskId(null), 'maintpro-task-detail');
+  useBackHandler(isUrgencyOpen, () => setIsUrgencyOpen(false), 'maintpro-urgency-modal');
+  useBackHandler(isMobileSidebarOpen, () => setIsMobileSidebarOpen(false), 'maintpro-mobile-sidebar');
+  useBackHandler(
+    globalSearchOpen || quickCreateOpen || notifOpen || profileOpen,
+    () => {
+      setGlobalSearchOpen(false);
+      setQuickCreateOpen(false);
+      setNotifOpen(false);
+      setProfileOpen(false);
+    },
+    'maintpro-topbar-popover'
+  );
   const [urgAssetId, setUrgAssetId] = useState<string>('CUSTOM');
   const [urgCustomMachine, setUrgCustomMachine] = useState('');
   const [urgTitle, setUrgTitle] = useState('');

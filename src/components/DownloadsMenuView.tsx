@@ -17,6 +17,7 @@ import {
   Copy
 } from 'lucide-react';
 import { getDownloadedFiles, removeDownloadedFile, DownloadedItem } from '../services/downloadsManager';
+import { useBackHandler } from '../services/backNavigation';
 import { getFileBlobUrl } from '../services/localFileStorage';
 import { CloudDataStore } from '../services/cloudDataStore';
 import { CloudStorageAPI } from '../services/cloudStorageService';
@@ -64,6 +65,7 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOption, setSortOption] = useState<SortOption>('recent');
   const [selectedItem, setSelectedItem] = useState<DownloadedItem | null>(null);
+  useBackHandler(Boolean(selectedItem), () => setSelectedItem(null), 'downloads-viewer');
   const [resolvedBlobUrl, setResolvedBlobUrl] = useState<string>('');
   const [isViewerMaximized, setIsViewerMaximized] = useState(false);
   const viewerExpandLevel = useViewerExpandLevel();

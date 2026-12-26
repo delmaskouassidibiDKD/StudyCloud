@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useBackHandler } from '../services/backNavigation';
 import {
   ArrowLeft,
   Zap,
@@ -68,6 +69,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
 
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
+  useBackHandler(isUpgradeModalOpen, () => setIsUpgradeModalOpen(false), 'storage-upgrade-modal');
   const [contactPhone, setContactPhone] = useState('');
   const [upgradeNotes, setUpgradeNotes] = useState('');
   const [submittingUpgrade, setSubmittingUpgrade] = useState(false);

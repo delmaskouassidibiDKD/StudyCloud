@@ -7,6 +7,7 @@ import { UploadModal } from './components/UploadModal';
 import { FolderDetailModal } from './components/FolderDetailModal';
 import { QRCodeModal } from './components/QRCodeModal';
 import { SmartScrollToTopButton } from './components/SmartScrollToTopButton';
+import { IosBackFloatingControl } from './components/IosBackFloatingControl';
 import { CreateShareLinkModal } from './components/CreateShareLinkModal';
 import { INITIAL_FOLDERS } from './data/initialData';
 import { SharedFolder, NavigationTab } from './types';
@@ -181,7 +182,7 @@ export default function App() {
       }
       const fallbackAction = localStorage.getItem('sc_google_auth_mode') || 'login';
       localStorage.removeItem('sc_google_auth_mode');
-      window.history.replaceState({}, '', window.location.pathname);
+      backNavigation.replaceUrl(window.location.pathname);
 
       // Protection CSRF OAuth : le paramètre state retourné par Google doit correspondre exactement au nonce émis par cette session
       if (!expectedState || !returnedState || returnedState !== expectedState) {
@@ -229,7 +230,7 @@ export default function App() {
         });
     } else if (urlParams.get('error') && !googleCode) {
       // L'utilisateur a annulé la connexion Google (?error=access_denied)
-      window.history.replaceState({}, '', window.location.pathname);
+      backNavigation.replaceUrl(window.location.pathname);
       localStorage.removeItem('sc_google_auth_mode');
       try {
         sessionStorage.removeItem('sc_google_oauth_state');
@@ -237,13 +238,13 @@ export default function App() {
       } catch {}
       setIsProcessingAuth(null);
     } else if (urlParams.get('verify_error') === 'expired') {
-      window.history.replaceState({}, '', window.location.pathname);
+      backNavigation.replaceUrl(window.location.pathname);
       localStorage.setItem('sc_verification_expired_notice', 'Votre lien de confirmation a expiré (validité 70 secondes). Veuillez réclamer un nouveau lien ci-dessous.');
       setIsProcessingAuth(null);
       window.dispatchEvent(new Event('studycloud_auth_redirect'));
     } else if (evTicket) {
       // Échange sécurisé du ticket à usage unique généré par /verify (fiable sur iPhone Safari, Apple Mail, Gmail iOS et Android)
-      window.history.replaceState({}, '', window.location.pathname);
+      backNavigation.replaceUrl(window.location.pathname);
       StudyCloudAPI.exchangeVerifyTicket(evTicket)
         .then((res: any) => {
           if (res.success && res.token && res.user) {
@@ -266,7 +267,7 @@ export default function App() {
         });
     } else if (verifyToken) {
       // Confirmation directe par token dans l'URL (depuis le bouton de l'email)
-      window.history.replaceState({}, '', window.location.pathname);
+      backNavigation.replaceUrl(window.location.pathname);
       StudyCloudAPI.verifyEmail(verifyToken)
         .then((res: any) => {
           if (res.success && res.token && res.user) {
@@ -642,7 +643,7 @@ export default function App() {
       if (u.searchParams.has('_sc_r')) {
         u.searchParams.delete('_sc_r');
         const nextUrl = u.pathname + (u.search ? u.search : '') + (u.hash || '');
-        window.history.replaceState(window.history.state, '', nextUrl);
+        backNavigation.replaceUrl(nextUrl);
       }
     } catch {}
   }, []);
@@ -1493,14 +1494,17 @@ export default function App() {
   const [isHeaderActionsMenuOpen, setIsHeaderActionsMenuOpen] = useState(false);
   const headerActionsMenuRef = useRef<HTMLDivElement>(null);
 
-  // Gestion du bouton matériel / virtuel retour d'Android (pile LIFO popstate)
-  useBackHandler(isHeaderActionsMenuOpen, () => setIsHeaderActionsMenuOpen(false), 'app-header-actions-menu');
-  useBackHandler(showClearConfirmModal, () => setShowClearConfirmModal(false), 'app-clear-confirm-modal');
-  useBackHandler(showUploadModal, () => setShowUploadModal(false), 'app-upload-modal');
-  useBackHandler(Boolean(activeQRCodeFolder), () => setActiveQRCodeFolder(null), 'app-qrcode-modal');
-  useBackHandler(Boolean(activeFolderDetail), () => setActiveFolderDetail(null), 'app-folder-detail-modal');
-  useBackHandler(showCreateShareLinkModal, () => setShowCreateShareLinkModal(false), 'app-create-share-modal');
-  useBackHandler(Boolean(isAssistantOpen && (activePreviewItemState || isStudySpaceOpen)), () => setIsAssistantOpen(false), 'app-preview-assistant');
+  // Menus racines de la barre de navigation principale : à leur niveau racine, Retour peut fermer StudyCloud.
+  // Tout menu secondaire, sous-application, paramètre, dossier ou visionneuse revient d'abord en arrière étape par étape.
+  const isSecondaryRootTab =
+    currentTab !== 'folders' &&
+    currentTab !== 'upload' &&
+    currentTab !== 'shared' &&
+    currentTab !== 'library' &&
+    currentTab !== 'settings';
+
+  // Gestion unifiée du bouton retour (Android matériel/geste + iPhone Safari < > + bouton < iOS)
+  useBackHandler(isSecondaryRootTab, () => setCurrentTab('folders'), 'app-secondary-tab');
   useBackHandler(Boolean(activePreviewItemState || isStudySpaceOpen), () => {
     if (!documentSpeechService.isPlaying() && !documentSpeechService.isPaused()) {
       setActivePreviewItem(null);
@@ -1510,7 +1514,23 @@ export default function App() {
     setIsAssistantOpen(false);
     setIsStudySpaceOpen(false);
   }, 'app-preview-study-space');
-  useBackHandler(currentTab !== 'folders', () => setCurrentTab('folders'), 'app-tab-navigation');
+  useBackHandler(Boolean(isAssistantOpen && (activePreviewItemState || isStudySpaceOpen)), () => setIsAssistantOpen(false), 'app-preview-assistant');
+  useBackHandler(Boolean(activeFolderDetail && !isStudySpaceOpen && !activePreviewItemState), () => setActiveFolderDetail(null), 'app-folder-detail-modal');
+  useBackHandler(Boolean(activeQRCodeFolder), () => setActiveQRCodeFolder(null), 'app-qrcode-modal');
+  useBackHandler(showCreateShareLinkModal, () => setShowCreateShareLinkModal(false), 'app-create-share-modal');
+  useBackHandler(showUploadModal, () => setShowUploadModal(false), 'app-upload-modal');
+  useBackHandler(showAddMenu, () => setShowAddMenu(false), 'app-add-menu');
+  useBackHandler(showClearConfirmModal, () => {
+    setShowClearConfirmModal(false);
+    setItemsToDelete(null);
+  }, 'app-clear-confirm-modal');
+  useBackHandler(Boolean(activeLongPressItem), () => setActiveLongPressItem(null), 'app-long-press-menu');
+  useBackHandler(Boolean(shareIncompatibleAlert), () => setShareIncompatibleAlert(null), 'app-share-incompatible-alert');
+  useBackHandler(globalNotificationsModal.open, () => {
+    setGlobalNotificationsModal({ open: false, section: 'all' });
+    window.dispatchEvent(new Event('studycloud_notifications_updated'));
+  }, 'app-global-notifications');
+  useBackHandler(isHeaderActionsMenuOpen, () => setIsHeaderActionsMenuOpen(false), 'app-header-actions-menu');
 
   // Fermer le menu des 3 traits de l'en-tête au clic à l'extérieur
   useEffect(() => {
@@ -2409,7 +2429,7 @@ export default function App() {
     const clearSharePortalState = () => {
       try {
         if (window.location.search.includes('shareImport=')) {
-          window.history.replaceState({}, '', window.location.pathname || '/');
+          backNavigation.replaceUrl(window.location.pathname || '/');
         }
       } catch {}
       window.location.hash = '';
@@ -2466,7 +2486,7 @@ export default function App() {
           onOpenInNoteFlow={(tok) => {
             try {
               window.sessionStorage.setItem('studycloud_noteflow_pending_depot_token', tok);
-              window.history.replaceState({}, '', '/');
+              backNavigation.replaceUrl('/');
             } catch {}
             setNoteflowDepotToken(null);
             if (isAuthenticated) {
@@ -2486,7 +2506,7 @@ export default function App() {
           shareToken={noteflowExportToken}
           onBackToHome={() => {
             try {
-              window.history.replaceState({}, '', '/');
+              backNavigation.replaceUrl('/');
             } catch {}
             setNoteflowExportToken(null);
           }}
@@ -2706,6 +2726,7 @@ export default function App() {
           {mountedCoreTabs.library && (
             <div className={currentTab === 'library' ? 'contents' : 'hidden'}>
               <LibraryView
+                isActive={currentTab === 'library'}
                 folders={folders}
                 searchQuery={searchQuery}
                 setSearchQuery={setSearchQuery}
@@ -3653,6 +3674,9 @@ export default function App() {
       )}
       {/* Bouton flèche flottant intelligent (apparaît uniquement au défilement vers le haut, disparaît après 3s d'inactivité) */}
       <SmartScrollToTopButton />
+
+      {/* Contrôle retour rapide iPhone / iOS (<) + geste bord gauche PWA autonome */}
+      <IosBackFloatingControl />
 
       {/* Verrouillage / Blocage strict de l'orientation paysage sur téléphone */}
       <div className="hidden [@media(orientation:landscape)_and_(max-height:560px)_and_(pointer:coarse)]:flex fixed inset-0 z-[9999999] bg-[#070a13] text-white flex-col items-center justify-center p-6 text-center select-none backdrop-blur-xl">

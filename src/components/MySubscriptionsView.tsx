@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useBackHandler } from '../services/backNavigation';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -344,6 +345,8 @@ export const MySubscriptionsView: React.FC<MySubscriptionsViewProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [linkingCard, setLinkingCard] = useState(false);
   const [showAddCardModal, setShowAddCardModal] = useState(false);
+  useBackHandler(isMobileSidebarOpen, () => setIsMobileSidebarOpen(false), 'mysubs-mobile-sidebar');
+  useBackHandler(showAddCardModal, () => setShowAddCardModal(false), 'mysubs-add-card-modal');
   const [addCardTargetSubId, setAddCardTargetSubId] = useState<string | undefined>(undefined);
   const [addCardPerms, setAddCardPerms] = useState<CardServicePermissions>({
     autoStorage: true,

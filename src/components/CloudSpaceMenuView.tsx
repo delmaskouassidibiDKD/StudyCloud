@@ -45,6 +45,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { CloudDataStore, FileItem, isItemDeleted, markItemDeleted, unmarkItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
+import { useBackHandler } from '../services/backNavigation';
 import { handleNativeShare } from '../utils/nativeShare';
 import { CloudStorageAPI, clearSecureUnlockToken } from '../services/cloudStorageService';
 import { ensureFileExtension } from '../utils/fileExtensionHelper';
@@ -146,6 +147,8 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
 
   // Visionneuses / Lecteurs intégrés (Panneau latéral droit)
   const [viewerFile, setViewerFile] = useState<FileItem | null>(null);
+  useBackHandler(Boolean(openedClasseurFolderId), () => setOpenedClasseurFolderId(null), 'cloudspace-classeur-folder');
+  useBackHandler(Boolean(viewerFile), () => setViewerFile(null), 'cloudspace-viewer');
   const [isViewerMaximized, setIsViewerMaximized] = useState(false);
   const viewerExpandLevel = useViewerExpandLevel();
   const [viewerZoom, setViewerZoom] = useState(1);

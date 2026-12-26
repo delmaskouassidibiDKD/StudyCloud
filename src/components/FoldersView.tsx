@@ -942,9 +942,15 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   };
 
   const [showThreeDotsMenu, setShowThreeDotsMenu] = useState(false);
+  const [activeModal, setActiveModal] = useState<'none' | 'schedule' | 'grades'>('none');
 
-  // Gestion du bouton matériel / virtuel retour d'Android
-  useBackHandler(isActive && viewMode !== 'home', () => setViewMode('home'), 'folders-viewmode');
+  // Gestion unifiée du bouton retour (Android + iPhone/iOS)
+  useBackHandler(
+    isActive && viewMode !== 'home',
+    () => setViewMode(viewMode === 'abondamment' ? (previousViewMode || 'home') : 'home'),
+    'folders-viewmode'
+  );
+  useBackHandler(isActive && activeModal !== 'none', () => setActiveModal('none'), 'folders-active-modal');
   useBackHandler(isActive && isAssistantOpen, () => setIsAssistantOpen(false), 'folders-assistant');
   useBackHandler(isActive && isMatiereMenuOpen, () => setIsMatiereMenuOpen(false), 'folders-matiere');
   useBackHandler(isActive && showThreeDotsMenu, () => setShowThreeDotsMenu(false), 'folders-threedots');
@@ -952,7 +958,6 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     setIsMobileOptionsOpen(false);
     setIsMobileLangExpanded(false);
   }, 'folders-mobile-options');
-  const [activeModal, setActiveModal] = useState<'none' | 'schedule' | 'grades'>('none');
 
 
   const renderBlock = (id: string, index: number) => {

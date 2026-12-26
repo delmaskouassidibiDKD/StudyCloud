@@ -8,6 +8,7 @@ import {
   VerifyPaystackResponse,
 } from '../services/paystackBillingApi';
 import { PaymentSuccessCelebration } from './PaymentSuccessCelebration';
+import { backNavigation } from '../services/backNavigation';
 
 interface PaystackReturnHandlerProps {
   isAuthenticated: boolean;
@@ -62,7 +63,7 @@ export const PaystackReturnHandler: React.FC<PaystackReturnHandlerProps> = ({
       url.searchParams.delete('payment');
       url.searchParams.delete('reference');
       url.searchParams.delete('trxref');
-      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+      backNavigation.replaceUrl(url.pathname + url.search + url.hash);
     } catch {
       // Ignore
     }

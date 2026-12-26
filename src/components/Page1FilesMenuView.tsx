@@ -161,6 +161,7 @@ import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { ViewerFitButton } from './ViewerFitButton';
 import { ViewerHeaderActionsMenu } from './ViewerHeaderActionsMenu';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
+import { useBackHandler } from '../services/backNavigation';
 
 // Nettoyage immédiat de tout fichier figé en localStorage pour éviter le plantage QuotaExceededError
 if (typeof window !== 'undefined') {
@@ -1752,6 +1753,62 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
   // Sous-page ouverte
   const [currentSubView, setCurrentSubView] = useState<SubMenuView | null>(null);
+
+  // Retour étape par étape (Android + iPhone/iOS) à l'intérieur d'Espace Cloud
+  useBackHandler(Boolean(activeDedicatedMenu), () => setActiveDedicatedMenu(null), 'p1-dedicated-menu');
+  useBackHandler(Boolean(currentSubView), () => setCurrentSubView(null), 'p1-subview');
+  useBackHandler(
+    Boolean(opened3DFolder),
+    () => {
+      if (opened3DFolder?.parentId) {
+        const parent = classeur3DFolders.find((f) => f.id === opened3DFolder.parentId);
+        setOpened3DFolder(parent || null);
+      } else {
+        setOpened3DFolder(null);
+      }
+      setSelectedClasseurFile(null);
+      setSplitSelectedFile(null);
+      setIsViewerMaximized(false);
+    },
+    `p1-3dfolder-${opened3DFolder?.id || 'root'}`
+  );
+  useBackHandler(Boolean(activeEditingNote), () => setActiveEditingNote(null), 'p1-editing-note');
+  useBackHandler(isCreateFolderModalOpen, () => setIsCreateFolderModalOpen(false), 'p1-create-folder-modal');
+  useBackHandler(isNewNoteModalOpen, () => setIsNewNoteModalOpen(false), 'p1-new-note-modal');
+  useBackHandler(isTransferModalOpen, () => setIsTransferModalOpen(false), 'p1-transfer-modal');
+  useBackHandler(isTransferPromptOpen, () => setIsTransferPromptOpen(false), 'p1-transfer-prompt');
+  useBackHandler(isPinModalOpen, () => setIsPinModalOpen(false), 'p1-pin-modal');
+  useBackHandler(isChangePinModalOpen, () => setIsChangePinModalOpen(false), 'p1-change-pin-modal');
+  useBackHandler(
+    Boolean(
+      selectedDocFile ||
+      selectedAudioTrack ||
+      selectedVideoFile ||
+      selectedImageFile ||
+      selectedDownloadFile ||
+      selectedClasseurFile ||
+      selectedCollectionFile ||
+      splitSelectedFile
+    ),
+    () => {
+      setSelectedDocFile(null);
+      setSelectedAudioTrack(null);
+      setSelectedVideoFile(null);
+      setSelectedImageFile(null);
+      setSelectedDownloadFile(null);
+      setSelectedClasseurFile(null);
+      setSelectedCollectionFile(null);
+      setSplitSelectedFile(null);
+      setIsViewerMaximized(false);
+      resetViewerExpand();
+    },
+    'p1-file-viewer'
+  );
+  useBackHandler(isMobilePlayerOpen, () => setIsMobilePlayerOpen(false), 'p1-mobile-audio-player');
+  useBackHandler(isSelectionMode, () => {
+    setIsSelectionMode(false);
+    setSelectedItemIds([]);
+  }, 'p1-selection-mode');
 
   // Fermer immédiatement et proprement tous les lecteurs dès qu'on quitte ou change de sous-vue
   // (sauf si un fichier vient d'être sélectionné pour lecture dans le nouveau menu)

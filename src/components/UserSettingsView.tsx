@@ -23,6 +23,12 @@ import {
   Plus,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import {
+  isIosBackPillEnabled,
+  isIosDevice,
+  setIosBackPillEnabled,
+  useBackHandler,
+} from '../services/backNavigation';
 import { StudyCloudAPI } from '../services/api';
 import { compressAvatarImage, getAvatarFromEmail } from '../services/imageUtils';
 import { buildAvatarKey } from '../services/storageUtils';
@@ -149,6 +155,14 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({ onBack }) =>
   // Edit modal state
   const [editingField, setEditingField] = useState<'name' | 'school' | 'filiere' | 'email' | 'country' | null>(null);
   const [tempValue, setTempValue] = useState('');
+  const [iosDevice] = useState<boolean>(() => isIosDevice());
+  const [iosBackPillOn, setIosBackPillOn] = useState<boolean>(() => isIosBackPillEnabled());
+
+  // Retour étape par étape (Android + iPhone/iOS) sur les fenêtres des Paramètres du profil
+  useBackHandler(Boolean(editingField), () => setEditingField(null), 'user-settings-edit-field');
+  useBackHandler(showTermsModal, () => setShowTermsModal(false), 'user-settings-terms');
+  useBackHandler(showLogoutConfirm, () => setShowLogoutConfirm(false), 'user-settings-logout');
+  useBackHandler(showDeleteAccountModal, () => setShowDeleteAccountModal(false), 'user-settings-delete');
 
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
@@ -754,6 +768,39 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({ onBack }) =>
             <h3 className="text-xs md:text-sm font-extrabold text-stone-900 dark:text-white border-b border-stone-100 dark:border-[#1e293b] pb-2">
               Gestion du compte
             </h3>
+
+            {iosDevice && (
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-stone-50 dark:bg-[#0b0f19] border border-stone-200 dark:border-[#1e293b] rounded-xl">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-stone-800 dark:text-white">
+                    Bouton retour rapide iPhone (&lt;)
+                  </p>
+                  <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-snug mt-0.5">
+                    Affiche un petit bouton &lt; déplaçable dans les menus, en complément des flèches &lt; &gt; de Safari.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={iosBackPillOn}
+                  onClick={() => {
+                    const next = !iosBackPillOn;
+                    setIosBackPillOn(next);
+                    setIosBackPillEnabled(next);
+                    triggerToast(next ? 'Bouton retour rapide iPhone activé' : 'Bouton retour rapide iPhone masqué');
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    iosBackPillOn ? 'bg-orange-600' : 'bg-stone-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      iosBackPillOn ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
 
             <button
               onClick={() => setShowTermsModal(true)}

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useBackHandler } from '../services/backNavigation';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -345,6 +346,8 @@ export const PricingView: React.FC<PricingViewProps> = ({
 
   // État du plan sélectionné pour afficher le menu de souscription (reçu manuel)
   const [selectedPlanForSubscription, setSelectedPlanForSubscription] = useState<SelectedPlan | null>(null);
+  useBackHandler(isMobileAppsSidebarOpen, () => setIsMobileAppsSidebarOpen(false), 'pricing-mobile-sidebar');
+  useBackHandler(Boolean(selectedPlanForSubscription), () => setSelectedPlanForSubscription(null), 'pricing-plan-modal');
 
   // Configuration passerelle Paystack + Bouton « Payer manuellement » pilotés par l'admin (initialisé depuis cache serveur, défaut false => aucun flash)
   const [paymentConfig, setPaymentConfig] = useState<PaymentGatewayConfig>(() =>

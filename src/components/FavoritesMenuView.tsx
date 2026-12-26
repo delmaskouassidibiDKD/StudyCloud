@@ -34,6 +34,7 @@ import {
 import { handleNativeShare } from '../utils/nativeShare';
 import { CloudStorageAPI } from '../services/cloudStorageService';
 import { CloudDataStore, FileItem, isItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
+import { useBackHandler } from '../services/backNavigation';
 import { useFavoritesList } from '../hooks/useCloudQueries';
 import { invalidateCloudQueries } from '../services/queryClient';
 import { getFileBlobUrl, deleteFileBlob, formatFileSize } from '../services/localFileStorage';
@@ -124,6 +125,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<'all' | 'documents' | 'images' | 'videos' | 'audio'>('all');
   const [selectedFile, setSelectedFile] = useState<FileItem | null>(null);
+  useBackHandler(Boolean(selectedFile), () => setSelectedFile(null), 'favorites-viewer');
   const [isViewerMaximized, setIsViewerMaximized] = useState(false);
   const viewerExpandLevel = useViewerExpandLevel();
   const [activeMenuFileId, setActiveMenuFileId] = useState<string | null>(null);

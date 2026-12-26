@@ -40,6 +40,7 @@ import {
   List
 } from 'lucide-react';
 import { CloudStorageAPI } from '../services/cloudStorageService';
+import { useBackHandler } from '../services/backNavigation';
 import { CloudDataStore, isItemDeleted, markItemDeleted, unmarkItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
 import { LocalSyncReplication } from '../services/localSyncReplication';
 import { useAudioList } from '../hooks/useCloudQueries';
@@ -245,6 +246,9 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
   const [itemsToTransfer, setItemsToTransfer] = useState<FileItem[]>([]);
   const [isTransferPromptOpen, setIsTransferPromptOpen] = useState(false);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  useBackHandler(isMobilePlayerOpen, () => setIsMobilePlayerOpen(false), 'audio-mobile-player');
+  useBackHandler(isTransferModalOpen, () => setIsTransferModalOpen(false), 'audio-transfer-modal');
+  useBackHandler(isSelectionMode, () => { setIsSelectionMode(false); setSelectedItemIds([]); }, 'audio-selection');
   const [transferMode, setTransferMode] = useState<'move' | 'copy'>('move');
   const [transferSelectedFolderIds, setTransferSelectedFolderIds] = useState<string[]>([]);
   const [transferNavFolderId, setTransferNavFolderId] = useState<string | null>(null);

@@ -33,6 +33,7 @@ import {
   UserCheck
 } from 'lucide-react';
 import { CloudStorageAPI } from '../services/cloudStorageService';
+import { useBackHandler } from '../services/backNavigation';
 import { CloudDataStore, isItemDeleted, markItemDeleted, unmarkItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
 import { LocalSyncReplication } from '../services/localSyncReplication';
 import { useImagesList } from '../hooks/useCloudQueries';
@@ -159,6 +160,9 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
   // États pour "Le déplacer / Créer une copie"
   const [isTransferPromptOpen, setIsTransferPromptOpen] = useState(false);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  useBackHandler(Boolean(selectedImage), () => setSelectedImage(null), 'images-viewer');
+  useBackHandler(isTransferModalOpen, () => setIsTransferModalOpen(false), 'images-transfer-modal');
+  useBackHandler(isSelectionMode, () => { setIsSelectionMode(false); setSelectedItemIds([]); }, 'images-selection');
   const [transferMode, setTransferMode] = useState<'move' | 'copy'>('move');
   const [itemsToTransfer, setItemsToTransfer] = useState<FileItem[]>([]);
   const [classeur3DFolders, setClasseur3DFolders] = useState<ClasseurCreatedFolder[]>([]);

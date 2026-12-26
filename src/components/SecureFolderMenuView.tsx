@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { CloudStorageAPI, clearSecureUnlockToken } from '../services/cloudStorageService';
 import { CloudDataStore } from '../services/cloudDataStore';
+import { useBackHandler } from '../services/backNavigation';
 import { useSecureList } from '../hooks/useCloudQueries';
 import { invalidateCloudQueries } from '../services/queryClient';
 import { storeFileBlob, getFileBlobUrl, deleteFileBlob } from '../services/localFileStorage';
@@ -108,6 +109,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
 
   // Prévisualisation multimédia latérale (comme dans la corbeille)
   const [selectedFile, setSelectedFile] = useState<FileItem | null>(null);
+  useBackHandler(Boolean(selectedFile), () => setSelectedFile(null), 'secure-folder-viewer');
   const [isViewerMaximized, setIsViewerMaximized] = useState(false);
   const viewerExpandLevel = useViewerExpandLevel();
 

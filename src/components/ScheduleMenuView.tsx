@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useBackHandler } from '../services/backNavigation';
 import { ArrowLeft, Plus, Trash2, Edit2, Clock, Calendar, Check, X, ZoomIn, ZoomOut, MapPin, User, Download, Loader2 } from 'lucide-react';
 import { triggerDebouncedCloudBackup, getCurrentUserId } from '../services/userSync';
 import { StudyCloudAPI } from '../services/api';
@@ -77,6 +78,7 @@ export const ScheduleMenuView: React.FC<ScheduleMenuViewProps> = ({ onBack }) =>
   });
 
   const [activeSlot, setActiveSlot] = useState<{ day: string; hour: string } | null>(null);
+  useBackHandler(Boolean(activeSlot), () => setActiveSlot(null), 'schedule-active-slot');
   const [subjectInput, setSubjectInput] = useState('');
   const [roomInput, setRoomInput] = useState('');
   const [noteInput, setNoteInput] = useState('');

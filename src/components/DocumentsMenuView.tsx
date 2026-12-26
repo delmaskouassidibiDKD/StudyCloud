@@ -37,6 +37,7 @@ import {
   FolderArchive
 } from 'lucide-react';
 import { CloudStorageAPI } from '../services/cloudStorageService';
+import { useBackHandler } from '../services/backNavigation';
 import { CloudDataStore, isItemDeleted, markItemDeleted, unmarkItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
 import { LocalSyncReplication } from '../services/localSyncReplication';
 import { useDocumentsList } from '../hooks/useCloudQueries';
@@ -178,6 +179,9 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
   const [itemsToTransfer, setItemsToTransfer] = useState<FileItem[]>([]);
   const [isTransferPromptOpen, setIsTransferPromptOpen] = useState(false);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  useBackHandler(Boolean(selectedDoc), () => setSelectedDoc(null), 'documents-viewer');
+  useBackHandler(isTransferModalOpen, () => setIsTransferModalOpen(false), 'documents-transfer-modal');
+  useBackHandler(isSelectionMode, () => { setIsSelectionMode(false); setSelectedItemIds([]); }, 'documents-selection');
   const [transferMode, setTransferMode] = useState<'move' | 'copy'>('move');
   const [transferSelectedFolderIds, setTransferSelectedFolderIds] = useState<string[]>([]);
   const [transferNavFolderId, setTransferNavFolderId] = useState<string | null>(null);

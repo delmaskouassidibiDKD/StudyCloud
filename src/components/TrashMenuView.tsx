@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useBackHandler } from '../services/backNavigation';
 import { createPortal } from 'react-dom';
 import { computeSmartMenuStyle, useSmartContextMenuClose } from '../hooks/useContextMenuPosition';
 import {
@@ -97,6 +98,9 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
 
   // Modale de confirmation "Vider la corbeille"
   const [isConfirmEmptyOpen, setIsConfirmEmptyOpen] = useState(false);
+  useBackHandler(Boolean(selectedFile), () => setSelectedFile(null), 'trash-viewer');
+  useBackHandler(isConfirmEmptyOpen, () => setIsConfirmEmptyOpen(false), 'trash-confirm-empty');
+  useBackHandler(isSelectionMode, () => { setIsSelectionMode(false); setSelectedIds([]); }, 'trash-selection');
   const [isProcessing, setIsProcessing] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
