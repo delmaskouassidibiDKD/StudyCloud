@@ -9,7 +9,7 @@ import { sendChatMessageToAi, saveAiReaction, removeAiAttachment, StudyCloudAPI,
 import { getCurrentUserId } from '../services/userSync';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
 import { getFileBlob, resolveCleanDocumentBlob } from '../services/localFileStorage';
-import { extractDocumentDetails, isPlaceholderExtractedText, resolveImageBase64 } from '../services/documentTextExtractor';
+import { extractDocumentDetails, extractSinglePdfPageOnDemand, isPlaceholderExtractedText, resolveImageBase64 } from '../services/documentTextExtractor';
 import { isValidRasterImageBase64 } from '../services/fileTypeValidator';
 import {
   MAX_CONVERSATION_ATTACHED_FILES,
@@ -304,10 +304,27 @@ export function normalizeCreationType(type: string | undefined): ModuleId {
   return (t as ModuleId) || 'questionnaire';
 }
 
-// Helper robuste pour nettoyer tout résidu JSON du chat et garantir un texte pur avec LaTeX intact
-function cleanChatText(text: string): string {
+// Helper robuste pour nettoyer tout résidu JSON du chat et garantir un texte pur avec LaTeX + visuels riches intacts
+export function cleanChatText(text: string): string {
   if (!text) return '';
   let clean = text.trim();
+
+  // 0. Protéger les blocs visuels riches (page-preview, chart, interactive, svg, mermaid) contre le nettoyage JSON
+  const preservedRichBlocks: string[] = [];
+  clean = clean.replace(
+    /```(?:page-preview|doc-page|chart|graph|interactive|animation|visual|html-widget|widget|svg|mermaid)\b[\s\S]*?```/gi,
+    (block) => {
+      const idx = preservedRichBlocks.length;
+      preservedRichBlocks.push(block);
+      return `\n___SC_RICH_KEEP_${idx}___\n`;
+    }
+  );
+  const restoreRichBlocks = (value: string): string => {
+    if (preservedRichBlocks.length === 0) return value;
+    return value
+      .replace(/___SC_RICH_KEEP_(\d+)___/g, (_m, idxStr) => preservedRichBlocks[Number(idxStr)] || '')
+      .trim();
+  };
 
   // 1. Extraire chat_message / chat_response si présent
   const msgMatch = clean.match(/"(?:chat_message|chat_response)"\s*:\s*"((?:[^"\\]|\\.)*)"/s);
@@ -315,12 +332,12 @@ function cleanChatText(text: string): string {
     try {
       const extracted = JSON.parse(`"${msgMatch[1]}"`).trim();
       if (extracted && !extracted.startsWith('{') && !extracted.includes('":')) {
-        return extracted;
+        return restoreRichBlocks(extracted);
       }
     } catch {
       const unescaped = msgMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').trim();
       if (unescaped && !unescaped.startsWith('{')) {
-        return unescaped;
+        return restoreRichBlocks(unescaped);
       }
     }
   }
@@ -356,7 +373,7 @@ function cleanChatText(text: string): string {
     .join('\n')
     .trim();
 
-  return clean;
+  return restoreRichBlocks(clean);
 }
 
 /**
@@ -1515,11 +1532,32 @@ function extractRichVisualBlocks(content: string): {
     }
   );
 
-  // 2. Extraire les blocs aperçu de page réelle du document (```page-preview)
+  // 2. Extraire les blocs aperçu de page réelle du document (```page-preview) avec déduplication même page
+  const seenPagePreviewKeys = new Set<string>();
   cleanText = cleanText.replace(
     /```(?:page-preview|doc-page)\s*\r?\n([\s\S]*?)```/gi,
     (_match, jsonBody) => {
-      pagePreviewBlocks.push(String(jsonBody || '').trim());
+      const rawBody = String(jsonBody || '').trim();
+      let dedupeKey = '';
+      try {
+        const parsed = JSON.parse(rawBody);
+        if (parsed && typeof parsed === 'object') {
+          const pName = String(parsed.fileName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          const pId = String(parsed.fileId || '').trim().toLowerCase();
+          const pNum = Number(parsed.page || 0);
+          const pVis = Number(parsed.visualIndex || 0);
+          if (pNum > 0 || pVis > 0) {
+            dedupeKey = `${pName || pId || '*'}|p${pNum}|v${pVis}`;
+            const pageOnlyKey = `*|p${pNum}|v${pVis}`;
+            if (seenPagePreviewKeys.has(dedupeKey) || (!pName && seenPagePreviewKeys.has(pageOnlyKey))) {
+              return '';
+            }
+            seenPagePreviewKeys.add(dedupeKey);
+            seenPagePreviewKeys.add(pageOnlyKey);
+          }
+        }
+      } catch {}
+      pagePreviewBlocks.push(rawBody);
       return `\n\n__STUDYCLOUD_PAGE_PREVIEW_BLOCK_${pagePreviewBlocks.length - 1}__\n\n`;
     }
   );
@@ -9434,6 +9472,99 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         !isExplicitOverride
       );
 
+      // ══════════════════════════════════════════════════════════════════════════
+      // EXTRACTION LIVE À LA DEMANDE D'UNE PAGE PRÉCISE (EX: "Explique la page 62")
+      // Fonctionne sur n'importe quel PDF (même 300 pages ou importé avant cette session)
+      // en ~120 ms côté navigateur -> texte exact + visuel JPEG si schéma/scan + carte page-preview garantie.
+      // ══════════════════════════════════════════════════════════════════════════
+      let liveFocusedPageContext:
+        | {
+            page: number;
+            totalPages?: number;
+            fileId?: string;
+            fileName?: string;
+            text?: string;
+            highlight?: string;
+          }
+        | undefined;
+      let livePageVisualBase64: string | undefined;
+      if (!isExplicitCreationRequest && options?.source !== 'live-voice') {
+        const explicitPageMatch = userText.match(
+          /\b(?:pages?|p\.|diapositives?|diapos?|slides?)\s*(?:n[°o]\s*)?(\d{1,3})\b/i
+        );
+        const requestedLivePageNum = explicitPageMatch ? Number(explicitPageMatch[1]) : 0;
+        if (requestedLivePageNum >= 1 && requestedLivePageNum <= 5000) {
+          const topMemCandidate =
+            primaryLinkedConversationFile ||
+            getPrimarySessionDocument(targetConvId) ||
+            sessionDocs.filter((d) => d.status === 'ready').slice(-1)[0] ||
+            sessionDocs[sessionDocs.length - 1];
+          const matchedStudyForLivePage = topMemCandidate
+            ? (studyMenuFiles || []).find(
+                (f: any) =>
+                  String(f?.id || '') === String(topMemCandidate.fileId || '') ||
+                  String(f?.name || '').toLowerCase() === String(topMemCandidate.fileName || '').toLowerCase()
+              )
+            : null;
+          const pageTargetCandidate =
+            docChoice?.targetedDoc ||
+            primaryDoc ||
+            matchedStudyForLivePage ||
+            (topMemCandidate
+              ? {
+                  id: topMemCandidate.fileId,
+                  fileId: topMemCandidate.fileId,
+                  name: topMemCandidate.fileName,
+                  fileName: topMemCandidate.fileName,
+                  mimeType: topMemCandidate.mimeType,
+                  type: topMemCandidate.mimeType,
+                  r2Key: (topMemCandidate as any).r2Key,
+                  url: (topMemCandidate as any).url,
+                }
+              : null);
+          if (pageTargetCandidate) {
+            const candidateFileId =
+              resolveItemStableFileId(pageTargetCandidate) ||
+              primaryDocStableId ||
+              String((pageTargetCandidate as any)?.fileId || (pageTargetCandidate as any)?.id || '');
+            const candidateFileName = String(
+              (pageTargetCandidate as any)?.name ||
+                (pageTargetCandidate as any)?.fileName ||
+                (pageTargetCandidate as any)?.title ||
+                mainDocName ||
+                'Document'
+            ).trim();
+            try {
+              const livePage = await extractSinglePdfPageOnDemand(pageTargetCandidate, requestedLivePageNum, {
+                includeImage: true,
+              });
+              if (livePage) {
+                liveFocusedPageContext = {
+                  page: livePage.page,
+                  totalPages: livePage.totalPages,
+                  fileId: candidateFileId || undefined,
+                  fileName: candidateFileName,
+                  text: livePage.text.slice(0, 18000),
+                  highlight: livePage.highlightHint,
+                };
+                const userWantsVisualDetail =
+                  /\b(sch[eé]ma|figure|diagramme|circuit|tableau|graphique|image|courbe|dessin|visuel|photo|illustration)\b/i.test(
+                    userText
+                  );
+                if (
+                  livePage.imageBase64 &&
+                  (livePage.hasVisual || livePage.text.trim().length < 140 || userWantsVisualDetail)
+                ) {
+                  livePageVisualBase64 = livePage.imageBase64;
+                }
+              }
+            } catch (livePageErr) {
+              console.warn('[AssistantChat] Extraction live de page ignorée (non-PDF ou indisponible):', livePageErr);
+            }
+          }
+        }
+      }
+
       if (canUseNativeCreationAgent && agentCtrl) {
         try {
           // 1. Synchroniser le fichier actif (orange) OU les fichiers en mémoire (émeraude) dans SQLite DO
@@ -9459,7 +9590,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                 mimeType: String(activeImageInfo?.mimeType || primaryDoc.type || primaryDoc.mimeType || ''),
                 extractedText: resolvedAttachedText || '',
                 imageBase64: activeModelDirectFileModeRef.current ? activeImageInfo?.base64 : undefined,
-                documentImages: activeModelDirectFileModeRef.current ? normalizedDocImages : undefined,
+                documentImages: normalizedDocImages,
                 pageCount: Number((primaryDoc as any)?.pageCount || (primaryDoc as any)?.totalPages || 0),
                 setAsPriority: true,
               });
@@ -9540,9 +9671,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             sentRawMediaKeysRef.current.add(primarySyncKey);
           }
           setAiActivityText(
-            attachDirectVisionThisTurn && activeImageInfo?.base64
-              ? "Analyse de l'image en cours…"
-              : 'Réflexion en cours…'
+            liveFocusedPageContext
+              ? `Lecture de la page ${liveFocusedPageContext.page}…`
+              : attachDirectVisionThisTurn && activeImageInfo?.base64
+                ? "Analyse de l'image en cours…"
+                : 'Réflexion en cours…'
           );
           const explicitChatTargetId = docChoice?.targetedDoc ? resolveItemStableFileId(docChoice.targetedDoc) : '';
           await agentCtrl.sendPrompt({
@@ -9552,9 +9685,10 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             language: options?.voiceLanguage || chatLanguage || 'fr',
             priorityFileId: explicitChatTargetId || effectivePriorityId || undefined,
             voiceMode: options?.source === 'live-voice',
-            imageBase64: attachDirectVisionThisTurn ? activeImageInfo?.base64 : undefined,
-            mimeType: attachDirectVisionThisTurn ? activeImageInfo?.mimeType : undefined,
+            imageBase64: (attachDirectVisionThisTurn ? activeImageInfo?.base64 : undefined) || livePageVisualBase64 || undefined,
+            mimeType: (attachDirectVisionThisTurn ? activeImageInfo?.mimeType : undefined) || (livePageVisualBase64 ? 'image/jpeg' : undefined),
             documentImages: attachDirectVisionThisTurn ? normalizedDocImages : undefined,
+            focusedPageContext: liveFocusedPageContext,
           });
           return;
         } catch (agentErr) {
@@ -9600,6 +9734,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         }
       }
 
+      if (liveFocusedPageContext?.text) {
+        const livePageHeader = `[🎯 CONTENU EXACT DE LA PAGE ${liveFocusedPageContext.page}${liveFocusedPageContext.totalPages ? `/${liveFocusedPageContext.totalPages}` : ''} — « ${liveFocusedPageContext.fileName || fallbackTargetFileName || 'Document'} »]\n[--- Page ${liveFocusedPageContext.page} ---]\n${liveFocusedPageContext.text}`;
+        fallbackTargetFileContent = fallbackTargetFileContent
+          ? `${livePageHeader}\n\n${fallbackTargetFileContent}`
+          : livePageHeader;
+        if (!fallbackTargetFileId && liveFocusedPageContext.fileId) fallbackTargetFileId = liveFocusedPageContext.fileId;
+        if (!fallbackTargetFileName && liveFocusedPageContext.fileName) fallbackTargetFileName = liveFocusedPageContext.fileName;
+      }
+
       const aiResult = await sendChatMessageToAi({
         messages: chatHistory,
         prompt: userText,
@@ -9635,8 +9778,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         preferPrimaryOnly: fallbackPreferPrimaryOnly,
         sessionDocumentIds: linkedConversationFiles.map((d) => d.fileId),
         perceptionReport: (hasAttachedDoc && !isImageFile && !docChoice?.targetedDoc) ? (existingPerception || undefined) : undefined,
-        imageBase64: shouldSendRawMediaThisTurn ? activeImageInfo?.base64 : undefined,
-        mimeType: shouldSendRawMediaThisTurn ? activeImageInfo?.mimeType : undefined,
+        imageBase64: (shouldSendRawMediaThisTurn ? activeImageInfo?.base64 : undefined) || livePageVisualBase64 || undefined,
+        mimeType: (shouldSendRawMediaThisTurn ? activeImageInfo?.mimeType : undefined) || (livePageVisualBase64 ? 'image/jpeg' : undefined),
+        focusedPageContext: liveFocusedPageContext,
         videoBase64: shouldSendRawMediaThisTurn ? activeVideoInfo?.videoBase64 : undefined,
         videoFrames: shouldSendRawMediaThisTurn ? activeVideoInfo?.videoFrames : undefined,
         videoMimeType: shouldSendRawMediaThisTurn ? activeVideoInfo?.mimeType : undefined,

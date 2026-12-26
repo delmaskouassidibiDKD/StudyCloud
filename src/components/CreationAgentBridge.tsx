@@ -52,6 +52,14 @@ export interface CreationAgentController {
     imageBase64?: string;
     mimeType?: string;
     documentImages?: Array<{ base64: string; mimeType?: string; name?: string }>;
+    focusedPageContext?: {
+      page: number;
+      totalPages?: number;
+      fileId?: string;
+      fileName?: string;
+      text?: string;
+      highlight?: string;
+    };
   }) => Promise<void>;
   stop: () => Promise<void>;
   upsertFile: (input: {
@@ -338,6 +346,7 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
           ...(Array.isArray(payload.documentImages) && payload.documentImages.length > 0
             ? { documentImages: payload.documentImages.slice(0, 4) }
             : {}),
+          ...(payload.focusedPageContext ? { focusedPageContext: payload.focusedPageContext } : {}),
         };
         await sendMessageRef.current(
           { text: String(payload.prompt || '').trim() },

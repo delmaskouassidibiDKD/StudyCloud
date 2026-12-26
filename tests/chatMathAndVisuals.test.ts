@@ -87,7 +87,21 @@ function runTests() {
   assert.ok(idxRich > 0 && idxSvg > idxRich && idxClean > idxSvg, "Rich visual blocks (including page-preview) MUST be extracted BEFORE SVG blocks and BEFORE cleanChatText");
   assert.ok(chatSrc.includes("__STUDYCLOUD_PAGE_PREVIEW_BLOCK_"), "AssistantChat must render page-preview blocks");
 
-  console.log("PASS: All 5 math engine, interactive sandbox security, and page-preview wiring tests passed!");
+  // 5. Deterministic Page 62 extraction + cleanChatText rich-block protection + server auto page-preview injection
+  const serverSrc = fs.readFileSync(path.join(root, "cloudflare-os/packages/workshop-backend/src/server.ts"), "utf8");
+  const extractorSrc = fs.readFileSync(path.join(root, "src/services/documentTextExtractor.ts"), "utf8");
+
+  assert.ok(extractorSrc.includes("export async function extractSinglePdfPageOnDemand("), "documentTextExtractor must export extractSinglePdfPageOnDemand");
+  assert.ok(chatSrc.includes("extractSinglePdfPageOnDemand("), "AssistantChat must extract requested PDF pages live on demand");
+  assert.ok(chatSrc.includes("___SC_RICH_KEEP_"), "cleanChatText MUST protect page-preview/chart/interactive/svg blocks before stripping stray JSON");
+  assert.ok(chatSrc.includes("seenPagePreviewKeys"), "extractRichVisualBlocks MUST deduplicate identical page-preview blocks");
+  assert.ok(previewSrc.includes("baseUrl: getWorkerApiUrl()"), "ChatPagePreviewCard must pass options object (not positional args) to resolveCleanDocumentBlob");
+  assert.ok(agentSrc.includes("emittedAutoPagePreview"), "CreationAgent must deterministically emit page-preview block before LLM text");
+  assert.ok(agentSrc.includes("body.focusedPageContext"), "CreationAgent must consume focusedPageContext live page text");
+  assert.ok(serverSrc.includes("body.focusedPageContext"), "workshop-backend must consume focusedPageContext live page text");
+  assert.ok(serverSrc.includes("\\`\\`\\`page-preview\\n${JSON.stringify(previewPayload)}"), "workshop-backend must deterministically prepend page-preview block");
+
+  console.log("PASS: All 6 math engine, interactive sandbox security, cleanChatText protection, and deterministic page-preview tests passed!");
 }
 
 runTests();

@@ -1119,7 +1119,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     }
 
     const mimeType = String(input?.mimeType || "").trim().slice(0, 100);
-    let fullText = String(input?.extractedText || "").trim().slice(0, 350_000);
+    let fullText = String(input?.extractedText || "").trim().slice(0, 600_000);
     let analyzedBy: string | undefined;
 
     const visualDataUrls: string[] = [];
@@ -1959,6 +1959,43 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
 
       const primaryActiveForEyes = explicitTarget?.file || priorityFile || null;
 
+      // Contexte exact de page extrait en direct côté navigateur (ex: "Explique la page 62" sur un PDF de 200 pages)
+      const rawFocusedPage =
+        body.focusedPageContext && typeof body.focusedPageContext === "object"
+          ? (body.focusedPageContext as Record<string, unknown>)
+          : null;
+      const focusedPageContext =
+        rawFocusedPage && Number(rawFocusedPage.page) >= 1
+          ? {
+              page: Math.min(5000, Math.floor(Number(rawFocusedPage.page))),
+              totalPages:
+                Number(rawFocusedPage.totalPages) > 0
+                  ? Math.min(5000, Math.floor(Number(rawFocusedPage.totalPages)))
+                  : undefined,
+              fileId: String(rawFocusedPage.fileId || incomingPriorityId || primaryActiveForEyes?.fileId || "").trim().slice(0, 160),
+              fileName: String(rawFocusedPage.fileName || primaryActiveForEyes?.fileName || "Document").trim().slice(0, 200),
+              text: String(rawFocusedPage.text || "").trim().slice(0, 22_000),
+              highlight: String(rawFocusedPage.highlight || "").trim().slice(0, 140),
+            }
+          : null;
+
+      let discoveredPagePreview: {
+        fileId?: string;
+        fileName: string;
+        page: number;
+        title?: string;
+        highlight?: string;
+        visualIndex?: number;
+      } | null = focusedPageContext
+        ? {
+            fileId: focusedPageContext.fileId || undefined,
+            fileName: focusedPageContext.fileName || "Document",
+            page: focusedPageContext.page,
+            title: `Page ${focusedPageContext.page}${focusedPageContext.fileName ? ` — ${focusedPageContext.fileName}` : ""}`,
+            highlight: focusedPageContext.highlight || undefined,
+          }
+        : null;
+
       if (explicitTarget && (!priorityFile || explicitTarget.file.fileId !== priorityFile.fileId)) {
         const rows = this.sql<{ full_text: string }>`
           SELECT full_text FROM creation_files WHERE file_id = ${explicitTarget.file.fileId} LIMIT 1
@@ -1967,6 +2004,14 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         const smart = buildSmartExcerptForFile(full, explicitTarget.file.fileName, isVoiceMode ? 8_000 : 18_000);
         explicitTargetExcerpt = smart.excerpt;
         if (smart.outline) activeDocOutline = smart.outline;
+        if (!discoveredPagePreview && smart.requestedVisualPage && smart.requestedVisualPage >= 1) {
+          discoveredPagePreview = {
+            fileId: explicitTarget.file.fileId,
+            fileName: explicitTarget.file.fileName,
+            page: smart.requestedVisualPage,
+            title: `Page ${smart.requestedVisualPage} — ${explicitTarget.file.fileName}`,
+          };
+        }
         if (smart.wantsVisual) {
           const vis = await this.inspectStoredVisual({
             fileId: explicitTarget.file.fileId,
@@ -2001,6 +2046,14 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         );
         priorityTextExcerpt = smart.excerpt;
         if (!activeDocOutline && smart.outline) activeDocOutline = smart.outline;
+        if (!discoveredPagePreview && smart.requestedVisualPage && smart.requestedVisualPage >= 1) {
+          discoveredPagePreview = {
+            fileId: priorityFile.fileId,
+            fileName: priorityFile.fileName,
+            page: smart.requestedVisualPage,
+            title: `Page ${smart.requestedVisualPage} — ${priorityFile.fileName}`,
+          };
+        }
         if (!activeVisualAnalysisBlock && smart.wantsVisual && (!explicitTarget || explicitTarget.file.fileId === priorityFile.fileId)) {
           const vis = await this.inspectStoredVisual({
             fileId: priorityFile.fileId,
@@ -2019,6 +2072,23 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
             }
             activeVisualAnalysisBlock = `\n\n[👁️ INSPECTION VISUELLE DIRECTE DU SCHÉMA (${vis.label || "Page visuelle"})] :\n${vis.description}`;
           }
+        }
+      }
+
+      // Fallback regex explicite ("page 62", "diapositive 8") si le fichier actif existe dans la conversation
+      if (!discoveredPagePreview && primaryActiveForEyes) {
+        const explicitPageRegex = userPrompt.match(
+          /\b(?:pages?|p\.|diapositives?|diapos?|slides?)\s*(?:n[°o]\s*)?(\d{1,3})\b/i
+        );
+        const reqPg = explicitPageRegex ? Number(explicitPageRegex[1]) : 0;
+        const maxPg = primaryActiveForEyes.pageCount > 0 ? primaryActiveForEyes.pageCount : 5000;
+        if (reqPg >= 1 && reqPg <= maxPg) {
+          discoveredPagePreview = {
+            fileId: primaryActiveForEyes.fileId,
+            fileName: primaryActiveForEyes.fileName,
+            page: reqPg,
+            title: `Page ${reqPg} — ${primaryActiveForEyes.fileName}`,
+          };
         }
       }
 
@@ -2086,6 +2156,11 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
           }).catch(() => null)
         : null;
 
+      const focusedPageBlock =
+        focusedPageContext && focusedPageContext.text.length >= 10
+          ? `\n\n[🎯 CONTENU EXACT DE LA PAGE ${focusedPageContext.page}${focusedPageContext.totalPages ? `/${focusedPageContext.totalPages}` : ""} DU DOCUMENT « ${focusedPageContext.fileName} » EXTRAIT EN DIRECT — EXPLIQUER, ANALYSER ET RÉSOUDRE INTÉGRALEMENT]\n${focusedPageContext.text}`
+          : "";
+
       const explicitTargetDirective =
         explicitTarget && explicitTargetExcerpt
           ? `\n\n🎯 FICHIER EXPLICITEMENT CIBLÉ PAR L'UTILISATEUR (#${explicitTarget.order} : « ${explicitTarget.file.fileName} ») :\nL'utilisateur a explicitement demandé de travailler ou créer sur le fichier #${explicitTarget.order} (« ${explicitTarget.file.fileName} »), même si un autre fichier est actuellement prioritaire. Base ta réponse et toute création (QCM, résumé, flashcards, etc.) EXCLUSIVEMENT sur ce fichier #${explicitTarget.order} et indique « ${explicitTarget.file.fileName} » comme sourceFileName.\n\n[CONTENU COMPLET DU FICHIER CIBLÉ #${explicitTarget.order} : « ${explicitTarget.file.fileName} » (id: ${explicitTarget.file.fileId})]\n${explicitTargetExcerpt}`
@@ -2137,7 +2212,7 @@ ${catalogLines}
 RÈGLE DE PRIORITÉ ET DE CIBLAGE :
 - Le fichier marqué ⭐ [PRIORITAIRE ACTUEL] est la source par défaut uniquement quand l'utilisateur ne précise pas un autre fichier.
 - Tu connais l'existence de TOUS les fichiers numérotés (#1, #2, #3...) listés ci-dessus.
-- Si l'utilisateur désigne un fichier précis par son numéro (« fichier numéro 1 », « #2 », « premier fichier ») ou par son nom, travaille et crée EXCLUSIVEMENT sur ce fichier (appelle \`read_file_content\` si besoin) sans jamais lui demander de le renvoyer.${explicitTargetDirective}
+- Si l'utilisateur désigne un fichier précis par son numéro (« fichier numéro 1 », « #2 », « premier fichier ») ou par son nom, travaille et crée EXCLUSIVEMENT sur ce fichier (appelle \`read_file_content\` si besoin) sans jamais lui demander de le renvoyer.${focusedPageBlock}${explicitTargetDirective}
 ${priorityFile && priorityTextExcerpt ? `\n\n[CONTENU DU FICHIER PRIORITAIRE ACTUEL : « ${priorityFile.fileName} » (id: ${priorityFile.fileId})]\n${priorityTextExcerpt}` : ""}${activeDocOutline ? `\n\n[📑 SOMMAIRE COMPLET DES PAGES / SECTIONS DU DOCUMENT ACTIF]\n${activeDocOutline}` : ""}${activeVisualCatalogNote}${activeVisualAnalysisBlock}
 ${invokedExcerpts.length > 0 ? `\n\n${invokedExcerpts.join("\n\n")}` : ""}
 ${recentCreationsNote}
@@ -2300,6 +2375,21 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
               )
               .join("\n\n")
               .slice(0, 22_000);
+            if (!discoveredPagePreview && matched.length > 0) {
+              const firstUnit = matched[0];
+              const pgNum = firstUnit.pageNumber ?? start;
+              const rawHighlight = String(firstUnit.text || "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 96);
+              discoveredPagePreview = {
+                fileId: targetRow.file_id,
+                fileName: targetRow.file_name,
+                page: pgNum,
+                title: `Page ${pgNum} — ${targetRow.file_name}`,
+                highlight: rawHighlight.length >= 12 ? rawHighlight : undefined,
+              };
+            }
             return {
               found: true,
               fileId: targetRow.file_id,
@@ -2331,6 +2421,16 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
               pageOrVisualIndex,
               question,
             });
+            if (res.ok && !discoveredPagePreview) {
+              const visPage = Number(res.pageNumber || pageOrVisualIndex || 1);
+              discoveredPagePreview = {
+                fileId: targetRow.file_id,
+                fileName: targetRow.file_name,
+                page: visPage >= 1 ? visPage : 1,
+                title: `${res.label || `Page ${visPage}`} — ${targetRow.file_name}`,
+                ...(pageOrVisualIndex ? { visualIndex: pageOrVisualIndex } : {}),
+              };
+            }
             if (res.ok && !res.fromCache) {
               const visCredits = await this.computeDynamicVisionCredits({
                 modelId: res.modelId,
@@ -3184,6 +3284,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
           let succeeded = false;
           let lastErrMsg = "";
           let turnTruncated = false;
+          let emittedAutoPagePreview = false;
 
           for (let idx = 0; idx < attemptChain.length; idx++) {
             const attempt = attemptChain[idx];
@@ -3223,6 +3324,28 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
                   if (!textStarted) {
                     writer.write({ type: "text-start", id: textId });
                     textStarted = true;
+                    if (
+                      !isVoiceMode &&
+                      !wantsCreation &&
+                      !emittedAutoPagePreview &&
+                      discoveredPagePreview &&
+                      discoveredPagePreview.page >= 1
+                    ) {
+                      emittedAutoPagePreview = true;
+                      const previewPayload: Record<string, unknown> = {
+                        ...(discoveredPagePreview.fileId ? { fileId: discoveredPagePreview.fileId } : {}),
+                        fileName: discoveredPagePreview.fileName,
+                        page: discoveredPagePreview.page,
+                        title:
+                          discoveredPagePreview.title ||
+                          `Page ${discoveredPagePreview.page} — ${discoveredPagePreview.fileName}`,
+                        ...(discoveredPagePreview.highlight ? { highlight: discoveredPagePreview.highlight } : {}),
+                        ...(discoveredPagePreview.visualIndex ? { visualIndex: discoveredPagePreview.visualIndex } : {}),
+                      };
+                      const autoPreviewPrefix = `\`\`\`page-preview\n${JSON.stringify(previewPayload)}\n\`\`\`\n\n`;
+                      emittedText += autoPreviewPrefix;
+                      writer.write({ type: "text-delta", id: textId, delta: autoPreviewPrefix });
+                    }
                   }
                   emittedText += part.text;
                   emittedCharsTotal += part.text.length;

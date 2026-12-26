@@ -2134,7 +2134,7 @@ export default {
         const cleanFileId = String(body.fileId || body.id || "").trim().replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 128);
         const cleanFileName = String(body.fileName || body.name || "Document").trim().slice(0, 180) || "Document";
         const cleanMime = String(body.mimeType || body.type || "").trim().slice(0, 100);
-        const cleanExtractedText = String(body.extractedText || body.text || "").slice(0, 250_000);
+        const cleanExtractedText = String(body.extractedText || body.text || "").slice(0, 600_000);
         const cleanImageBase64 = typeof body.imageBase64 === "string" && body.imageBase64.length <= 8_000_000
           ? body.imageBase64
           : undefined;

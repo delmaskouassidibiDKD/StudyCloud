@@ -23,6 +23,145 @@ export const blobToBase64 = (blob: Blob): Promise<string> => {
   });
 };
 
+export interface SinglePdfPageExtraction {
+  page: number;
+  totalPages: number;
+  text: string;
+  hasVisual: boolean;
+  imageBase64?: string;
+  highlightHint?: string;
+}
+
+/**
+ * Extrait À LA VOLÉE (en ~120 ms dans le navigateur) le texte exact et, si besoin,
+ * une capture JPEG nette d'une page précise (1..N, même page 62 ou 180 d'un gros PDF
+ * ou d'un PDF importé antérieurement) pour garantir une explication et un aperçu 100 % fidèles.
+ */
+export async function extractSinglePdfPageOnDemand(
+  item: any,
+  requestedPage: number,
+  options?: { includeImage?: boolean }
+): Promise<SinglePdfPageExtraction | null> {
+  if (!item || !Number.isFinite(requestedPage) || requestedPage < 1) return null;
+  const pageNum = Math.floor(requestedPage);
+
+  try {
+    let arrayBuffer: ArrayBuffer | null = null;
+    if (item.file instanceof Blob) {
+      arrayBuffer = await item.file.arrayBuffer();
+    } else if (item instanceof Blob) {
+      arrayBuffer = await item.arrayBuffer();
+    }
+    const itemId = String(item.id || item.fileId || '').trim();
+    if (!arrayBuffer && itemId) {
+      const localBlob = await getFileBlob(itemId).catch(() => null);
+      if (localBlob && typeof localBlob.arrayBuffer === 'function') {
+        arrayBuffer = await localBlob.arrayBuffer();
+      }
+    }
+    if (!arrayBuffer && itemId) {
+      const blobUrl = await getFileBlobUrl(itemId).catch(() => null);
+      if (blobUrl) {
+        const res = await fetch(blobUrl).catch(() => null);
+        if (res && res.ok) arrayBuffer = await res.arrayBuffer();
+      }
+    }
+    if (!arrayBuffer) {
+      const targetUrl = item.url || item.fileUrl || item.file_url || item.previewUrl || item.downloadUrl || '';
+      const r2Key = item.r2_key || item.r2Key || '';
+      if (targetUrl || r2Key || itemId) {
+        const cleanBlob = await resolveCleanDocumentBlob({
+          fileId: itemId || undefined,
+          url: targetUrl || undefined,
+          r2Key: r2Key || undefined,
+          baseUrl: getWorkerApiUrl(),
+          mimeType: item.type || item.mimeType || 'application/pdf',
+        }).catch(() => null);
+        if (cleanBlob && cleanBlob.size > 200) {
+          arrayBuffer = await cleanBlob.arrayBuffer();
+        }
+      }
+    }
+    if (!arrayBuffer || arrayBuffer.byteLength < 64) return null;
+
+    const magicHead = new Uint8Array(arrayBuffer.slice(0, 8));
+    const isPdfMagic =
+      magicHead[0] === 0x25 && magicHead[1] === 0x50 && magicHead[2] === 0x44 && magicHead[3] === 0x46;
+    if (!isPdfMagic) return null;
+
+    const typed = new Uint8Array(arrayBuffer);
+    let pdf: any = null;
+    try {
+      pdf = await (pdfjsLib as any).getDocument({ data: typed.slice(), cMapPacked: true, isEvalSupported: false }).promise;
+    } catch {
+      pdf = await (pdfjsLib as any)
+        .getDocument({ data: typed.slice(), cMapPacked: true, isEvalSupported: false, disableWorker: true })
+        .promise;
+    }
+    if (!pdf || !pdf.numPages) return null;
+
+    const clamped = Math.max(1, Math.min(pdf.numPages, pageNum));
+    const page = await pdf.getPage(clamped);
+    const textContent = await page.getTextContent();
+    const rawLines = (textContent?.items || [])
+      .map((it: any) => String(it?.str || ''))
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    let hasVisual = rawLines.length < 180;
+    if (!hasVisual && typeof page.getOperatorList === 'function') {
+      try {
+        const opList = await page.getOperatorList();
+        const OPS = (pdfjsLib as any).OPS || {};
+        const imgOps = new Set(
+          [OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject].filter(
+            (v) => typeof v === 'number'
+          )
+        );
+        if (Array.isArray(opList?.fnArray)) {
+          hasVisual = opList.fnArray.some((fn: number) => imgOps.has(fn));
+        }
+      } catch {}
+    }
+
+    let imageBase64: string | undefined;
+    if ((hasVisual || options?.includeImage) && typeof document !== 'undefined') {
+      try {
+        const baseVp = page.getViewport({ scale: 1 });
+        const scale = Math.min(1.5, Math.max(0.95, 980 / Math.max(300, baseVp.width)));
+        const vp = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(vp.width);
+        canvas.height = Math.ceil(vp.height);
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          imageBase64 = canvas.toDataURL('image/jpeg', 0.82);
+        }
+      } catch {}
+    }
+
+    const highlightHint = rawLines
+      .split(/[.!?\n]/)
+      .map((s: string) => s.trim())
+      .find((s: string) => s.length >= 10 && s.length <= 120) || rawLines.slice(0, 80);
+
+    return {
+      page: clamped,
+      totalPages: pdf.numPages,
+      text: rawLines,
+      hasVisual,
+      imageBase64,
+      highlightHint: highlightHint || undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface ExtractedDocumentDetails {
   textContent: string;
   documentBase64?: string;

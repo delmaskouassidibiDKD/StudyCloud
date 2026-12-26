@@ -16,7 +16,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { resolveCleanDocumentBlob } from '../services/localFileStorage';
+import { getFileBlob, getFileBlobUrl, resolveCleanDocumentBlob } from '../services/localFileStorage';
 import { getWorkerApiUrl } from '../services/api';
 import { getStudyCloudSessionToken, SANDBOX_WORKER_URL } from './dkd-studio/sandboxClient';
 
@@ -344,13 +344,42 @@ export const ChatPagePreviewCard: React.FC<{
         const wantPage = spec.page || 1;
         const fileId = spec.fileId || String(matchedFile?.id || matchedFile?.fileId || '');
 
-        // Voie 1 : Si PDF disponible localement ou via téléchargement authentifié StudyCloud -> rendu HD exact de LA page demandée + surlignage
+        // Voie 1 : Si PDF disponible localement (IndexedDB / File / R2 / téléchargement authentifié StudyCloud) -> rendu HD exact de LA page demandée + surlignage
         if (isPdfCandidate(matchedFile, displayFileName)) {
           let pdfBlob: Blob | null = null;
           if (matchedFile?.file instanceof Blob) {
             pdfBlob = matchedFile.file;
           } else if (fileId) {
-            pdfBlob = await resolveCleanDocumentBlob(fileId, matchedFile).catch(() => null);
+            pdfBlob = await getFileBlob(fileId).catch(() => null);
+          }
+          if (!pdfBlob && fileId) {
+            try {
+              const bUrl = await getFileBlobUrl(fileId).catch(() => null);
+              if (bUrl) {
+                const r = await fetch(bUrl).catch(() => null);
+                if (r && r.ok) {
+                  const b = await r.blob();
+                  if (b.size > 200) pdfBlob = b;
+                }
+              }
+            } catch {}
+          }
+          if (!pdfBlob && (fileId || matchedFile)) {
+            const targetUrl =
+              matchedFile?.url ||
+              matchedFile?.fileUrl ||
+              matchedFile?.file_url ||
+              matchedFile?.previewUrl ||
+              matchedFile?.downloadUrl ||
+              '';
+            const r2Key = matchedFile?.r2_key || matchedFile?.r2Key || '';
+            pdfBlob = await resolveCleanDocumentBlob({
+              fileId: fileId || undefined,
+              url: targetUrl || undefined,
+              r2Key: r2Key || undefined,
+              baseUrl: getWorkerApiUrl(),
+              mimeType: matchedFile?.mimeType || matchedFile?.type || 'application/pdf',
+            }).catch(() => null);
           }
           if (!pdfBlob && fileId) {
             try {
@@ -371,8 +400,22 @@ export const ChatPagePreviewCard: React.FC<{
 
           if (pdfBlob && !cancelled) {
             const ab = await pdfBlob.arrayBuffer();
-            const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(ab) });
-            const pdfDoc = await loadingTask.promise;
+            const typed = new Uint8Array(ab);
+            let pdfDoc: any = null;
+            try {
+              pdfDoc = await (pdfjsLib as any).getDocument({
+                data: typed.slice(),
+                cMapPacked: true,
+                isEvalSupported: false,
+              }).promise;
+            } catch {
+              pdfDoc = await (pdfjsLib as any).getDocument({
+                data: typed.slice(),
+                cMapPacked: true,
+                isEvalSupported: false,
+                disableWorker: true,
+              }).promise;
+            }
             if (cancelled) return;
             pdfDocRef.current = pdfDoc;
             await renderPdfPageFromDoc(pdfDoc, wantPage, spec.highlight);
@@ -387,7 +430,16 @@ export const ChatPagePreviewCard: React.FC<{
           if (matchedFile?.file instanceof Blob) {
             imgBlob = matchedFile.file;
           } else if (fileId) {
-            imgBlob = await resolveCleanDocumentBlob(fileId, matchedFile).catch(() => null);
+            imgBlob = await getFileBlob(fileId).catch(() => null);
+            if (!imgBlob) {
+              imgBlob = await resolveCleanDocumentBlob({
+                fileId,
+                url: matchedFile?.url || matchedFile?.fileUrl || undefined,
+                r2Key: matchedFile?.r2_key || matchedFile?.r2Key || undefined,
+                baseUrl: getWorkerApiUrl(),
+                mimeType: matchedFile?.mimeType || matchedFile?.type || 'image/jpeg',
+              }).catch(() => null);
+            }
           }
           if (imgBlob && !cancelled) {
             cleanupObjUrl();

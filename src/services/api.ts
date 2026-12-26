@@ -370,6 +370,14 @@ export async function sendChatMessageToAi(params: {
   runInBackground?: boolean;
   perceptionReport?: string;
   sessionMemory?: string;
+  focusedPageContext?: {
+    page: number;
+    totalPages?: number;
+    fileId?: string;
+    fileName?: string;
+    text?: string;
+    highlight?: string;
+  };
   [key: string]: any;
 }): Promise<{
   response: string;
@@ -474,6 +482,7 @@ export async function sendChatMessageToAi(params: {
     primaryFileName: params.primaryFileName || params.attachedFileName || undefined,
     preferPrimaryOnly: params.preferPrimaryOnly !== undefined ? Boolean(params.preferPrimaryOnly) : undefined,
     sessionDocumentIds: Array.isArray(params.sessionDocumentIds) ? params.sessionDocumentIds : undefined,
+    focusedPageContext: params.focusedPageContext || undefined,
   };
 
   // Appel serveur Gemini (@google/genai côté serveur) si le moteur Gemini est explicitement demandé

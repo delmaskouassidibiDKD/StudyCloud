@@ -2573,6 +2573,28 @@ export default {
         const documentMimeType = String(body.documentMimeType || body.pdfMimeType || "").trim();
         const documentImages = Array.isArray(body.documentImages) ? body.documentImages : [];
         const mediaType = String(body.mediaType || "").trim();
+        const rawFocusedPage =
+          body.focusedPageContext && typeof body.focusedPageContext === "object"
+            ? (body.focusedPageContext as Record<string, any>)
+            : null;
+        const focusedPageContext =
+          rawFocusedPage && Number(rawFocusedPage.page) >= 1
+            ? {
+                page: Math.min(5000, Math.floor(Number(rawFocusedPage.page))),
+                totalPages: Number(rawFocusedPage.totalPages) > 0 ? Math.min(5000, Math.floor(Number(rawFocusedPage.totalPages))) : undefined,
+                fileId: String(rawFocusedPage.fileId || primaryFileId || "").trim().slice(0, 160),
+                fileName: String(rawFocusedPage.fileName || docName || primaryFileName || "Document").trim().slice(0, 200),
+                text: String(rawFocusedPage.text || "").trim().slice(0, 22_000),
+                highlight: String(rawFocusedPage.highlight || "").trim().slice(0, 140),
+              }
+            : null;
+        if (focusedPageContext?.fileName && !docName) {
+          docName = focusedPageContext.fileName;
+        }
+        if (focusedPageContext?.text && focusedPageContext.text.length >= 10) {
+          const livePageHeader = `[🎯 CONTENU EXACT DE LA PAGE ${focusedPageContext.page}${focusedPageContext.totalPages ? `/${focusedPageContext.totalPages}` : ""} DU DOCUMENT « ${focusedPageContext.fileName} » EXTRAIT EN DIRECT]\n[--- Page ${focusedPageContext.page} ---]\n${focusedPageContext.text}`;
+          docContent = docContent ? `${livePageHeader}\n\n${docContent}` : livePageHeader;
+        }
 
         const assistantContextTop = String(body.assistantContext || "").trim();
         const isTeacherGradebookTop = assistantContextTop === "teacher_gradebook";
@@ -4837,6 +4859,46 @@ CONSIGNES STRICTES DE CONTINUATION :
             usedGracefulFallback = true;
             answerText = "Bonjour ! Je suis Agent Delmas, votre assistant d'étude StudyCloud. Les services d'IA sont momentanément saturés. N'hésitez pas à relancer votre demande dans un instant.";
             effectiveModelUsed = AGENT_DELMAS_PUBLIC_NAME;
+          }
+
+          // Injection déterministe de la carte interactive ```page-preview lorsque l'étudiant cible une page précise
+          const isLiveVoiceTurn = Boolean(
+            body.voiceMode ||
+            (orchestratorInstruction && orchestratorInstruction.includes("Discussion vocale en direct"))
+          );
+          if (
+            !isAgentCreationTask &&
+            !isTeacherGradebook &&
+            !isSellerCenter &&
+            !isLiveVoiceTurn &&
+            !usedGracefulFallback &&
+            answerText &&
+            !answerText.includes("```page-preview") &&
+            !answerText.includes("```doc-page")
+          ) {
+            const explicitPageMatch = effectivePrompt.match(
+              /\b(?:pages?|p\.|diapositives?|diapos?|slides?)\s*(?:n[°o]\s*)?(\d{1,3})\b/i
+            );
+            const resolvedPreviewPage =
+              focusedPageContext?.page ||
+              userScopeFocus.requestedVisualPageNumber ||
+              (explicitPageMatch ? Number(explicitPageMatch[1]) : 0);
+            const resolvedPreviewFileName = focusedPageContext?.fileName || docName || primaryFileName || "";
+            const resolvedPreviewFileId = focusedPageContext?.fileId || primaryFileId || "";
+            if (
+              resolvedPreviewPage >= 1 &&
+              resolvedPreviewPage <= 5000 &&
+              (resolvedPreviewFileName || resolvedPreviewFileId)
+            ) {
+              const previewPayload: Record<string, any> = {
+                ...(resolvedPreviewFileId ? { fileId: resolvedPreviewFileId } : {}),
+                fileName: resolvedPreviewFileName || "Document",
+                page: resolvedPreviewPage,
+                title: `Page ${resolvedPreviewPage}${resolvedPreviewFileName ? ` — ${resolvedPreviewFileName}` : ""}`,
+                ...(focusedPageContext?.highlight ? { highlight: focusedPageContext.highlight } : {}),
+              };
+              answerText = `\`\`\`page-preview\n${JSON.stringify(previewPayload)}\n\`\`\`\n\n${answerText}`;
+            }
           }
 
           // ══════════════════════════════════════════════════════════════════════════════
