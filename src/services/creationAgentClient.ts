@@ -61,7 +61,7 @@ export async function syncFileToCreationAgent(
     mimeType?: string;
     extractedText?: string;
     imageBase64?: string;
-    documentImages?: Array<{ base64: string; mimeType?: string; name?: string }>;
+    documentImages?: Array<{ base64: string; mimeType?: string; name?: string; pageNumber?: number }>;
     pageCount?: number;
     setAsPriority?: boolean;
   }

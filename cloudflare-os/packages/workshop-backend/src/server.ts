@@ -72,6 +72,10 @@ import {
   refundCreditReservation,
   type CreditReservation,
 } from "./billing/atomicCredits";
+import {
+  parseDocumentIntoSections,
+  extractUserScopeFocus,
+} from "./creations/documentSectionEngine";
 import type { CreationResult, CreationType } from "./creations/types";
 import {
   classifyChatConciseness,
@@ -2980,7 +2984,7 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
           });
           const cachedIngestion =
             db && docFingerprint && !skipPreExtractionForOpenRouter
-              ? await getCachedDocumentIngestion(db, docFingerprint)
+              ? await getCachedDocumentIngestion(db, docFingerprint, userId)
               : null;
           let visionCacheHit = false;
           let blueprintCacheHit = false;
@@ -3062,6 +3066,7 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
                 await saveDocumentVisionOcrCache({
                   db,
                   fingerprint: docFingerprint,
+                  userId,
                   docName: docName || creationTitle,
                   docCharLen: docContent.length,
                   visionOcrText: extractedVisionReport,
@@ -3174,9 +3179,100 @@ ${combinedTeacherFileContent}
 
           // Configuration des rôles internes Agent Delmas (Option B — 100 % actifs Free+Paid, pilotables depuis le Tableau de bord)
           const delmasRoleConfig = await getAgentDelmasRoleConfig(db);
-          const combinedSourceForRouting = [extractedVisionReport, docContent, audioTranscript]
+          let combinedSourceForRouting = [extractedVisionReport, docContent, audioTranscript]
             .filter(Boolean)
             .join("\n\n");
+
+          // Ciblage intelligent multi-formats (PDF, Word, PowerPoint, Excel, Texte) :
+          // Si l'utilisateur demande explicitement certaines pages, diapositives, feuilles ou une partie précise
+          // (ex: "résumé des pages 12 à 18", "QCM sur la partie reproduction", "explique le schéma page 14"),
+          // l'agent se concentre UNIQUEMENT sur cette portée (zéro dilution, coût maîtrisé, fidélité maximale).
+          const parsedSourceSections = parseDocumentIntoSections(combinedSourceForRouting, docName);
+          const userScopeFocus = extractUserScopeFocus(effectivePrompt, parsedSourceSections, 36_000);
+
+          // Yeux visuels à la demande pour les Agents de Création (lecture R2 strictement isolée par compte propriétaire)
+          if (
+            isAgentCreationTask &&
+            !isTeacherGradebook &&
+            !isSellerCenter &&
+            userScopeFocus.wantsVisualInspection &&
+            !extractedVisionReport &&
+            cfToken &&
+            accountId &&
+            userId &&
+            userId !== "default-user" &&
+            convId
+          ) {
+            try {
+              const r2Bucket = getR2Bucket();
+              if (r2Bucket) {
+                const safeOwner = userId.replace(/[^a-zA-Z0-9._-]/g, "_");
+                const safeConv = convId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+                const ownerPrefix = `users/${safeOwner}/creation-visuals/${safeConv}/`;
+                const listed = await r2Bucket.list({ prefix: ownerPrefix, limit: 12 }).catch(() => null);
+                const visualObjs = Array.isArray(listed?.objects)
+                  ? listed.objects.filter((o: any) => String(o?.key || "").startsWith(ownerPrefix))
+                  : [];
+                if (visualObjs.length > 0) {
+                  const reqPage = userScopeFocus.requestedVisualPageNumber;
+                  const chosenObjs = reqPage
+                    ? [
+                        ...visualObjs.filter((o: any) => String(o?.customMetadata?.pageNumber || "") === String(reqPage)),
+                        ...visualObjs.slice(0, 2),
+                      ].slice(0, 2)
+                    : visualObjs.slice(0, 2);
+                  const seenKeys = new Set<string>();
+                  const visualDescs: string[] = [];
+                  for (const vo of chosenObjs) {
+                    if (!vo?.key || seenKeys.has(vo.key)) continue;
+                    seenKeys.add(vo.key);
+                    const obj = await r2Bucket.get(vo.key).catch(() => null);
+                    if (!obj) continue;
+                    const bytes = new Uint8Array(await obj.arrayBuffer());
+                    let bin = "";
+                    for (let bi = 0; bi < bytes.length; bi += 0x8000) {
+                      bin += String.fromCharCode(...bytes.subarray(bi, bi + 0x8000));
+                    }
+                    const vMime = obj.httpMetadata?.contentType || "image/jpeg";
+                    const vB64 = `data:${vMime};base64,${btoa(bin)}`;
+                    const pageTag = vo.customMetadata?.pageNumber ? `Page/Diapo ${vo.customMetadata.pageNumber}` : "Schéma";
+                    const rep = await runCloudflareVisionAnalysis({
+                      targetImage: vB64,
+                      docName: `${docName || "Document"} (${pageTag})`,
+                      mimeType: vMime,
+                      assistantContext,
+                      cfToken,
+                      accountId,
+                    });
+                    if (rep) visualDescs.push(`[👁️ SCHÉMA ANALYSÉ — ${pageTag}]\n${rep}`);
+                  }
+                  if (visualDescs.length > 0) {
+                    extractedVisionReport = visualDescs.join("\n\n");
+                    combinedSourceForRouting = [extractedVisionReport, combinedSourceForRouting].filter(Boolean).join("\n\n");
+                  }
+                }
+              }
+            } catch {}
+          }
+
+          if (
+            isAgentCreationTask &&
+            !isTeacherGradebook &&
+            !isSellerCenter &&
+            userScopeFocus.scoped &&
+            userScopeFocus.focusedText.length >= 60
+          ) {
+            const scopedBanner = `[🎯 PORTÉE CIBLÉE PAR L'UTILISATEUR : ${userScopeFocus.scopeLabel} — Concentre 100 % de ta création sur ces pages/parties précises sans mélanger le reste du document.]`;
+            combinedSourceForRouting = [
+              scopedBanner,
+              extractedVisionReport ? extractedVisionReport : "",
+              userScopeFocus.focusedText,
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            docContent = combinedSourceForRouting;
+            systemPrompt += `\n\n${scopedBanner}`;
+          }
 
           // Garde-fou post-Vision/Whisper (0 crédit facturé) : si le média/document attendu n'a rien extrait de lisible,
           // on arrête avant d'appeler un LLM génératif et on rembourse intégralement la réservation.
@@ -3272,7 +3368,9 @@ ${combinedTeacherFileContent}
             routedCandidateModels = creationRoute.fallbackChain;
             routedMaxCtxChars = creationRoute.maxContextChars;
 
-            if (combinedSourceForRouting.length >= 3500) {
+            // Si l'utilisateur a ciblé une petite plage de pages ou une partie précise (< 36K car.),
+            // inutile de générer un Blueprint global sur les autres pages hors portée (plus rapide, plus précis et moins cher !).
+            if (combinedSourceForRouting.length >= 3500 && !userScopeFocus.scoped) {
               try {
                 await emitAsyncStage(2, "Étape 2/4 • Cartographie des notions clés du cours...");
                 const bpRes = await getOrCreateDocumentBlueprint({

@@ -21,6 +21,10 @@ import { OPTION_B_MODELS, type AgentDelmasRoleConfig } from "../ai-team/delmasRo
 import { safeJsonParse } from "./validator.js";
 import { buildStratifiedDocumentExcerpt } from "./deterministicQa.js";
 import {
+  parseDocumentIntoSections,
+  partitionSectionsIntoBatches,
+} from "./documentSectionEngine.js";
+import {
   getCachedDocumentIngestion,
   saveDocumentBlueprintCache,
 } from "./documentIngestionCache.js";
@@ -117,11 +121,10 @@ export async function getOrCreateDocumentBlueprint(params: {
     return { blueprint: null, fromCache: false };
   }
 
-  // 1. Lecture prioritaire dans le cache d'ingestion universel SHA-256 (`ai_document_ingestions`, TTL 30j)
-  // Partage UNIQUEMENT la Carte Maîtresse neutre du document (chaque création reste 100 % unique par étudiant !)
-  if (db && fingerprint) {
+  // 1. Lecture prioritaire dans le cache d'ingestion strictement isolé par compte (SHA-256 + owner_user_id, TTL 30j)
+  if (db && fingerprint && userId && userId !== "anon" && userId !== "default-user") {
     try {
-      const ing = await getCachedDocumentIngestion(db, fingerprint);
+      const ing = await getCachedDocumentIngestion(db, fingerprint, userId);
       if (ing?.blueprint) {
         return { blueprint: ing.blueprint, fromCache: true };
       }
@@ -132,13 +135,13 @@ export async function getOrCreateDocumentBlueprint(params: {
   const blueprintKey = `${userId || "anon"}:${docHash}`;
   const TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-  // 1b. Rétro-compatibilité avec l'ancienne table par utilisateur `ai_document_blueprints`
-  if (db) {
+  // 1b. Rétro-compatibilité avec la table par utilisateur `ai_document_blueprints` (isolation stricte user_id)
+  if (db && userId && userId !== "anon" && userId !== "default-user") {
     try {
       await ensureBlueprintTable(db);
       const cached = await db
-        .prepare("SELECT blueprint_json, updated_at FROM ai_document_blueprints WHERE blueprint_key = ?")
-        .bind(blueprintKey)
+        .prepare("SELECT blueprint_json, updated_at FROM ai_document_blueprints WHERE blueprint_key = ? AND user_id = ?")
+        .bind(blueprintKey, userId)
         .first()
         .catch(() => null);
 
@@ -149,6 +152,7 @@ export async function getOrCreateDocumentBlueprint(params: {
             saveDocumentBlueprintCache({
               db,
               fingerprint,
+              userId,
               docName: docName || "Document",
               docCharLen: trimmed.length,
               blueprint: parsed as DocumentBlueprint,
@@ -181,8 +185,69 @@ export async function getOrCreateDocumentBlueprint(params: {
     )
   );
 
-  // Couverture stratifiée rapide : conserver début (42%) + milieu (28%) + fin/TD (30%) sur 45k chars max (~5-8s au lieu de 20s+)
-  const sourceForBlueprint = buildStratifiedDocumentExcerpt(trimmed, 45000);
+  // 2. Extraction Map-Reduce 100 % couverture pour les longs documents (> 48 000 caractères) :
+  //    Découpe TOUT le document (de la 1re à la toute dernière page/section, ZÉRO page du milieu sautée !)
+  //    en 2 à 4 lots parallèles analysés simultanément, puis fusionnés en une seule Carte Maîtresse complète.
+  let sourceForBlueprint = "";
+  if (trimmed.length > 48_000) {
+    const sections = parseDocumentIntoSections(trimmed, docName);
+    const batches = partitionSectionsIntoBatches(sections, 4, 24_000);
+    if (batches.length >= 2) {
+      const mapModel = OPTION_B_MODELS.LEGACY_SAFE_BACKUP;
+      const batchDigests = await Promise.all(
+        batches.map(async (batch) => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 16_000);
+          try {
+            const res = await fetch(
+              `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+              {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${cfToken}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  model: mapModel,
+                  messages: [
+                    {
+                      role: "system",
+                      content:
+                        "Tu es un extracteur académique ultra-précis. Résume de façon dense et fidèle ce lot du cours en conservant : (1) tous les concepts/chapitres réels avec leur numéro de page/section, (2) toutes les définitions officielles, (3) toutes les formules exactes (LaTeX) / lois / dates / règles, (4) les schémas, exemples et exercices présents. N'invente rien. Texte structuré concis (max 900 mots).",
+                    },
+                    {
+                      role: "user",
+                      content: `DOCUMENT : « ${docName || "Cours"} » — LOT ${batch.batchIndex}/${batches.length} (${batch.pageRangeLabel})\n\n${batch.text}`,
+                    },
+                  ],
+                  max_tokens: 1200,
+                  temperature: 0.15,
+                }),
+                signal: controller.signal,
+              }
+            );
+            clearTimeout(timer);
+            if (!res.ok) return "";
+            const data: any = await res.json();
+            const digest = String(data?.choices?.[0]?.message?.content || "").trim();
+            return digest ? `=== SYNTHÈSE COMPLÈTE LOT ${batch.batchIndex}/${batches.length} (${batch.pageRangeLabel}) ===\n${digest}` : "";
+          } catch {
+            clearTimeout(timer);
+            return "";
+          }
+        })
+      );
+      const validDigests = batchDigests.filter(Boolean);
+      if (validDigests.length >= 2) {
+        sourceForBlueprint = validDigests.join("\n\n");
+      }
+    }
+  }
+
+  // Repli rapide si document <= 48K car. (déjà couvert à 100 % en une seule passe) ou si Map-Reduce indisponible
+  if (!sourceForBlueprint) {
+    sourceForBlueprint = buildStratifiedDocumentExcerpt(trimmed, 48000);
+  }
 
   const systemPrompt = `Tu es l'Agent Analyste Documentaire d'Agent Delmas (StudyCloud).
 Ta mission est d'analyser l'INTÉGRALITÉ du document de l'étudiant (du début à la toute fin) et de produire sa CARTE MAÎTRESSE STRUCTURÉE en JSON strict, fidèle à 100 % au contenu réel.
@@ -301,11 +366,12 @@ SCHÉMA JSON EXACT :
             : [],
         };
 
-        if (db) {
+        if (db && userId && userId !== "anon" && userId !== "default-user") {
           if (fingerprint) {
             await saveDocumentBlueprintCache({
               db,
               fingerprint,
+              userId,
               docName: docName || "Document",
               docCharLen: trimmed.length,
               blueprint: normalized,

@@ -26,6 +26,12 @@ import {
   detectExplicitTargetFile,
   detectInvokedOlderFiles,
 } from "./fileTargeting";
+import {
+  parseDocumentIntoSections,
+  buildDocumentOutline,
+  searchSectionsBm25,
+  extractUserScopeFocus,
+} from "./documentSectionEngine";
 export {
   extractRequestedFileNumbers,
   detectExplicitTargetFile,
@@ -321,6 +327,21 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
         created_at TEXT NOT NULL
       )
     `;
+    // Coffre-fort visuel privé par conversation/compte :
+    // stocke les clés R2 strictement préfixées par users/{owner_user_id}/creation-visuals/...
+    this.sql`
+      CREATE TABLE IF NOT EXISTS creation_file_visuals (
+        visual_id TEXT PRIMARY KEY,
+        file_id TEXT NOT NULL,
+        visual_index INTEGER NOT NULL,
+        page_number INTEGER,
+        label TEXT NOT NULL DEFAULT '',
+        r2_key TEXT NOT NULL,
+        mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+        vision_description TEXT NOT NULL DEFAULT '',
+        analyzed_at INTEGER NOT NULL DEFAULT 0
+      )
+    `;
   }
 
   private getMeta(key: string): string {
@@ -525,16 +546,20 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
   private async extractVisualContentWithActiveModel(params: {
     fileName: string;
     imageDataUrls: string[];
+    focusQuestion?: string;
   }): Promise<{ text: string; analyzedBy?: string; error?: string }> {
     const validImages = params.imageDataUrls.slice(0, 4);
     if (validImages.length === 0) {
       return { text: "", error: "Aucune image exploitable reçue." };
     }
 
-    const promptText = `Analyse fidèlement et en détail ${validImages.length > 1 ? `ces ${validImages.length} images/pages` : `cette image`} du fichier « ${params.fileName} » :
-1. TEXTE COMPLET (s'il y en a) : titres, paragraphes, consignes, exercices, tableaux, chiffres et unités.
+    const focusLine = params.focusQuestion
+      ? `\nQUESTION PRÉCISE DE L'UTILISATEUR À ÉCLAIRER EN PRIORITÉ : « ${params.focusQuestion.slice(0, 320)} »\n`
+      : "";
+    const promptText = `Analyse fidèlement et en détail ${validImages.length > 1 ? `ces ${validImages.length} images/pages` : `cette image/page`} du fichier « ${params.fileName} » :${focusLine}
+1. TEXTE COMPLET (s'il y en a) : titres, légendes, paragraphes, consignes, tableaux, valeurs numériques et unités.
 2. FORMULES : transcris les équations mathématiques/physiques/chimiques en LaTeX ($...$ ou $$...$$).
-3. ÉLÉMENTS VISUELS : décris clairement ce qui est visible (schémas, graphes, objets, scènes, personnes, couleurs, mise en page) même s'il n'y a pas de texte.
+3. ÉLÉMENTS VISUELS & SCHÉMAS : décris avec rigueur pédagogique chaque schéma, circuit, courbe, graphique, flèche, organe ou composant visible, les relations entre éléments et leur signification exacte.
 Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
 
     const candidates: Array<{ label: string; model: any; timeoutMs: number }> = [];
@@ -625,6 +650,271 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     };
   }
 
+  private decodeBase64DataUrlToBytes(dataUrl: string): { bytes: Uint8Array; mimeType: string } | null {
+    const raw = String(dataUrl || "").trim();
+    const m = raw.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!m) return null;
+    try {
+      const b64 = m[2].replace(/\s+/g, "");
+      if (b64.length > 3_600_000) return null; // Cap sécurité ~2.6 Mo par image
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return { bytes: out, mimeType: m[1].toLowerCase() };
+    } catch {
+      return null;
+    }
+  }
+
+  private encodeBytesToDataUrl(bytes: Uint8Array, mimeType: string): string {
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return `data:${mimeType || "image/jpeg"};base64,${btoa(binary)}`;
+  }
+
+  /**
+   * Stocke les visuels/schémas d'un fichier dans un dossier R2 STRICTEMENT isolé par compte propriétaire :
+   *   users/{ownerUserId}/creation-visuals/{conversationId}/{fileId}/vis-{idx}.{ext}
+   * Aucun autre compte ne peut jamais accéder à ces clés R2.
+   */
+  private async storeFileVisualsInPrivateR2(params: {
+    fileId: string;
+    fileName: string;
+    visuals: Array<{ dataUrl: string; pageNumber?: number; label: string; mimeType: string }>;
+  }): Promise<number> {
+    const ownerUserId = this.getMeta("owner_user_id");
+    const convId = this.getMeta("conversation_id") || this.state.conversationId || String(this.name || "");
+    if (!ownerUserId || !convId || !this.env.BUCKET || params.visuals.length === 0) return 0;
+
+    const safeOwner = ownerUserId.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeConv = convId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+    const safeFile = params.fileId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+
+    // Remplacer les anciens visuels de ce même fichier proprement
+    await this.deleteFileVisualsFromPrivateR2(params.fileId).catch(() => {});
+
+    let stored = 0;
+    for (let idx = 0; idx < Math.min(10, params.visuals.length); idx++) {
+      const vis = params.visuals[idx];
+      const decoded = this.decodeBase64DataUrlToBytes(vis.dataUrl);
+      if (!decoded || decoded.bytes.byteLength < 100) continue;
+      const ext = decoded.mimeType.includes("png")
+        ? "png"
+        : decoded.mimeType.includes("webp")
+        ? "webp"
+        : "jpg";
+      const r2Key = `users/${safeOwner}/creation-visuals/${safeConv}/${safeFile}/vis-${idx + 1}.${ext}`;
+      try {
+        await this.env.BUCKET.put(r2Key, decoded.bytes, {
+          httpMetadata: { contentType: decoded.mimeType },
+          customMetadata: {
+            ownerUserId: safeOwner,
+            conversationId: safeConv,
+            fileId: safeFile,
+            pageNumber: vis.pageNumber ? String(vis.pageNumber) : "",
+          },
+        });
+        const visualId = `${params.fileId}::vis_${idx + 1}`;
+        this.sql`
+          INSERT INTO creation_file_visuals (
+            visual_id, file_id, visual_index, page_number, label, r2_key, mime_type, vision_description, analyzed_at
+          ) VALUES (
+            ${visualId}, ${params.fileId}, ${idx + 1}, ${vis.pageNumber ?? null}, ${vis.label.slice(0, 140)},
+            ${r2Key}, ${decoded.mimeType}, '', 0
+          )
+          ON CONFLICT(visual_id) DO UPDATE SET
+            page_number = excluded.page_number,
+            label = excluded.label,
+            r2_key = excluded.r2_key,
+            mime_type = excluded.mime_type
+        `;
+        stored++;
+      } catch {
+        // Non-bloquant
+      }
+    }
+    return stored;
+  }
+
+  private async deleteFileVisualsFromPrivateR2(fileId?: string): Promise<void> {
+    const ownerUserId = this.getMeta("owner_user_id");
+    if (!ownerUserId) return;
+    const safeOwnerPrefix = `users/${ownerUserId.replace(/[^a-zA-Z0-9._-]/g, "_")}/`;
+    this.ensureTables();
+    const rows = fileId
+      ? this.sql<{ r2_key: string }>`SELECT r2_key FROM creation_file_visuals WHERE file_id = ${fileId}`
+      : this.sql<{ r2_key: string }>`SELECT r2_key FROM creation_file_visuals`;
+
+    if (this.env.BUCKET && rows.length > 0) {
+      await Promise.allSettled(
+        rows
+          .filter((r) => String(r.r2_key || "").startsWith(safeOwnerPrefix))
+          .map((r) => this.env.BUCKET!.delete(r.r2_key))
+      );
+    }
+    if (fileId) {
+      this.sql`DELETE FROM creation_file_visuals WHERE file_id = ${fileId}`;
+    } else {
+      this.sql`DELETE FROM creation_file_visuals`;
+    }
+  }
+
+  private listVisualsForFile(fileId: string): Array<{
+    visualId: string;
+    fileId: string;
+    visualIndex: number;
+    pageNumber: number | null;
+    label: string;
+    r2Key: string;
+    mimeType: string;
+    visionDescription: string;
+  }> {
+    this.ensureTables();
+    const rows = this.sql<{
+      visual_id: string;
+      file_id: string;
+      visual_index: number;
+      page_number: number | null;
+      label: string;
+      r2_key: string;
+      mime_type: string;
+      vision_description: string;
+    }>`
+      SELECT visual_id, file_id, visual_index, page_number, label, r2_key, mime_type, vision_description
+      FROM creation_file_visuals
+      WHERE file_id = ${fileId}
+      ORDER BY visual_index ASC
+    `;
+    return rows.map((r) => ({
+      visualId: r.visual_id,
+      fileId: r.file_id,
+      visualIndex: Number(r.visual_index || 1),
+      pageNumber: r.page_number !== null && r.page_number !== undefined ? Number(r.page_number) : null,
+      label: String(r.label || ""),
+      r2Key: String(r.r2_key || ""),
+      mimeType: String(r.mime_type || "image/jpeg"),
+      visionDescription: String(r.vision_description || ""),
+    }));
+  }
+
+  private resolveFileRowByHint(fileHint?: string): { file_id: string; file_name: string; full_text: string } | null {
+    this.ensureTables();
+    const hint = String(fileHint || "").trim();
+    if (!hint) {
+      const ordered = this.loadFileSummaries();
+      const prio = ordered.find((f) => f.isPriority) || ordered[ordered.length - 1];
+      if (!prio) return null;
+      return (
+        this.sql<{ file_id: string; file_name: string; full_text: string }>`
+          SELECT file_id, file_name, full_text FROM creation_files WHERE file_id = ${prio.fileId} LIMIT 1
+        `[0] || null
+      );
+    }
+    const direct = this.sql<{ file_id: string; file_name: string; full_text: string }>`
+      SELECT file_id, file_name, full_text FROM creation_files WHERE file_id = ${hint} LIMIT 1
+    `[0];
+    if (direct) return direct;
+
+    const ordered = this.loadFileSummaries();
+    const numMatch = hint.match(/^(?:#|(?:fichier|document|doc|numero|num|n°)\s*)?(\d{1,2})$/i);
+    if (numMatch) {
+      const byIdx = ordered[Number(numMatch[1]) - 1];
+      if (byIdx) {
+        return (
+          this.sql<{ file_id: string; file_name: string; full_text: string }>`
+            SELECT file_id, file_name, full_text FROM creation_files WHERE file_id = ${byIdx.fileId} LIMIT 1
+          `[0] || null
+        );
+      }
+    }
+
+    const all = this.sql<{ file_id: string; file_name: string; full_text: string }>`
+      SELECT file_id, file_name, full_text FROM creation_files
+    `;
+    const needle = normalizeForMatch(hint);
+    return all.find((r) => normalizeForMatch(r.file_name).includes(needle)) || null;
+  }
+
+  /**
+   * LES YEUX SUR LE DOCUMENT : inspecte visuellement une page/schéma précis depuis le R2 privé du compte,
+   * met en cache la description dans le DO isolé du compte (0 partage inter-comptes).
+   */
+  private async inspectStoredVisual(params: {
+    fileId: string;
+    fileName: string;
+    pageOrVisualIndex?: number;
+    question?: string;
+  }): Promise<{ ok: boolean; label?: string; pageNumber?: number | null; description?: string; fromCache?: boolean; error?: string }> {
+    const ownerUserId = this.getMeta("owner_user_id");
+    if (!ownerUserId || !this.env.BUCKET) {
+      return { ok: false, error: "Stockage visuel non disponible." };
+    }
+    const safeOwnerPrefix = `users/${ownerUserId.replace(/[^a-zA-Z0-9._-]/g, "_")}/`;
+    const visuals = this.listVisualsForFile(params.fileId);
+    if (visuals.length === 0) {
+      return { ok: false, error: "Aucun schéma ou page visuelle indexée pour ce fichier." };
+    }
+
+    let chosen = visuals[0];
+    if (params.pageOrVisualIndex && params.pageOrVisualIndex >= 1) {
+      const byPage = visuals.find((v) => v.pageNumber === params.pageOrVisualIndex);
+      const byIndex = visuals.find((v) => v.visualIndex === params.pageOrVisualIndex);
+      chosen = byPage || byIndex || visuals[0];
+    }
+
+    // Contrôle strict d'isolation par compte propriétaire avant toute lecture R2
+    if (!chosen.r2Key.startsWith(safeOwnerPrefix)) {
+      return { ok: false, error: "Accès refusé (isolation stricte par compte)." };
+    }
+
+    if (chosen.visionDescription && (!params.question || params.question.trim().length < 6)) {
+      return {
+        ok: true,
+        label: chosen.label,
+        pageNumber: chosen.pageNumber,
+        description: chosen.visionDescription,
+        fromCache: true,
+      };
+    }
+
+    try {
+      const obj = await this.env.BUCKET.get(chosen.r2Key);
+      if (!obj) {
+        return { ok: false, error: "Image source introuvable dans l'espace privé." };
+      }
+      const bytes = new Uint8Array(await obj.arrayBuffer());
+      const dataUrl = this.encodeBytesToDataUrl(bytes, chosen.mimeType || "image/jpeg");
+      const visionRes = await this.extractVisualContentWithActiveModel({
+        fileName: `${params.fileName} — ${chosen.label}`,
+        imageDataUrls: [dataUrl],
+        focusQuestion: params.question,
+      });
+      if (!visionRes.text) {
+        return { ok: false, error: visionRes.error || "Analyse visuelle impossible sur cette page." };
+      }
+
+      if (!chosen.visionDescription) {
+        this.sql`
+          UPDATE creation_file_visuals
+          SET vision_description = ${visionRes.text.slice(0, 12_000)}, analyzed_at = ${Date.now()}
+          WHERE visual_id = ${chosen.visualId}
+        `;
+      }
+      return {
+        ok: true,
+        label: chosen.label,
+        pageNumber: chosen.pageNumber,
+        description: visionRes.text,
+        fromCache: false,
+      };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || "Erreur d'inspection visuelle") };
+    }
+  }
+
   @callable()
   async upsertFile(input: {
     fileId: string;
@@ -632,7 +922,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     mimeType?: string;
     extractedText?: string;
     imageBase64?: string;
-    documentImages?: Array<{ base64: string; mimeType?: string; name?: string }>;
+    documentImages?: Array<{ base64: string; mimeType?: string; name?: string; pageNumber?: number }>;
     pageCount?: number;
     setAsPriority?: boolean;
   }): Promise<{
@@ -660,13 +950,36 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     let analyzedBy: string | undefined;
 
     const visualDataUrls: string[] = [];
+    const visualEntriesToStore: Array<{ dataUrl: string; pageNumber?: number; label: string; mimeType: string }> = [];
     const mainImg = this.normalizeVisualDataUrl(input?.imageBase64, mimeType || "image/jpeg");
-    if (mainImg) visualDataUrls.push(mainImg);
+    if (mainImg) {
+      visualDataUrls.push(mainImg);
+      visualEntriesToStore.push({
+        dataUrl: mainImg,
+        pageNumber: 1,
+        label: fileName,
+        mimeType: mimeType || "image/jpeg",
+      });
+    }
     if (Array.isArray(input?.documentImages)) {
-      for (const p of input.documentImages.slice(0, 4)) {
-        if (visualDataUrls.length >= 4) break;
+      for (let i = 0; i < Math.min(10, input.documentImages.length); i++) {
+        const p = input.documentImages[i];
         const norm = this.normalizeVisualDataUrl(p?.base64, p?.mimeType || "image/jpeg");
-        if (norm) visualDataUrls.push(norm);
+        if (!norm) continue;
+        if (visualDataUrls.length < 4) visualDataUrls.push(norm);
+        const inferredPage =
+          typeof p?.pageNumber === "number" && p.pageNumber >= 1
+            ? p.pageNumber
+            : (() => {
+                const pm = String(p?.name || "").match(/(?:Page|Diapositive|Sch[eé]ma[^0-9]*#?)\s*(\d{1,3})/i);
+                return pm ? Number(pm[1]) : i + 1;
+              })();
+        visualEntriesToStore.push({
+          dataUrl: norm,
+          pageNumber: inferredPage,
+          label: String(p?.name || `Visuel #${i + 1}`).trim(),
+          mimeType: p?.mimeType || "image/jpeg",
+        });
       }
     }
 
@@ -719,6 +1032,15 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         last_used_at = ${now}
     `;
 
+    // Sauvegarder les schémas/pages visuelles dans le coffre-fort R2 privé de ce compte (0 crédit consommé tant qu'ils ne sont pas inspectés)
+    if (visualEntriesToStore.length > 0) {
+      await this.storeFileVisualsInPrivateR2({
+        fileId,
+        fileName,
+        visuals: visualEntriesToStore,
+      }).catch(() => {});
+    }
+
     const files = this.syncFilesIntoState();
     const priority = files.find((f) => f.isPriority) || files[files.length - 1] || null;
     return {
@@ -751,6 +1073,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     const fileId = String(input?.fileId || "").trim();
     if (fileId) {
       this.sql`DELETE FROM creation_files WHERE file_id = ${fileId}`;
+      await this.deleteFileVisualsFromPrivateR2(fileId).catch(() => {});
       // Si le fichier supprimé était prioritaire, promouvoir automatiquement le DERNIER fichier restant (le plus récent)
       const remaining = this.loadFileSummaries();
       if (remaining.length > 0 && !remaining.some((f) => f.isPriority)) {
@@ -1025,6 +1348,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     this.ensureTables();
     this.sql`DELETE FROM creation_files`;
     this.sql`DELETE FROM creation_artifacts`;
+    await this.deleteFileVisualsFromPrivateR2().catch(() => {});
     try {
       this.sql`DELETE FROM cf_ai_chat_messages`;
     } catch {}
@@ -1252,13 +1576,86 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
           userPrompt
         );
 
+      const buildSmartExcerptForFile = (full: string, fileName: string, maxChars: number) => {
+        if (!full) return { excerpt: "", outline: "", scopeLabel: "", wantsVisual: false, requestedVisualPage: null as number | null };
+        const sections = parseDocumentIntoSections(full, fileName);
+        const scope = extractUserScopeFocus(userPrompt, sections, maxChars);
+        const outline = sections.length >= 3 ? buildDocumentOutline(sections, 90) : "";
+
+        if (scope.scoped && scope.focusedText) {
+          return {
+            excerpt: `[🎯 PORTÉE CIBLÉE PAR L'UTILISATEUR : ${scope.scopeLabel}]\n${scope.focusedText}`,
+            outline,
+            scopeLabel: scope.scopeLabel,
+            wantsVisual: scope.wantsVisualInspection,
+            requestedVisualPage: scope.requestedVisualPageNumber,
+          };
+        }
+
+        if (full.length <= maxChars) {
+          return {
+            excerpt: full,
+            outline,
+            scopeLabel: "",
+            wantsVisual: scope.wantsVisualInspection,
+            requestedVisualPage: scope.requestedVisualPageNumber,
+          };
+        }
+
+        // Document long : combiner l'intro + les meilleures sections BM25 correspondant à la question de l'utilisateur
+        const bm25Hits = searchSectionsBm25(sections, userPrompt, 4);
+        const introBudget = Math.min(4_500, Math.floor(maxChars * 0.3));
+        const intro = full.slice(0, introBudget).trim();
+        if (bm25Hits.length > 0) {
+          const hitBlocks = bm25Hits
+            .map(
+              (h) =>
+                `[${h.section.unitType === "page" ? `Page ${h.section.pageNumber ?? h.section.index}` : h.section.title}${h.section.hasVisual ? " | Schéma/Visuel" : ""}]\n${h.snippet}`
+            )
+            .join("\n---\n");
+          return {
+            excerpt: `${intro}\n\n[PASSAGES PERTINENTS RETROUVÉS DANS LE DOCUMENT (BM25)]\n${hitBlocks}`.slice(0, maxChars),
+            outline,
+            scopeLabel: "",
+            wantsVisual: scope.wantsVisualInspection,
+            requestedVisualPage: scope.requestedVisualPageNumber ?? (bm25Hits.find((h) => h.section.hasVisual)?.section.pageNumber ?? null),
+          };
+        }
+        return {
+          excerpt: full.slice(0, maxChars),
+          outline,
+          scopeLabel: "",
+          wantsVisual: scope.wantsVisualInspection,
+          requestedVisualPage: scope.requestedVisualPageNumber,
+        };
+      };
+
       let explicitTargetExcerpt = "";
+      let activeDocOutline = "";
+      let activeVisualAnalysisBlock = "";
+      let activeVisualCatalogNote = "";
+
+      const primaryActiveForEyes = explicitTarget?.file || priorityFile || null;
+
       if (explicitTarget && (!priorityFile || explicitTarget.file.fileId !== priorityFile.fileId)) {
         const rows = this.sql<{ full_text: string }>`
           SELECT full_text FROM creation_files WHERE file_id = ${explicitTarget.file.fileId} LIMIT 1
         `;
         const full = String(rows[0]?.full_text || "");
-        explicitTargetExcerpt = full.slice(0, isVoiceMode ? 8_000 : 18_000);
+        const smart = buildSmartExcerptForFile(full, explicitTarget.file.fileName, isVoiceMode ? 8_000 : 18_000);
+        explicitTargetExcerpt = smart.excerpt;
+        if (smart.outline) activeDocOutline = smart.outline;
+        if (smart.wantsVisual) {
+          const vis = await this.inspectStoredVisual({
+            fileId: explicitTarget.file.fileId,
+            fileName: explicitTarget.file.fileName,
+            pageOrVisualIndex: smart.requestedVisualPage ?? undefined,
+            question: userPrompt,
+          });
+          if (vis.ok && vis.description) {
+            activeVisualAnalysisBlock = `\n\n[👁️ INSPECTION VISUELLE DIRECTE DU SCHÉMA (${vis.label || "Page visuelle"})] :\n${vis.description}`;
+          }
+        }
       }
 
       let priorityTextExcerpt = "";
@@ -1267,7 +1664,33 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
           SELECT full_text FROM creation_files WHERE file_id = ${priorityFile.fileId} LIMIT 1
         `;
         const full = String(rows[0]?.full_text || "");
-        priorityTextExcerpt = full.slice(0, explicitTargetExcerpt ? 5_000 : isVoiceMode ? 6_000 : 18_000);
+        const smart = buildSmartExcerptForFile(
+          full,
+          priorityFile.fileName,
+          explicitTargetExcerpt ? 5_000 : isVoiceMode ? 6_000 : 18_000
+        );
+        priorityTextExcerpt = smart.excerpt;
+        if (!activeDocOutline && smart.outline) activeDocOutline = smart.outline;
+        if (!activeVisualAnalysisBlock && smart.wantsVisual && (!explicitTarget || explicitTarget.file.fileId === priorityFile.fileId)) {
+          const vis = await this.inspectStoredVisual({
+            fileId: priorityFile.fileId,
+            fileName: priorityFile.fileName,
+            pageOrVisualIndex: smart.requestedVisualPage ?? undefined,
+            question: userPrompt,
+          });
+          if (vis.ok && vis.description) {
+            activeVisualAnalysisBlock = `\n\n[👁️ INSPECTION VISUELLE DIRECTE DU SCHÉMA (${vis.label || "Page visuelle"})] :\n${vis.description}`;
+          }
+        }
+      }
+
+      if (primaryActiveForEyes && voiceNeedsCourseContext) {
+        const visualsMeta = this.listVisualsForFile(primaryActiveForEyes.fileId);
+        if (visualsMeta.length > 0) {
+          activeVisualCatalogNote = `\n\n[👁️ SCHÉMAS / PAGES VISUELLES CONSULTABLES SUR « ${primaryActiveForEyes.fileName} » via l'outil \`inspect_visual_page\`] :\n${visualsMeta
+            .map((v) => `- Visuel #${v.visualIndex}${v.pageNumber ? ` (Page/Diapo ${v.pageNumber})` : ""} : ${v.label}`)
+            .join("\n")}`;
+        }
       }
 
       const invokedExcerpts: string[] = [];
@@ -1341,7 +1764,13 @@ RÈGLES DE CONVERSATION ET DE QUALITÉ :
 2. Adapte ta longueur : pour une salutation ou une discussion libre, réponds simplement en 1 à 4 phrases chaleureuses et tranquilles (sans proposer d'exercices ou de QCM non demandés).
 3. EXPLICATION DIRECTE DU COURS : si l'utilisateur te demande d'expliquer, de résumer ou de clarifier son cours ou un document (« explique-moi le cours », « de quoi ça parle », « aide-moi à comprendre »), EXPLIQUE DIRECTEMENT le contenu réel du fichier ciblé (ou du fichier prioritaire par défaut) de façon claire, vivante et structurée (en français naturel, avec des exemples concrets et formules si utiles). Ne réponds JAMAIS « dis-moi quelle création tu veux faire » quand il te demande une explication !
 4. Ne redis JAMAIS « J'ai bien reçu votre document » sur les messages suivants : réponds directement à la personne.
-5. FIDÉLITÉ AU COURS QUAND L'UTILISATEUR EN PARLE : dès que l'utilisateur pose une question sur un document ou demande une création, base-toi sur les vraies définitions, formules et exemples du fichier (appelle \`read_file_content\` ou \`search_conversation_files\` si le cours est long). Ne mentionne pas le document s'il parle d'autre chose.${voiceModeDirective}
+5. FIDÉLITÉ AU COURS, PAGES CIBLÉES & YEUX VISUELS :
+   - Tu disposes de vrais « bras & yeux » sur TOUS les formats (PDF, Word, PowerPoint, Excel, texte) :
+     * \`get_document_outline\` : consulte 100 % des pages, diapositives, feuilles ou chapitres du fichier.
+     * \`read_document_pages\` : lit précisément une plage de pages/diapositives/sections (ex: pages 12 à 18) sans relire tout le fichier.
+     * \`search_conversation_files\` : recherche BM25 sur 100 % des pages avec numéro de page exact.
+     * \`inspect_visual_page\` : **tes YEUX** pour regarder visuellement une page contenant un schéma, circuit, courbe ou tableau et l'expliquer fidèlement !
+   - Si l'utilisateur demande une partie précise (« la partie reproduction », « pages 10 à 14 », « explique-moi ce schéma »), concentre-toi UNIQUEMENT sur cette partie/page et utilise \`read_document_pages\` ou \`inspect_visual_page\` dès que nécessaire. Ne mentionne pas le document s'il parle d'autre chose.${voiceModeDirective}
 
 GESTION INTELLIGENTE DES FICHIERS DE LA CONVERSATION (NUMÉROTÉS #1, #2, #3...) :
 ${catalogLines}
@@ -1350,7 +1779,7 @@ RÈGLE DE PRIORITÉ ET DE CIBLAGE :
 - Le fichier marqué ⭐ [PRIORITAIRE ACTUEL] est la source par défaut uniquement quand l'utilisateur ne précise pas un autre fichier.
 - Tu connais l'existence de TOUS les fichiers numérotés (#1, #2, #3...) listés ci-dessus.
 - Si l'utilisateur désigne un fichier précis par son numéro (« fichier numéro 1 », « #2 », « premier fichier ») ou par son nom, travaille et crée EXCLUSIVEMENT sur ce fichier (appelle \`read_file_content\` si besoin) sans jamais lui demander de le renvoyer.${explicitTargetDirective}
-${priorityFile && priorityTextExcerpt ? `\n\n[CONTENU DU FICHIER PRIORITAIRE ACTUEL : « ${priorityFile.fileName} » (id: ${priorityFile.fileId})]\n${priorityTextExcerpt}` : ""}
+${priorityFile && priorityTextExcerpt ? `\n\n[CONTENU DU FICHIER PRIORITAIRE ACTUEL : « ${priorityFile.fileName} » (id: ${priorityFile.fileId})]\n${priorityTextExcerpt}` : ""}${activeDocOutline ? `\n\n[📑 SOMMAIRE COMPLET DES PAGES / SECTIONS DU DOCUMENT ACTIF]\n${activeDocOutline}` : ""}${activeVisualCatalogNote}${activeVisualAnalysisBlock}
 ${invokedExcerpts.length > 0 ? `\n\n${invokedExcerpts.join("\n\n")}` : ""}
 ${recentCreationsNote}
 
@@ -1448,39 +1877,155 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
           },
         }),
 
+        get_document_outline: tool({
+          description:
+            "Retourne le plan complet (100 % des pages, diapositives, feuilles ou chapitres) d'un fichier de la conversation, ainsi que la liste des schémas/pages visuelles consultables avec `inspect_visual_page`.",
+          inputSchema: z.object({
+            fileId: z.string().optional().describe("Optionnel : fileId, nom ou numéro (#1, #2...). Par défaut : le fichier prioritaire."),
+          }),
+          execute: async ({ fileId }) => {
+            this.ensureTables();
+            const targetRow = this.resolveFileRowByHint(fileId);
+            if (!targetRow) return { found: false, error: "Aucun fichier correspondant dans cette conversation." };
+            const sections = parseDocumentIntoSections(targetRow.full_text, targetRow.file_name);
+            const visuals = this.listVisualsForFile(targetRow.file_id);
+            return {
+              found: true,
+              fileId: targetRow.file_id,
+              fileName: targetRow.file_name,
+              totalUnits: sections.length,
+              totalChars: targetRow.full_text.length,
+              outline: buildDocumentOutline(sections, 140),
+              visuals: visuals.map((v) => ({
+                visualIndex: v.visualIndex,
+                pageNumber: v.pageNumber,
+                label: v.label,
+                alreadyAnalyzed: Boolean(v.visionDescription),
+              })),
+            };
+          },
+        }),
+
+        read_document_pages: tool({
+          description:
+            "Lit précisément une page ou une plage de pages / diapositives / sections / feuilles d'un fichier (ex: pages 12 à 18) sans avoir à lire tout le document.",
+          inputSchema: z.object({
+            fileId: z.string().optional().describe("Optionnel : fileId, nom ou #numéro. Par défaut : le fichier prioritaire."),
+            fromPage: z.number().int().min(1).describe("Numéro de la première page/diapositive/section à lire (1-indexé)"),
+            toPage: z.number().int().min(1).optional().describe("Numéro de la dernière page/diapositive/section à lire (max 12 pages par appel)"),
+          }),
+          execute: async ({ fileId, fromPage, toPage }) => {
+            this.ensureTables();
+            const targetRow = this.resolveFileRowByHint(fileId);
+            if (!targetRow) return { found: false, error: "Fichier introuvable." };
+            const sections = parseDocumentIntoSections(targetRow.full_text, targetRow.file_name);
+            const start = Math.max(1, fromPage);
+            const end = Math.min(start + 11, Math.max(start, toPage || start));
+            const matched = sections.filter((s) => {
+              const num = s.pageNumber ?? s.index;
+              return num >= start && num <= end;
+            });
+            if (matched.length === 0) {
+              return {
+                found: true,
+                fileName: targetRow.file_name,
+                totalUnits: sections.length,
+                warning: `Aucune page/section trouvée dans la plage ${start}..${end} (ce fichier comporte ${sections.length} unité(s)).`,
+                content: "",
+              };
+            }
+            const content = matched
+              .map(
+                (s) =>
+                  `[=== ${s.unitType === "page" ? `Page ${s.pageNumber ?? s.index}` : s.title}${s.hasVisual ? " | Schéma/Visuel" : ""} ===]\n${s.text}`
+              )
+              .join("\n\n")
+              .slice(0, 22_000);
+            return {
+              found: true,
+              fileId: targetRow.file_id,
+              fileName: targetRow.file_name,
+              range: `${start}-${end}`,
+              returnedUnits: matched.length,
+              totalUnits: sections.length,
+              hasVisualsInRange: matched.some((s) => s.hasVisual),
+              content,
+            };
+          },
+        }),
+
+        inspect_visual_page: tool({
+          description:
+            "TES YEUX VISUELS : ouvre et analyse visuellement une page PDF à schéma, un schéma Word/PowerPoint ou une image stockée dans l'espace privé du compte pour expliquer un schéma, circuit, courbe, graphique ou tableau.",
+          inputSchema: z.object({
+            fileId: z.string().optional().describe("Optionnel : fileId, nom ou #numéro. Par défaut : le fichier prioritaire."),
+            pageOrVisualIndex: z.number().int().min(1).optional().describe("Numéro de la page/diapositive ou index du visuel (#1, #2...) à regarder"),
+            question: z.string().max(300).optional().describe("Question précise à éclairer sur le schéma (ex: expliquer le montage, lire les valeurs de la courbe)"),
+          }),
+          execute: async ({ fileId, pageOrVisualIndex, question }) => {
+            this.ensureTables();
+            const targetRow = this.resolveFileRowByHint(fileId);
+            if (!targetRow) return { ok: false, error: "Fichier introuvable." };
+            const res = await this.inspectStoredVisual({
+              fileId: targetRow.file_id,
+              fileName: targetRow.file_name,
+              pageOrVisualIndex,
+              question,
+            });
+            if (res.ok && !res.fromCache) {
+              extraToolCredits += 0.35;
+            }
+            return res;
+          },
+        }),
+
         search_conversation_files: tool({
           description:
-            "Recherche un mot-clé, une formule, un théorème ou un exercice dans TOUS les fichiers de la conversation (ou dans un fichier précis).",
+            "Recherche intelligente BM25 d'un mot-clé, d'une partie, d'une formule, d'un schéma ou d'un exercice sur 100 % des pages/sections de TOUS les fichiers de la conversation (retourne le numéro de page/section exact).",
           inputSchema: z.object({
-            query: z.string().min(2).max(160).describe("Mot-clé ou notion à rechercher"),
+            query: z.string().min(2).max(160).describe("Mot-clé, nom de partie ou notion à rechercher"),
             fileId: z.string().optional().describe("Optionnel : restreindre la recherche à un seul fileId"),
           }),
           execute: async ({ query, fileId }) => {
             this.ensureTables();
             const rows = fileId
-              ? this.sql<{ file_id: string; file_name: string; full_text: string }>`
-                  SELECT file_id, file_name, full_text FROM creation_files WHERE file_id = ${fileId}
-                `
+              ? (() => {
+                  const single = this.resolveFileRowByHint(fileId);
+                  return single ? [single] : [];
+                })()
               : this.sql<{ file_id: string; file_name: string; full_text: string }>`
                   SELECT file_id, file_name, full_text FROM creation_files ORDER BY is_priority DESC, last_used_at DESC
                 `;
-            const terms = normalizeForMatch(query).split(" ").filter((t) => t.length >= 2);
-            const hits: Array<{ fileId: string; fileName: string; excerpt: string }> = [];
+
+            const rankedHits: Array<{
+              fileId: string;
+              fileName: string;
+              pageNumber: number | null;
+              sectionIndex: number;
+              sectionTitle: string;
+              hasVisual: boolean;
+              score: number;
+              excerpt: string;
+            }> = [];
 
             for (const row of rows) {
-              const raw = String(row.full_text || "");
-              const lower = normalizeForMatch(raw);
-              for (const term of terms) {
-                const idx = lower.indexOf(term);
-                if (idx >= 0) {
-                  const approxStart = Math.max(0, Math.min(raw.length - 1, idx - 220));
-                  const excerpt = raw.slice(approxStart, approxStart + 900).trim();
-                  hits.push({ fileId: row.file_id, fileName: row.file_name, excerpt });
-                  break;
-                }
+              const sections = parseDocumentIntoSections(String(row.full_text || ""), row.file_name);
+              const hits = searchSectionsBm25(sections, query, 4);
+              for (const h of hits) {
+                rankedHits.push({
+                  fileId: row.file_id,
+                  fileName: row.file_name,
+                  pageNumber: h.section.pageNumber,
+                  sectionIndex: h.section.index,
+                  sectionTitle: h.section.title,
+                  hasVisual: h.section.hasVisual,
+                  score: Number(h.score.toFixed(2)),
+                  excerpt: h.snippet,
+                });
               }
             }
-            return { query, matchCount: hits.length, matches: hits.slice(0, 6) };
+            rankedHits.sort((a, b) => b.score - a.score);
+            return { query, matchCount: rankedHits.length, matches: rankedHits.slice(0, 6) };
           },
         }),
 
@@ -2072,6 +2617,9 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
       // - Discussion sans fichiers : web_search toujours disponible (ou pré-chargé si demande web).
       const fileAndWebTools: ToolSet = {
         list_conversation_files: coreTools.list_conversation_files,
+        get_document_outline: coreTools.get_document_outline,
+        read_document_pages: coreTools.read_document_pages,
+        inspect_visual_page: coreTools.inspect_visual_page,
         read_file_content: coreTools.read_file_content,
         search_conversation_files: coreTools.search_conversation_files,
         web_search: coreTools.web_search,

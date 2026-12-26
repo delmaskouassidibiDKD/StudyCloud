@@ -42,6 +42,7 @@ export async function ensureDocumentIngestionTable(db: any): Promise<void> {
       .prepare(`
         CREATE TABLE IF NOT EXISTS ai_document_ingestions (
           fingerprint TEXT PRIMARY KEY,
+          owner_user_id TEXT DEFAULT '',
           doc_name TEXT DEFAULT '',
           doc_char_len INTEGER DEFAULT 0,
           vision_ocr_text TEXT DEFAULT '',
@@ -55,6 +56,11 @@ export async function ensureDocumentIngestionTable(db: any): Promise<void> {
         )
       `)
       .run();
+    // Migration douce pour les bases existantes sans colonne owner_user_id
+    await db
+      .prepare("ALTER TABLE ai_document_ingestions ADD COLUMN owner_user_id TEXT DEFAULT ''")
+      .run()
+      .catch(() => {});
     ensuredIngestionDbs.add(db as object);
   } catch {
     // Non-bloquant
@@ -81,7 +87,11 @@ export async function computeSha256DocumentFingerprint(params: {
   imageBase64?: string;
   documentImages?: Array<{ base64?: string; name?: string }>;
 }): Promise<string> {
-  const cleanUserId = String(params.userId || "anon").trim().toLowerCase() || "anon";
+  const cleanUserId = String(params.userId || "").trim().toLowerCase();
+  // SÉCURITÉ STRICTE : jamais de cache partagé sans identifiant de compte authentifié (zéro fuite inter-comptes)
+  if (!cleanUserId || cleanUserId === "anon" || cleanUserId === "default-user") {
+    return "";
+  }
   const cleanText = String(params.docContent || "")
     .replace(/\r\n/g, "\n")
     .replace(/[ \t]+/g, " ")
@@ -140,14 +150,16 @@ export async function computeSha256DocumentFingerprint(params: {
 
 export async function getCachedDocumentIngestion(
   db: any,
-  fingerprint: string
+  fingerprint: string,
+  expectedUserId?: string
 ): Promise<CachedDocumentIngestion | null> {
   if (!db || !fingerprint) return null;
+  const cleanExpectedUser = String(expectedUserId || "").trim().toLowerCase();
   try {
     await ensureDocumentIngestionTable(db);
     const row = await db
       .prepare(
-        `SELECT fingerprint, doc_name, doc_char_len, vision_ocr_text, blueprint_json, discipline, is_scientific_or_math, hit_count, saved_vision_calls, updated_at
+        `SELECT fingerprint, owner_user_id, doc_name, doc_char_len, vision_ocr_text, blueprint_json, discipline, is_scientific_or_math, hit_count, saved_vision_calls, updated_at
          FROM ai_document_ingestions
          WHERE fingerprint = ?`
       )
@@ -156,6 +168,11 @@ export async function getCachedDocumentIngestion(
       .catch(() => null);
 
     if (!row) return null;
+    // Isolation stricte par compte : si owner_user_id est renseigné, il doit correspondre exactement au compte appelant
+    const rowOwner = String(row.owner_user_id || "").trim().toLowerCase();
+    if (cleanExpectedUser && rowOwner && rowOwner !== cleanExpectedUser) {
+      return null;
+    }
     const updatedAt = Number(row.updated_at || 0);
     if (Date.now() - updatedAt > INGESTION_TTL_MS) {
       return null;
@@ -198,14 +215,16 @@ export async function getCachedDocumentIngestion(
 export async function saveDocumentVisionOcrCache(params: {
   db: any;
   fingerprint: string;
+  userId?: string;
   docName: string;
   docCharLen?: number;
   visionOcrText: string;
 }): Promise<void> {
-  const { db, fingerprint, docName, docCharLen = 0, visionOcrText } = params;
+  const { db, fingerprint, userId = "", docName, docCharLen = 0, visionOcrText } = params;
   if (!db || !fingerprint || !visionOcrText || visionOcrText.trim().length < 20) return;
   // Ne JAMAIS mettre en cache une réponse de refus OCR ("Je ne peux pas lire cette image...")
   if (isInvalidOcrRefusal(visionOcrText)) return;
+  const cleanOwner = String(userId || "").trim().toLowerCase();
   try {
     await ensureDocumentIngestionTable(db);
     const now = Date.now();
@@ -213,16 +232,17 @@ export async function saveDocumentVisionOcrCache(params: {
     await db
       .prepare(`
         INSERT INTO ai_document_ingestions (
-          fingerprint, doc_name, doc_char_len, vision_ocr_text, created_at, updated_at
+          fingerprint, owner_user_id, doc_name, doc_char_len, vision_ocr_text, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(fingerprint) DO UPDATE SET
+          owner_user_id = CASE WHEN excluded.owner_user_id != '' THEN excluded.owner_user_id ELSE ai_document_ingestions.owner_user_id END,
           doc_name = CASE WHEN excluded.doc_name != '' THEN excluded.doc_name ELSE ai_document_ingestions.doc_name END,
           doc_char_len = MAX(ai_document_ingestions.doc_char_len, excluded.doc_char_len),
           vision_ocr_text = excluded.vision_ocr_text,
           updated_at = excluded.updated_at
       `)
-      .bind(fingerprint, String(docName || "").slice(0, 200), docCharLen, safeVision, now, now)
+      .bind(fingerprint, cleanOwner, String(docName || "").slice(0, 200), docCharLen, safeVision, now, now)
       .run();
   } catch {
     // Non-bloquant
@@ -232,22 +252,25 @@ export async function saveDocumentVisionOcrCache(params: {
 export async function saveDocumentBlueprintCache(params: {
   db: any;
   fingerprint: string;
+  userId?: string;
   docName: string;
   docCharLen: number;
   blueprint: DocumentBlueprint;
 }): Promise<void> {
-  const { db, fingerprint, docName, docCharLen, blueprint } = params;
+  const { db, fingerprint, userId = "", docName, docCharLen, blueprint } = params;
   if (!db || !fingerprint || !blueprint) return;
+  const cleanOwner = String(userId || "").trim().toLowerCase();
   try {
     await ensureDocumentIngestionTable(db);
     const now = Date.now();
     await db
       .prepare(`
         INSERT INTO ai_document_ingestions (
-          fingerprint, doc_name, doc_char_len, blueprint_json, discipline, is_scientific_or_math, created_at, updated_at
+          fingerprint, owner_user_id, doc_name, doc_char_len, blueprint_json, discipline, is_scientific_or_math, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(fingerprint) DO UPDATE SET
+          owner_user_id = CASE WHEN excluded.owner_user_id != '' THEN excluded.owner_user_id ELSE ai_document_ingestions.owner_user_id END,
           doc_name = CASE WHEN excluded.doc_name != '' THEN excluded.doc_name ELSE ai_document_ingestions.doc_name END,
           doc_char_len = MAX(ai_document_ingestions.doc_char_len, excluded.doc_char_len),
           blueprint_json = excluded.blueprint_json,
@@ -257,6 +280,7 @@ export async function saveDocumentBlueprintCache(params: {
       `)
       .bind(
         fingerprint,
+        cleanOwner,
         String(docName || "").slice(0, 200),
         docCharLen,
         JSON.stringify(blueprint),

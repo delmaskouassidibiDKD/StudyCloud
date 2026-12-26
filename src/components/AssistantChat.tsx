@@ -5020,7 +5020,7 @@ export function AssistantChat({
       let extractedText =
         getCachedSessionExtractedText(convId, stableId) ||
         String((it as any)?.textContent || (it as any)?.content || (it as any)?.rawText || '').trim();
-      let documentImagesPayload: Array<{ base64: string; mimeType?: string; name?: string }> | undefined;
+      let documentImagesPayload: Array<{ base64: string; mimeType?: string; name?: string; pageNumber?: number }> | undefined;
       let agentVisionSucceeded = false;
       let agentVisionError = '';
 
@@ -5112,13 +5112,23 @@ export function AssistantChat({
               extractedText = candidate;
             }
             if (Array.isArray(details?.documentImages) && details.documentImages.length > 0) {
-              documentImagesPayload = details.documentImages.slice(0, 4).map((img: any, idx: number) => ({
+              documentImagesPayload = details.documentImages.slice(0, 8).map((img: any, idx: number) => ({
                 base64: String(img?.base64 || ''),
                 mimeType: String(img?.mimeType || 'image/jpeg'),
                 name: String(img?.name || `${fileName} - page ${idx + 1}`),
+                ...(Number.isFinite(Number(img?.pageNumber)) ? { pageNumber: Number(img.pageNumber) } : {}),
               })).filter((img) => img.base64.length > 50);
             }
           } catch {}
+        } else if (!itemIsImage && !documentImagesPayload && Array.isArray((it as any)?.documentImages) && (it as any).documentImages.length > 0) {
+          // Même pour les documents riches en texte (PDF avec schémas, Word, PowerPoint),
+          // transmettre les visuels/schémas extraits afin que l'agent puisse les inspecter à la demande (sans coût tant qu'il ne les ouvre pas).
+          documentImagesPayload = (it as any).documentImages.slice(0, 8).map((img: any, idx: number) => ({
+            base64: String(img?.base64 || ''),
+            mimeType: String(img?.mimeType || 'image/jpeg'),
+            name: String(img?.name || `${fileName} - visuel ${idx + 1}`),
+            ...(Number.isFinite(Number(img?.pageNumber)) ? { pageNumber: Number(img.pageNumber) } : {}),
+          })).filter((img: any) => img.base64.length > 50);
         }
 
         if (isCancelled()) {
@@ -5197,7 +5207,7 @@ export function AssistantChat({
               mimeType: String(preparedImg?.mimeType || it.type || it.mimeType || ''),
               extractedText: finalText,
               imageBase64: allowDirectFileVision ? preparedImg?.base64 : undefined,
-              documentImages: allowDirectFileVision ? documentImagesPayload : undefined,
+              documentImages: documentImagesPayload,
               pageCount: Number((it as any)?.pageCount || (it as any)?.totalPages || 0),
               setAsPriority: isHead,
             };

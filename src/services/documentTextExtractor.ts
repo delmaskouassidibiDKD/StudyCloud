@@ -502,84 +502,123 @@ export async function extractDocumentText(item: any): Promise<string> {
         ].filter((v) => typeof v === 'number')
       );
 
-      // Extraction parallèle jusqu'à 80 pages + inspection des images intégrées sur les 20 premières pages
-      const pagesToExtract = Math.min(pdf.numPages, 80);
-      const pageResults = await Promise.all(
-        Array.from({ length: pagesToExtract }, async (_, idx) => {
-          const i = idx + 1;
-          try {
-            const page = await pdf.getPage(i);
-            const content = await page.getTextContent();
-            const pageText = (content.items || [])
-              .map((it: any) => it.str)
-              .filter(Boolean)
-              .join(' ')
-              .replace(/\s+/g, ' ')
-              .trim();
+      // Extraction par lots parallèles jusqu'à 200 pages + détection des schémas/images sur 100 % des pages
+      const pagesToExtract = Math.min(pdf.numPages, 200);
+      const PDF_BATCH_SIZE = 20;
+      const pageResults: Array<{
+        pageNum: number;
+        text: string;
+        rawLen: number;
+        hasEmbeddedImage: boolean;
+        isLowTextOrScanned: boolean;
+      }> = [];
 
-            let hasEmbeddedImage = false;
-            if (i <= 20 && IMAGE_OPS.size > 0 && typeof page.getOperatorList === 'function') {
-              try {
-                const opList = await page.getOperatorList();
-                const fnArr = opList?.fnArray || [];
-                for (let k = 0; k < fnArr.length; k++) {
-                  if (IMAGE_OPS.has(fnArr[k])) {
-                    hasEmbeddedImage = true;
-                    break;
+      for (let startPage = 1; startPage <= pagesToExtract; startPage += PDF_BATCH_SIZE) {
+        const endPage = Math.min(pagesToExtract, startPage + PDF_BATCH_SIZE - 1);
+        const batchNums = Array.from({ length: endPage - startPage + 1 }, (_, k) => startPage + k);
+        const batchRes = await Promise.all(
+          batchNums.map(async (i) => {
+            try {
+              const page = await pdf.getPage(i);
+              const content = await page.getTextContent();
+              const pageText = (content.items || [])
+                .map((it: any) => it.str)
+                .filter(Boolean)
+                .join(' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+              let hasEmbeddedImage = false;
+              if (IMAGE_OPS.size > 0 && typeof page.getOperatorList === 'function') {
+                try {
+                  const opList = await page.getOperatorList();
+                  const fnArr = opList?.fnArray || [];
+                  for (let k = 0; k < fnArr.length; k++) {
+                    if (IMAGE_OPS.has(fnArr[k])) {
+                      hasEmbeddedImage = true;
+                      break;
+                    }
                   }
-                }
-              } catch {}
-            }
+                } catch {}
+              }
 
-            const isLowTextOrScanned = pageText.length < 150;
-            return {
-              pageNum: i,
-              text: pageText ? `\n[--- Page ${i} / ${pdf.numPages} ---]\n${pageText}\n` : '',
-              rawLen: pageText.length,
-              hasEmbeddedImage,
-              isLowTextOrScanned,
-            };
-          } catch (pageErr) {
-            console.warn(`[Extractor] Erreur extraction page ${i}:`, pageErr);
-            return {
-              pageNum: i,
-              text: '',
-              rawLen: 0,
-              hasEmbeddedImage: false,
-              isLowTextOrScanned: true,
-            };
-          }
-        })
-      );
+              const isLowTextOrScanned = pageText.length < 150;
+              const visualTag = hasEmbeddedImage ? ' | Schéma/Visuel' : '';
+              return {
+                pageNum: i,
+                text: pageText
+                  ? `\n[--- Page ${i} / ${pdf.numPages}${visualTag} ---]\n${pageText}\n`
+                  : hasEmbeddedImage || isLowTextOrScanned
+                  ? `\n[--- Page ${i} / ${pdf.numPages} | Page visuelle / Schéma ---]\n`
+                  : '',
+                rawLen: pageText.length,
+                hasEmbeddedImage,
+                isLowTextOrScanned,
+              };
+            } catch (pageErr) {
+              console.warn(`[Extractor] Erreur extraction page ${i}:`, pageErr);
+              return {
+                pageNum: i,
+                text: '',
+                rawLen: 0,
+                hasEmbeddedImage: false,
+                isLowTextOrScanned: true,
+              };
+            }
+          })
+        );
+        pageResults.push(...batchRes);
+      }
       fullText = pageResults.map((r) => r.text).join('');
       const cleanResultPreview = fullText.trim();
 
-      // 1. Rendu visuel Canvas intelligent (RAPIDE) :
-      //    - Uniquement sur les pages scannées / pauvres en texte, ou si explicitCanvasRequested ET peu de texte
-      //    - Plafonné à 4 pages max (~1100px) pour diviser par 4 le temps d'analyse tout en gardant les schémas lisibles
+      // 1. Rendu visuel Canvas intelligent (LES YEUX SUR LE PDF) :
+      //    - Capture jusqu'à 8 pages clés : pages scannées (< 150 car.) ET pages contenant un schéma/circuit/graphique
+      //      (même sur un PDF riche en texte !), réparties sur tout le document pour ne jamais rater un schéma important.
       const explicitCanvasRequested = (item as any)._needsCanvas === true;
       const isTextRichPdf = cleanResultPreview.length >= 600;
-      const priorityVisualPages: number[] = [];
+      const scannedPages: number[] = [];
+      const diagramPages: number[] = [];
       for (const r of pageResults) {
-        if (r.isLowTextOrScanned || (!isTextRichPdf && r.hasEmbeddedImage)) {
-          priorityVisualPages.push(r.pageNum);
+        if (r.isLowTextOrScanned) {
+          scannedPages.push(r.pageNum);
+        } else if (r.hasEmbeddedImage) {
+          diagramPages.push(r.pageNum);
         }
       }
-      if (explicitCanvasRequested && !isTextRichPdf && priorityVisualPages.length < 3) {
+      if (explicitCanvasRequested && !isTextRichPdf && scannedPages.length < 3) {
         for (let pNum = 1; pNum <= Math.min(pdf.numPages, 3); pNum++) {
-          if (!priorityVisualPages.includes(pNum)) {
-            priorityVisualPages.push(pNum);
+          if (!scannedPages.includes(pNum)) {
+            scannedPages.push(pNum);
           }
         }
       }
 
-      const maxVisualPages = Math.min(4, priorityVisualPages.length);
-      const selectedVisualPages = priorityVisualPages.slice(0, maxVisualPages).sort((a, b) => a - b);
-      const docImages: Array<{ base64: string; mimeType: string; name: string }> = [];
+      const pickBalancedPages = (pages: number[], limit: number): number[] => {
+        if (pages.length <= limit) return pages;
+        if (limit <= 0) return [];
+        const picked: number[] = [];
+        for (let idx = 0; idx < limit; idx++) {
+          const pos = Math.round((idx * (pages.length - 1)) / Math.max(1, limit - 1));
+          const candidate = pages[pos];
+          if (candidate !== undefined && !picked.includes(candidate)) {
+            picked.push(candidate);
+          }
+        }
+        return picked;
+      };
+
+      const MAX_PDF_VISUAL_PAGES = 8;
+      const chosenScanned = pickBalancedPages(scannedPages, Math.min(5, MAX_PDF_VISUAL_PAGES));
+      const remainingVisualSlots = Math.max(0, MAX_PDF_VISUAL_PAGES - chosenScanned.length);
+      const chosenDiagrams = pickBalancedPages(
+        diagramPages.filter((p) => !chosenScanned.includes(p)),
+        remainingVisualSlots
+      );
+      const selectedVisualPages = [...chosenScanned, ...chosenDiagrams].sort((a, b) => a - b);
+      const docImages: Array<{ base64: string; mimeType: string; name: string; pageNumber?: number }> = [];
 
       if (selectedVisualPages.length > 0 && typeof document !== 'undefined') {
-        // Rendu des pages visuelles en parallèle (canvas indépendants) plutôt
-        // qu'en séquence : l'ordre est préservé par Promise.all.
         const renderedPages = await Promise.all(
           selectedVisualPages.map(async (pNum) => {
             try {
@@ -602,6 +641,7 @@ export async function extractDocumentText(item: any): Promise<string> {
                   base64: pageDataUrl,
                   mimeType: 'image/jpeg',
                   name: `Page ${pNum}/${pdf.numPages} - ${item.name || 'Document'}`,
+                  pageNumber: pNum,
                 };
               }
               return null;
@@ -662,30 +702,77 @@ export async function extractDocumentText(item: any): Promise<string> {
       return cleanResult;
     }
 
-    // Cas 2 : Fichiers Word (.docx) avec extraction de texte et de TOUS les schémas/dessins intégrés
+    // Cas 2 : Fichiers Word (.docx) — préservation des titres/sections via mammoth.convertToHtml + extraction des schémas/images
     if (fileName.endsWith('.docx') || item.type?.includes('wordprocessingml') || item.extension?.toLowerCase() === 'docx') {
-      const res = await mammoth.extractRawText({ arrayBuffer });
-      let cleanResult = (res.value || '').trim() || `[Document Word ${item.name || 'Cours'}]`;
+      let structuredWordText = '';
+      try {
+        const htmlRes = await mammoth.convertToHtml({ arrayBuffer });
+        const html = String(htmlRes?.value || '').trim();
+        if (html) {
+          let secCounter = 0;
+          structuredWordText = html
+            .replace(/<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, _lvl, inner) => {
+              const title = decodeXmlEntities(String(inner || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+              if (!title) return '\n';
+              secCounter++;
+              return `\n\n[--- Section ${secCounter} : ${title} ---]\n`;
+            })
+            .replace(/<tr[^>]*>([\s\S]*?)<\/tr>/gi, (_m, rowInner) => {
+              const cells = Array.from(String(rowInner || '').matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)).map((cm) =>
+                decodeXmlEntities(String(cm[1] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+              );
+              return cells.length > 0 ? `\n| ${cells.join(' | ')} |` : '\n';
+            })
+            .replace(/<li[^>]*>/gi, '\n• ')
+            .replace(/<\/(?:p|div|li|tr|table|ul|ol)>/gi, '\n')
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<[^>]+>/g, '')
+            .replace(/[ \t]+/g, ' ')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+          structuredWordText = decodeXmlEntities(structuredWordText);
+        }
+      } catch {}
+
+      if (!structuredWordText || structuredWordText.length < 20) {
+        const res = await mammoth.extractRawText({ arrayBuffer });
+        structuredWordText = (res.value || '').trim();
+      }
+      let cleanResult = structuredWordText || `[Document Word ${item.name || 'Cours'}]`;
 
       // Extraction des schémas, dessins et images intégrés au document Word (.docx) via JSZip
-      const docImages: Array<{ base64: string; mimeType: string; name: string }> = [];
+      // (filtrage des minuscules icônes décoratives < 4 Ko pour garder les vrais schémas pédagogiques)
+      const docImages: Array<{ base64: string; mimeType: string; name: string; pageNumber?: number }> = [];
       try {
         const zip = await JSZip.loadAsync(arrayBuffer);
-        const imageFiles = Object.keys(zip.files).filter(k => 
-          /^word\/media\/.+\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(k)
-        );
-        for (const imgKey of imageFiles.slice(0, 10)) { // Jusqu'à 10 schémas/images
+        const imageFiles = Object.keys(zip.files)
+          .filter(k => /^word\/media\/.+\.(png|jpe?g|webp|gif|bmp)$/i.test(k))
+          .sort((a, b) => {
+            const nA = parseInt(a.match(/(\d+)/)?.[1] || '0', 10);
+            const nB = parseInt(b.match(/(\d+)/)?.[1] || '0', 10);
+            return nA - nB;
+          });
+        let visualNum = 0;
+        for (const imgKey of imageFiles) {
+          if (docImages.length >= 10) break;
           try {
             const file = zip.files[imgKey];
             const imgBlob = await file.async('blob');
+            if (imgBlob.size < 4096 && imageFiles.length > 4) continue;
             const b64 = await blobToBase64(imgBlob);
             if (b64) {
+              visualNum++;
               const mime = imgKey.toLowerCase().endsWith('.png')
                 ? 'image/png'
                 : imgKey.toLowerCase().endsWith('.webp')
                 ? 'image/webp'
                 : 'image/jpeg';
-              docImages.push({ base64: b64, mimeType: mime, name: imgKey });
+              docImages.push({
+                base64: b64,
+                mimeType: mime,
+                name: `Schéma Word #${visualNum} (${imgKey.split('/').pop() || imgKey})`,
+                pageNumber: visualNum,
+              });
             }
           } catch {}
         }
@@ -696,7 +783,7 @@ export async function extractDocumentText(item: any): Promise<string> {
           if (cacheKey) {
             setBoundedCache(documentImagesCache, cacheKey, docImages);
           }
-          cleanResult += `\n\n[Schémas et illustrations du document Word : ${docImages.length} image(s)/schéma(s) extrait(s) et transmis à l'IA pour analyse visuelle complète]\n`;
+          cleanResult += `\n\n[Schémas et illustrations du document Word : ${docImages.length} image(s)/schéma(s) indexé(s) et consultable(s) visuellement par l'IA]\n`;
         }
       } catch (zipErr) {
         console.warn('[Extractor] Erreur extraction images Word .docx:', zipErr);
@@ -707,10 +794,10 @@ export async function extractDocumentText(item: any): Promise<string> {
       return cleanResult;
     }
 
-    // Cas 2.bis : Fichiers PowerPoint (.pptx)
+    // Cas 2.bis : Fichiers PowerPoint (.pptx) — liaison exacte entre chaque diapositive et ses schémas/images !
     if (fileName.endsWith('.pptx') || item.type?.includes('presentationml') || item.extension?.toLowerCase() === 'pptx') {
       let pptText = '';
-      const docImages: Array<{ base64: string; mimeType: string; name: string }> = [];
+      const docImages: Array<{ base64: string; mimeType: string; name: string; pageNumber?: number }> = [];
       try {
         const zip = await JSZip.loadAsync(arrayBuffer);
         const slideFiles = Object.keys(zip.files).filter(k => /^ppt\/slides\/slide\d+\.xml$/.test(k));
@@ -720,22 +807,67 @@ export async function extractDocumentText(item: any): Promise<string> {
           return nA - nB;
         });
 
+        const totalSlides = slideFiles.length;
+        const slideImageLinks: Array<{ slideNum: number; mediaKey: string }> = [];
+        const slidesWithVisual = new Set<number>();
+
         for (let i = 0; i < slideFiles.length; i++) {
+          const slideNum = parseInt(slideFiles[i].match(/slide(\d+)\.xml/)?.[1] || String(i + 1), 10);
+          const relsPath = `ppt/slides/_rels/slide${slideNum}.xml.rels`;
+          if (zip.files[relsPath]) {
+            try {
+              const relsXml = await zip.files[relsPath].async('string');
+              const targets = Array.from(relsXml.matchAll(/Target="([^"]+)"/gi)).map((m) => m[1]);
+              for (const target of targets) {
+                const mediaMatch = target.match(/media\/([^/]+\.(?:png|jpe?g|webp|gif))$/i);
+                if (mediaMatch) {
+                  const mediaKey = `ppt/media/${mediaMatch[1]}`;
+                  if (zip.files[mediaKey]) {
+                    slidesWithVisual.add(slideNum);
+                    slideImageLinks.push({ slideNum, mediaKey });
+                  }
+                }
+              }
+            } catch {}
+          }
+
           const rawXml = await zip.files[slideFiles[i]].async('string');
           const textItems = extractPptxSlideTextFromXml(rawXml);
-          if (textItems.length > 0) {
-            pptText += `\n[--- Diapositive ${i + 1} ---]\n` + textItems.join('\n') + '\n';
+          const visualBadge = slidesWithVisual.has(slideNum) ? ' | Schéma/Visuel' : '';
+          if (textItems.length > 0 || slidesWithVisual.has(slideNum)) {
+            pptText += `\n[--- Diapositive ${slideNum} / ${totalSlides}${visualBadge} ---]\n${textItems.join('\n')}\n`;
           }
         }
 
-        const pptMedia = Object.keys(zip.files).filter(k => /^ppt\/media\/.+\.(png|jpe?g|webp|gif)$/i.test(k));
-        for (const imgKey of pptMedia.slice(0, 8)) {
+        const seenMedia = new Set<string>();
+        const orderedMediaTargets: Array<{ slideNum?: number; mediaKey: string }> = [
+          ...slideImageLinks,
+          ...Object.keys(zip.files)
+            .filter(k => /^ppt\/media\/.+\.(png|jpe?g|webp|gif)$/i.test(k))
+            .map((mediaKey) => ({ mediaKey })),
+        ];
+        for (const entry of orderedMediaTargets) {
+          if (docImages.length >= 10) break;
+          if (seenMedia.has(entry.mediaKey) || !zip.files[entry.mediaKey]) continue;
+          seenMedia.add(entry.mediaKey);
           try {
-            const file = zip.files[imgKey];
-            const imgBlob = await file.async('blob');
+            const imgBlob = await zip.files[entry.mediaKey].async('blob');
+            if (imgBlob.size < 4096 && orderedMediaTargets.length > 4) continue;
             const b64 = await blobToBase64(imgBlob);
             if (b64) {
-              docImages.push({ base64: b64, mimeType: imgKey.endsWith('.png') ? 'image/png' : 'image/jpeg', name: imgKey });
+              const mime = entry.mediaKey.toLowerCase().endsWith('.png')
+                ? 'image/png'
+                : entry.mediaKey.toLowerCase().endsWith('.webp')
+                ? 'image/webp'
+                : 'image/jpeg';
+              docImages.push({
+                base64: b64,
+                mimeType: mime,
+                name: entry.slideNum
+                  ? `Diapositive ${entry.slideNum}/${totalSlides} — Schéma (${entry.mediaKey.split('/').pop()})`
+                  : `Schéma PowerPoint (${entry.mediaKey.split('/').pop()})`,
+                pageNumber: entry.slideNum,
+              });
             }
           } catch {}
         }
@@ -757,16 +889,18 @@ export async function extractDocumentText(item: any): Promise<string> {
       return cleanResult;
     }
 
-    // Cas 2.ter : Fichiers Excel (.xlsx, .xls, .csv)
+    // Cas 2.ter : Fichiers Excel (.xlsx, .xls, .csv) — jusqu'à 20 feuilles structurées
     if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls') || item.type?.includes('spreadsheetml') || item.extension?.toLowerCase() === 'xlsx') {
       try {
         const workbook = XLSX.read(arrayBuffer, { type: 'array' });
         let excelText = '';
-        for (const sheetName of workbook.SheetNames.slice(0, 5)) {
+        const sheetsToRead = workbook.SheetNames.slice(0, 20);
+        for (let sIdx = 0; sIdx < sheetsToRead.length; sIdx++) {
+          const sheetName = sheetsToRead[sIdx];
           const ws = workbook.Sheets[sheetName];
           const csv = XLSX.utils.sheet_to_csv(ws);
           if (csv && csv.trim()) {
-            excelText += `\n[--- Feuille Excel : "${sheetName}" ---]\n${csv.trim()}\n`;
+            excelText += `\n[--- Feuille Excel ${sIdx + 1}/${sheetsToRead.length} : "${sheetName}" ---]\n${csv.trim()}\n`;
           }
         }
         const cleanResult = excelText.trim() || `[Tableau Excel : ${item.name || 'Données'}]`;
