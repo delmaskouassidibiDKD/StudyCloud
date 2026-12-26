@@ -1894,6 +1894,14 @@ export const StudyCloudAPI = {
     return requestAuth('/api/auth/login', { method: 'POST', body: JSON.stringify(data) });
   },
 
+  async requestPasswordReset(email: string) {
+    return requestAuth('/api/auth/forgot-password/request', {
+      method: 'POST',
+      cache: 'no-store',
+      body: JSON.stringify({ email }),
+    });
+  },
+
   async initForgotPassword(email: string) {
     return requestAuth('/api/auth/forgot-password/init', { method: 'POST', body: JSON.stringify({ email }) });
   },
@@ -1907,7 +1915,11 @@ export const StudyCloudAPI = {
   },
 
   async resetPassword(data: { email: string; code: string; newPassword: string }) {
-    return requestAuth('/api/auth/reset-password', { method: 'POST', body: JSON.stringify(data) });
+    return requestAuth('/api/auth/reset-password', {
+      method: 'POST',
+      cache: 'no-store',
+      body: JSON.stringify(data),
+    });
   },
 
   async googleAuth(data: { code: string; redirectUri: string; action?: 'login' | 'register' | string; referralCode?: string }) {

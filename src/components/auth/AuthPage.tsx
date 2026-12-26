@@ -413,19 +413,13 @@ export function AuthPage({ onBack }: AuthPageProps) {
           setShowForgotPassword(false);
           setError(null);
         }}
-        onCodeSent={(target) => {
+        onPasswordResetSuccess={(resetEmail) => {
+          if (resetEmail) setEmail(resetEmail);
+          setPassword('');
           setShowForgotPassword(false);
           setMode('login');
-          setPushNotification({
-            isVisible: true,
-            message: 'Le code de réinitialisation a été envoyé à votre adresse email !',
-            targetEmail: target,
-          });
-        }}
-        onPasswordResetSuccess={() => {
-          setShowForgotPassword(false);
-          setMode('login');
-          setSuccess('Mot de passe mis à jour avec succès ! Vous pouvez maintenant vous connecter.');
+          setError(null);
+          setSuccess('Votre mot de passe a été réinitialisé avec succès. Connectez-vous maintenant avec votre nouveau mot de passe.');
         }}
       />
     );

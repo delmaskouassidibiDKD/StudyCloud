@@ -8919,15 +8919,48 @@ a:hover{transform:translateY(-2px)}
         }
       }
 
-      async function sendPasswordResetEmail(toEmail: string, name: string, code: string, appOrigin = 'https://studycloud.dkd-technologies.com'): Promise<void> {
+      function parseD1UtcMs(raw?: string | number | null): number {
+        if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+        if (!raw) return 0;
+        const s = String(raw).trim();
+        if (!s) return 0;
+        if (/^\d{10,16}$/.test(s)) return Number(s);
+        const normalized = !s.includes('T') && !s.endsWith('Z') ? s.replace(' ', 'T') + 'Z' : s;
+        const parsed = Date.parse(normalized);
+        return Number.isFinite(parsed) ? parsed : 0;
+      }
+
+      function timingSafeEqualStr(a: string, b: string): boolean {
+        const s1 = String(a || '');
+        const s2 = String(b || '');
+        if (s1.length !== s2.length || s1.length === 0) return false;
+        let diff = 0;
+        for (let i = 0; i < s1.length; i++) {
+          diff |= s1.charCodeAt(i) ^ s2.charCodeAt(i);
+        }
+        return diff === 0;
+      }
+
+      function generateUniformSixDigitOtp(): string {
+        // Échantillonnage par rejet sans biais modulo sur [0..899999] -> code 100000..999999
+        const range = 900000;
+        const limit = Math.floor(0x100000000 / range) * range;
+        const arr = new Uint32Array(1);
+        let v = 0;
+        do {
+          crypto.getRandomValues(arr);
+          v = arr[0];
+        } while (v >= limit);
+        return String(100000 + (v % range));
+      }
+
+      async function sendPasswordResetEmail(toEmail: string, name: string, code: string, _appOrigin = 'https://studycloud.dkd-technologies.com'): Promise<boolean> {
         try {
-          const cleanOrigin = (appOrigin || 'https://studycloud.dkd-technologies.com').replace(/\/+$/, '');
-          const publicAssetOrigin = (!cleanOrigin || cleanOrigin.includes('localhost') || !cleanOrigin.startsWith('https://'))
-            ? 'https://studycloud.dkd-technologies.com'
-            : cleanOrigin;
-          const subject = '🔑 Récupération de votre mot de passe - StudyCloud';
-          const title = 'Code de réinitialisation 🔑';
-          await fetch('https://api.resend.com/emails', {
+          const safeName = escapeAuthHtml(name || 'Utilisateur');
+          const safeCode = escapeAuthHtml(code);
+          const subject = 'Code de réinitialisation de votre mot de passe - StudyCloud';
+          const title = 'Réinitialisation de votre mot de passe';
+          const res = await fetch('https://api.resend.com/emails', {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -8943,29 +8976,28 @@ a:hover{transform:translateY(-2px)}
   <title>${title}</title>
 </head>
 <body style="margin:0;padding:0;background-color:#0f0c29;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
-  <table width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#0f0c29;padding:40px 16px;">
+  <table width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#0f0c29;padding:36px 16px;">
     <tr>
       <td align="center">
-        <table width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width:520px;background:#ffffff;border-radius:24px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.35);">
+        <table width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width:520px;background:#ffffff;border-radius:6px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,0.35);">
           <tr>
-            <td height="6" style="background:linear-gradient(90deg, #EA580C, #F97316, #2563EB);"></td>
+            <td height="5" style="background:linear-gradient(90deg, #EA580C, #F97316, #2563EB);"></td>
           </tr>
           <tr>
-            <td style="padding:40px 36px 32px 36px;">
-              <!-- Header with Official StudyCloud DKD Technologies Brand -->
-              <table width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-bottom:28px;">
+            <td style="padding:36px 32px 28px 32px;">
+              <table width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-bottom:24px;">
                 <tr>
                   <td>
                     <table border="0" cellspacing="0" cellpadding="0">
                       <tr>
-                        <td style="vertical-align:middle;padding-right:12px;width:38px;">
-                          <img src="https://studycloud.dkd-technologies.com/assets/dna-logo.png" width="38" height="38" alt="Logo StudyCloud" style="display:block;border:0;width:38px;height:38px;margin:0;" />
+                        <td style="vertical-align:middle;padding-right:12px;width:36px;">
+                          <img src="https://studycloud.dkd-technologies.com/assets/dna-logo.png" width="36" height="36" alt="StudyCloud" style="display:block;border:0;width:36px;height:36px;margin:0;" />
                         </td>
                         <td style="vertical-align:middle;">
                           <div style="line-height:1;">
-                            <span style="font-size:24px;font-weight:900;color:#EA580C;letter-spacing:-0.5px;">Study</span><span style="font-size:24px;font-weight:900;color:#2563EB;letter-spacing:-0.5px;">Cloud</span>
+                            <span style="font-size:22px;font-weight:900;color:#EA580C;letter-spacing:-0.4px;">Study</span><span style="font-size:22px;font-weight:900;color:#2563EB;letter-spacing:-0.4px;">Cloud</span>
                           </div>
-                          <div style="font-size:9px;font-weight:800;color:#D97706;letter-spacing:2px;text-transform:uppercase;margin-top:4px;">
+                          <div style="font-size:9px;font-weight:800;color:#64748b;letter-spacing:1.8px;text-transform:uppercase;margin-top:4px;">
                             DKD TECHNOLOGIES
                           </div>
                         </td>
@@ -8975,38 +9007,38 @@ a:hover{transform:translateY(-2px)}
                 </tr>
               </table>
 
-              <div style="height:1px;background:#f1f5f9;margin-bottom:28px;"></div>
+              <div style="height:1px;background:#e2e8f0;margin-bottom:24px;"></div>
 
-              <h1 style="margin:0 0 16px 0;color:#0f172a;font-size:22px;font-weight:800;line-height:1.3;">
+              <h1 style="margin:0 0 14px 0;color:#0f172a;font-size:20px;font-weight:800;line-height:1.3;">
                 ${title}
               </h1>
 
-              <p style="margin:0 0 16px 0;color:#334155;font-size:15px;line-height:1.6;">
-                Bonjour <strong>${name || 'Étudiant'}</strong>,
+              <p style="margin:0 0 14px 0;color:#334155;font-size:14.5px;line-height:1.6;">
+                Bonjour <strong>${safeName}</strong>,
               </p>
 
-              <p style="margin:0 0 24px 0;color:#475569;font-size:14px;line-height:1.6;">
-                Vous avez demandé la réinitialisation de votre mot de passe StudyCloud après avoir validé vos questions de sécurité. Utilisez le code secret ci-dessous pour définir votre nouveau mot de passe :
+              <p style="margin:0 0 22px 0;color:#475569;font-size:14px;line-height:1.6;">
+                Une demande de réinitialisation de mot de passe a été effectuée pour votre compte StudyCloud. Saisissez ce code à usage unique dans l’application pour choisir un nouveau mot de passe :
               </p>
 
-              <div style="text-align:center;margin:32px 0;">
-                <div style="display:inline-block;padding:18px 36px;background:#fff7ed;border:2px dashed #EA580C;border-radius:18px;">
-                  <span style="font-family:monospace;font-size:34px;font-weight:900;color:#EA580C;letter-spacing:8px;">${code}</span>
+              <div style="text-align:center;margin:28px 0;">
+                <div style="display:inline-block;padding:16px 34px;background:#fff7ed;border:2px solid #EA580C;border-radius:6px;">
+                  <span style="font-family:monospace;font-size:32px;font-weight:900;color:#EA580C;letter-spacing:8px;">${safeCode}</span>
                 </div>
               </div>
 
-              <div style="border-left:3px solid #f97316;padding-left:12px;margin:24px 0;">
-                <p style="margin:0;color:#64748b;font-size:12px;line-height:1.5;">
-                  ⏳ <strong>Validité :</strong> Ce code expire dans 1 heure.<br>
-                  🔒 <strong>Sécurité :</strong> Ne communiquez jamais ce code à un tiers. Si vous n'êtes pas à l'origine de cette demande, vous pouvez ignorer cet email en toute sécurité.
+              <div style="border-left:3px solid #dc2626;background:#fef2f2;padding:12px 14px;margin:22px 0;border-radius:0 4px 4px 0;">
+                <p style="margin:0;color:#7f1d1d;font-size:12.5px;line-height:1.55;">
+                  <strong>Validité stricte : 10 minutes</strong> (usage unique, 5 essais maximum).<br>
+                  <strong>Sécurité :</strong> Ne partagez jamais ce code. Si vous n’êtes pas à l’origine de cette demande, ignorez simplement cet email — votre mot de passe reste inchangé.
                 </p>
               </div>
             </td>
           </tr>
           <tr>
-            <td style="background:#f8fafc;padding:20px 36px;border-top:1px solid #e2e8f0;text-align:center;">
+            <td style="background:#f8fafc;padding:18px 32px;border-top:1px solid #e2e8f0;text-align:center;">
               <p style="margin:0;color:#94a3b8;font-size:12px;">
-                StudyCloud par <strong>DKD Technologies</strong> · Abidjan, Côte d'Ivoire
+                StudyCloud par <strong>DKD Technologies</strong> · Protection de compte
               </p>
             </td>
           </tr>
@@ -9018,8 +9050,86 @@ a:hover{transform:translateY(-2px)}
 </html>`
             }),
           });
+          if (!res.ok) {
+            const errTxt = await res.text().catch(() => '');
+            console.error('Resend password reset email failed:', res.status, errTxt);
+            return false;
+          }
+          return true;
         } catch (e) {
           console.error('Failed to send password reset email via Resend:', e);
+          return false;
+        }
+      }
+
+      async function sendPasswordChangedAlertEmail(toEmail: string, name: string): Promise<void> {
+        try {
+          const safeName = escapeAuthHtml(name || 'Utilisateur');
+          const changedAtUtc = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+          const res = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              from: 'StudyCloud Sécurité <noreply@dkd-technologies.com>',
+              to: [toEmail],
+              reply_to: 'StudyClouddkd@gmail.com',
+              subject: 'Alerte sécurité : votre mot de passe StudyCloud a été modifié',
+              html: `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mot de passe modifié - StudyCloud</title>
+</head>
+<body style="margin:0;padding:0;background-color:#0f0c29;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
+  <table width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#0f0c29;padding:36px 16px;">
+    <tr>
+      <td align="center">
+        <table width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width:520px;background:#ffffff;border-radius:6px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,0.35);">
+          <tr>
+            <td height="5" style="background:linear-gradient(90deg, #10B981, #2563EB);"></td>
+          </tr>
+          <tr>
+            <td style="padding:34px 32px;">
+              <h1 style="margin:0 0 14px 0;color:#0f172a;font-size:19px;font-weight:800;">
+                Votre mot de passe a été modifié
+              </h1>
+              <p style="margin:0 0 14px 0;color:#334155;font-size:14.5px;line-height:1.6;">
+                Bonjour <strong>${safeName}</strong>,
+              </p>
+              <p style="margin:0 0 16px 0;color:#475569;font-size:14px;line-height:1.6;">
+                Nous vous confirmons que le mot de passe de votre compte StudyCloud a bien été mis à jour le <strong>${escapeAuthHtml(changedAtUtc)}</strong>.
+              </p>
+              <div style="background:#f0fdf4;border-left:3px solid #16a34a;padding:12px 14px;margin:18px 0;border-radius:0 4px 4px 0;">
+                <p style="margin:0;color:#166534;font-size:12.5px;line-height:1.55;">
+                  Par mesure de protection, toutes vos anciennes sessions actives sur vos autres appareils ont été déconnectées automatiquement.
+                </p>
+              </div>
+              <p style="margin:16px 0 0 0;color:#991b1b;font-size:13px;line-height:1.55;">
+                <strong>Vous n’êtes pas à l’origine de ce changement ?</strong> Réinitialisez immédiatement votre mot de passe depuis <a href="https://studycloud.dkd-technologies.com/" style="color:#EA580C;font-weight:700;">studycloud.dkd-technologies.com</a> et contactez notre support à <strong>StudyClouddkd@gmail.com</strong>.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#f8fafc;padding:16px 32px;border-top:1px solid #e2e8f0;text-align:center;">
+              <p style="margin:0;color:#94a3b8;font-size:12px;">
+                StudyCloud par <strong>DKD Technologies</strong> · Alerte de sécurité automatique
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`
+            }),
+          });
+          if (!res.ok) {
+            console.error('Resend password changed alert failed:', res.status);
+          }
+        } catch (e) {
+          console.error('Failed to send password changed alert email:', e);
         }
       }
 
@@ -10817,234 +10927,303 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
 
-      // POST /api/auth/forgot-password/init — Demande de questions de sécurité avec quota 4/jour + anti-énumération IP
-      if (path === '/api/auth/forgot-password/init' && method === 'POST') {
+      // POST /api/auth/forgot-password/request — Récupération standard OWASP ASVS / NIST SP 800-63B (Option A)
+      // - Anti-énumération stricte (ne révèle jamais l'existence du compte, ni le nom, ni les questions)
+      // - Code OTP uniforme à 6 chiffres stocké HACHÉ avec sel en D1 (jamais en clair), validité exacte 10 minutes
+      // - Cooldown 60s entre 2 envois + quota 4 demandes / 24h calculés en millisecondes UTC (sans bug SQLite)
+      // - Comptes bloqués exclus, vérification HTTP Resend réelle
+      if (path === '/api/auth/forgot-password/request' && method === 'POST') {
         await ensurePasswordResetsTable(env.DB);
-        const fpInitIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
-        const fpInitKey = `fp_init_ip_${fpInitIp}`;
-        if (await isRateLimitedD1(env.DB, fpInitKey, 15)) {
-          return errorResponse('Trop de demandes de récupération. Veuillez patienter 15 minutes.', 429, origin);
+        const body: any = await request.json().catch(() => ({}));
+        const email = String(body?.email || '').trim();
+        if (!email) return errorResponse('Adresse email requise.', 400, origin);
+        if (!isValidEmail(email)) {
+          return errorResponse("Format d'adresse email invalide (ex : exemple@gmail.com).", 400, origin);
         }
-        await recordRateLimitHitD1(env.DB, fpInitKey, 15 * 60 * 1000);
-        const body: any = await request.json();
-        const { email } = body;
-        if (!email) return errorResponse('Email requis', 400, origin);
-        if (!isValidEmail(email)) return errorResponse('Format d\'adresse email invalide (ex: exemple@gmail.com)', 400, origin);
 
-        const cleanEmail = email.toLowerCase().trim();
-        const user: any = await env.DB.prepare('SELECT id, name, email, security_question_1, security_question_2, security_answer_1_hash FROM users WHERE email = ?').bind(cleanEmail).first();
-        if (!user) return errorResponse('Aucun compte trouvé avec cet email', 404, origin);
-
-        // Vérification de quota : max 4 réclamations par 24h
+        const cleanEmail = email.toLowerCase();
+        const reqIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
         const now = Date.now();
+        const CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes exactes
+        const RESEND_COOLDOWN_MS = 60 * 1000; // 60 secondes
         const TWENTY_FOUR_HOURS_MS = 24 * 3600 * 1000;
-        const sinceDate = new Date(now - TWENTY_FOUR_HOURS_MS).toISOString();
 
-        const recentAttempts: any = await env.DB.prepare(`
-          SELECT * FROM password_resets 
-          WHERE user_id = ? AND created_at > ?
-          ORDER BY created_at ASC
-        `).bind(user.id, sinceDate).all();
-
-        const count = recentAttempts.results ? recentAttempts.results.length : 0;
-        if (count >= 4) {
-          const oldest = new Date(recentAttempts.results[0].created_at).getTime();
-          const unblockTime = oldest + TWENTY_FOUR_HOURS_MS;
-          const remainingMs = Math.max(0, unblockTime - now);
-          const remainingHours = Math.ceil(remainingMs / (3600 * 1000));
+        // 1. Rate-limit global par IP (max 10 demandes / 15 min)
+        const ipRateKey = `fp_req_ip_${reqIp}`;
+        if (await isRateLimitedD1(env.DB, ipRateKey, 10)) {
           return jsonResponse({
             success: false,
-            error: `Quota journalier atteint (4 réclamations max). Veuillez patienter ${remainingHours} heure(s) avant de recommencer.`,
-            isBlocked: true,
-            blockedUntil: new Date(unblockTime).toISOString(),
-            remainingMs,
-            remainingHours,
+            error: 'Trop de demandes de réinitialisation depuis cet appareil. Veuillez patienter 15 minutes.',
+            retryAfterSec: 900,
           }, 429, origin);
         }
 
-        const q1 = user.security_question_1 || 'Quelle est votre ville de naissance ?';
-        const q2 = user.security_question_2 || 'Quel est le prénom de votre mère ?';
-
-        return jsonResponse({
-          success: true,
-          email: user.email,
-          name: user.name,
-          question1: q1,
-          question2: q2,
-          hasCustomQuestions: !!user.security_answer_1_hash,
-          attemptsToday: count,
-          maxAttempts: 4,
-        }, 200, origin);
-      }
-
-      // POST /api/auth/forgot-password/verify-answers — Validation des questions de sécurité
-      if (path === '/api/auth/forgot-password/verify-answers' && method === 'POST') {
-        await ensurePasswordResetsTable(env.DB);
-        const body: any = await request.json();
-        const { email, answer1, answer2 } = body;
-        if (!email || !answer1) return errorResponse('Email et réponse(s) de sécurité requis', 400, origin);
-
-        const cleanEmail = email.toLowerCase().trim();
-        const secIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
-        const secRateKey = `sec_answers_${cleanEmail}_${secIp}`;
-        if (await isRateLimitedD1(env.DB, secRateKey, 6)) {
-          return errorResponse('Trop de tentatives sur les questions de sécurité. Veuillez patienter 15 minutes.', 429, origin);
+        // 2. Cooldown anti-spam uniforme par couple (email + IP) de 60s (identique que le compte existe ou non -> anti-énumération)
+        const pairCooldownKey = `fp_cd_${cleanEmail}_${reqIp}`;
+        if (await isRateLimitedD1(env.DB, pairCooldownKey, 1)) {
+          return jsonResponse({
+            success: false,
+            isCooldown: true,
+            retryAfterSec: 60,
+            error: 'Un code vient déjà d’être demandé pour cette adresse. Veuillez patienter 60 secondes avant de renvoyer.',
+          }, 429, origin);
         }
 
-        const user: any = await env.DB.prepare('SELECT id, name, email, security_answer_1_hash, security_answer_2_hash FROM users WHERE email = ?').bind(cleanEmail).first();
+        // 3. Quota journalier uniforme par couple (email + IP) : max 4 / 24h (anti-énumération)
+        const pairDailyKey = `fp_day_${cleanEmail}_${reqIp}`;
+        if (await isRateLimitedD1(env.DB, pairDailyKey, 4)) {
+          return jsonResponse({
+            success: false,
+            isBlocked: true,
+            blockedUntil: new Date(now + TWENTY_FOUR_HOURS_MS).toISOString(),
+            error: 'Quota journalier atteint (4 codes maximum par 24 heures). Veuillez patienter avant de recommencer.',
+          }, 429, origin);
+        }
+
+        await recordRateLimitHitD1(env.DB, ipRateKey, 15 * 60 * 1000);
+        await recordRateLimitHitD1(env.DB, pairCooldownKey, RESEND_COOLDOWN_MS);
+        await recordRateLimitHitD1(env.DB, pairDailyKey, TWENTY_FOUR_HOURS_MS);
+
+        const genericSuccessResponse = () => {
+          const resp = jsonResponse({
+            success: true,
+            expiresInSeconds: 600,
+            resendCooldownSeconds: 60,
+            message:
+              'Si un compte StudyCloud est associé à cette adresse email, un code de vérification à 6 chiffres vient d’être envoyé (valable 10 minutes).',
+          }, 200, origin);
+          resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+          resp.headers.set('Pragma', 'no-cache');
+          return resp;
+        };
+
+        // 4. Recherche insensible à la casse + exclusion silencieuse des comptes inexistants ou bloqués
+        const user: any = await env.DB.prepare(
+          'SELECT id, name, email FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1'
+        ).bind(cleanEmail).first();
+
         if (!user) {
-          await recordRateLimitHitD1(env.DB, secRateKey, 15 * 60 * 1000);
-          return errorResponse('Utilisateur introuvable', 404, origin);
+          return genericSuccessResponse();
+        }
+        if (await isEmailOrUserBlocked(env.DB, cleanEmail, user.id)) {
+          return genericSuccessResponse();
         }
 
-        if (user.security_answer_1_hash) {
-          const hash1 = await hashToken(answer1.slice(0, 30).toLowerCase().trim());
-          const match1 = hash1 === user.security_answer_1_hash;
-          let match2 = true;
-          if (user.security_answer_2_hash) {
-            if (!answer2 || !String(answer2).trim()) {
-              return errorResponse('Les deux réponses de sécurité sont requises.', 400, origin);
-            }
-            const hash2 = await hashToken(String(answer2).slice(0, 30).toLowerCase().trim());
-            match2 = hash2 === user.security_answer_2_hash;
-          }
-          if (!match1 || !match2) {
-            await recordRateLimitHitD1(env.DB, secRateKey, 15 * 60 * 1000);
-            return errorResponse('Réponse(s) de sécurité incorrecte(s). Veuillez vérifier vos informations.', 400, origin);
-          }
-        }
-        await clearRateLimitD1(env.DB, secRateKey);
+        // 5. Quota strict côté base D1 sur user_id (max 4 codes / 24h, calculé en millisecondes UTC exactes)
+        const recentRows: any = await env.DB.prepare(
+          'SELECT id, created_at, last_requested_at FROM password_resets WHERE user_id = ? ORDER BY created_at DESC LIMIT 12'
+        ).bind(user.id).all();
+        const rowsIn24h = (recentRows?.results || []).filter((r: any) => {
+          const ts = parseD1UtcMs(r.created_at) || parseD1UtcMs(r.last_requested_at);
+          return ts > 0 && now - ts < TWENTY_FOUR_HOURS_MS;
+        });
 
-        const resetSessionToken = await createJWT({ purpose: 'pwd_reset', email: user.email, userId: user.id }, 0.25);
-        return jsonResponse({
-          success: true,
-          verified: true,
-          resetSessionToken,
-          email: user.email,
-          message: 'Informations personnelles vérifiées avec succès !',
-        }, 200, origin);
-      }
-
-      // POST /api/auth/forgot-password/send-code — Envoi du code à l'adresse email choisie
-      if (path === '/api/auth/forgot-password/send-code' && method === 'POST') {
-        await ensurePasswordResetsTable(env.DB);
-        const body: any = await request.json();
-        const { email, resetSessionToken } = body;
-        if (!email || !resetSessionToken) {
-          return errorResponse('Email et token requis', 400, origin);
-        }
-        if (!isValidEmail(email)) return errorResponse('Format d\'adresse email du compte invalide (ex: exemple@gmail.com)', 400, origin);
-
-        const cleanAccountEmail = email.toLowerCase().trim();
-        // Vérification cryptographique du resetSessionToken délivré par verify-answers (H-3)
-        const resetPayload = await verifyJWT(String(resetSessionToken));
-        if (!resetPayload || resetPayload.purpose !== 'pwd_reset' || String(resetPayload.email || '').toLowerCase().trim() !== cleanAccountEmail) {
-          return errorResponse('Session de réinitialisation invalide ou expirée. Veuillez revalider vos questions de sécurité.', 403, origin);
-        }
-        // Sécurité stricte : le code est TOUJOURS envoyé à l'email qui a servi à créer le compte
-        const cleanTargetEmail = cleanAccountEmail;
-        const user: any = await env.DB.prepare('SELECT id, name, email FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanAccountEmail).first();
-        if (!user) return errorResponse('Utilisateur introuvable', 404, origin);
-
-        // Vérification du quota de 4 par tranche de 24h
-        const now = Date.now();
-        const TWENTY_FOUR_HOURS_MS = 24 * 3600 * 1000;
-        const sinceDate = new Date(now - TWENTY_FOUR_HOURS_MS).toISOString();
-        const recentAttempts: any = await env.DB.prepare(`
-          SELECT * FROM password_resets 
-          WHERE user_id = ? AND created_at > ?
-          ORDER BY created_at ASC
-        `).bind(user.id, sinceDate).all();
-
-        const count = recentAttempts.results ? recentAttempts.results.length : 0;
-        if (count >= 4) {
-          const oldest = new Date(recentAttempts.results[0].created_at).getTime();
-          const unblockTime = oldest + TWENTY_FOUR_HOURS_MS;
-          const remainingMs = Math.max(0, unblockTime - now);
-          const remainingHours = Math.ceil(remainingMs / (3600 * 1000));
+        if (rowsIn24h.length >= 4) {
+          const oldestTs = Math.min(
+            ...rowsIn24h.map((r: any) => parseD1UtcMs(r.created_at) || parseD1UtcMs(r.last_requested_at) || now)
+          );
+          const unblockTime = oldestTs + TWENTY_FOUR_HOURS_MS;
+          const remainingHours = Math.max(1, Math.ceil((unblockTime - now) / (3600 * 1000)));
           return jsonResponse({
             success: false,
-            error: `Quota journalier atteint (4 réclamations par jour). Veuillez patienter ${remainingHours} heure(s).`,
             isBlocked: true,
             blockedUntil: new Date(unblockTime).toISOString(),
-            remainingMs,
-            remainingHours,
+            error: `Quota journalier atteint (4 codes maximum par 24h). Veuillez patienter environ ${remainingHours} heure(s).`,
           }, 429, origin);
         }
 
-        const randArr = new Uint32Array(1);
-        crypto.getRandomValues(randArr);
-        const resetCode = (100000 + (randArr[0] % 900000)).toString();
-        // Expiration courte de sécurité : 15 minutes + invalidation immédiate des codes précédents non utilisés
-        const expiresAt = new Date(now + 15 * 60 * 1000).toISOString();
+        // Cooldown strict 60s sur user_id (même si l'attaquant change d'IP)
+        if (rowsIn24h.length > 0) {
+          const latestTs = parseD1UtcMs(rowsIn24h[0].last_requested_at) || parseD1UtcMs(rowsIn24h[0].created_at);
+          const elapsed = now - latestTs;
+          if (latestTs > 0 && elapsed < RESEND_COOLDOWN_MS) {
+            const retryAfterSec = Math.max(1, Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000));
+            return jsonResponse({
+              success: false,
+              isCooldown: true,
+              retryAfterSec,
+              error: `Veuillez patienter ${retryAfterSec} seconde(s) avant de demander un nouveau code.`,
+            }, 429, origin);
+          }
+        }
 
+        // 6. Génération uniforme du code à 6 chiffres + stockage HACHÉ avec sel aléatoire (jamais en clair)
+        const resetCode = generateUniformSixDigitOtp();
+        const saltBytes = new Uint8Array(16);
+        crypto.getRandomValues(saltBytes);
+        const saltHex = Array.from(saltBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+        const hashedCode = await hashToken(`sc_pw_reset_v2:${user.id}:${saltHex}:${resetCode}`);
+        const storedCodeRecord = `v2:${saltHex}:${hashedCode}`;
+        const expiresAtIso = new Date(now + CODE_TTL_MS).toISOString();
+        const resetRowId = generateId();
+
+        // Invalider immédiatement tous les anciens codes non utilisés de cet utilisateur
         await env.DB.prepare(
           'UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0'
         ).bind(user.id).run();
 
+        // attempts_today = 0 est strictement dédié au compteur d'erreurs OTP (max 5 essais)
         await env.DB.prepare(`
           INSERT INTO password_resets (id, user_id, target_email, reset_code, attempts_today, last_requested_at, expires_at, used)
-          VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, 0)
-        `).bind(generateId(), user.id, cleanTargetEmail, resetCode, count + 1, expiresAt).run();
+          VALUES (?, ?, ?, ?, 0, CURRENT_TIMESTAMP, ?, 0)
+        `).bind(resetRowId, user.id, cleanEmail, storedCodeRecord, expiresAtIso).run();
 
-        const clientOrigin = request.headers.get('Origin') || 'https://studycloud.dkd-technologies.com';
-        await sendPasswordResetEmail(cleanTargetEmail, user.name, resetCode, clientOrigin);
+        // 7. Envoi réel vérifié via Resend (annule le code si le fournisseur email échoue)
+        const emailSent = await sendPasswordResetEmail(cleanEmail, user.name || 'Utilisateur', resetCode);
+        if (!emailSent) {
+          await env.DB.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').bind(resetRowId).run().catch(() => {});
+          await clearRateLimitD1(env.DB, pairCooldownKey).catch(() => {});
+          return errorResponse("Le service d'envoi d'email est momentanément indisponible. Veuillez réessayer dans un instant.", 503, origin);
+        }
 
-        return jsonResponse({
-          success: true,
-          message: 'Le code de réinitialisation a été envoyé à votre adresse email !',
-          targetEmail: cleanTargetEmail,
-          attemptsToday: count + 1,
-          maxAttempts: 4,
-        }, 200, origin);
+        return genericSuccessResponse();
       }
 
-      // POST /api/auth/reset-password — Réinitialisation effective avec le code à 6 chiffres
+      // Anciennes routes KBA (questions secrètes) retirées conformément à OWASP ASVS / NIST SP 800-63B
+      if (
+        (path === '/api/auth/forgot-password/init' ||
+          path === '/api/auth/forgot-password/verify-answers' ||
+          path === '/api/auth/forgot-password/send-code') &&
+        method === 'POST'
+      ) {
+        return errorResponse(
+          'La récupération de mot de passe a été mise à jour vers un parcours sécurisé par code email. Veuillez actualiser la page.',
+          410,
+          origin
+        );
+      }
+
+      // POST /api/auth/reset-password — Validation atomique du code haché (10 min max, 5 essais max) & mise à jour sécurisée
       if (path === '/api/auth/reset-password' && method === 'POST') {
-        const body: any = await request.json();
-        const { email, code, newPassword } = body;
-        if (!email || !code || !newPassword) {
-          return errorResponse('Email, code et nouveau mot de passe requis', 400, origin);
+        const resetIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const resetIpKey = `fp_reset_ip_${resetIp}`;
+        if (await isRateLimitedD1(env.DB, resetIpKey, 15)) {
+          return errorResponse('Trop de tentatives de réinitialisation. Veuillez patienter 15 minutes.', 429, origin);
+        }
+
+        const body: any = await request.json().catch(() => ({}));
+        const rawEmail = String(body?.email || '').trim();
+        const rawCode = String(body?.code || '').replace(/\D/g, '').trim();
+        const newPassword = String(body?.newPassword || '');
+
+        if (!rawEmail || !isValidEmail(rawEmail)) {
+          return errorResponse("Format d'adresse email invalide.", 400, origin);
+        }
+        if (!/^\d{6}$/.test(rawCode)) {
+          await recordRateLimitHitD1(env.DB, resetIpKey, 15 * 60 * 1000);
+          return errorResponse('Le code de vérification doit comporter exactement 6 chiffres.', 400, origin);
         }
         const pwdCheck = validatePasswordFormat(newPassword);
-        if (!pwdCheck.valid) return errorResponse(pwdCheck.error || 'Nouveau mot de passe non conforme', 400, origin);
+        if (!pwdCheck.valid) {
+          return errorResponse(pwdCheck.error || 'Nouveau mot de passe non conforme.', 400, origin);
+        }
 
-        const cleanEmail = email.toLowerCase().trim();
-        const user: any = await env.DB.prepare('SELECT id, name FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
-        if (!user) return errorResponse('Utilisateur introuvable', 404, origin);
+        const cleanEmail = rawEmail.toLowerCase();
 
+        // Rejet immédiat si le compte est bloqué
+        if (await isEmailOrUserBlocked(env.DB, cleanEmail)) {
+          return jsonResponse({
+            success: false,
+            accountBlocked: true,
+            code: 'ACCOUNT_BLOCKED',
+            error: BLOCKED_ACCOUNT_MESSAGE,
+          }, 403, origin);
+        }
+
+        const user: any = await env.DB.prepare(
+          'SELECT id, name, email, password_hash FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1'
+        ).bind(cleanEmail).first();
+
+        if (!user) {
+          await recordRateLimitHitD1(env.DB, resetIpKey, 15 * 60 * 1000);
+          return errorResponse('Code de réinitialisation invalide ou expiré. Veuillez demander un nouveau code.', 400, origin);
+        }
+
+        // Récupérer le dernier code actif non utilisé et contrôler l'expiration en millisecondes UTC exactes (sans bug SQLite)
         const activeReset: any = await env.DB.prepare(`
           SELECT * FROM password_resets
-          WHERE user_id = ? AND used = 0 AND expires_at > CURRENT_TIMESTAMP
-          ORDER BY created_at DESC LIMIT 1
+          WHERE user_id = ? AND used = 0
+          ORDER BY created_at DESC, rowid DESC LIMIT 1
         `).bind(user.id).first();
 
         if (!activeReset) {
-          return errorResponse('Code de réinitialisation invalide ou expiré', 400, origin);
+          await recordRateLimitHitD1(env.DB, resetIpKey, 15 * 60 * 1000);
+          return errorResponse('Code de réinitialisation invalide ou expiré. Veuillez demander un nouveau code.', 400, origin);
         }
 
-        if (String(activeReset.reset_code).trim() !== String(code).trim()) {
-          // Protection anti-brute-force sur le code à 6 chiffres (max 5 essais par code)
-          const nextAttempts = Number(activeReset.attempts_today || 0) + 1;
-          if (nextAttempts >= 5) {
-            await env.DB.prepare('UPDATE password_resets SET used = 1, attempts_today = ? WHERE id = ?').bind(nextAttempts, activeReset.id).run();
-            return errorResponse('Trop de tentatives incorrectes. Ce code a été invalidé, veuillez en demander un nouveau.', 429, origin);
+        const expiresMs = parseD1UtcMs(activeReset.expires_at);
+        if (!expiresMs || expiresMs <= Date.now()) {
+          await env.DB.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').bind(activeReset.id).run();
+          await recordRateLimitHitD1(env.DB, resetIpKey, 15 * 60 * 1000);
+          return errorResponse('Ce code a expiré (validité 10 minutes). Veuillez demander un nouveau code.', 400, origin);
+        }
+
+        // Comparaison en temps constant sur hash salé v2 (avec compatibilité transitoire pour un code legacy encore dans sa fenêtre)
+        const storedCode = String(activeReset.reset_code || '').trim();
+        let isCodeValid = false;
+        if (storedCode.startsWith('v2:')) {
+          const parts = storedCode.split(':');
+          if (parts.length === 3 && parts[1] && parts[2]) {
+            const computedHash = await hashToken(`sc_pw_reset_v2:${user.id}:${parts[1]}:${rawCode}`);
+            isCodeValid = timingSafeEqualStr(computedHash, parts[2]);
           }
-          await env.DB.prepare('UPDATE password_resets SET attempts_today = ? WHERE id = ?').bind(nextAttempts, activeReset.id).run();
-          return errorResponse('Code de réinitialisation incorrect', 400, origin);
+        } else if (/^\d{6}$/.test(storedCode)) {
+          isCodeValid = timingSafeEqualStr(storedCode, rawCode);
         }
 
-        const resetRecord = activeReset;
+        if (!isCodeValid) {
+          await recordRateLimitHitD1(env.DB, resetIpKey, 15 * 60 * 1000);
+          const nextWrongAttempts = Number(activeReset.attempts_today || 0) + 1;
+          if (nextWrongAttempts >= 5) {
+            await env.DB.prepare('UPDATE password_resets SET used = 1, attempts_today = ? WHERE id = ?')
+              .bind(nextWrongAttempts, activeReset.id)
+              .run();
+            return errorResponse('Trop de tentatives incorrectes (5/5). Ce code a été invalidé par sécurité, veuillez en demander un nouveau.', 429, origin);
+          }
+          await env.DB.prepare('UPDATE password_resets SET attempts_today = ? WHERE id = ?')
+            .bind(nextWrongAttempts, activeReset.id)
+            .run();
+          const remaining = 5 - nextWrongAttempts;
+          return errorResponse(`Code de réinitialisation incorrect (${remaining} essai${remaining > 1 ? 's' : ''} restant${remaining > 1 ? 's' : ''}).`, 400, origin);
+        }
+
+        // Empêcher la réutilisation exacte de l'ancien mot de passe (sans consommer l'OTP valide)
+        if (user.password_hash && (await verifyPassword(newPassword, user.password_hash))) {
+          return errorResponse('Par sécurité, votre nouveau mot de passe doit être différent de votre mot de passe actuel.', 400, origin);
+        }
+
+        // Consommation atomique à usage unique (bloque toute double soumission simultanée)
+        const consumed: any = await env.DB.prepare(
+          'UPDATE password_resets SET used = 1 WHERE id = ? AND used = 0 RETURNING id'
+        ).bind(activeReset.id).first();
+
+        if (!consumed?.id) {
+          return errorResponse('Ce code de réinitialisation a déjà été utilisé. Veuillez demander un nouveau code.', 400, origin);
+        }
 
         const newHash = await hashPassword(newPassword);
-        await env.DB.prepare('UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(newHash, user.id).run();
-        await env.DB.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').bind(resetRecord.id).run();
+        await env.DB.prepare('UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+          .bind(newHash, user.id)
+          .run();
+        await env.DB.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0')
+          .bind(user.id)
+          .run();
         await revokeUserSessions(env.DB, user.id);
 
-        return jsonResponse({
+        // Débloquer un éventuel verrouillage login sur cette IP pour permettre la reconnexion immédiate
+        await clearRateLimitD1(env.DB, `login_fail_${cleanEmail}_${resetIp}`).catch(() => {});
+        await clearRateLimitD1(env.DB, resetIpKey).catch(() => {});
+
+        // Email d'alerte sécurité obligatoire (conforme OWASP)
+        await sendPasswordChangedAlertEmail(user.email, user.name || 'Utilisateur');
+
+        const resp = jsonResponse({
           success: true,
-          message: 'Votre mot de passe a été modifié avec succès ! Vous pouvez maintenant vous connecter.',
+          message: 'Votre mot de passe a été modifié avec succès ! Toutes vos anciennes sessions ont été déconnectées.',
         }, 200, origin);
+        resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        resp.headers.set('Pragma', 'no-cache');
+        return resp;
       }
 
       // POST /api/auth/google — Échange du code Google OAuth

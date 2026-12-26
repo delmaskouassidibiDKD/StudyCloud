@@ -1,5 +1,17 @@
-import React, { useState, useEffect } from 'react';
-import { ArrowLeft, AlertTriangle, CheckCircle2, ShieldAlert, RefreshCw, Eye, EyeOff, Check } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  ArrowLeft,
+  AlertTriangle,
+  CheckCircle2,
+  ShieldAlert,
+  ShieldCheck,
+  RefreshCw,
+  Eye,
+  EyeOff,
+  Check,
+  Clock,
+  Lock,
+} from 'lucide-react';
 import { StudyCloudAPI } from '../../services/api';
 import { DnaLogo } from '../DnaLogo';
 import { validatePasswordRules } from './AuthPage';
@@ -8,217 +20,210 @@ import { GmailBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBr
 interface ForgotPasswordFlowProps {
   initialEmail?: string;
   onCancel: () => void;
-  onCodeSent: (targetEmail: string) => void;
-  onPasswordResetSuccess: () => void;
+  onPasswordResetSuccess: (email?: string) => void;
 }
 
-type Step = 'email' | 'questions' | 'target-email' | 'reset-code';
+type Step = 'request' | 'verify' | 'success';
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+const CODE_VALIDITY_SEC = 10 * 60; // 10 minutes exactes
+const RESEND_COOLDOWN_SEC = 60; // 60 secondes entre deux envois
 
 function isValidEmail(email: string): boolean {
   if (!email || typeof email !== 'string') return false;
   return EMAIL_REGEX.test(email.trim());
 }
 
+function formatMMSS(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
 export function ForgotPasswordFlow({
   initialEmail = '',
   onCancel,
-  onCodeSent,
   onPasswordResetSuccess,
 }: ForgotPasswordFlowProps) {
   useAuthViewportLock();
-  const [step, setStep] = useState<Step>('email');
+
+  const [step, setStep] = useState<Step>('request');
   const [accountEmail, setAccountEmail] = useState(initialEmail);
   const [accountEmailTouched, setAccountEmailTouched] = useState(false);
-  const [targetEmail, setTargetEmail] = useState(initialEmail);
-  const [targetEmailTouched, setTargetEmailTouched] = useState(false);
-  const [question1, setQuestion1] = useState('Quelle est votre ville de naissance ?');
-  const [question2, setQuestion2] = useState('Quel est le prénom de votre mère ?');
-  const [answer1, setAnswer1] = useState('');
-  const [answer2, setAnswer2] = useState('');
-  const [resetSessionToken, setResetSessionToken] = useState('');
+  const [cameViaExistingCode, setCameViaExistingCode] = useState(false);
+
   const [resetCode, setResetCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [isLoading, setIsLoading] = useState(false);
+  const [isResending, setIsResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [blockedUntil, setBlockedUntil] = useState<string | null>(null);
-  const [attemptsToday, setAttemptsToday] = useState(0);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
-  // Vérifier si un blocage est enregistré localement pour cet email
-  useEffect(() => {
-    if (!accountEmail) return;
-    const blockKey = `sc_pw_reset_blocked_${accountEmail.toLowerCase().trim()}`;
-    const savedBlockedUntil = localStorage.getItem(blockKey);
-    if (savedBlockedUntil) {
-      const blockedTime = new Date(savedBlockedUntil).getTime();
-      if (blockedTime > Date.now()) {
-        setBlockedUntil(savedBlockedUntil);
-      } else {
-        localStorage.removeItem(blockKey);
-        setBlockedUntil(null);
-      }
+  // Décompteurs réels basés sur timestamps absolus (résistent à la mise en veille / changement d'app sur téléphone)
+  const [codeExpiresAtMs, setCodeExpiresAtMs] = useState<number>(0);
+  const [codeRemainingSec, setCodeRemainingSec] = useState<number>(0);
+  const [resendReadyAtMs, setResendReadyAtMs] = useState<number>(0);
+  const [resendCooldownSec, setResendCooldownSec] = useState<number>(0);
+
+  const [blockedUntilMs, setBlockedUntilMs] = useState<number>(0);
+
+  const syncTimers = useCallback(() => {
+    const now = Date.now();
+    setCodeRemainingSec(codeExpiresAtMs > 0 ? Math.max(0, Math.ceil((codeExpiresAtMs - now) / 1000)) : 0);
+    setResendCooldownSec(resendReadyAtMs > 0 ? Math.max(0, Math.ceil((resendReadyAtMs - now) / 1000)) : 0);
+    if (blockedUntilMs > 0 && blockedUntilMs <= now) {
+      setBlockedUntilMs(0);
     }
-  }, [accountEmail]);
+  }, [codeExpiresAtMs, resendReadyAtMs, blockedUntilMs]);
 
-  // Décompteur de temps pour le blocage de 24h
-  const formatBlockedTime = () => {
-    if (!blockedUntil) return '';
-    const remainingMs = Math.max(0, new Date(blockedUntil).getTime() - Date.now());
-    const hours = Math.floor(remainingMs / (3600 * 1000));
-    const minutes = Math.ceil((remainingMs % (3600 * 1000)) / 60000);
-    if (hours > 0) return `${hours}h ${minutes}min`;
-    return `${minutes} minute(s)`;
+  useEffect(() => {
+    syncTimers();
+    const id = window.setInterval(syncTimers, 500);
+    const onWake = () => syncTimers();
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
+  }, [syncTimers]);
+
+  const isBlocked = blockedUntilMs > Date.now();
+  const formatBlockedRemaining = () => {
+    const ms = Math.max(0, blockedUntilMs - Date.now());
+    const h = Math.floor(ms / 3600000);
+    const m = Math.ceil((ms % 3600000) / 60000);
+    return h > 0 ? `${h}h ${m}min` : `${m} min`;
   };
 
-  const isBlocked = !!blockedUntil && new Date(blockedUntil).getTime() > Date.now();
-
-  // Étape 1 : Valider l'email et récupérer les questions de sécurité
-  const handleStartRecovery = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!accountEmail.trim()) {
+  // Étape 1 : Demande d'envoi du code sécurisé (OWASP anti-énumération)
+  const triggerResetCodeRequest = async (isResendAction: boolean) => {
+    const cleanEmail = accountEmail.trim().toLowerCase();
+    if (!cleanEmail) {
       setError('Veuillez renseigner votre adresse email.');
       return;
     }
-    if (!isValidEmail(accountEmail)) {
-      setError("Le format de votre adresse email est invalide (ex: exemple@gmail.com).");
+    if (!isValidEmail(cleanEmail)) {
+      setError("Le format de votre adresse email est invalide (ex : exemple@gmail.com).");
       return;
     }
 
-    setIsLoading(true);
+    if (isResendAction) {
+      setIsResending(true);
+    } else {
+      setIsLoading(true);
+    }
     setError(null);
+    setInfoNotice(null);
 
     try {
-      const res: any = await StudyCloudAPI.initForgotPassword(accountEmail.trim());
-      if (res.success) {
-        setQuestion1(res.question1 || 'Quelle est votre ville de naissance ?');
-        setQuestion2(res.question2 || 'Quel est le prénom de votre mère ?');
-        setTargetEmail(res.email || accountEmail.trim());
-        setAttemptsToday(res.attemptsToday || 0);
-        setStep('questions');
-      } else {
-        if (res.isBlocked && res.blockedUntil) {
-          setBlockedUntil(res.blockedUntil);
-          localStorage.setItem(`sc_pw_reset_blocked_${accountEmail.toLowerCase().trim()}`, res.blockedUntil);
-        }
-        setError(res.error || 'Impossible de lancer la réinitialisation.');
-      }
+      const res: any = await StudyCloudAPI.requestPasswordReset(cleanEmail);
+      const validSec = Number(res?.expiresInSeconds) > 0 ? Number(res.expiresInSeconds) : CODE_VALIDITY_SEC;
+      const cooldownSec = Number(res?.resendCooldownSeconds) > 0 ? Number(res.resendCooldownSeconds) : RESEND_COOLDOWN_SEC;
+      const now = Date.now();
+
+      setAccountEmail(cleanEmail);
+      setCodeExpiresAtMs(now + validSec * 1000);
+      setResendReadyAtMs(now + cooldownSec * 1000);
+      setCameViaExistingCode(false);
+      setResetCode('');
+      setInfoNotice(
+        res?.message ||
+          'Si un compte StudyCloud est associé à cette adresse, un code de vérification à 6 chiffres vient d’être envoyé (valable 10 minutes).'
+      );
+      setStep('verify');
     } catch (err: any) {
-      setError(err.message || 'Erreur de connexion au serveur.');
+      const errData = err?.data || {};
+      if (errData.isBlocked && errData.blockedUntil) {
+        const ts = Date.parse(errData.blockedUntil);
+        if (Number.isFinite(ts) && ts > Date.now()) setBlockedUntilMs(ts);
+      }
+      if (errData.isCooldown && Number(errData.retryAfterSec) > 0) {
+        setResendReadyAtMs(Date.now() + Number(errData.retryAfterSec) * 1000);
+      }
+      setError(err?.message || 'Impossible de contacter le serveur. Veuillez réessayer.');
     } finally {
       setIsLoading(false);
+      setIsResending(false);
     }
   };
 
-  // Étape 2 : Vérifier les réponses aux questions de sécurité
-  const handleVerifyAnswers = async (e: React.FormEvent) => {
+  const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!answer1.trim()) {
-      setError('Veuillez répondre à la question de sécurité.');
-      return;
-    }
-
-    setIsLoading(true);
-    setError(null);
-
-    try {
-      const res: any = await StudyCloudAPI.verifySecurityAnswers({
-        email: accountEmail.trim(),
-        answer1: answer1.trim(),
-        answer2: answer2.trim(),
-      });
-
-      if (res.success && res.verified) {
-        setResetSessionToken(res.resetSessionToken);
-        setStep('target-email');
-      } else {
-        setError(res.error || 'Réponse(s) de sécurité incorrecte(s).');
-      }
-    } catch (err: any) {
-      setError(err.message || 'Erreur lors de la validation.');
-    } finally {
-      setIsLoading(false);
-    }
+    await triggerResetCodeRequest(false);
   };
 
-  // Étape 3 : Envoyer le code à l'adresse email du compte
-  const handleSendCode = async () => {
-    const finalEmail = accountEmail.trim();
-    if (!finalEmail) {
-      setError("Adresse email du compte manquante.");
-      return;
-    }
-
-    setIsLoading(true);
-    setError(null);
-
-    try {
-      const res: any = await StudyCloudAPI.sendPasswordResetCode({
-        email: finalEmail,
-        targetEmail: finalEmail,
-        resetSessionToken,
-      });
-
-      if (res.success) {
-        onCodeSent(finalEmail);
-      } else {
-        if (res.isBlocked && res.blockedUntil) {
-          setBlockedUntil(res.blockedUntil);
-          localStorage.setItem(`sc_pw_reset_blocked_${accountEmail.toLowerCase().trim()}`, res.blockedUntil);
-        }
-        setError(res.error || "Échec lors de l'envoi du code.");
-      }
-    } catch (err: any) {
-      setError(err.message || "Erreur lors de l'envoi.");
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Étape 4 (optionnelle) : Saisir le code et changer le mot de passe
+  // Étape 2 : Validation du code à 6 chiffres + définition & confirmation du nouveau mot de passe
   const handleFinalReset = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetCode.trim() || !newPassword.trim()) {
-      setError('Code et nouveau mot de passe requis.');
+    setError(null);
+
+    const cleanEmail = accountEmail.trim().toLowerCase();
+    if (!cleanEmail || !isValidEmail(cleanEmail)) {
+      setError('Veuillez renseigner une adresse email valide.');
       return;
     }
+
+    const cleanCode = resetCode.replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setError('Veuillez saisir le code exact à 6 chiffres reçu par email.');
+      return;
+    }
+
+    if (codeExpiresAtMs > 0 && codeRemainingSec === 0) {
+      setError('Ce code a expiré (validité 10 minutes). Cliquez sur « Renvoyer un code » pour en recevoir un nouveau.');
+      return;
+    }
+
     const pwdRules = validatePasswordRules(newPassword);
     if (!pwdRules.isValid) {
-      setError(pwdRules.message || 'Le mot de passe doit comporter au moins 6 caractères et contenir des lettres, des chiffres et des caractères spéciaux (ex: @, #, $, !, etc.).');
+      setError(
+        pwdRules.message ||
+          'Le mot de passe doit comporter au moins 6 caractères et contenir des lettres, des chiffres et un caractère spécial (@, #, !, ...).'
+      );
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      setError('Les deux mots de passe ne correspondent pas. Veuillez vérifier votre saisie.');
       return;
     }
 
     setIsLoading(true);
-    setError(null);
-
     try {
       const res: any = await StudyCloudAPI.resetPassword({
-        email: accountEmail.trim(),
-        code: resetCode.trim(),
+        email: cleanEmail,
+        code: cleanCode,
         newPassword,
       });
 
-      if (res.success) {
-        onPasswordResetSuccess();
+      if (res?.success) {
+        setStep('success');
       } else {
-        setError(res.error || 'Code invalide ou expiré.');
+        setError(res?.error || 'Code invalide ou expiré.');
       }
     } catch (err: any) {
-      setError(err.message || 'Erreur lors de la réinitialisation.');
+      setError(err?.message || 'Code invalide ou expiré. Veuillez vérifier ou demander un nouveau code.');
     } finally {
       setIsLoading(false);
     }
   };
 
   const stepOrder: { id: Step; num: string; title: string; desc: string }[] = [
-    { id: 'email', num: '01', title: 'Adresse du compte', desc: 'Identification de votre espace' },
-    { id: 'questions', num: '02', title: 'Questions de sécurité', desc: 'Vérification de votre identité' },
-    { id: 'target-email', num: '03', title: 'Envoi du code', desc: 'Réception par email sécurisé' },
-    { id: 'reset-code', num: '04', title: 'Nouveau mot de passe', desc: 'Mise à jour de vos accès' },
+    { id: 'request', num: '01', title: 'Adresse du compte', desc: 'Envoi d’un code à usage unique' },
+    { id: 'verify', num: '02', title: 'Code & mot de passe', desc: 'Validation 10 min et nouveau mot de passe' },
+    { id: 'success', num: '03', title: 'Accès sécurisé', desc: 'Sessions révoquées et alerte envoyée' },
   ];
   const currentStepIdx = stepOrder.findIndex((s) => s.id === step);
+
+  const passwordsMatch = confirmPassword.length > 0 && newPassword === confirmPassword;
+  const passwordsMismatch = confirmPassword.length > 0 && newPassword !== confirmPassword;
 
   return (
     <div
@@ -228,17 +233,46 @@ export function ForgotPasswordFlow({
       <div
         className="min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
         style={{
-          paddingTop: 'calc(1.5rem + env(safe-area-inset-top, 0px))',
+          paddingTop: 'calc(1.25rem + env(safe-area-inset-top, 0px))',
           paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
         }}
       >
-        {/* Cadre principal structuré, carré et professionnel */}
-        <div className="relative z-10 w-full max-w-5xl bg-[#12163b]/65 backdrop-blur-md border border-white/15 rounded-[4px] overflow-hidden shadow-2xl">
+        {/* Cadre principal structuré, carré et conforme aux standards OWASP */}
+        <div className="relative z-10 w-full max-w-5xl bg-[#12163b]/68 backdrop-blur-md border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
+          {/* Compte à rebours toujours EN HAUT à l'étape de saisie du code — grand, encadré et en rouge */}
+          {step === 'verify' && codeExpiresAtMs > 0 && (
+            <div
+              className="w-full px-4 sm:px-6 py-3 bg-red-600/20 border-b-2 border-red-500 flex flex-wrap items-center justify-between gap-3"
+              title="Temps de validité restant pour votre code de sécurité"
+            >
+              <div className="flex items-center gap-2.5 text-red-100 min-w-0">
+                <div className="w-8 h-8 rounded-[4px] bg-red-600 border border-red-300/70 flex items-center justify-center shrink-0">
+                  <Clock className="w-4 h-4 text-white" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10.5px] font-extrabold uppercase tracking-[0.14em] text-red-200 leading-none">
+                    Validité du code de sécurité
+                  </p>
+                  <p className="text-xs sm:text-sm font-bold text-white mt-0.5 leading-tight">
+                    {codeRemainingSec > 0
+                      ? 'Saisissez le code reçu par email avant expiration'
+                      : 'Ce code a expiré — demandez un nouveau code ci-dessous'}
+                  </p>
+                </div>
+              </div>
+              <div className="px-4 py-1.5 rounded-[4px] bg-red-600 border-2 border-red-300 shadow-[0_0_16px_rgba(239,68,68,0.45)] flex items-center justify-center shrink-0">
+                <span className="font-mono font-black text-xl sm:text-2xl tracking-wider text-white tabular-nums leading-none">
+                  {formatMMSS(codeRemainingSec)}
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-12">
-            {/* Colonne gauche : Étapes de récupération */}
-            <aside className="md:col-span-4 bg-[#0e1233]/70 border-b md:border-b-0 md:border-r border-white/12 p-6 sm:p-8 flex flex-col justify-between gap-6">
+            {/* Colonne gauche : Étapes & garanties de sécurité */}
+            <aside className="md:col-span-4 bg-white/[0.04] border-b md:border-b-0 md:border-r border-white/15 p-5 sm:p-7 flex flex-col justify-between gap-6">
               <div>
-                <div className="flex items-center justify-between gap-3 pb-5 mb-5 border-b border-white/10 notranslate select-none">
+                <div className="flex items-center justify-between gap-3 pb-4 mb-4 border-b border-white/12 notranslate select-none">
                   <div className="flex items-center gap-2.5">
                     <DnaLogo className="w-9 h-9 shrink-0" glow={false} />
                     <div className="flex flex-col leading-tight">
@@ -246,41 +280,41 @@ export function ForgotPasswordFlow({
                         <span className="text-orange-500">Study</span>
                         <span className="text-blue-400">Cloud</span>
                       </h1>
-                      <p className="text-[8.5px] text-white/50 font-bold uppercase tracking-[0.16em] mt-1">
+                      <p className="text-[8.5px] text-white/55 font-bold uppercase tracking-[0.16em] mt-1">
                         DKD TECHNOLOGIES
                       </p>
                     </div>
                   </div>
-                  <span className="md:hidden text-[11px] font-mono font-bold text-orange-400">
-                    {currentStepIdx + 1}/4
+                  <span className="md:hidden text-[11px] font-mono font-bold text-orange-300 px-2 py-0.5 rounded-[3px] bg-white/[0.08] border border-white/20">
+                    {currentStepIdx + 1}/3
                   </span>
                 </div>
 
-                <div className="hidden md:block divide-y divide-white/10 border-t border-b border-white/10">
+                <div className="hidden md:block divide-y divide-white/12 border-t border-b border-white/12">
                   {stepOrder.map((item, idx) => {
-                    const isDone = idx < currentStepIdx;
-                    const isCurrent = idx === currentStepIdx;
+                    const isDone = idx < currentStepIdx || step === 'success';
+                    const isCurrent = idx === currentStepIdx && step !== 'success';
                     return (
                       <div
                         key={item.id}
-                        className={`py-3 flex items-start gap-3 ${!isDone && !isCurrent ? 'opacity-45' : ''}`}
+                        className={`py-3.5 flex items-start gap-3 ${!isDone && !isCurrent ? 'opacity-55' : ''}`}
                       >
                         <span
                           className={`w-6 h-6 rounded-[3px] text-[11px] font-mono font-bold flex items-center justify-center shrink-0 border ${
                             isDone
-                              ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-400'
+                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
                               : isCurrent
                                 ? 'bg-[#EA580C] border-orange-400/50 text-white'
-                                : 'bg-white/[0.08] border-white/25 text-white/70'
+                                : 'bg-white/[0.08] border-white/25 text-white/75'
                           }`}
                         >
                           {isDone ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : item.num}
                         </span>
                         <div className="min-w-0">
-                          <p className={`text-xs font-bold ${isCurrent ? 'text-white' : 'text-white/80'}`}>
+                          <p className={`text-xs font-bold ${isCurrent || isDone ? 'text-white' : 'text-white/85'}`}>
                             {item.title}
                           </p>
-                          <p className="text-[11px] text-white/45 mt-0.5 leading-relaxed">{item.desc}</p>
+                          <p className="text-[11px] text-white/55 mt-0.5 leading-relaxed">{item.desc}</p>
                         </div>
                       </div>
                     );
@@ -288,53 +322,55 @@ export function ForgotPasswordFlow({
                 </div>
               </div>
 
-              <p className="hidden md:block text-[11px] text-white/40 leading-relaxed">
-                Récupération sécurisée par vérification d’identité et code temporaire.
-              </p>
+              <div className="hidden md:block p-3 rounded-[4px] bg-white/[0.06] border border-white/15 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>Récupération standard OWASP</span>
+                </div>
+                <p className="text-[11px] text-white/60 leading-relaxed">
+                  Code à usage unique chiffré (10 min), 5 essais max, déconnexion de tous vos appareils et email d’alerte après modification.
+                </p>
+              </div>
             </aside>
 
             {/* Colonne droite : Formulaires */}
-            <div className="md:col-span-8 p-6 sm:p-8 lg:p-10 flex flex-col justify-center">
-              {/* Blocage Quota 24h Banner */}
+            <div className="md:col-span-8 p-5 sm:p-7 lg:p-8 flex flex-col justify-center">
+              {/* Bannière quota 24h si bloqué */}
               {isBlocked && (
-                <div className="mb-5 p-4 rounded-[4px] bg-amber-500/10 border border-amber-500/35 text-amber-200 space-y-2">
-                  <div className="flex items-center gap-2 font-bold text-xs text-amber-300">
-                    <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>Quota de réclamations atteint (4/4 par jour)</span>
+                <div className="mb-4 p-3.5 rounded-[4px] bg-amber-500/12 border border-amber-400/45 text-amber-100 space-y-1.5">
+                  <div className="flex items-center gap-2 font-bold text-xs text-amber-200">
+                    <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>Quota journalier atteint (4 codes max / 24h)</span>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-amber-200/80">
-                    Par mesure de protection de votre compte, vous devez attendre 24 heures avant de formuler une nouvelle demande de réinitialisation.
+                  <p className="text-[11.5px] text-amber-100/85 leading-relaxed">
+                    Par mesure de protection, veuillez patienter <strong>{formatBlockedRemaining()}</strong> avant de demander un nouveau code.
                   </p>
-                  <div className="flex items-center justify-between pt-2 border-t border-amber-500/20 text-xs">
-                    <span className="font-semibold text-amber-300">Temps d’attente restant :</span>
-                    <span className="font-mono font-bold text-white bg-amber-500/20 px-2.5 py-0.5 rounded-[3px] border border-amber-500/35">
-                      {formatBlockedTime()}
-                    </span>
-                  </div>
                 </div>
               )}
 
-              {/* ── STEP 1 : EMAIL DE RÉCUPÉRATION ── */}
-              {step === 'email' && (
+              {/* ── ÉTAPE 1 : ADRESSE EMAIL ── */}
+              {step === 'request' && (
                 <div>
-                  <div className="pb-4 mb-6 border-b border-white/10">
+                  <div className="pb-4 mb-5 border-b border-white/12">
                     <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1">
-                      Étape 1 sur 4 · Récupération
+                      Étape 1 sur 2 · Récupération sécurisée
                     </p>
-                    <h2 className="text-2xl font-bold text-white tracking-tight">Mot de passe oublié</h2>
-                    <p className="text-xs sm:text-sm text-white/55 mt-1 leading-relaxed">
-                      Indiquez l’adresse email de votre compte pour accéder à vos questions de sécurité.
+                    <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                      Mot de passe oublié
+                    </h2>
+                    <p className="text-xs sm:text-sm text-white/65 mt-1 leading-relaxed">
+                      Indiquez l’adresse email de votre compte StudyCloud pour recevoir un code de vérification à usage unique valable 10 minutes.
                     </p>
                   </div>
 
-                  <form onSubmit={handleStartRecovery} className="space-y-4">
+                  <form onSubmit={handleRequestSubmit} className="space-y-4">
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-xs font-semibold text-white/80 block">
+                        <label htmlFor="fp-email" className="text-xs font-semibold text-white/90 block">
                           Adresse email du compte <span className="text-orange-400">*</span>
                         </label>
                         {accountEmail.trim().length > 0 && isValidEmail(accountEmail) && (
-                          <span className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1">
+                          <span className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             Format valide
                           </span>
@@ -342,14 +378,19 @@ export function ForgotPasswordFlow({
                       </div>
                       <div className="relative">
                         <input
+                          id="fp-email"
                           type="email"
                           value={accountEmail}
-                          onChange={(e) => setAccountEmail(e.target.value)}
+                          onChange={(e) => {
+                            setAccountEmail(e.target.value);
+                            if (error) setError(null);
+                          }}
                           onBlur={() => setAccountEmailTouched(true)}
                           placeholder="exemple@gmail.com"
                           required
+                          autoFocus
                           disabled={isBlocked || isLoading}
-                          className={`w-full h-11 pl-3.5 pr-10 rounded-[4px] text-sm font-medium text-white placeholder-white/50 outline-none transition-colors bg-white/[0.10] ${
+                          className={`w-full h-11 pl-3.5 pr-10 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/50 outline-none transition-colors bg-white/[0.10] ${
                             accountEmail.trim().length > 0 && !isValidEmail(accountEmail) && (accountEmail.includes('@') || accountEmailTouched)
                               ? 'border border-red-400 focus:ring-1 focus:ring-red-400/40'
                               : accountEmail.trim().length > 0 && isValidEmail(accountEmail)
@@ -365,16 +406,16 @@ export function ForgotPasswordFlow({
                         )}
                       </div>
                       {accountEmail.trim().length > 0 && !isValidEmail(accountEmail) && (accountEmail.includes('@') || accountEmailTouched) && (
-                        <p className="text-[11px] text-red-400 font-medium mt-1">
+                        <p className="text-[11px] text-red-300 font-medium mt-1">
                           Format invalide (ex : nom@gmail.com)
                         </p>
                       )}
                     </div>
 
                     {error && (
-                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/12 border border-red-500/35 text-red-200 text-xs">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
-                        <span>{error}</span>
+                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/15 border border-red-400/45 text-red-100 text-xs">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
+                        <span className="leading-relaxed">{error}</span>
                       </div>
                     )}
 
@@ -386,19 +427,19 @@ export function ForgotPasswordFlow({
                       {isLoading ? (
                         <>
                           <RefreshCw className="w-4 h-4 animate-spin" />
-                          <span>Vérification...</span>
+                          <span>Envoi du code en cours...</span>
                         </>
                       ) : (
-                        <span>Vérifier mes questions secrètes</span>
+                        <span>Recevoir le code par email</span>
                       )}
                     </button>
                   </form>
 
-                  <div className="mt-5 pt-4 border-t border-white/10 flex items-center justify-between gap-3 text-xs">
+                  <div className="mt-5 pt-4 border-t border-white/12 flex flex-wrap items-center justify-between gap-3 text-xs">
                     <button
                       type="button"
                       onClick={onCancel}
-                      className="text-white/65 hover:text-white inline-flex items-center gap-1.5 font-semibold transition-colors cursor-pointer"
+                      className="text-white/75 hover:text-white inline-flex items-center gap-1.5 font-semibold transition-colors cursor-pointer"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       <span>Retour à la connexion</span>
@@ -406,280 +447,214 @@ export function ForgotPasswordFlow({
 
                     <button
                       type="button"
-                      onClick={() => setStep('reset-code')}
+                      onClick={() => {
+                        setError(null);
+                        setInfoNotice(null);
+                        setCameViaExistingCode(true);
+                        setStep('verify');
+                      }}
                       className="text-orange-400 hover:text-orange-300 font-semibold transition-colors cursor-pointer"
                     >
-                      J’ai déjà un code
+                      J’ai déjà reçu un code
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* ── STEP 2 : QUESTIONS DE SÉCURITÉ ── */}
-              {step === 'questions' && (
+              {/* ── ÉTAPE 2 : SAISIE DU CODE + NOUVEAU MOT DE PASSE + CONFIRMATION ── */}
+              {step === 'verify' && (
                 <div>
-                  <div className="pb-4 mb-6 border-b border-white/10">
-                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1">
-                      Étape 2 sur 4 · Identité
+                  <div className="pb-3.5 mb-4 border-b border-white/12">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-0.5">
+                      Étape 2 sur 2 · Vérification & nouveau mot de passe
                     </p>
-                    <h2 className="text-2xl font-bold text-white tracking-tight">Vérification de sécurité</h2>
-                    <p className="text-xs sm:text-sm text-white/55 mt-1 leading-relaxed">
-                      Répondez à vos questions secrètes pour confirmer que vous êtes bien le propriétaire du compte.
-                    </p>
+                    <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                      Définissez votre nouveau mot de passe
+                    </h2>
                   </div>
 
-                  <form onSubmit={handleVerifyAnswers} className="space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {/* Question 1 */}
-                      <div className="p-4 rounded-[4px] bg-white/[0.07] border border-white/20 flex flex-col justify-between gap-2.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <label className="text-xs font-semibold text-white/90 leading-snug">
-                            <span className="text-orange-400 font-bold">Q1 · </span>
-                            {question1}
-                          </label>
-                          <span className={`text-[10px] font-mono font-semibold shrink-0 tabular-nums ${answer1.length >= 30 ? 'text-amber-300' : 'text-white/55'}`}>
-                            {answer1.length}/30
-                          </span>
-                        </div>
-                        <input
-                          type="text"
-                          value={answer1}
-                          onChange={(e) => setAnswer1(e.target.value.slice(0, 30))}
-                          maxLength={30}
-                          placeholder="Votre réponse secrète (max 30 car.) *"
-                          required
-                          autoFocus
-                          className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
-                        />
+                  {infoNotice && (
+                    <div className="mb-4 p-3 rounded-[4px] bg-emerald-500/15 border border-emerald-400/45 flex items-start gap-2.5 text-emerald-100 text-xs leading-relaxed">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                      <span>{infoNotice}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleFinalReset} className="space-y-4">
+                    {/* Adresse email (modifiable si l'utilisateur est passé par "J'ai déjà un code" ou veut corriger) */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label htmlFor="fp-verify-email" className="text-xs font-semibold text-white/90">
+                          Adresse email du compte <span className="text-orange-400">*</span>
+                        </label>
+                        {!cameViaExistingCode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setError(null);
+                              setInfoNotice(null);
+                              setStep('request');
+                            }}
+                            className="text-[11px] font-semibold text-orange-400 hover:text-orange-300 cursor-pointer"
+                          >
+                            Changer d’adresse
+                          </button>
+                        )}
                       </div>
 
-                      {/* Question 2 */}
-                      {question2 && (
-                        <div className="p-4 rounded-[4px] bg-white/[0.07] border border-white/20 flex flex-col justify-between gap-2.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <label className="text-xs font-semibold text-white/90 leading-snug">
-                              <span className="text-orange-400 font-bold">Q2 · </span>
-                              {question2}
-                            </label>
-                            <span className={`text-[10px] font-mono font-semibold shrink-0 tabular-nums ${answer2.length >= 30 ? 'text-amber-300' : 'text-white/55'}`}>
-                              {answer2.length}/30
+                      {cameViaExistingCode || !accountEmail.trim() ? (
+                        <input
+                          id="fp-verify-email"
+                          type="email"
+                          value={accountEmail}
+                          onChange={(e) => {
+                            setAccountEmail(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="exemple@gmail.com"
+                          required
+                          className="w-full h-10.5 px-3.5 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
+                        />
+                      ) : (
+                        <div className="h-10.5 px-3.5 rounded-[4px] bg-white/[0.08] border border-white/22 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="w-6 h-6 rounded-[3px] bg-white flex items-center justify-center shrink-0">
+                              <GmailBrandLogo size={15} />
+                            </span>
+                            <span className="text-sm font-mono font-semibold text-white truncate">
+                              {accountEmail}
                             </span>
                           </div>
-                          <input
-                            type="text"
-                            value={answer2}
-                            onChange={(e) => setAnswer2(e.target.value.slice(0, 30))}
-                            maxLength={30}
-                            placeholder="Votre réponse secrète (max 30 car.) *"
-                            className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
-                          />
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-[3px] bg-white/[0.08] border border-white/18 text-white/75 shrink-0">
+                            Ciblé
+                          </span>
                         </div>
                       )}
                     </div>
 
-                    {error && (
-                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/15 border border-red-400/45 text-red-100 text-xs">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
-                        <span>{error}</span>
-                      </div>
-                    )}
-
-                    <div className="pt-2 flex items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setStep('email')}
-                        className="h-11 px-4 rounded-[4px] font-semibold text-xs text-white/85 hover:text-white bg-white/[0.08] hover:bg-white/[0.15] border border-white/22 transition-colors cursor-pointer inline-flex items-center gap-1.5"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>Changer d’email</span>
-                      </button>
-
-                      <button
-                        type="submit"
-                        disabled={isLoading}
-                        className="flex-1 sm:flex-none h-11 px-6 rounded-[4px] font-bold text-white text-sm flex items-center justify-center gap-2 bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        {isLoading ? (
-                          <>
-                            <RefreshCw className="w-4 h-4 animate-spin" />
-                            <span>Validation...</span>
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle2 className="w-4 h-4" />
-                            <span>Valider mes réponses</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              )}
-
-              {/* ── STEP 3 : CONFIRMATION ET ENVOI DU CODE SUR L'EMAIL DU COMPTE ── */}
-              {step === 'target-email' && (
-                <div>
-                  <div className="pb-4 mb-6 border-b border-white/12">
-                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-400 mb-1">
-                      Étape 3 sur 4 · Identité confirmée
-                    </p>
-                    <h2 className="text-2xl font-bold text-white tracking-tight">Envoi du code de réinitialisation</h2>
-                    <p className="text-xs sm:text-sm text-white/65 mt-1 leading-relaxed">
-                      Vos réponses sont validées. Le code à 6 chiffres sera envoyé à l’adresse associée à votre compte.
-                    </p>
-                  </div>
-
-                  <div className="space-y-4">
+                    {/* Code OTP à 6 chiffres + bouton Renvoyer */}
                     <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-xs font-semibold text-white/90 block">
-                          Email de votre compte
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label htmlFor="fp-otp-code" className="text-xs font-semibold text-white/90">
+                          Code de vérification à 6 chiffres <span className="text-orange-400">*</span>
                         </label>
-                        <span className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Compte vérifié
-                        </span>
-                      </div>
-                      <div className="h-11 px-3.5 rounded-[4px] bg-white/[0.08] border border-emerald-400/50 flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="w-6 h-6 rounded-[3px] bg-white flex items-center justify-center shrink-0">
-                            <GmailBrandLogo size={15} />
+                        <button
+                          type="button"
+                          disabled={isResending || isBlocked || resendCooldownSec > 0 || !isValidEmail(accountEmail)}
+                          onClick={() => triggerResetCodeRequest(true)}
+                          className="text-[11px] font-semibold text-orange-400 hover:text-orange-300 disabled:text-white/40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isResending ? 'animate-spin' : ''}`} />
+                          <span>
+                            {isResending
+                              ? 'Envoi...'
+                              : resendCooldownSec > 0
+                                ? `Renvoyer (${resendCooldownSec}s)`
+                                : 'Renvoyer un code'}
                           </span>
-                          <span className="text-sm font-mono font-semibold text-white truncate select-none">
-                            {accountEmail}
-                          </span>
-                        </div>
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        </button>
                       </div>
+                      <input
+                        id="fp-otp-code"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={resetCode}
+                        onChange={(e) => {
+                          setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                          if (error) setError(null);
+                        }}
+                        placeholder="000000"
+                        required
+                        autoFocus
+                        className="w-full h-11 px-3.5 rounded-[4px] text-center text-lg font-mono font-black tracking-[0.35em] text-orange-300 placeholder-white/35 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
+                      />
+                      <p className="text-[11px] text-white/55 mt-1">
+                        Consultez votre boîte de réception (et le dossier Spams / Courriers indésirables).
+                      </p>
                     </div>
 
-                    <div className="flex items-center justify-between text-xs px-3.5 py-2.5 rounded-[4px] bg-white/[0.07] border border-white/18">
-                      <span className="text-white/65">Réclamations effectuées aujourd’hui :</span>
-                      <span className="font-mono font-bold text-orange-400">{attemptsToday} / 4</span>
-                    </div>
-
-                    {error && (
-                      <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/15 border border-red-400/45 text-red-100 text-xs">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
-                        <span>{error}</span>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/12">
-                      <button
-                        type="button"
-                        onClick={onCancel}
-                        disabled={isLoading}
-                        className="h-11 px-4 rounded-[4px] font-semibold text-sm text-white/85 bg-white/[0.08] hover:bg-white/[0.15] border border-white/22 transition-colors text-center cursor-pointer disabled:opacity-50"
-                      >
-                        Annuler
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleSendCode}
-                        disabled={isLoading || isBlocked}
-                        className="h-11 px-4 rounded-[4px] font-bold text-sm text-white bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                      >
-                        {isLoading ? (
-                          <>
-                            <RefreshCw className="w-4 h-4 animate-spin" />
-                            <span>Envoi...</span>
-                          </>
-                        ) : (
-                          <span>Envoyer le code</span>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* ── STEP 4 : SAISIE DU CODE ET NOUVEAU MOT DE PASSE ── */}
-              {step === 'reset-code' && (
-                <div>
-                  <div className="pb-4 mb-6 border-b border-white/12">
-                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1">
-                      Étape 4 sur 4 · Finalisation
-                    </p>
-                    <h2 className="text-2xl font-bold text-white tracking-tight">Nouveau mot de passe</h2>
-                    <p className="text-xs sm:text-sm text-white/65 mt-1 leading-relaxed">
-                      Saisissez le code à 6 chiffres reçu par email et choisissez votre nouveau mot de passe.
-                    </p>
-                  </div>
-
-                  <form onSubmit={handleFinalReset} className="space-y-4">
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-xs font-semibold text-white/90 block">
-                          Adresse email du compte
-                        </label>
-                        <span className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Compte certifié
-                        </span>
-                      </div>
-                      <div className="h-11 px-3.5 rounded-[4px] bg-white/[0.08] border border-emerald-400/50 flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="w-6 h-6 rounded-[3px] bg-white flex items-center justify-center shrink-0">
-                            <GmailBrandLogo size={15} />
-                          </span>
-                          <span className="text-sm font-mono font-semibold text-white truncate select-none">
-                            {accountEmail}
-                          </span>
-                        </div>
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* Nouveau mot de passe + Confirmation côte à côte sur PC */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <div>
-                        <label className="text-xs font-semibold text-white/90 mb-1.5 block">
-                          Code à 6 chiffres <span className="text-orange-400">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          maxLength={6}
-                          value={resetCode}
-                          onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ''))}
-                          placeholder="482910"
-                          required
-                          autoFocus
-                          className="w-full h-11 px-3.5 rounded-[4px] text-center text-base font-mono font-bold tracking-[0.28em] text-orange-300 placeholder-white/40 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-xs font-semibold text-white/90 mb-1.5 block">
+                        <label htmlFor="fp-new-pwd" className="text-xs font-semibold text-white/90 mb-1 block">
                           Nouveau mot de passe <span className="text-orange-400">*</span>
                         </label>
                         <div className="relative">
                           <input
+                            id="fp-new-pwd"
                             type={showPassword ? 'text' : 'password'}
                             value={newPassword}
-                            onChange={(e) => setNewPassword(e.target.value)}
-                            placeholder="••••••••"
+                            onChange={(e) => {
+                              setNewPassword(e.target.value);
+                              if (error) setError(null);
+                            }}
+                            placeholder="Nouveau mot de passe"
                             required
-                            className="w-full h-11 pl-3.5 pr-10 rounded-[4px] text-sm font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
-                            autoComplete="off"
-                            data-lpignore="true"
-                            data-1p-ignore="true"
-                            data-form-type="other"
+                            autoComplete="new-password"
+                            className="w-full h-10.5 pl-3.5 pr-10 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
                           />
                           <button
                             type="button"
                             onClick={() => setShowPassword((v) => !v)}
                             className="absolute right-3 top-1/2 -translate-y-1/2 text-white/60 hover:text-white cursor-pointer"
+                            title={showPassword ? 'Masquer' : 'Afficher'}
                           >
                             {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
                         </div>
                       </div>
+
+                      <div>
+                        <label htmlFor="fp-confirm-pwd" className="text-xs font-semibold text-white/90 mb-1 block">
+                          Confirmer le mot de passe <span className="text-orange-400">*</span>
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="fp-confirm-pwd"
+                            type={showConfirmPassword ? 'text' : 'password'}
+                            value={confirmPassword}
+                            onChange={(e) => {
+                              setConfirmPassword(e.target.value);
+                              if (error) setError(null);
+                            }}
+                            placeholder="Retapez le mot de passe"
+                            required
+                            autoComplete="new-password"
+                            className={`w-full h-10.5 pl-3.5 pr-10 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/50 bg-white/[0.10] outline-none transition-colors ${
+                              passwordsMismatch
+                                ? 'border border-red-400 focus:ring-1 focus:ring-red-400/40'
+                                : passwordsMatch
+                                  ? 'border border-emerald-400 focus:ring-1 focus:ring-emerald-400/40'
+                                  : 'border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowConfirmPassword((v) => !v)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-white/60 hover:text-white cursor-pointer"
+                            title={showConfirmPassword ? 'Masquer' : 'Afficher'}
+                          >
+                            {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                        {passwordsMismatch && (
+                          <p className="text-[11px] text-red-300 font-medium mt-1">
+                            Les mots de passe ne correspondent pas.
+                          </p>
+                        )}
+                        {passwordsMatch && (
+                          <p className="text-[11px] text-emerald-300 font-medium mt-1">
+                            Les mots de passe correspondent.
+                          </p>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Exigences mot de passe pleine largeur (aligné, sans trou vide) */}
+                    {/* Critères de robustesse */}
                     <div className="px-3.5 py-2.5 rounded-[4px] bg-white/[0.07] border border-white/18 space-y-1.5">
-                      <p className="text-[11px] font-semibold text-white/75">Le mot de passe doit comporter :</p>
+                      <p className="text-[11px] font-semibold text-white/80">Exigences du mot de passe :</p>
                       <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-3 gap-y-1 text-[11px]">
                         <span className={`flex items-center gap-1.5 font-medium ${newPassword.length >= 6 ? 'text-emerald-300' : 'text-white/65'}`}>
                           <span>{newPassword.length >= 6 ? '✓' : '—'}</span>
@@ -703,11 +678,11 @@ export function ForgotPasswordFlow({
                     {error && (
                       <div className="p-3 rounded-[4px] flex items-start gap-2 bg-red-500/15 border border-red-400/45 text-red-100 text-xs">
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
-                        <span>{error}</span>
+                        <span className="leading-relaxed">{error}</span>
                       </div>
                     )}
 
-                    <div className="pt-2 flex items-center justify-between gap-3">
+                    <div className="pt-2 border-t border-white/12 flex items-center justify-between gap-3">
                       <button
                         type="button"
                         onClick={onCancel}
@@ -719,8 +694,8 @@ export function ForgotPasswordFlow({
 
                       <button
                         type="submit"
-                        disabled={isLoading}
-                        className="flex-1 sm:flex-none h-11 px-6 rounded-[4px] font-bold text-white text-sm flex items-center justify-center gap-2 bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 transition-colors cursor-pointer disabled:opacity-50"
+                        disabled={isLoading || (codeExpiresAtMs > 0 && codeRemainingSec === 0)}
+                        className="flex-1 sm:flex-none h-11 px-6 rounded-[4px] font-bold text-white text-sm flex items-center justify-center gap-2 bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {isLoading ? (
                           <>
@@ -729,13 +704,44 @@ export function ForgotPasswordFlow({
                           </>
                         ) : (
                           <>
-                            <CheckCircle2 className="w-4 h-4" />
+                            <Lock className="w-4 h-4" />
                             <span>Enregistrer mon mot de passe</span>
                           </>
                         )}
                       </button>
                     </div>
                   </form>
+                </div>
+              )}
+
+              {/* ── ÉTAPE 3 : CONFIRMATION FINALE ── */}
+              {step === 'success' && (
+                <div className="space-y-5 py-2">
+                  <div className="w-12 h-12 rounded-[4px] bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center text-emerald-300">
+                    <CheckCircle2 className="w-6 h-6" />
+                  </div>
+
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300 mb-1">
+                      Récupération terminée
+                    </p>
+                    <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                      Mot de passe mis à jour avec succès
+                    </h2>
+                    <p className="text-xs sm:text-sm text-white/70 mt-1.5 leading-relaxed">
+                      Votre nouveau mot de passe est actif. Par sécurité, toutes vos anciennes sessions sur vos autres appareils ont été déconnectées et un email de confirmation vous a été envoyé.
+                    </p>
+                  </div>
+
+                  <div className="pt-3 border-t border-white/12 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => onPasswordResetSuccess(accountEmail.trim().toLowerCase())}
+                      className="w-full sm:w-auto h-11 px-7 rounded-[4px] font-bold text-sm text-white bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 transition-colors cursor-pointer"
+                    >
+                      Se connecter maintenant
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
