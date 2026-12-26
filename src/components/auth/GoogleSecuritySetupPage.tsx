@@ -10,7 +10,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { validatePasswordRules } from './AuthPage';
-import { GoogleBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
+import { GoogleBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock, AuthSecurityShield } from './AuthBrandIcons';
 
 export function GoogleSecuritySetupPage() {
   useAuthViewportLock();
@@ -161,6 +161,7 @@ export function GoogleSecuritySetupPage() {
       className="sc-auth-viewport z-[99997] text-white select-none"
       style={AUTH_CANVAS_STYLE}
     >
+      <AuthSecurityShield />
       <div
         className="sc-auth-center-wrap min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
         style={{

@@ -14,7 +14,7 @@ import {
 import { StudyCloudAPI } from '../../services/api';
 import { DnaLogo } from '../DnaLogo';
 import { validatePasswordRules } from './AuthPage';
-import { GmailBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
+import { GmailBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock, AuthSecurityShield } from './AuthBrandIcons';
 
 interface ForgotPasswordFlowProps {
   initialEmail?: string;
@@ -421,6 +421,7 @@ export function ForgotPasswordFlow({
       className="sc-auth-viewport z-[99998] text-white"
       style={AUTH_CANVAS_STYLE}
     >
+      <AuthSecurityShield />
       <div
         className="sc-auth-center-wrap min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
         style={{

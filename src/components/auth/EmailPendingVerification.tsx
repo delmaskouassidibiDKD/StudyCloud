@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Clock, RefreshCw, ArrowLeft, CheckCircle2, AlertTriangle, ShieldAlert } from 'lucide-react';
 import { StudyCloudAPI } from '../../services/api';
 import { DnaLogo } from '../DnaLogo';
-import { GmailBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
+import { GmailBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock, AuthSecurityShield } from './AuthBrandIcons';
 
 interface EmailPendingVerificationProps {
   email: string;
@@ -411,6 +411,7 @@ export function EmailPendingVerification({
       className="sc-auth-viewport z-[99998] text-white"
       style={AUTH_CANVAS_STYLE}
     >
+      <AuthSecurityShield />
       <div
         className="sc-auth-center-wrap min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
         style={{

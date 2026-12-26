@@ -7608,6 +7608,26 @@ export default {
       });
     }
 
+    // Protection anti-clickjacking / anti-iframe sur les routes d'authentification et de vérification email
+    const fetchDest = (request.headers.get('Sec-Fetch-Dest') || '').toLowerCase();
+    if (
+      (path.startsWith('/api/auth/') || path === '/verify') &&
+      (fetchDest === 'iframe' || fetchDest === 'frame' || fetchDest === 'embed' || fetchDest === 'object')
+    ) {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Accès non autorisé dans un cadre intégré.' }),
+        {
+          status: 403,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Frame-Options': 'DENY',
+            'Content-Security-Policy': "frame-ancestors 'none'",
+            ...securityHeaders(),
+          },
+        }
+      );
+    }
+
     // Protection CSRF (vérification Origin / Referer sur les requêtes d'écriture API)
     const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
     const isSignedWebhook =
@@ -8791,6 +8811,9 @@ a:hover{transform:translateY(-2px)}
           </tr>
           <tr>
             <td style="background:#f8fafc;padding:20px 36px;border-top:1px solid #e2e8f0;text-align:center;">
+              <p style="margin:0 0 6px 0;color:#64748b;font-size:11.5px;line-height:1.5;">
+                Vérifiez toujours que l’adresse dans votre navigateur est bien <strong>studycloud.dkd-technologies.com</strong> avant de saisir vos identifiants.
+              </p>
               <p style="margin:0;color:#94a3b8;font-size:12px;">
                 StudyCloud par <strong>DKD Technologies</strong> · Abidjan, Côte d'Ivoire
               </p>
@@ -9101,6 +9124,9 @@ a:hover{transform:translateY(-2px)}
           </tr>
           <tr>
             <td style="background:#f8fafc;padding:18px 32px;border-top:1px solid #e2e8f0;text-align:center;">
+              <p style="margin:0 0 6px 0;color:#64748b;font-size:11.5px;line-height:1.5;">
+                Vérifiez toujours que l’adresse dans votre navigateur est bien <strong>studycloud.dkd-technologies.com</strong> avant de saisir ce code.
+              </p>
               <p style="margin:0;color:#94a3b8;font-size:12px;">
                 StudyCloud par <strong>DKD Technologies</strong> · Protection de compte
               </p>

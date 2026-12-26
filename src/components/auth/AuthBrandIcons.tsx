@@ -1,4 +1,5 @@
-import React, { useEffect, useId } from 'react';
+import React, { useEffect, useId, useState } from 'react';
+import { ShieldAlert, ExternalLink, RefreshCw } from 'lucide-react';
 
 interface BrandIconProps {
   className?: string;
@@ -273,6 +274,10 @@ export function useAuthViewportLock(): void {
     try {
       window.scrollTo(0, 0);
     } catch {}
+    // Couper toute référence window.opener (protection anti-tabnabbing)
+    try {
+      if (window.opener) window.opener = null;
+    } catch {}
 
     const vv = window.visualViewport;
     vv?.addEventListener('resize', syncVisualViewport);
@@ -308,3 +313,228 @@ export function useAuthViewportLock(): void {
     };
   }, []);
 }
+
+const OFFICIAL_STUDYCLOUD_URL = 'https://studycloud.dkd-technologies.com/';
+
+function isOfficialStudyCloudHost(hostname: string): boolean {
+  const h = (hostname || '').trim().toLowerCase();
+  if (!h) return true;
+  if (
+    h === 'studycloud.dkd-technologies.com' ||
+    h === 'www.studycloud.dkd-technologies.com' ||
+    h.endsWith('.dkd-technologies.com') ||
+    h === 'studycloud.delmaskouassidibi.workers.dev' ||
+    h.endsWith('.workers.dev') ||
+    h.endsWith('.pages.dev') ||
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '::1' ||
+    h.startsWith('192.168.') ||
+    h.startsWith('10.')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isBenignSystemNode(el: Element): boolean {
+  const cls = typeof el.className === 'string' ? el.className : '';
+  const id = el.id || '';
+  if (
+    id === 'root' ||
+    id === 'google_translate_element' ||
+    id === 'goog-gt-tt' ||
+    cls.includes('skiptranslate') ||
+    cls.includes('goog-te') ||
+    cls.includes('VIpgJd')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Bouclier actif anti-vitre-transparente (clickjacking), anti-iframe et anti-faux-site
+ * monté sur tous les écrans de connexion, d'inscription et de récupération de mot de passe.
+ */
+export const AuthSecurityShield: React.FC = () => {
+  const [blockReason, setBlockReason] = useState<'framed' | 'unofficial_host' | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      if (window.self !== window.top) return 'framed';
+    } catch {
+      return 'framed';
+    }
+    if (!isOfficialStudyCloudHost(window.location.hostname)) {
+      return 'unofficial_host';
+    }
+    return null;
+  });
+  const [overlayWarning, setOverlayWarning] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+    try {
+      if (window.self !== window.top) {
+        setBlockReason('framed');
+        return;
+      }
+    } catch {
+      setBlockReason('framed');
+      return;
+    }
+    if (!isOfficialStudyCloudHost(window.location.hostname)) {
+      setBlockReason('unofficial_host');
+      return;
+    }
+
+    const rootEl = document.getElementById('root');
+
+    const scanForeignOverlays = () => {
+      const vw = window.innerWidth || 1;
+      const vh = window.innerHeight || 1;
+      let detected = false;
+
+      Array.from(document.body.children).forEach((child) => {
+        if (!(child instanceof HTMLElement)) return;
+        if (rootEl && (child === rootEl || rootEl.contains(child))) return;
+        if (isBenignSystemNode(child)) return;
+
+        const style = window.getComputedStyle(child);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') return;
+        if (style.position !== 'fixed' && style.position !== 'absolute') return;
+
+        const rect = child.getBoundingClientRect();
+        const coversLargeArea = rect.width >= vw * 0.45 && rect.height >= vh * 0.45;
+        const opacity = parseFloat(style.opacity || '1');
+        const isTransparentLayer =
+          opacity <= 0.25 ||
+          style.backgroundColor === 'transparent' ||
+          style.backgroundColor === 'rgba(0, 0, 0, 0)';
+        const zIdx = parseInt(style.zIndex || '0', 10) || 0;
+
+        if (coversLargeArea && (isTransparentLayer || zIdx >= 1000)) {
+          child.style.setProperty('pointer-events', 'none', 'important');
+          child.style.setProperty('display', 'none', 'important');
+          detected = true;
+        }
+      });
+
+      if (detected) {
+        setOverlayWarning(true);
+      }
+    };
+
+    const checkFocusedFieldObstruction = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement) || !rootEl) return;
+      const tag = target.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
+      const rect = target.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 16) return;
+
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return;
+
+      try {
+        const stack = document.elementsFromPoint(cx, cy);
+        const topEl = stack[0];
+        if (
+          topEl instanceof HTMLElement &&
+          topEl !== document.documentElement &&
+          topEl !== document.body &&
+          !rootEl.contains(topEl) &&
+          !isBenignSystemNode(topEl)
+        ) {
+          const topRect = topEl.getBoundingClientRect();
+          if (topRect.width >= 180 && topRect.height >= 120) {
+            topEl.style.setProperty('pointer-events', 'none', 'important');
+            topEl.style.setProperty('display', 'none', 'important');
+            setOverlayWarning(true);
+          }
+        }
+      } catch {}
+    };
+
+    scanForeignOverlays();
+    const observer = new MutationObserver(() => scanForeignOverlays());
+    observer.observe(document.body, { childList: true });
+
+    const onFocusIn = (e: FocusEvent) => checkFocusedFieldObstruction(e.target);
+    document.addEventListener('focusin', onFocusIn, true);
+
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('focusin', onFocusIn, true);
+    };
+  }, []);
+
+  if (blockReason) {
+    return (
+      <div
+        className="fixed inset-0 z-[2147483640] flex items-center justify-center p-5 text-white"
+        style={AUTH_CANVAS_STYLE}
+        role="alertdialog"
+        aria-modal="true"
+      >
+        <div className="w-full max-w-md bg-[#12163b] border-2 border-red-400/70 rounded-[4px] p-6 shadow-2xl space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-[4px] bg-red-600/25 border border-red-400/60 flex items-center justify-center shrink-0">
+              <ShieldAlert className="w-5 h-5 text-red-300" />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-red-300">
+                Protection de votre compte
+              </p>
+              <h2 className="text-lg font-bold text-white mt-0.5">
+                {blockReason === 'framed'
+                  ? 'Affichage non sécurisé bloqué'
+                  : 'Adresse non officielle détectée'}
+              </h2>
+            </div>
+          </div>
+
+          <p className="text-xs sm:text-sm text-white/80 leading-relaxed">
+            {blockReason === 'framed'
+              ? 'Pour protéger votre mot de passe et vos codes personnels, StudyCloud ne peut pas être utilisé dans une fenêtre intégrée par un autre site.'
+              : 'Cette page ne correspond pas à l’adresse officielle de StudyCloud. Ne saisissez pas votre mot de passe ici.'}
+          </p>
+
+          <a
+            href={OFFICIAL_STUDYCLOUD_URL}
+            target="_top"
+            rel="noopener noreferrer"
+            className="w-full h-11 px-5 rounded-[4px] font-bold text-sm text-white bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/40 flex items-center justify-center gap-2 transition-colors"
+          >
+            <span>Ouvrir le vrai StudyCloud</span>
+            <ExternalLink className="w-4 h-4" />
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  if (overlayWarning) {
+    return (
+      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[2147483639] w-[calc(100%-1.5rem)] max-w-lg bg-red-950/95 border-2 border-red-400 rounded-[4px] p-3.5 text-white shadow-2xl flex items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5 min-w-0">
+          <ShieldAlert className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+          <p className="text-xs leading-relaxed text-red-100">
+            <strong>Protection active :</strong> une couche transparente externe a été détectée et bloquée au-dessus de l’écran. Vérifiez vos extensions ou actualisez la page avant de vous connecter.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="h-8 px-2.5 rounded-[3px] bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+        >
+          <RefreshCw className="w-3 h-3" />
+          <span>Actualiser</span>
+        </button>
+      </div>
+    );
+  }
+
+  return null;
+};

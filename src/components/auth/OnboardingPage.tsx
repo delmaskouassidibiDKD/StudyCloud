@@ -12,7 +12,7 @@ import { StudyCloudAPI } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { compressAvatarImage } from '../../services/imageUtils';
 import { DnaLogo } from '../DnaLogo';
-import { AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
+import { AUTH_CANVAS_STYLE, useAuthViewportLock, AuthSecurityShield } from './AuthBrandIcons';
 import studentLogo from '../../assets/student-logo.jpg';
 import proLogo from '../../assets/pro-logo.jpg';
 
@@ -750,6 +750,7 @@ export function OnboardingPage() {
       className="sc-auth-viewport z-[99997] text-white"
       style={AUTH_CANVAS_STYLE}
     >
+      <AuthSecurityShield />
       <div
         className="sc-auth-center-wrap min-h-full w-full flex flex-col items-center justify-center px-3 sm:px-5 lg:px-6"
         style={{

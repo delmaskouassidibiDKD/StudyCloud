@@ -7,7 +7,7 @@ import { LanguageSelector } from '../LanguageSelector';
 import { EmailPendingVerification } from './EmailPendingVerification';
 import { PhonePushNotification } from './PhonePushNotification';
 import { ForgotPasswordFlow, readStoredFpActiveSession, FP_ACTIVE_SESSION_KEY } from './ForgotPasswordFlow';
-import { GmailBrandLogo, GoogleBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
+import { GmailBrandLogo, GoogleBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock, AuthSecurityShield } from './AuthBrandIcons';
 
 const LOGIN_LOCKOUT_STORAGE_KEY = 'sc_login_lockout';
 
@@ -594,6 +594,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
       className="sc-auth-viewport z-[99998] text-white"
       style={AUTH_CANVAS_STYLE}
     >
+      <AuthSecurityShield />
       {/* Notification bannière en haut de l'écran */}
       {pushNotification && pushNotification.isVisible && (
         <PhonePushNotification
