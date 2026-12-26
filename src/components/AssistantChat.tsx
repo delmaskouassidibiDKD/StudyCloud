@@ -60,6 +60,7 @@ import {
 } from '../services/creationAgentClient';
 import { useStudyLanguage, tStudy } from '../utils/studyTranslations';
 import { sanitizeSvg } from '../utils/sanitizeHtml';
+import { ChatInteractiveChartCard, ChatInteractiveVisualCard } from './ChatVisualBlocks';
 
 // Helpers robustes et infaillibles de stockage local pour l'AssistantChat (garantis sans ReferenceError)
 const safeGetItem = (key: string, fallback: string = ''): string => {
@@ -1492,6 +1493,46 @@ function ChatRecommendationCard({ recoType }: { recoType: string; key?: any }) {
 }
 
 // sanitizeSvg est importé depuis ../utils/sanitizeHtml (liste blanche stricte DOMParser)
+
+function extractRichVisualBlocks(content: string): {
+  cleanText: string;
+  chartBlocks: string[];
+  interactiveBlocks: string[];
+} {
+  const chartBlocks: string[] = [];
+  const interactiveBlocks: string[] = [];
+  let cleanText = content;
+
+  // 1. Extraire D'ABORD les blocs d'animation/simulateur interactif (avant extractSvgBlocks pour ne pas découper les <svg> internes !)
+  cleanText = cleanText.replace(
+    /```(?:interactive|animation|visual|html-widget|widget)\s*\r?\n([\s\S]*?)```/gi,
+    (_match, code) => {
+      interactiveBlocks.push(String(code || '').trim());
+      return `\n\n__STUDYCLOUD_INTERACTIVE_BLOCK_${interactiveBlocks.length - 1}__\n\n`;
+    }
+  );
+
+  // 2. Extraire les blocs courbes/graphiques Recharts (```chart ou ```graph)
+  cleanText = cleanText.replace(
+    /```(?:chart|graph)\s*\r?\n([\s\S]*?)```/gi,
+    (_match, jsonBody) => {
+      chartBlocks.push(String(jsonBody || '').trim());
+      return `\n\n__STUDYCLOUD_CHART_BLOCK_${chartBlocks.length - 1}__\n\n`;
+    }
+  );
+
+  // 3. Pendant le streaming, masquer les blocs non encore refermés pour éviter de flasher du JSON/HTML brut
+  cleanText = cleanText.replace(
+    /```(?:interactive|animation|visual|html-widget|widget)\s*\r?\n[\s\S]*$/i,
+    '\n\n__STUDYCLOUD_STREAMING_INTERACTIVE__\n\n'
+  );
+  cleanText = cleanText.replace(
+    /```(?:chart|graph)\s*\r?\n[\s\S]*$/i,
+    '\n\n__STUDYCLOUD_STREAMING_CHART__\n\n'
+  );
+
+  return { cleanText, chartBlocks, interactiveBlocks };
+}
 
 function extractSvgBlocks(content: string): { cleanText: string; svgBlocks: string[] } {
   const svgBlocks: string[] = [];
@@ -3315,18 +3356,30 @@ const ChatMessageText = ({
     );
   }
 
-  // 1. Extraction préalable des questions suggérées et des blocs SVG
+  // 1. Extraction préalable des questions suggérées, des widgets interactifs/courbes (AVANT cleanChatText et SVG!) et des blocs SVG
   const { textWithoutQuestions, suggestedQuestions } = useMemo(() => {
     if (isUser || !displayText) return { textWithoutQuestions: displayText, suggestedQuestions: [] };
     const res = extractSuggestedQuestions(displayText);
     return { textWithoutQuestions: res.cleanText, suggestedQuestions: res.questions };
   }, [displayText, isUser]);
 
-  const { textWithoutSvg, svgBlocks } = useMemo(() => {
-    if (isUser || !textWithoutQuestions) return { textWithoutSvg: textWithoutQuestions, svgBlocks: [] };
-    const res = extractSvgBlocks(textWithoutQuestions);
-    return { textWithoutSvg: res.cleanText, svgBlocks: res.svgBlocks };
+  const { textWithoutRich, chartBlocks, interactiveBlocks } = useMemo(() => {
+    if (isUser || !textWithoutQuestions) {
+      return { textWithoutRich: textWithoutQuestions, chartBlocks: [], interactiveBlocks: [] };
+    }
+    const res = extractRichVisualBlocks(textWithoutQuestions);
+    return {
+      textWithoutRich: res.cleanText,
+      chartBlocks: res.chartBlocks,
+      interactiveBlocks: res.interactiveBlocks,
+    };
   }, [textWithoutQuestions, isUser]);
+
+  const { textWithoutSvg, svgBlocks } = useMemo(() => {
+    if (isUser || !textWithoutRich) return { textWithoutSvg: textWithoutRich, svgBlocks: [] };
+    const res = extractSvgBlocks(textWithoutRich);
+    return { textWithoutSvg: res.cleanText, svgBlocks: res.svgBlocks };
+  }, [textWithoutRich, isUser]);
 
   // 2. Normalisation préalable pour KaTeX et nettoyage des résidus JSON
   const normalizedDisplayText = useMemo(() => {
@@ -3416,6 +3469,32 @@ const ChatMessageText = ({
           // Espacement aéré pour les lignes vides (évite que tout soit groupé)
           if (!trimmed) {
             return <div key={idx} className="h-2.5 sm:h-3 w-full" aria-hidden="true" />;
+          }
+
+          // Détection d'un graphique/courbe interactif (Recharts)
+          if (trimmed === '__STUDYCLOUD_STREAMING_CHART__') {
+            return <ChatInteractiveChartCard key={idx} rawContent="" isStreaming={true} />;
+          }
+          const chartTokenMatch = trimmed.match(/^__STUDYCLOUD_CHART_BLOCK_(\d+)__$/);
+          if (chartTokenMatch) {
+            const chartIndex = parseInt(chartTokenMatch[1], 10);
+            if (chartBlocks[chartIndex]) {
+              return <ChatInteractiveChartCard key={idx} rawContent={chartBlocks[chartIndex]} isStreaming={isStreaming} />;
+            }
+            return null;
+          }
+
+          // Détection d'une animation / simulateur interactif sécurisé (iframe sandbox)
+          if (trimmed === '__STUDYCLOUD_STREAMING_INTERACTIVE__') {
+            return <ChatInteractiveVisualCard key={idx} rawCode="" isStreaming={true} />;
+          }
+          const interactiveTokenMatch = trimmed.match(/^__STUDYCLOUD_INTERACTIVE_BLOCK_(\d+)__$/);
+          if (interactiveTokenMatch) {
+            const intIndex = parseInt(interactiveTokenMatch[1], 10);
+            if (interactiveBlocks[intIndex]) {
+              return <ChatInteractiveVisualCard key={idx} rawCode={interactiveBlocks[intIndex]} isStreaming={false} />;
+            }
+            return null;
           }
 
           // Détection d'un bloc SVG à insérer

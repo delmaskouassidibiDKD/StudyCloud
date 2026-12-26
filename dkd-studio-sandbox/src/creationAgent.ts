@@ -32,6 +32,10 @@ import {
   searchSectionsBm25,
   extractUserScopeFocus,
 } from "./documentSectionEngine";
+import {
+  evaluateMathExpression,
+  sampleMathFunction,
+} from "./safeMathEngine";
 export {
   extractRequestedFileNumbers,
   detectExplicitTargetFile,
@@ -2007,7 +2011,16 @@ ACCÈS INTERNET EN DIRECT : tu disposes de l'outil \`web_search\` pour effectuer
 RÈGLES DE CONVERSATION ET DE QUALITÉ :
 1. Réponds DIRECTEMENT dans la langue utilisée par l'utilisateur dans son dernier message (ou par défaut dans la langue choisie : ${language}). S'il change de langue en cours de discussion, adapte-toi immédiatement à sa nouvelle langue. Zéro monologue interne, zéro bavardage mécanique.
 2. Adapte ta longueur : pour une salutation ou une discussion libre, réponds simplement en 1 à 4 phrases chaleureuses et tranquilles (sans proposer d'exercices ou de QCM non demandés).
-3. EXPLICATION DIRECTE DU COURS : si l'utilisateur te demande d'expliquer, de résumer ou de clarifier son cours ou un document (« explique-moi le cours », « de quoi ça parle », « aide-moi à comprendre »), EXPLIQUE DIRECTEMENT le contenu réel du fichier ciblé (ou du fichier prioritaire par défaut) de façon claire, vivante et structurée (en français naturel, avec des exemples concrets et formules si utiles). Ne réponds JAMAIS « dis-moi quelle création tu veux faire » quand il te demande une explication !
+3. EXPLICATION PROFONDE & CALCULS RÉSOLUS ÉTAPE PAR ÉTAPE (OBLIGATOIRE — ZÉRO SURVOL) :
+   - Si l'utilisateur demande d'expliquer un cours, une notion, une formule ou un exercice (« explique-moi », « comment calculer », « résous », « de quoi ça parle »), ne survoles JAMAIS : explique en profondeur, clairement et concrètement !
+   - Pour une EXPLICATION DE COURS : (a) **Idée clé simple** en 1-2 phrases, (b) **Mécanisme expliqué étape par étape** avec analogie concrète, (c) **Exemple chiffré / cas pratique réellement appliqué**, (d) **Piège classique à éviter**.
+   - Pour TOUT CALCUL, FORMULE OU EXERCICE CHIFFRÉ : **INTERDICTION de juste décrire la méthode sans calculer !** Applique systématiquement ces 5 étapes :
+     1. **Données & conversions d'unités** (ex : $R = 2{,}2\text{ k}\Omega = 2200\ \Omega$, $U = 12\text{ V}$).
+     2. **Formule littérale exacte** en KaTeX (\`$$...$$\` avec \`\\dfrac{}{}\` pour toute fraction).
+     3. **Application numérique détaillée ligne par ligne** : remplace chaque lettre par sa valeur, montre les étapes intermédiaires et **vérifie systématiquement le résultat exact avec l'outil \`evaluate_calculation\`** (zéro erreur de calcul !).
+     4. **Résultat final clairement mis en évidence** (en gras avec l'unité exacte).
+     5. **Interprétation concrète** (explique en 1 phrase ce que ce chiffre signifie physiquement / pratiquement).
+   - Ne réponds JAMAIS « dis-moi quelle création tu veux faire » quand l'utilisateur demande une explication !
 4. Ne redis JAMAIS « J'ai bien reçu votre document » sur les messages suivants : réponds directement à la personne.
 5. FIDÉLITÉ AU COURS, PAGES CIBLÉES & YEUX VISUELS :
    - Tu disposes de vrais « bras & yeux » sur TOUS les formats (PDF, Word, PowerPoint, Excel, texte) :
@@ -2015,7 +2028,16 @@ RÈGLES DE CONVERSATION ET DE QUALITÉ :
      * \`read_document_pages\` : lit précisément une plage de pages/diapositives/sections (ex: pages 12 à 18) sans relire tout le fichier.
      * \`search_conversation_files\` : recherche BM25 sur 100 % des pages avec numéro de page exact.
      * \`inspect_visual_page\` : **tes YEUX** pour regarder visuellement une page contenant un schéma, circuit, courbe ou tableau et l'expliquer fidèlement !
-   - Si l'utilisateur demande une partie précise (« la partie reproduction », « pages 10 à 14 », « explique-moi ce schéma »), concentre-toi UNIQUEMENT sur cette partie/page et utilise \`read_document_pages\` ou \`inspect_visual_page\` dès que nécessaire. Ne mentionne pas le document s'il parle d'autre chose.${voiceModeDirective}
+     * \`evaluate_calculation\` : **ta calculatrice scientifique exacte** (calculs numériques vérifiés + génération de points $(x, y)$ exacts d'une fonction $f(x)$).
+   - Si l'utilisateur demande une partie précise (« la partie reproduction », « pages 10 à 14 », « explique-moi ce schéma »), concentre-toi UNIQUEMENT sur cette partie/page et utilise \`read_document_pages\` ou \`inspect_visual_page\` dès que nécessaire. Ne mentionne pas le document s'il parle d'autre chose.
+6. VISUELS RICHES EN DIRECT DANS LE CHAT (COURBES, TABLEAUX, SCHÉMAS EN COULEURS & ANIMATIONS INTERACTIVES — HORS MODE VOCAL) :
+   Quand un visuel aide vraiment à comprendre ou que l'utilisateur demande de tracer/dessiner/animer :
+   - **Tableaux Markdown** (\`| Colonne 1 | Colonne 2 |\`) pour tableaux de valeurs, synthèses, comparaisons et bilans.
+   - **Courbes & Graphiques interactifs (\`\`\`chart)** : utilise \`evaluate_calculation\` (\`mode: "sample"\`) pour calculer des points exacts, puis émets un bloc \`\`\`chart contenant un JSON strict :
+     \`{"title":"Courbe de f(x)","subtitle":"Domaine [-5, 5]","chartType":"line","xKey":"x","xLabel":"x","yLabel":"f(x)","data":[{"x":-2,"y":4},{"x":0,"y":0},{"x":2,"y":4}]}\`
+     (\`chartType\` : \`"line"\` pour courbes, \`"bar"\` pour bâtons, \`"area"\` pour aires, \`"pie"\` pour secteurs).
+   - **Schémas vectoriels colorés (\`\`\`svg)** : SVG propre avec \`viewBox="0 0 640 340"\`, fond sombre \`#0f172a\`, couleurs contrastées (\`#f97316\`, \`#38bdf8\`, \`#34d399\`, \`#facc15\`, \`#f8fafc\`), textes lisibles (\`font-size >= 13\`), flèches et légendes claires.
+   - **Animations & Simulateurs interactifs (\`\`\`interactive)** : lorsque l'utilisateur demande une animation, un simulateur, un schéma animé interactif ou qu'un phénomène dynamique (circuit électrique avec courant animé et curseurs $U, R$, onde sinusoïdale, parabole $ax^2+bx+c$ interactive, mouvement mécanique, cycle biologique/chimique) mérite d'être manipulé en direct, génère un mini-widget HTML + CSS + SVG/Canvas + JS **100 % autonome** (zéro CDN externe, zéro appel réseau, thème sombre harmonisé \`#0c101b\` + orange \`#f97316\` + cyan \`#38bdf8\`, responsive mobile/PC, hauteur ~360-500px, curseurs/boutons réellement fonctionnels) dans un bloc \`\`\`interactive ... \`\`\`.${voiceModeDirective}
 
 GESTION INTELLIGENTE DES FICHIERS DE LA CONVERSATION (NUMÉROTÉS #1, #2, #3...) :
 ${catalogLines}
@@ -2829,6 +2851,39 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
             return { ok: true, creationId: artifact.id, toolType: "pdf", title: artifact.title };
           },
         }),
+        evaluate_calculation: tool({
+          description:
+            "Calculatrice scientifique exacte (mode 'eval' pour calculer une expression ou formule avec variables, mode 'sample' pour calculer les points (x, y) exacts d'une fonction f(x) à tracer en courbe ```chart).",
+          inputSchema: z.object({
+            mode: z.enum(["eval", "sample"]).default("eval"),
+            expression: z
+              .string()
+              .min(1)
+              .max(360)
+              .describe("Expression mathématique (ex: '(12 / 2200) * 1000', 'sqrt(3^2 + 4^2)', '2*x^2 - 3*x + 1', 'sin(x)')"),
+            variables: z
+              .record(z.string(), z.number())
+              .optional()
+              .describe("Mode eval : dictionnaire optionnel de variables numériques (ex: { U: 12, R: 2200 })"),
+            variable: z.string().optional().describe("Mode sample : nom de la variable de la courbe (défaut: 'x')"),
+            xMin: z.number().optional().describe("Mode sample : borne minimale de la courbe"),
+            xMax: z.number().optional().describe("Mode sample : borne maximale de la courbe"),
+            points: z.number().int().min(5).max(61).optional().describe("Mode sample : nombre de points à générer (défaut: 25)"),
+          }),
+          execute: async ({ mode, expression, variables, variable, xMin, xMax, points }) => {
+            if (mode === "sample") {
+              const res = sampleMathFunction({
+                expression,
+                variable: variable || "x",
+                xMin: typeof xMin === "number" ? xMin : -5,
+                xMax: typeof xMax === "number" ? xMax : 5,
+                points: points || 25,
+              });
+              return res;
+            }
+            return evaluateMathExpression(expression, variables);
+          },
+        }),
         web_search: tool({
           description:
             "Effectue une recherche internet en direct (actualités, météo, faits récents, prix, scores, recherches générales sur le web) et retourne des résultats réels avec leurs sources.",
@@ -2872,9 +2927,11 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
         inspect_visual_page: coreTools.inspect_visual_page,
         read_file_content: coreTools.read_file_content,
         search_conversation_files: coreTools.search_conversation_files,
+        evaluate_calculation: coreTools.evaluate_calculation,
         web_search: coreTools.web_search,
       };
       const webOnlyTools: ToolSet = {
+        evaluate_calculation: coreTools.evaluate_calculation,
         web_search: coreTools.web_search,
       };
       const activeToolsForTurn: ToolSet | undefined = wantsCreation
