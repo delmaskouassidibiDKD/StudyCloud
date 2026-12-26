@@ -28,6 +28,7 @@ import {
 import { handleEdgeAiRoutes } from './edgeAiPipeline';
 import {
   base64UrlEncode,
+  base64UrlDecode,
   generateWebAuthnChallenge,
   verifyPasskeyRegistration,
   verifyPasskeyAssertion,
@@ -9511,6 +9512,9 @@ a:hover{transform:translateY(-2px)}
           { sql: 'DELETE FROM seller_follows WHERE seller_id = ? OR user_id = ?', params: [userId, userId] },
           { sql: 'DELETE FROM products WHERE seller_id = ?', params: [userId] },
           { sql: 'DELETE FROM referrals WHERE referrer_id = ? OR referee_id = ? OR referred_user_id = ?', params: [userId, userId, userId] },
+          { sql: 'DELETE FROM user_passkeys WHERE user_id = ?', params: [userId] },
+          { sql: 'DELETE FROM webauthn_challenges WHERE user_id = ?', params: [userId] },
+          ...(email ? [{ sql: 'DELETE FROM login_lockouts WHERE LOWER(TRIM(email)) = ?', params: [String(email).toLowerCase().trim()] }] : []),
         ];
         // Purger toutes les tables StudyHR (Axio) des entreprises possédées par cet utilisateur (RGPD)
         try {
@@ -11697,6 +11701,19 @@ a:hover{transform:translateY(-2px)}
         if (!authPayload?.userId) return errorResponse('Connexion requise.', 401, origin);
 
         await ensureWebAuthnTables(env.DB);
+        const ownerUser: any = await env.DB.prepare('SELECT id, email, is_blocked FROM users WHERE id = ? LIMIT 1')
+          .bind(authPayload.userId)
+          .first();
+        if (!ownerUser || Number(ownerUser.is_blocked) === 1 || (await isEmailOrUserBlocked(env.DB, ownerUser.email, ownerUser.id))) {
+          return errorResponse(BLOCKED_ACCOUNT_MESSAGE, 403, origin);
+        }
+        const keyCountRow: any = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_passkeys WHERE user_id = ?')
+          .bind(authPayload.userId)
+          .first();
+        if (Number(keyCountRow?.cnt || 0) >= 10) {
+          return errorResponse('Nombre maximum de clés d’accès atteint sur ce compte (10).', 400, origin);
+        }
+
         const body: any = await request.json().catch(() => ({}));
         const cred = body?.credential;
         const deviceName = String(body?.deviceName || 'Appareil personnel').trim().slice(0, 80) || 'Appareil personnel';
@@ -11860,6 +11877,18 @@ a:hover{transform:translateY(-2px)}
           return errorResponse('Aucune clé d’accès valide reconnue pour cet appareil.', 401, origin);
         }
 
+        // Si l'authentificateur fournit un userHandle, vérifier qu'il correspond exactement au propriétaire de la clé
+        if (cred.response.userHandle) {
+          try {
+            const decodedHandle = new TextDecoder().decode(base64UrlDecode(String(cred.response.userHandle)));
+            if (decodedHandle !== String(passkeyRow.user_id)) {
+              return errorResponse('Identité de clé d’accès incohérente.', 401, origin);
+            }
+          } catch {
+            return errorResponse('Identité de clé d’accès invalide.', 401, origin);
+          }
+        }
+
         const user: any = await env.DB.prepare('SELECT * FROM users WHERE id = ? LIMIT 1')
           .bind(passkeyRow.user_id)
           .first();
@@ -11947,9 +11976,12 @@ a:hover{transform:translateY(-2px)}
         const passkeyId = decodeURIComponent(path.slice('/api/auth/passkeys/'.length)).trim();
         if (!passkeyId) return errorResponse('Identifiant de clé requis.', 400, origin);
         await ensureWebAuthnTables(env.DB);
-        await env.DB.prepare('DELETE FROM user_passkeys WHERE id = ? AND user_id = ?')
-          .bind(passkeyId, authPayload.userId)
-          .run();
+        const deleted: any = await env.DB.prepare(
+          'DELETE FROM user_passkeys WHERE id = ? AND user_id = ? RETURNING id'
+        ).bind(passkeyId, authPayload.userId).first();
+        if (!deleted?.id) {
+          return errorResponse('Clé d’accès introuvable.', 404, origin);
+        }
         return jsonResponse({ success: true, deleted: true }, 200, origin);
       }
 

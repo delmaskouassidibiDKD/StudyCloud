@@ -7,12 +7,21 @@ import {
   Check,
   Upload,
   Clock,
+  Fingerprint,
+  ShieldCheck,
+  Loader2,
 } from 'lucide-react';
 import { StudyCloudAPI } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { compressAvatarImage } from '../../services/imageUtils';
 import { DnaLogo } from '../DnaLogo';
 import { AUTH_CANVAS_STYLE, useAuthViewportLock, AuthSecurityShield } from './AuthBrandIcons';
+import {
+  isPasskeySupported,
+  createBrowserPasskey,
+  detectFriendlyDeviceLabel,
+  mapWebAuthnErrorToFrench,
+} from '../../utils/webauthn';
 import studentLogo from '../../assets/student-logo.jpg';
 import proLogo from '../../assets/pro-logo.jpg';
 
@@ -431,9 +440,14 @@ export function OnboardingPage() {
   }, [getEffectiveStepDeadlineMs]);
 
   const [timeLeft, setTimeLeft] = useState<number>(calculateRemainingSeconds);
+  const [completedProfileForPasskey, setCompletedProfileForPasskey] = useState<any | null>(null);
+  const [isActivatingPasskey, setIsActivatingPasskey] = useState(false);
+  const [passkeyActivated, setPasskeyActivated] = useState(false);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
 
-  // Décompteur ininterrompu : continue de s'écouler en arrière-plan même si l'utilisateur sort de l'application
+  // Décompteur ininterrompu : s'arrête immédiatement dès que le compte est validé (avant l'étape facultative empreinte)
   React.useEffect(() => {
+    if (completedProfileForPasskey) return;
     const syncContinuousTimer = () => {
       const remaining = calculateRemainingSeconds();
       setTimeLeft(remaining);
@@ -460,7 +474,7 @@ export function OnboardingPage() {
       window.removeEventListener('pageshow', handleWakeUp);
       window.removeEventListener('storage', handleWakeUp);
     };
-  }, [calculateRemainingSeconds, purgeAndRedirectToRegistration]);
+  }, [calculateRemainingSeconds, purgeAndRedirectToRegistration, completedProfileForPasskey]);
 
   // Sauvegarde automatique du brouillon et synchronisation de l'étape en arrière-plan avec D1
   React.useEffect(() => {
@@ -686,13 +700,21 @@ export function OnboardingPage() {
           localStorage.removeItem('studycloud_pwa_dismissed_at');
         } catch {}
 
-        updateProfile({
+        const finalProfilePayload = {
           ...res.data,
           is_onboarded: 1,
           registration_status: 'termine',
           avatar_url: finalAvatar || null,
           is_student: studentStatus ? 1 : 0,
-        });
+        };
+
+        // Proposer l'activation facultative de l'empreinte / Face ID (Passkey) à la fin de l'inscription
+        if (isPasskeySupported() && token) {
+          setCompletedProfileForPasskey(finalProfilePayload);
+          return;
+        }
+
+        updateProfile(finalProfilePayload);
       } else {
         await purgeAndRedirectToRegistration(
           res?.error || "Votre inscription n'a pas pu être validée car certaines informations obligatoires sont manquantes. Veuillez recommencer depuis l'accueil."
@@ -716,6 +738,146 @@ export function OnboardingPage() {
       setIsLoading(false);
     }
   };
+
+  const handleActivatePasskeyAfterSignup = async () => {
+    if (!token || !completedProfileForPasskey || isActivatingPasskey) return;
+    setIsActivatingPasskey(true);
+    setPasskeyError(null);
+    try {
+      const optRes: any = await StudyCloudAPI.getPasskeyRegisterOptions(token);
+      if (!optRes?.success || !optRes?.options) {
+        throw new Error(optRes?.error || 'Impossible de préparer l’enregistrement biométrique.');
+      }
+      const credential = await createBrowserPasskey(optRes.options);
+      const verifyRes: any = await StudyCloudAPI.verifyPasskeyRegister(token, {
+        credential,
+        deviceName: detectFriendlyDeviceLabel(),
+      });
+      if (!verifyRes?.success) {
+        throw new Error(verifyRes?.error || 'Impossible d’enregistrer cette clé d’accès.');
+      }
+      setPasskeyActivated(true);
+      window.setTimeout(() => {
+        updateProfile(completedProfileForPasskey);
+      }, 900);
+    } catch (err: any) {
+      setPasskeyError(mapWebAuthnErrorToFrench(err));
+    } finally {
+      setIsActivatingPasskey(false);
+    }
+  };
+
+  const handleSkipPasskeyAfterSignup = () => {
+    if (!completedProfileForPasskey) return;
+    updateProfile(completedProfileForPasskey);
+  };
+
+  if (completedProfileForPasskey) {
+    return (
+      <div className="sc-auth-viewport z-[99997] text-white" style={AUTH_CANVAS_STYLE}>
+        <AuthSecurityShield />
+        <div
+          className="sc-auth-center-wrap min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6"
+          style={{
+            paddingTop: 'calc(1.5rem + env(safe-area-inset-top, 0px))',
+            paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
+          }}
+        >
+          <div className="relative z-10 w-full max-w-xl bg-[#12163b]/72 backdrop-blur-md border border-white/20 rounded-[4px] overflow-hidden shadow-2xl">
+            <div className="w-full h-1 bg-emerald-500" />
+            <div className="p-6 sm:p-8 space-y-5">
+              <div className="flex items-center justify-between gap-3 pb-4 border-b border-white/12">
+                <div className="flex items-center gap-2.5 notranslate select-none">
+                  <DnaLogo className="w-9 h-9 shrink-0" glow={false} />
+                  <div className="flex flex-col leading-tight">
+                    <span className="font-black text-lg tracking-tight leading-none">
+                      <span className="text-orange-500">Study</span>
+                      <span className="text-blue-400">Cloud</span>
+                    </span>
+                    <span className="text-[8.5px] text-white/55 font-bold uppercase tracking-[0.16em] mt-1">
+                      DKD TECHNOLOGIES
+                    </span>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[3px] bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Compte validé</span>
+                </span>
+              </div>
+
+              <div className="flex items-start gap-3.5">
+                <div className="w-12 h-12 rounded-[4px] bg-orange-500/20 border border-orange-400/45 flex items-center justify-center text-orange-300 shrink-0">
+                  <Fingerprint className="w-6 h-6" />
+                </div>
+                <div>
+                  <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1">
+                    Sécurité rapide · Facultatif
+                  </p>
+                  <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                    Enregistrez votre empreinte / Face ID
+                  </h2>
+                  <p className="text-xs sm:text-sm text-white/70 mt-1.5 leading-relaxed">
+                    Connectez-vous ensuite en un geste sans taper de mot de passe. Votre clé reste protégée sur cet appareil et ne fonctionne que sur le vrai site StudyCloud.
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-[4px] bg-white/[0.06] border border-white/15 flex items-start gap-2.5 text-xs text-white/75 leading-relaxed">
+                <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                <span>
+                  Vous pouvez passer cette étape maintenant et l’activer ou la retirer à tout moment dans <strong>Profil → Paramètres du compte</strong>.
+                </span>
+              </div>
+
+              {passkeyActivated && (
+                <div className="p-3.5 rounded-[4px] bg-emerald-500/20 border border-emerald-400/55 flex items-center gap-2.5 text-emerald-100 text-xs sm:text-sm font-semibold">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                  <span>Empreinte / Face ID activée avec succès ! Ouverture de votre espace...</span>
+                </div>
+              )}
+
+              {passkeyError && (
+                <div className="p-3 rounded-[4px] bg-red-500/15 border border-red-400/50 flex items-start gap-2 text-red-100 text-xs">
+                  <AlertCircle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{passkeyError}</span>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-white/12 flex flex-col sm:flex-row gap-3">
+                <button
+                  type="button"
+                  onClick={handleActivatePasskeyAfterSignup}
+                  disabled={isActivatingPasskey || passkeyActivated}
+                  className="flex-1 h-11 px-5 rounded-[4px] font-bold text-sm text-white bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/40 flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-55"
+                >
+                  {isActivatingPasskey ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Validation biométrique...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Fingerprint className="w-4 h-4" />
+                      <span>Activer mon empreinte / Face ID</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSkipPasskeyAfterSignup}
+                  disabled={isActivatingPasskey || passkeyActivated}
+                  className="sm:w-auto h-11 px-5 rounded-[4px] font-semibold text-xs sm:text-sm text-white/85 hover:text-white bg-white/[0.08] hover:bg-white/[0.15] border border-white/22 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Plus tard
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const inputClass =
     'w-full h-10 sm:h-10.5 px-3.5 rounded-[4px] text-base sm:text-sm font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors';
