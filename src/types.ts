@@ -4,6 +4,7 @@ export interface SharedFile {
   size: number;
   type: string;
   url?: string; // object URL, data URL ou URL Cloudflare R2
+  downloadUrl?: string; // URL signée dédiée au téléchargement direct (attachment)
   r2Key?: string;
   fileId?: string;
 }

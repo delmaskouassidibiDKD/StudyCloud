@@ -2187,6 +2187,7 @@ export default function App() {
                 size: f.size || 0,
                 type: f.type || 'file',
                 url: f.file_url || f.url || '',
+                downloadUrl: f.download_url || f.downloadUrl || undefined,
               }))
               : [],
             totalSize: row.total_size || 0,

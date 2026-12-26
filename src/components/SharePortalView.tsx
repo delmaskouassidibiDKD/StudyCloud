@@ -659,6 +659,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
             size: Number(f.size) || 0,
             type: f.type || 'application/octet-stream',
             url: f.file_url || f.url || '',
+            downloadUrl: f.download_url || f.downloadUrl || undefined,
           }));
           setUnlockedFiles(mapped);
           setSelectedIds(mapped.map((f) => f.id));
@@ -749,7 +750,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
       showToast(`Lien de téléchargement indisponible pour "${file.name}".`);
       return;
     }
-    const dlUrl = appendDownloadQuery(file.url, file.name);
+    const dlUrl = file.downloadUrl || appendDownloadQuery(file.url, file.name);
     try {
       const resp = await fetch(dlUrl);
       if (!resp.ok) {

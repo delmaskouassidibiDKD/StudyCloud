@@ -24,6 +24,10 @@ import {
   computeDriveProStorageUsage,
   getDriveProShareImportEnabled,
   importSharedFilesIntoDrivePro,
+  resolveDriveProPublicShare,
+  signDriveProShareFiles,
+  verifyDriveProSharePassword,
+  incrementDriveProShareDownload,
 } from './drivePro';
 import { handleEdgeAiRoutes } from './edgeAiPipeline';
 import {
@@ -1164,6 +1168,7 @@ function renderShareLandingHtml(
 
   const normalizedFiles = visibleFiles.map((f: any, idx: number) => {
     const rawUrl = String(f.file_url || f.url || '').trim();
+    const rawDownloadUrl = String(f.download_url || f.downloadUrl || rawUrl).trim();
     const cls = classifyShareFile(String(f.name || ''), String(f.type || ''));
     return {
       idx,
@@ -1177,7 +1182,7 @@ function renderShareLandingHtml(
       bg: cls.bg,
       label: cls.label,
       previewUrl: rawUrl,
-      downloadUrl: allowDownload ? rawUrl : '',
+      downloadUrl: allowDownload ? rawDownloadUrl : '',
     };
   });
 
@@ -2766,6 +2771,7 @@ function renderShareLandingHtml(
 
     function appendDownloadParams(rawUrl, fileName) {
       if (!rawUrl) return '';
+      if (rawUrl.indexOf('/api/drive-pro/media/') !== -1) return rawUrl;
       var sep = rawUrl.indexOf('?') !== -1 ? '&' : '?';
       return rawUrl + sep + 'download=1&filename=' + encodeURIComponent(fileName || 'fichier');
     }
@@ -8089,6 +8095,49 @@ a:hover{transform:translateY(-2px)}
         return new Response(html, { status: 200, headers });
       }
 
+      async function renderDriveProShareLandingResponse(
+        cleanCode: string,
+        opts: { setLastCookie?: boolean } = {}
+      ): Promise<Response | null> {
+        if (!env.DB) return null;
+        const dp = await resolveDriveProPublicShare(env.DB, cleanCode);
+        if (dp.status === 'not_found') return null;
+        if (dp.status === 'expired') {
+          return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
+            status: 410,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Frame-Options': 'DENY',
+              'X-Robots-Tag': 'noindex, nofollow',
+              'Content-Security-Policy': SHARE_LANDING_CSP,
+              ...corsHeaders(origin),
+            },
+          });
+        }
+        const folderLike = dp.folderLike!;
+        const isPasswordProtected = Number(folderLike.is_password_protected || 0) === 1;
+        const isUnlocked = !isPasswordProtected || (await hasValidShareUnlockCookie(request, dp.canonicalId, folderLike.password_hash));
+        const signedFiles = isUnlocked
+          ? await signDriveProShareFiles(dp.rawFiles || [], url.origin, JWT_SECRET)
+          : [];
+        const html = renderShareLandingHtml(folderLike, signedFiles, url.origin, { locked: !isUnlocked });
+        const headers: Record<string, string> = {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store, no-cache',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Referrer-Policy': 'no-referrer',
+          'X-Robots-Tag': 'noindex, nofollow',
+          'Content-Security-Policy': SHARE_LANDING_CSP,
+          ...corsHeaders(origin),
+        };
+        if (opts.setLastCookie) {
+          headers['Set-Cookie'] = `sc_share_last=${encodeURIComponent(folderLike.share_code)}; Path=/; SameSite=Lax; HttpOnly; Secure; Max-Age=86400`;
+        }
+        return new Response(html, { status: 200, headers });
+      }
+
       // ----------------------------------------------------------------------
       // Page autonome de téléchargement et consultation de partage
       // (Servie directement en HTML par le Worker - Pas de redirection SPA)
@@ -8130,6 +8179,8 @@ a:hover{transform:translateY(-2px)}
           if (folder) {
             return await renderHardenedShareResponse(folder, cleanCode, { setLastCookie: true, incrementView: true });
           } else {
+            const dpHtmlResp = await renderDriveProShareLandingResponse(cleanCode, { setLastCookie: true });
+            if (dpHtmlResp) return dpHtmlResp;
             return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
               status: 404,
               headers: {
@@ -8164,6 +8215,8 @@ a:hover{transform:translateY(-2px)}
             if (folder) {
               return await renderHardenedShareResponse(folder, savedCode, { setLastCookie: false });
             }
+            const dpRefreshResp = await renderDriveProShareLandingResponse(savedCode, { setLastCookie: false });
+            if (dpRefreshResp) return dpRefreshResp;
           }
         }
         return Response.redirect('https://studycloud.dkd-technologies.com', 302);
@@ -21361,7 +21414,26 @@ a:hover{transform:translateY(-2px)}
         if (env.DB) await recordRateLimitHitD1(env.DB, codeRateKey, 60 * 1000);
 
         const folder = await env.DB.prepare("SELECT * FROM shared_folders WHERE share_code = ? AND id NOT LIKE 'staging_%'").bind(code).first<any>();
-        if (!folder) return errorResponse('Code de partage introuvable', 404, origin);
+        if (!folder) {
+          const dp = await resolveDriveProPublicShare(env.DB, code);
+          if (dp.status === 'expired') return errorResponse('Ce lien de partage a expiré', 410, origin);
+          if (dp.status !== 'ok' || !dp.folderLike) return errorResponse('Code de partage introuvable', 404, origin);
+          const reqDpUserId = await extractRequestUserId();
+          const isDpOwner = Boolean(reqDpUserId && String(dp.folderLike.user_id) === reqDpUserId);
+          const { password_hash: dpPwdHash, ...safeDpFolder } = dp.folderLike;
+          const isDpUnlocked = !dp.folderLike.is_password_protected || isDpOwner || (await hasValidShareUnlockCookie(request, dp.canonicalId, dpPwdHash));
+          const signedDpFiles = isDpUnlocked
+            ? await signDriveProShareFiles(dp.rawFiles || [], url.origin, JWT_SECRET)
+            : [];
+          return jsonResponse({
+            success: true,
+            data: {
+              ...safeDpFolder,
+              files: signedDpFiles,
+              requiresPassword: Boolean(dp.folderLike.is_password_protected && !isDpUnlocked),
+            },
+          }, 200, origin);
+        }
 
         const reqCodeUserId = await extractRequestUserId();
         const isOwner = Boolean(reqCodeUserId && folder.user_id && String(folder.user_id) === reqCodeUserId);
@@ -21634,7 +21706,26 @@ a:hover{transform:translateY(-2px)}
         const folder = await env.DB.prepare(
           "SELECT * FROM shared_folders WHERE (id = ? OR share_code = ?) AND id NOT LIKE 'staging_%' ORDER BY CASE WHEN share_code = ? THEN 0 ELSE 1 END ASC LIMIT 1"
         ).bind(shareId, shareId, shareId).first<any>();
-        if (!folder) return errorResponse('Partage introuvable', 404, origin);
+        if (!folder) {
+          const dp = await resolveDriveProPublicShare(env.DB, shareId);
+          if (dp.status === 'expired') return errorResponse('Ce lien de partage a expiré', 410, origin);
+          if (dp.status !== 'ok' || !dp.folderLike) return errorResponse('Partage introuvable', 404, origin);
+          const reqDpUserId = await extractRequestUserId();
+          const isDpOwner = Boolean(reqDpUserId && String(dp.folderLike.user_id) === reqDpUserId);
+          const { password_hash: dpPwdHash, ...safeDpFolder } = dp.folderLike;
+          const isDpUnlocked = !dp.folderLike.is_password_protected || isDpOwner || (await hasValidShareUnlockCookie(request, dp.canonicalId, dpPwdHash));
+          const signedDpFiles = isDpUnlocked
+            ? await signDriveProShareFiles(dp.rawFiles || [], url.origin, JWT_SECRET)
+            : [];
+          return jsonResponse({
+            success: true,
+            data: {
+              ...safeDpFolder,
+              files: signedDpFiles,
+              requiresPassword: Boolean(dp.folderLike.is_password_protected && !isDpUnlocked),
+            },
+          }, 200, origin);
+        }
 
         const reqShareUserId = await extractRequestUserId();
         const isOwner = Boolean(reqShareUserId && folder.user_id && String(folder.user_id) === reqShareUserId);
@@ -21679,7 +21770,8 @@ a:hover{transform:translateY(-2px)}
 
         // Anti-brute-force persistant D1 (5 échecs max / 10 min par partage et IP, fail-closed)
         const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
-        const sharePinRateKey = `share_pin_${shareId}_${clientIp}`;
+        const normalizedPinKey = shareId.startsWith('dp_share_') ? shareId.slice('dp_share_'.length) : shareId;
+        const sharePinRateKey = `share_pin_${normalizedPinKey}_${clientIp}`;
         if (env.DB && (await isRateLimitedD1(env.DB, sharePinRateKey, 5, { failClosed: true }))) {
           return errorResponse('Trop de tentatives incorrectes. Veuillez patienter 10 minutes.', 429, origin);
         }
@@ -21688,7 +21780,35 @@ a:hover{transform:translateY(-2px)}
         const folder = await env.DB.prepare(
           "SELECT * FROM shared_folders WHERE (id = ? OR share_code = ?) AND id NOT LIKE 'staging_%' LIMIT 1"
         ).bind(shareId, shareId).first<any>();
-        if (!folder) return errorResponse('Dossier partagé introuvable', 404, origin);
+        if (!folder) {
+          const dp = await resolveDriveProPublicShare(env.DB, shareId);
+          if (dp.status === 'expired') return errorResponse('Ce lien de partage a expiré', 410, origin);
+          if (dp.status !== 'ok' || !dp.folderLike) return errorResponse('Dossier partagé introuvable', 404, origin);
+          const storedDpPin = String(dp.folderLike.password_hash || '');
+          const cleanDpPin = String(pin || '').trim();
+          const dpMatch = storedDpPin ? await verifyDriveProSharePassword(cleanDpPin, storedDpPin) : true;
+          if (!dpMatch) {
+            if (env.DB) await recordRateLimitHitD1(env.DB, sharePinRateKey, 10 * 60 * 1000);
+            return errorResponse('Mot de passe incorrect', 401, origin);
+          }
+          if (env.DB) await clearRateLimitD1(env.DB, sharePinRateKey);
+          const signedDpFiles = await signDriveProShareFiles(dp.rawFiles || [], url.origin, JWT_SECRET);
+          const { password_hash: _dpPh, ...safeDpFolder } = dp.folderLike;
+          const dpPwdVer = storedDpPin ? await computeSharePasswordFingerprint(storedDpPin) : '';
+          let dpUnlockCookie: string | undefined;
+          if (JWT_SECRET) {
+            const unlockTok = await createMediaSignedToken(JWT_SECRET, {
+              uid: `share_unlock:${dp.canonicalId}`,
+              res: dp.canonicalId,
+              pwdVer: dpPwdVer || undefined,
+              ttlSec: 7200,
+            });
+            if (unlockTok) {
+              dpUnlockCookie = `sc_share_unlock=${encodeURIComponent(unlockTok)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=7200`;
+            }
+          }
+          return jsonResponse({ success: true, data: { ...safeDpFolder, files: signedDpFiles } }, 200, origin, dpUnlockCookie);
+        }
 
         if (Number(folder.public_blocked || 0) === 1 || (folder.moderation_status && String(folder.moderation_status).toLowerCase() !== 'active')) {
           return errorResponse('Ce partage a été désactivé par la modération', 403, origin);
@@ -21777,8 +21897,17 @@ a:hover{transform:translateY(-2px)}
         if (!userId || userId === 'default-user') return errorResponse('Authentification requise', 401, origin);
         if (!shareId || shareId.startsWith('staging_')) return errorResponse('Dossier partagé introuvable', 404, origin);
 
-        const folder: any = await env.DB.prepare("SELECT * FROM shared_folders WHERE id = ? AND id NOT LIKE 'staging_%'").bind(shareId).first();
-        if (!folder) return errorResponse('Dossier partagé introuvable', 404, origin);
+        let folder: any = await env.DB.prepare("SELECT * FROM shared_folders WHERE (id = ? OR share_code = ?) AND id NOT LIKE 'staging_%' LIMIT 1").bind(shareId, shareId).first();
+        let dpSaveResolved: Awaited<ReturnType<typeof resolveDriveProPublicShare>> | null = null;
+        if (!folder) {
+          dpSaveResolved = await resolveDriveProPublicShare(env.DB, shareId);
+          if (dpSaveResolved.status === 'expired') return errorResponse('Ce lien de partage a expiré', 410, origin);
+          if (dpSaveResolved.status !== 'ok' || !dpSaveResolved.folderLike) {
+            return errorResponse('Dossier partagé introuvable', 404, origin);
+          }
+          folder = dpSaveResolved.folderLike;
+        }
+        const isDpSaveShare = Boolean(dpSaveResolved && dpSaveResolved.status === 'ok');
 
         const saveBody: any = await request.json().catch(() => ({}));
         const isOwner = Boolean(folder.user_id && String(folder.user_id) === userId);
@@ -21803,17 +21932,21 @@ a:hover{transform:translateY(-2px)}
               const providedPin = String(saveBody?.pin || '').trim();
               const storedPin = String(folder.password_hash || '');
               if (providedPin && storedPin) {
-                unlocked = await verifyPassword(providedPin, storedPin);
-                if (!unlocked) {
-                  let looksLikePbkdf2 = false;
-                  try {
-                    const p = JSON.parse(atob(storedPin));
-                    if (p && Array.isArray(p.salt) && Array.isArray(p.hash)) looksLikePbkdf2 = true;
-                  } catch {}
-                  if (!looksLikePbkdf2 && storedPin.length === providedPin.length) {
-                    let diff = 0;
-                    for (let i = 0; i < storedPin.length; i++) diff |= storedPin.charCodeAt(i) ^ providedPin.charCodeAt(i);
-                    unlocked = diff === 0;
+                if (isDpSaveShare) {
+                  unlocked = await verifyDriveProSharePassword(providedPin, storedPin);
+                } else {
+                  unlocked = await verifyPassword(providedPin, storedPin);
+                  if (!unlocked) {
+                    let looksLikePbkdf2 = false;
+                    try {
+                      const p = JSON.parse(atob(storedPin));
+                      if (p && Array.isArray(p.salt) && Array.isArray(p.hash)) looksLikePbkdf2 = true;
+                    } catch {}
+                    if (!looksLikePbkdf2 && storedPin.length === providedPin.length) {
+                      let diff = 0;
+                      for (let i = 0; i < storedPin.length; i++) diff |= storedPin.charCodeAt(i) ^ providedPin.charCodeAt(i);
+                      unlocked = diff === 0;
+                    }
                   }
                 }
               }
@@ -21826,7 +21959,17 @@ a:hover{transform:translateY(-2px)}
           }
         }
 
-        const { results: rawSharedFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).all<any>();
+        const rawSharedFiles: any[] = isDpSaveShare
+          ? (dpSaveResolved?.rawFiles || []).map((f) => ({
+              id: f.id,
+              file_id: f.file_id,
+              name: f.name,
+              size: f.size,
+              type: f.type,
+              r2_key: f.storage_key,
+              file_url: '',
+            }))
+          : (await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(String(folder.id)).all<any>()).results || [];
         const requestedFileIds = Array.isArray(saveBody?.fileIds) && saveBody.fileIds.length > 0
           ? new Set(saveBody.fileIds.map((x: any) => String(x)))
           : null;
@@ -21918,7 +22061,11 @@ a:hover{transform:translateY(-2px)}
           return errorResponse('Impossible de copier les fichiers de ce partage dans votre cloud (objets sources indisponibles).', 404, origin);
         }
 
-        await env.DB.prepare('UPDATE shared_folders SET downloads_count = downloads_count + 1 WHERE id = ?').bind(shareId).run();
+        if (isDpSaveShare && dpSaveResolved?.shareRowId) {
+          await incrementDriveProShareDownload(env.DB, dpSaveResolved.shareRowId);
+        } else {
+          await env.DB.prepare('UPDATE shared_folders SET downloads_count = downloads_count + 1 WHERE id = ?').bind(String(folder.id)).run();
+        }
         const saveRecalc = recalculateAndSaveUserStorage(env.DB, userId, rawEnv).catch(() => {});
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(saveRecalc);
 
@@ -21969,19 +22116,30 @@ a:hover{transform:translateY(-2px)}
         }
 
         const importBody: any = await request.json().catch(() => ({}));
-        const folder: any = await env.DB.prepare(
+        let folder: any = await env.DB.prepare(
           "SELECT * FROM shared_folders WHERE (id = ? OR share_code = ?) AND id NOT LIKE 'staging_%' ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END ASC LIMIT 1"
         ).bind(shareId, shareId, shareId).first();
+        let dpImportResolved: Awaited<ReturnType<typeof resolveDriveProPublicShare>> | null = null;
         if (!folder) {
-          return errorResponse('Dossier partagé introuvable ou supprimé.', 404, origin);
+          dpImportResolved = await resolveDriveProPublicShare(env.DB, shareId);
+          if (dpImportResolved.status === 'expired') {
+            return errorResponse('Ce lien de partage a expiré.', 410, origin);
+          }
+          if (dpImportResolved.status !== 'ok' || !dpImportResolved.folderLike) {
+            return errorResponse('Dossier partagé introuvable ou supprimé.', 404, origin);
+          }
+          folder = dpImportResolved.folderLike;
         }
+        const isDpImportShare = Boolean(dpImportResolved && dpImportResolved.status === 'ok');
         const canonicalShareId = String(folder.id);
+        const shareCodeAlias = String(folder.share_code || '');
 
         // Vérification obligatoire du jeton CSRF signé HMAC lié à (userId, shareId)
         const csrfHeader = request.headers.get('X-StudyCloud-Import-Token') || String(importBody?.csrfToken || '');
         const csrfValid =
           (await verifyShareImportCsrfToken(csrfHeader, userId, canonicalShareId, JWT_SECRET)) ||
-          (shareId !== canonicalShareId && (await verifyShareImportCsrfToken(csrfHeader, userId, shareId, JWT_SECRET)));
+          (shareId !== canonicalShareId && (await verifyShareImportCsrfToken(csrfHeader, userId, shareId, JWT_SECRET))) ||
+          (Boolean(shareCodeAlias) && shareCodeAlias !== canonicalShareId && shareCodeAlias !== shareId && (await verifyShareImportCsrfToken(csrfHeader, userId, shareCodeAlias, JWT_SECRET)));
         if (!csrfValid) {
           return jsonResponse({
             success: false,
@@ -22029,17 +22187,21 @@ a:hover{transform:translateY(-2px)}
               const providedPin = String(importBody?.pin || '').trim();
               const storedPin = String(folder.password_hash || '');
               if (providedPin && storedPin) {
-                unlocked = await verifyPassword(providedPin, storedPin);
-                if (!unlocked) {
-                  let looksLikePbkdf2 = false;
-                  try {
-                    const p = JSON.parse(atob(storedPin));
-                    if (p && Array.isArray(p.salt) && Array.isArray(p.hash)) looksLikePbkdf2 = true;
-                  } catch {}
-                  if (!looksLikePbkdf2 && storedPin.length === providedPin.length) {
-                    let diff = 0;
-                    for (let i = 0; i < storedPin.length; i++) diff |= storedPin.charCodeAt(i) ^ providedPin.charCodeAt(i);
-                    unlocked = diff === 0;
+                if (isDpImportShare) {
+                  unlocked = await verifyDriveProSharePassword(providedPin, storedPin);
+                } else {
+                  unlocked = await verifyPassword(providedPin, storedPin);
+                  if (!unlocked) {
+                    let looksLikePbkdf2 = false;
+                    try {
+                      const p = JSON.parse(atob(storedPin));
+                      if (p && Array.isArray(p.salt) && Array.isArray(p.hash)) looksLikePbkdf2 = true;
+                    } catch {}
+                    if (!looksLikePbkdf2 && storedPin.length === providedPin.length) {
+                      let diff = 0;
+                      for (let i = 0; i < storedPin.length; i++) diff |= storedPin.charCodeAt(i) ^ providedPin.charCodeAt(i);
+                      unlocked = diff === 0;
+                    }
                   }
                 }
               }
@@ -22052,9 +22214,21 @@ a:hover{transform:translateY(-2px)}
           }
         }
 
-        const { results: rawSharedFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?')
-          .bind(canonicalShareId)
-          .all<any>();
+        const rawSharedFiles: any[] = isDpImportShare
+          ? (dpImportResolved?.rawFiles || []).map((f) => ({
+              id: f.id,
+              file_id: f.file_id,
+              name: f.name,
+              size: f.size,
+              type: f.type,
+              r2_key: f.storage_key,
+              file_url: '',
+            }))
+          : (
+              await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?')
+                .bind(canonicalShareId)
+                .all<any>()
+            ).results || [];
         const requestedFileIds = Array.isArray(importBody?.fileIds) && importBody.fileIds.length > 0
           ? new Set(importBody.fileIds.slice(0, 60).map((x: any) => String(x)))
           : null;
@@ -22128,10 +22302,14 @@ a:hover{transform:translateY(-2px)}
         });
 
         if (summary.importedCount > 0) {
-          await env.DB.prepare('UPDATE shared_folders SET downloads_count = downloads_count + 1 WHERE id = ?')
-            .bind(canonicalShareId)
-            .run()
-            .catch(() => {});
+          if (isDpImportShare && dpImportResolved?.shareRowId) {
+            await incrementDriveProShareDownload(env.DB, dpImportResolved.shareRowId);
+          } else {
+            await env.DB.prepare('UPDATE shared_folders SET downloads_count = downloads_count + 1 WHERE id = ?')
+              .bind(canonicalShareId)
+              .run()
+              .catch(() => {});
+          }
         }
 
         const allQuotaFailed =
@@ -22177,7 +22355,18 @@ a:hover{transform:translateY(-2px)}
         const targetFolder: any = await env.DB.prepare(
           "SELECT id, downloads_count, allow_download, public_blocked, moderation_status, expires_at FROM shared_folders WHERE (id = ? OR share_code = ?) AND id NOT LIKE 'staging_%' LIMIT 1"
         ).bind(shareId, shareId).first().catch(() => null);
-        if (!targetFolder) return errorResponse('Partage introuvable', 404, origin);
+        if (!targetFolder) {
+          const dpTrack = await resolveDriveProPublicShare(env.DB, shareId);
+          if (dpTrack.status === 'expired') return errorResponse('Ce lien de partage a expiré', 410, origin);
+          if (dpTrack.status !== 'ok' || !dpTrack.shareRowId) return errorResponse('Partage introuvable', 404, origin);
+          if (env.DB) await recordRateLimitHitD1(env.DB, dlRateKey, 10 * 60 * 1000);
+          const dpDlCount = await incrementDriveProShareDownload(env.DB, dpTrack.shareRowId);
+          return jsonResponse({
+            success: true,
+            message: 'Téléchargement comptabilisé',
+            downloadsCount: dpDlCount || 1,
+          }, 200, origin);
+        }
         if (Number(targetFolder.public_blocked || 0) === 1 || (targetFolder.moderation_status && String(targetFolder.moderation_status).toLowerCase() !== 'active')) {
           return errorResponse('Ce partage a été désactivé par la modération', 403, origin);
         }

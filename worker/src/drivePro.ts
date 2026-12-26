@@ -54,7 +54,7 @@ export interface DriveProWorkerDeps {
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 Mo max par fichier en upload direct Worker
 const SIGNED_URL_TTL_SECONDS = 15 * 60; // 15 minutes
-const SHARE_DOWNLOAD_TTL_SECONDS = 10 * 60; // 10 minutes
+const SHARE_DOWNLOAD_TTL_SECONDS = 30 * 60; // 30 minutes
 const MAX_FOLDER_DEPTH = 32;
 
 const BLOCKED_EXTENSIONS = new Set([
@@ -81,16 +81,6 @@ const INLINE_SAFE_MIME_EXACT = new Set([
   'image/x-icon',
   'image/vnd.microsoft.icon',
 ]);
-
-const SHARE_PAGE_SECURITY_HEADERS: Record<string, string> = {
-  'Content-Type': 'text/html; charset=utf-8',
-  'Cache-Control': 'no-store',
-  'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy':
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-};
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'ico', 'heic']);
 const DOCUMENT_EXTENSIONS = new Set(['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'csv', 'rtf', 'odt', 'ods', 'odp']);
@@ -703,15 +693,6 @@ async function verifySignedFileUrl(params: {
   return constantTimeEqual(expected, params.sig);
 }
 
-function escapeHtml(raw: string): string {
-  return String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function formatBytesHuman(bytes: number): string {
   const b = Math.max(0, Number(bytes) || 0);
   if (b === 0) return '0 o';
@@ -1189,133 +1170,301 @@ export async function computeDriveProStorageUsage(
 }
 
 // ============================================================================
-// 5. PAGE AUTONOME PUBLIQUE POUR LIENS DE PARTAGE (`/drive-share/:code`)
+// 5. RÉSOLVEUR UNIFIÉ POUR LE PORTAIL DE PARTAGE OFFICIEL STUDYCLOUD (`/s/:code`)
+//    Expose les liens publics Espace Cloud Pro (`dp_shares`) au format officiel
+//    utilisé par `/s/:code`, `/api/shares/*` et `SharePortalView`.
 // ============================================================================
 
-function renderDriveShareHtml(params: {
-  code: string;
-  title: string;
-  resourceType: 'file' | 'folder';
-  ownerName: string;
-  requiresPassword: boolean;
-  expired?: boolean;
-  notFound?: boolean;
-  errorMsg?: string;
-  files?: Array<{ id: string; name: string; sizeBytes: number; extension: string; downloadUrl: string }>;
-  expiresAt?: number | null;
-}): string {
-  const { code, title, resourceType, ownerName, requiresPassword, expired, notFound, errorMsg, files = [], expiresAt } = params;
-  const safeTitle = escapeHtml(title || 'Partage sécurisé');
-  const safeOwner = escapeHtml(ownerName || 'Utilisateur StudyCloud');
-  const safeCode = encodeURIComponent(code);
+export interface DriveProPublicShareFileRaw {
+  id: string;
+  file_id: string;
+  name: string;
+  size: number;
+  type: string;
+  extension: string;
+  storage_key: string;
+  version_id: string;
+}
 
-  let bodyInner = '';
-  if (notFound) {
-    bodyInner = `
-      <div class="card center">
-        <div class="badge err">Lien introuvable ou révoqué</div>
-        <h1>Ce lien de partage n’est plus disponible</h1>
-        <p class="muted">Le propriétaire a peut-être révoqué ce lien ou supprimé la ressource partagée.</p>
-      </div>`;
-  } else if (expired) {
-    bodyInner = `
-      <div class="card center">
-        <div class="badge warn">Lien expiré</div>
-        <h1>${safeTitle}</h1>
-        <p class="muted">La date limite d’accès à ce partage est dépassée. Demandez un nouveau lien au propriétaire.</p>
-      </div>`;
-  } else if (requiresPassword) {
-    bodyInner = `
-      <div class="card">
-        <div class="badge lock">Accès protégé par mot de passe</div>
-        <h1>${safeTitle}</h1>
-        <p class="muted">Partagé par <strong>${safeOwner}</strong> · Lecture seule</p>
-        ${errorMsg ? `<div class="alert">${escapeHtml(errorMsg)}</div>` : ''}
-        <form method="POST" action="/drive-share/${safeCode}/unlock" class="form">
-          <label for="pwd">Mot de passe</label>
-          <input id="pwd" name="password" type="password" required placeholder="Saisissez le mot de passe" autofocus />
-          <button type="submit" class="btn primary">Déverrouiller l’accès</button>
-        </form>
-      </div>`;
-  } else {
-    const rows = files
-      .map(
-        (f) => `
-        <div class="file-row">
-          <div class="file-meta">
-            <span class="ext">${escapeHtml((f.extension || 'FILE').toUpperCase().slice(0, 4))}</span>
-            <div>
-              <div class="file-name">${escapeHtml(f.name)}</div>
-              <div class="file-size">${escapeHtml(formatBytesHuman(f.sizeBytes))}</div>
-            </div>
-          </div>
-          <a href="${escapeHtml(f.downloadUrl)}" class="btn primary sm">Télécharger</a>
-        </div>`
-      )
-      .join('');
-    bodyInner = `
-      <div class="card">
-        <div class="header-row">
-          <div>
-            <div class="badge ok">${resourceType === 'folder' ? 'Dossier partagé' : 'Fichier partagé'} · Lecture seule</div>
-            <h1>${safeTitle}</h1>
-            <p class="muted">Partagé par <strong>${safeOwner}</strong>${
-      expiresAt ? ` · Expire le ${new Date(expiresAt).toLocaleDateString('fr-FR')}` : ''
-    }</p>
-          </div>
-        </div>
-        <div class="list">${rows || '<p class="muted">Aucun fichier dans ce dossier.</p>'}</div>
-      </div>`;
+export interface DriveProPublicShareFolderLike {
+  id: string;
+  share_code: string;
+  user_id: string;
+  title: string;
+  description: string;
+  category: string;
+  author_name: string;
+  is_public: number;
+  allow_download: number;
+  is_password_protected: number;
+  password_hash: string | null;
+  expires_at: string | null;
+  total_size: number;
+  views_count: number;
+  downloads_count: number;
+  created_at: string;
+  public_blocked: number;
+  moderation_status: string;
+  source: 'drive_pro';
+  resource_type: 'file' | 'folder';
+}
+
+export interface ResolvedDriveProPublicShare {
+  status: 'ok' | 'not_found' | 'expired';
+  canonicalId: string;
+  shareRowId?: string;
+  folderLike?: DriveProPublicShareFolderLike;
+  rawFiles?: DriveProPublicShareFileRaw[];
+}
+
+export async function resolveDriveProPublicShare(
+  db: any,
+  rawCodeOrId: string
+): Promise<ResolvedDriveProPublicShare> {
+  if (!db) return { status: 'not_found', canonicalId: '' };
+  const trimmed = String(rawCodeOrId || '').trim();
+  if (!trimmed || trimmed.length > 140 || trimmed.startsWith('staging_')) {
+    return { status: 'not_found', canonicalId: '' };
+  }
+  const lookupCode = trimmed.startsWith('dp_share_') ? trimmed.slice('dp_share_'.length) : trimmed;
+  if (!/^[a-zA-Z0-9_-]{4,128}$/.test(lookupCode)) {
+    return { status: 'not_found', canonicalId: '' };
   }
 
-  return `<!DOCTYPE html>
-<html lang="fr">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${safeTitle} — Espace Cloud Pro</title>
-  <style>
-    *{box-sizing:border-box}
-    body{margin:0;min-height:100vh;background:#172630;color:#E7EDF2;font-family:Inter,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px}
-    .brand{display:flex;align-items:center;gap:10px;margin-bottom:20px;font-weight:600;color:#E7EDF2;font-size:15px}
-    .brand-dot{width:28px;height:28px;border-radius:7px;background:linear-gradient(135deg,#1457E8,#29B8D7);display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;color:#fff}
-    .card{width:100%;max-width:560px;background:#202D39;border:1px solid #2B3B47;border-radius:10px;padding:28px}
-    .center{text-align:center}
-    h1{margin:10px 0 6px;font-size:20px;line-height:1.3;word-break:break-word}
-    .muted{color:#9AAAB6;font-size:13px;margin:0 0 18px}
-    .badge{display:inline-block;padding:4px 10px;border-radius:6px;font-size:11px;font-weight:600;letter-spacing:.02em}
-    .badge.ok{background:rgba(24,199,106,.14);color:#18C76A;border:1px solid rgba(24,199,106,.3)}
-    .badge.lock{background:rgba(20,87,232,.18);color:#60A5FA;border:1px solid rgba(23,100,245,.35)}
-    .badge.warn{background:rgba(244,185,79,.16);color:#F4B94F;border:1px solid rgba(244,185,79,.35)}
-    .badge.err{background:rgba(232,94,85,.16);color:#E85E55;border:1px solid rgba(232,94,85,.35)}
-    .alert{background:rgba(232,94,85,.15);border:1px solid rgba(232,94,85,.4);color:#FCA5A5;padding:10px 12px;border-radius:7px;font-size:13px;margin-bottom:14px}
-    .form{display:flex;flex-direction:column;gap:10px}
-    label{font-size:12px;color:#9AAAB6;font-weight:500}
-    input{background:#172630;border:1px solid #2B3B47;border-radius:7px;padding:11px 12px;color:#E7EDF2;font-size:14px;outline:none}
-    input:focus{border-color:#1764F5}
-    .btn{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;border:none;border-radius:7px;padding:10px 16px;font-size:13px;font-weight:600;cursor:pointer}
-    .btn.primary{background:#1457E8;color:#fff}
-    .btn.primary:hover{background:#1764F5}
-    .btn.sm{padding:8px 13px;font-size:12px;flex-shrink:0}
-    .list{display:flex;flex-direction:column;gap:10px}
-    .file-row{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#22313D;border:1px solid #2B3B47;border-radius:8px;padding:12px 14px}
-    .file-meta{display:flex;align-items:center;gap:12px;min-width:0}
-    .ext{width:40px;height:40px;border-radius:7px;background:#1D2B36;border:1px solid #2B3B47;color:#29B8D7;font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
-    .file-name{font-size:13px;font-weight:600;color:#E7EDF2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px}
-    .file-size{font-size:11px;color:#9AAAB6;margin-top:2px}
-    .foot{margin-top:18px;font-size:11px;color:#6C8090}
-  </style>
-</head>
-<body>
-  <div class="brand"><span class="brand-dot">SC</span> Espace Cloud Pro · StudyCloud Drive</div>
-  ${bodyInner}
-  <div class="foot">Stockage cloud privé sécurisé · StudyCloud</div>
-</body>
-</html>`;
+  await ensureDriveProTables(db);
+
+  const share: any = await db
+    .prepare('SELECT * FROM dp_shares WHERE share_code = ? AND share_type = ? LIMIT 1')
+    .bind(lookupCode, 'link')
+    .first()
+    .catch(() => null);
+
+  if (!share || share.revoked_at) {
+    return { status: 'not_found', canonicalId: '' };
+  }
+
+  const ownerId = String(share.created_by || '');
+  const ownerRow: any = await db
+    .prepare('SELECT name, is_blocked FROM users WHERE id = ? LIMIT 1')
+    .bind(ownerId)
+    .first()
+    .catch(() => null);
+  if (Number(ownerRow?.is_blocked || 0) === 1) {
+    return { status: 'not_found', canonicalId: '' };
+  }
+  // Ne jamais exposer publiquement l'adresse e-mail du propriétaire
+  const ownerName = String(ownerRow?.name || '').trim() || 'Utilisateur StudyCloud';
+  const shareCode = String(share.share_code || lookupCode);
+  const canonicalId = `dp_share_${shareCode}`;
+  const resourceType: 'file' | 'folder' = share.resource_type === 'folder' ? 'folder' : 'file';
+
+  if (share.expires_at && Number(share.expires_at) <= Date.now()) {
+    return {
+      status: 'expired',
+      canonicalId,
+      shareRowId: String(share.id),
+    };
+  }
+
+  let resourceTitle = 'Ressource partagée';
+  const rawFiles: DriveProPublicShareFileRaw[] = [];
+
+  if (resourceType === 'file') {
+    const f: any = await db
+      .prepare('SELECT * FROM dp_files WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
+      .bind(share.resource_id, ownerId)
+      .first()
+      .catch(() => null);
+    if (!f || !isSafeDriveProR2Key(String(f.storage_key || ''), ownerId)) {
+      return { status: 'not_found', canonicalId: '' };
+    }
+    resourceTitle = String(f.original_name || 'Fichier partagé');
+    rawFiles.push({
+      id: String(f.id),
+      file_id: String(f.id),
+      name: resourceTitle,
+      size: Math.max(0, Number(f.size_bytes || 0)),
+      type: String(f.mime_type || 'application/octet-stream'),
+      extension: String(f.extension || ''),
+      storage_key: String(f.storage_key),
+      version_id: String(f.version_id || 'v1'),
+    });
+  } else {
+    const folder: any = await db
+      .prepare('SELECT * FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
+      .bind(share.resource_id, ownerId)
+      .first()
+      .catch(() => null);
+    if (!folder) {
+      return { status: 'not_found', canonicalId: '' };
+    }
+    resourceTitle = String(folder.name || 'Dossier partagé');
+    const subtreeIds = await collectFolderSubtreeIds(db, ownerId, String(folder.id), true);
+    const { results: activeFolders } = await db
+      .prepare('SELECT id, name, parent_folder_id FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL')
+      .bind(ownerId)
+      .all()
+      .catch(() => ({ results: [] }));
+    const fMap = new Map<string, { name: string; parent: string | null }>();
+    for (const af of activeFolders || []) {
+      fMap.set(String(af.id), {
+        name: String(af.name),
+        parent: af.parent_folder_id ? String(af.parent_folder_id) : null,
+      });
+    }
+    const relPrefixFor = (fid: string): string => {
+      const segs: string[] = [];
+      let cur: string | null = fid;
+      for (let i = 0; i < MAX_FOLDER_DEPTH && cur && cur !== String(folder.id); i++) {
+        const info = fMap.get(cur);
+        if (!info) break;
+        segs.unshift(info.name);
+        cur = info.parent;
+      }
+      return segs.join('/');
+    };
+
+    for (const fid of subtreeIds) {
+      if (rawFiles.length >= 200) break;
+      const { results: fRows } = await db
+        .prepare('SELECT * FROM dp_files WHERE folder_id = ? AND owner_id = ? AND deleted_at IS NULL ORDER BY original_name ASC LIMIT 200')
+        .bind(fid, ownerId)
+        .all()
+        .catch(() => ({ results: [] }));
+      const relDir = relPrefixFor(fid);
+      for (const row of fRows || []) {
+        if (rawFiles.length >= 200) break;
+        const sk = String(row.storage_key || '');
+        if (!isSafeDriveProR2Key(sk, ownerId)) continue;
+        rawFiles.push({
+          id: String(row.id),
+          file_id: String(row.id),
+          name: relDir ? `${relDir}/${row.original_name}` : String(row.original_name),
+          size: Math.max(0, Number(row.size_bytes || 0)),
+          type: String(row.mime_type || 'application/octet-stream'),
+          extension: String(row.extension || ''),
+          storage_key: sk,
+          version_id: String(row.version_id || 'v1'),
+        });
+      }
+    }
+  }
+
+  const totalSize = rawFiles.reduce((acc, f) => acc + f.size, 0);
+  const createdMs = Number(share.created_at || Date.now());
+  const expiresIso = share.expires_at ? new Date(Number(share.expires_at)).toISOString() : null;
+
+  return {
+    status: 'ok',
+    canonicalId,
+    shareRowId: String(share.id),
+    folderLike: {
+      id: canonicalId,
+      share_code: shareCode,
+      user_id: ownerId,
+      title: resourceTitle,
+      description: resourceType === 'folder' ? 'Dossier partagé depuis Espace Cloud Pro' : '',
+      category: 'Espace Cloud Pro',
+      author_name: ownerName,
+      is_public: 0,
+      allow_download: 1,
+      is_password_protected: share.password_hash ? 1 : 0,
+      password_hash: share.password_hash ? String(share.password_hash) : null,
+      expires_at: expiresIso,
+      total_size: totalSize,
+      views_count: Number(share.download_count || 0),
+      downloads_count: Number(share.download_count || 0),
+      created_at: new Date(createdMs).toISOString(),
+      public_blocked: 0,
+      moderation_status: 'active',
+      source: 'drive_pro',
+      resource_type: resourceType,
+    },
+    rawFiles,
+  };
+}
+
+export async function signDriveProShareFiles(
+  rawFiles: DriveProPublicShareFileRaw[],
+  workerOrigin: string,
+  jwtSecret: string
+): Promise<Array<{
+  id: string;
+  file_id: string;
+  name: string;
+  size: number;
+  type: string;
+  extension: string;
+  file_url: string;
+  url: string;
+  download_url: string;
+}>> {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) return [];
+  return Promise.all(
+    rawFiles.map(async (f) => {
+      const [inlineUrl, attachmentUrl] = await Promise.all([
+        buildSignedFileUrl({
+          baseUrl: workerOrigin,
+          fileId: f.id,
+          versionId: f.version_id || 'v1',
+          storageKey: f.storage_key,
+          disposition: 'inline',
+          jwtSecret,
+          ttlSeconds: SHARE_DOWNLOAD_TTL_SECONDS,
+        }),
+        buildSignedFileUrl({
+          baseUrl: workerOrigin,
+          fileId: f.id,
+          versionId: f.version_id || 'v1',
+          storageKey: f.storage_key,
+          disposition: 'attachment',
+          jwtSecret,
+          ttlSeconds: SHARE_DOWNLOAD_TTL_SECONDS,
+        }),
+      ]);
+      // Ne jamais exposer la clé R2 brute au client public
+      return {
+        id: f.id,
+        file_id: f.file_id,
+        name: f.name,
+        size: f.size,
+        type: f.type,
+        extension: f.extension,
+        file_url: inlineUrl,
+        url: inlineUrl,
+        download_url: attachmentUrl,
+      };
+    })
+  );
+}
+
+export async function verifyDriveProSharePassword(
+  password: string,
+  storedHash: string | null | undefined
+): Promise<boolean> {
+  return verifySharePassword(password, storedHash);
+}
+
+export async function incrementDriveProShareDownload(db: any, shareRowId: string): Promise<number> {
+  if (!db || !shareRowId) return 0;
+  try {
+    await db
+      .prepare('UPDATE dp_shares SET download_count = download_count + 1 WHERE id = ?')
+      .bind(shareRowId)
+      .run();
+    const updated: any = await db
+      .prepare('SELECT download_count FROM dp_shares WHERE id = ? LIMIT 1')
+      .bind(shareRowId)
+      .first()
+      .catch(() => null);
+    return Number(updated?.download_count || 1);
+  } catch {
+    return 0;
+  }
 }
 
 // ============================================================================
-// 6. ROUTEUR PRINCIPAL (`/api/drive-pro/*` & `/drive-share/*`)
+// 6. ROUTEUR PRINCIPAL (`/api/drive-pro/*` & redirection `/drive-share/*`)
 // ============================================================================
 
 export async function handleDriveProRoutes(
@@ -1344,248 +1493,37 @@ export async function handleDriveProRoutes(
   const workerOrigin = url.origin;
 
   // --------------------------------------------------------------------------
-  // A. PORTAIL PUBLIC SÉCURISÉ POUR LIENS DE PARTAGE (`/drive-share/:code...`)
+  // A. REDIRECTION DES ANCIENS LIENS `/drive-share/:code` VERS LE PORTAIL OFFICIEL `/s/:code`
+  //    (Supprime définitivement l'ancienne page HTML intermédiaire ; zéro lien cassé.)
   // --------------------------------------------------------------------------
   if (path.startsWith('/drive-share/')) {
     const parts = path.split('/').filter(Boolean); // ['drive-share', code, sub?]
     const decodedCode = safeDecodeUriComponent(parts[1] || '');
     const code = (decodedCode || '').trim();
     const sub = parts[2] || '';
+    const redirectHeaders: Record<string, string> = {
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    };
 
-    // Rejeter les sous-chemins inconnus ou mal encodés (404/400)
-    if (!code || parts.length > 3 || (sub && sub !== 'unlock')) {
-      return new Response(
-        renderDriveShareHtml({ code: '', title: '', resourceType: 'file', ownerName: '', requiresPassword: false, notFound: true }),
-        { status: decodedCode === null ? 400 : 404, headers: SHARE_PAGE_SECURITY_HEADERS }
-      );
+    if (!code || parts.length > 3 || (sub && sub !== 'unlock') || !/^[a-zA-Z0-9_-]{4,128}$/.test(code)) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          ...redirectHeaders,
+          Location: `${workerOrigin}/s/introuvable`,
+        },
+      });
     }
 
-    const share: any = await db
-      .prepare('SELECT * FROM dp_shares WHERE share_code = ? AND share_type = ? LIMIT 1')
-      .bind(code, 'link')
-      .first()
-      .catch(() => null);
-
-    if (!share || share.revoked_at) {
-      return new Response(
-        renderDriveShareHtml({ code, title: '', resourceType: 'file', ownerName: '', requiresPassword: false, notFound: true }),
-        { status: 404, headers: SHARE_PAGE_SECURITY_HEADERS }
-      );
-    }
-
-    const now = Date.now();
-    const isExpired = Boolean(share.expires_at && Number(share.expires_at) <= now);
-    const ownerRow: any = await db
-      .prepare('SELECT name FROM users WHERE id = ? LIMIT 1')
-      .bind(share.created_by)
-      .first()
-      .catch(() => null);
-    // Ne jamais exposer publiquement l'adresse e-mail du propriétaire
-    const ownerName = String(ownerRow?.name || '').trim() || 'Utilisateur StudyCloud';
-
-    let resourceTitle = 'Ressource partagée';
-    let targetFiles: Array<{ row: any; displayName: string }> = [];
-
-    if (share.resource_type === 'file') {
-      const f: any = await db
-        .prepare('SELECT * FROM dp_files WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
-        .bind(share.resource_id, share.created_by)
-        .first()
-        .catch(() => null);
-      if (!f) {
-        return new Response(
-          renderDriveShareHtml({ code, title: '', resourceType: 'file', ownerName, requiresPassword: false, notFound: true }),
-          { status: 404, headers: SHARE_PAGE_SECURITY_HEADERS }
-        );
-      }
-      resourceTitle = String(f.original_name);
-      targetFiles = [{ row: f, displayName: String(f.original_name) }];
-    } else {
-      const folder: any = await db
-        .prepare('SELECT * FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
-        .bind(share.resource_id, share.created_by)
-        .first()
-        .catch(() => null);
-      if (!folder) {
-        return new Response(
-          renderDriveShareHtml({ code, title: '', resourceType: 'folder', ownerName, requiresPassword: false, notFound: true }),
-          { status: 404, headers: SHARE_PAGE_SECURITY_HEADERS }
-        );
-      }
-      resourceTitle = String(folder.name);
-      // Parcours récursif des sous-dossiers actifs du dossier partagé
-      const subtreeIds = await collectFolderSubtreeIds(db, String(share.created_by), String(folder.id), true);
-      const { results: activeFolders } = await db
-        .prepare('SELECT id, name, parent_folder_id FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL')
-        .bind(share.created_by)
-        .all()
-        .catch(() => ({ results: [] }));
-      const fMap = new Map<string, { name: string; parent: string | null }>();
-      for (const af of activeFolders || []) {
-        fMap.set(String(af.id), { name: String(af.name), parent: af.parent_folder_id ? String(af.parent_folder_id) : null });
-      }
-      const relPrefixFor = (fid: string): string => {
-        const segs: string[] = [];
-        let cur: string | null = fid;
-        for (let i = 0; i < MAX_FOLDER_DEPTH && cur && cur !== String(folder.id); i++) {
-          const info = fMap.get(cur);
-          if (!info) break;
-          segs.unshift(info.name);
-          cur = info.parent;
-        }
-        return segs.join('/');
-      };
-
-      const collected: Array<{ row: any; displayName: string }> = [];
-      for (const fid of subtreeIds) {
-        if (collected.length >= 200) break;
-        const { results: fRows } = await db
-          .prepare('SELECT * FROM dp_files WHERE folder_id = ? AND owner_id = ? AND deleted_at IS NULL ORDER BY original_name ASC LIMIT 200')
-          .bind(fid, share.created_by)
-          .all()
-          .catch(() => ({ results: [] }));
-        const relDir = relPrefixFor(fid);
-        for (const row of fRows || []) {
-          if (collected.length >= 200) break;
-          collected.push({
-            row,
-            displayName: relDir ? `${relDir}/${row.original_name}` : String(row.original_name),
-          });
-        }
-      }
-      targetFiles = collected;
-    }
-
-    if (isExpired) {
-      return new Response(
-        renderDriveShareHtml({
-          code,
-          title: 'Lien expiré',
-          resourceType: share.resource_type,
-          ownerName,
-          requiresPassword: false,
-          expired: true,
-        }),
-        { status: 410, headers: SHARE_PAGE_SECURITY_HEADERS }
-      );
-    }
-
-    const buildFilesWithSignedUrls = async () =>
-      Promise.all(
-        targetFiles.map(async ({ row: f, displayName }) => ({
-          id: String(f.id),
-          name: displayName,
-          sizeBytes: Number(f.size_bytes || 0),
-          extension: String(f.extension || ''),
-          downloadUrl: await buildSignedFileUrl({
-            baseUrl: workerOrigin,
-            fileId: String(f.id),
-            versionId: String(f.version_id || 'v1'),
-            storageKey: String(f.storage_key),
-            disposition: 'attachment',
-            jwtSecret,
-            ttlSeconds: SHARE_DOWNLOAD_TTL_SECONDS,
-          }),
-        }))
-      );
-
-    if (sub === 'unlock' && method === 'POST') {
-      const ip = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
-      const allowedRate = await checkDriveRateLimitD1(db, `share_unlock:${code}:${ip}`, 10, 60_000);
-      if (!allowedRate) {
-        return new Response(
-          renderDriveShareHtml({
-            code,
-            title: 'Contenu protégé',
-            resourceType: share.resource_type,
-            ownerName,
-            requiresPassword: true,
-            errorMsg: 'Trop de tentatives. Patientez une minute.',
-          }),
-          { status: 429, headers: SHARE_PAGE_SECURITY_HEADERS }
-        );
-      }
-
-      let pwd = '';
-      const ct = request.headers.get('Content-Type') || '';
-      if (ct.includes('application/json')) {
-        const body: any = await request.json().catch(() => ({}));
-        pwd = String(body?.password || '').trim();
-      } else {
-        const form = await request.formData().catch(() => null);
-        pwd = String(form?.get('password') || '').trim();
-      }
-
-      const ok = await verifySharePassword(pwd, share.password_hash);
-      if (!ok) {
-        return new Response(
-          renderDriveShareHtml({
-            code,
-            title: 'Contenu protégé',
-            resourceType: share.resource_type,
-            ownerName,
-            requiresPassword: true,
-            errorMsg: 'Mot de passe incorrect.',
-          }),
-          { status: 401, headers: SHARE_PAGE_SECURITY_HEADERS }
-        );
-      }
-
-      await db
-        .prepare('UPDATE dp_shares SET download_count = download_count + 1 WHERE id = ?')
-        .bind(share.id)
-        .run()
-        .catch(() => {});
-      const filesList = await buildFilesWithSignedUrls();
-      return new Response(
-        renderDriveShareHtml({
-          code,
-          title: resourceTitle,
-          resourceType: share.resource_type,
-          ownerName,
-          requiresPassword: false,
-          files: filesList,
-          expiresAt: share.expires_at ? Number(share.expires_at) : null,
-        }),
-        { status: 200, headers: SHARE_PAGE_SECURITY_HEADERS }
-      );
-    }
-
-    if (method !== 'GET') {
-      return new Response('Method Not Allowed', { status: 405, headers: SHARE_PAGE_SECURITY_HEADERS });
-    }
-
-    if (share.password_hash) {
-      return new Response(
-        renderDriveShareHtml({
-          code,
-          title: 'Contenu protégé',
-          resourceType: share.resource_type,
-          ownerName,
-          requiresPassword: true,
-        }),
-        { status: 200, headers: SHARE_PAGE_SECURITY_HEADERS }
-      );
-    }
-
-    await db
-      .prepare('UPDATE dp_shares SET download_count = download_count + 1 WHERE id = ?')
-      .bind(share.id)
-      .run()
-      .catch(() => {});
-    const filesList = await buildFilesWithSignedUrls();
-    return new Response(
-      renderDriveShareHtml({
-        code,
-        title: resourceTitle,
-        resourceType: share.resource_type,
-        ownerName,
-        requiresPassword: false,
-        files: filesList,
-        expiresAt: share.expires_at ? Number(share.expires_at) : null,
-      }),
-      { status: 200, headers: SHARE_PAGE_SECURITY_HEADERS }
-    );
+    return new Response(null, {
+      status: method === 'POST' ? 303 : 302,
+      headers: {
+        ...redirectHeaders,
+        Location: `${workerOrigin}/s/${encodeURIComponent(code)}`,
+      },
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -3280,7 +3218,7 @@ export async function handleDriveProRoutes(
             links: (linkSharesRes?.results || []).map((l: any) => ({
               id: l.id,
               shareCode: l.share_code,
-              url: `${workerOrigin}/drive-share/${l.share_code}`,
+              url: `${workerOrigin}/s/${l.share_code}`,
               permission: l.permission,
               hasPassword: Boolean(l.password_hash),
               expiresAt: l.expires_at ? Number(l.expires_at) : null,
@@ -4054,7 +3992,7 @@ export async function handleDriveProRoutes(
             extension: String(l.extension || ''),
             sizeBytes: Number(l.size_bytes || 0),
             shareCode: l.share_code,
-            url: `${workerOrigin}/drive-share/${l.share_code}`,
+            url: `${workerOrigin}/s/${l.share_code}`,
             permission: l.permission || 'viewer',
             hasPassword: Boolean(l.password_hash),
             expiresAt: l.expires_at ? Number(l.expires_at) : null,
@@ -4318,7 +4256,7 @@ export async function handleDriveProRoutes(
         link: {
           id: shareId,
           shareCode,
-          url: `${workerOrigin}/drive-share/${shareCode}`,
+          url: `${workerOrigin}/s/${shareCode}`,
           permission: 'viewer',
           hasPassword: Boolean(passwordHash),
           expiresAt,
