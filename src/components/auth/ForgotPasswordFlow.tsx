@@ -26,7 +26,67 @@ type Step = 'request' | 'verify' | 'success';
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const CODE_VALIDITY_SEC = 10 * 60; // 10 minutes exactes
-const RESEND_COOLDOWN_SEC = 60; // 60 secondes entre deux envois
+export const FP_ACTIVE_SESSION_KEY = 'sc_fp_active_session';
+export const FP_BLOCKED_KEY = 'sc_fp_blocked_until';
+
+export interface StoredFpActiveSession {
+  email: string;
+  expiresAtMs: number;
+  dismissed?: boolean;
+}
+
+export function readStoredFpActiveSession(): StoredFpActiveSession | null {
+  try {
+    const raw = localStorage.getItem(FP_ACTIVE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.email !== 'string' || !Number.isFinite(Number(parsed.expiresAtMs))) {
+      localStorage.removeItem(FP_ACTIVE_SESSION_KEY);
+      return null;
+    }
+    return {
+      email: parsed.email.trim().toLowerCase(),
+      expiresAtMs: Number(parsed.expiresAtMs),
+      dismissed: Boolean(parsed.dismissed),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredFpActiveSession(session: StoredFpActiveSession | null) {
+  try {
+    if (!session) {
+      localStorage.removeItem(FP_ACTIVE_SESSION_KEY);
+    } else {
+      localStorage.setItem(FP_ACTIVE_SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {}
+}
+
+function readStoredFpBlockedUntil(): number {
+  try {
+    const raw = localStorage.getItem(FP_BLOCKED_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw);
+    const ts = Number(parsed?.blockedUntilMs || 0);
+    if (ts > Date.now()) return ts;
+    localStorage.removeItem(FP_BLOCKED_KEY);
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveStoredFpBlockedUntil(email: string, blockedUntilMs: number) {
+  try {
+    if (blockedUntilMs > Date.now()) {
+      localStorage.setItem(FP_BLOCKED_KEY, JSON.stringify({ email, blockedUntilMs }));
+    } else {
+      localStorage.removeItem(FP_BLOCKED_KEY);
+    }
+  } catch {}
+}
 
 function isValidEmail(email: string): boolean {
   if (!email || typeof email !== 'string') return false;
@@ -47,8 +107,15 @@ export function ForgotPasswordFlow({
 }: ForgotPasswordFlowProps) {
   useAuthViewportLock();
 
-  const [step, setStep] = useState<Step>('request');
-  const [accountEmail, setAccountEmail] = useState(initialEmail);
+  // Restaurer automatiquement une session de récupération encore active (< 10 min) même après sortie/retour
+  const initialStored = React.useMemo(() => readStoredFpActiveSession(), []);
+  const hasLiveStoredSession = Boolean(initialStored && initialStored.expiresAtMs > Date.now());
+  const hadExpiredStoredSession = Boolean(initialStored && initialStored.expiresAtMs <= Date.now());
+
+  const [step, setStep] = useState<Step>(() => (hasLiveStoredSession ? 'verify' : 'request'));
+  const [accountEmail, setAccountEmail] = useState(() =>
+    hasLiveStoredSession && initialStored?.email ? initialStored.email : initialEmail
+  );
   const [accountEmailTouched, setAccountEmailTouched] = useState(false);
   const [cameViaExistingCode, setCameViaExistingCode] = useState(false);
 
@@ -60,25 +127,69 @@ export function ForgotPasswordFlow({
 
   const [isLoading, setIsLoading] = useState(false);
   const [isResending, setIsResending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [infoNotice, setInfoNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() =>
+    hadExpiredStoredSession
+      ? 'Le délai de 10 minutes pour saisir le code envoyé précédemment est écoulé. Veuillez demander un nouveau code pour réessayer.'
+      : null
+  );
+  const [infoNotice, setInfoNotice] = useState<string | null>(() =>
+    hasLiveStoredSession
+      ? 'Un code de vérification à 6 chiffres est en cours de validité pour cette adresse. Saisissez-le avant la fin du délai.'
+      : null
+  );
+  const [codeExpiredBanner, setCodeExpiredBanner] = useState(false);
 
-  // Décompteurs réels basés sur timestamps absolus (résistent à la mise en veille / changement d'app sur téléphone)
-  const [codeExpiresAtMs, setCodeExpiresAtMs] = useState<number>(0);
-  const [codeRemainingSec, setCodeRemainingSec] = useState<number>(0);
-  const [resendReadyAtMs, setResendReadyAtMs] = useState<number>(0);
-  const [resendCooldownSec, setResendCooldownSec] = useState<number>(0);
+  // Décompteurs réels basés sur timestamps absolus (continuent en arrière-plan même si l'application est fermée)
+  const [codeExpiresAtMs, setCodeExpiresAtMs] = useState<number>(() =>
+    hasLiveStoredSession && initialStored ? initialStored.expiresAtMs : 0
+  );
+  const [codeRemainingSec, setCodeRemainingSec] = useState<number>(() =>
+    hasLiveStoredSession && initialStored
+      ? Math.max(0, Math.ceil((initialStored.expiresAtMs - Date.now()) / 1000))
+      : 0
+  );
+  const [resendReadyAtMs, setResendReadyAtMs] = useState<number>(() =>
+    hasLiveStoredSession && initialStored ? initialStored.expiresAtMs : 0
+  );
+  const [resendCooldownSec, setResendCooldownSec] = useState<number>(() =>
+    hasLiveStoredSession && initialStored
+      ? Math.max(0, Math.ceil((initialStored.expiresAtMs - Date.now()) / 1000))
+      : 0
+  );
 
-  const [blockedUntilMs, setBlockedUntilMs] = useState<number>(0);
+  const [blockedUntilMs, setBlockedUntilMs] = useState<number>(() => readStoredFpBlockedUntil());
+
+  // Nettoyer une session expirée ou réactiver le verrouillage de persistance si session active
+  useEffect(() => {
+    if (hadExpiredStoredSession) {
+      saveStoredFpActiveSession(null);
+    } else if (hasLiveStoredSession && initialStored) {
+      saveStoredFpActiveSession({
+        email: initialStored.email,
+        expiresAtMs: initialStored.expiresAtMs,
+        dismissed: false,
+      });
+    }
+  }, [hadExpiredStoredSession, hasLiveStoredSession, initialStored]);
 
   const syncTimers = useCallback(() => {
     const now = Date.now();
-    setCodeRemainingSec(codeExpiresAtMs > 0 ? Math.max(0, Math.ceil((codeExpiresAtMs - now) / 1000)) : 0);
-    setResendCooldownSec(resendReadyAtMs > 0 ? Math.max(0, Math.ceil((resendReadyAtMs - now) / 1000)) : 0);
+    const nextCodeRem = codeExpiresAtMs > 0 ? Math.max(0, Math.ceil((codeExpiresAtMs - now) / 1000)) : 0;
+    const nextResendRem = resendReadyAtMs > 0 ? Math.max(0, Math.ceil((resendReadyAtMs - now) / 1000)) : 0;
+    setCodeRemainingSec(nextCodeRem);
+    setResendCooldownSec(nextResendRem);
+
+    if (step === 'verify' && codeExpiresAtMs > 0 && nextCodeRem === 0) {
+      setCodeExpiredBanner(true);
+      setInfoNotice(null);
+      saveStoredFpActiveSession(null);
+    }
+
     if (blockedUntilMs > 0 && blockedUntilMs <= now) {
       setBlockedUntilMs(0);
+      saveStoredFpBlockedUntil('', 0);
     }
-  }, [codeExpiresAtMs, resendReadyAtMs, blockedUntilMs]);
+  }, [step, codeExpiresAtMs, resendReadyAtMs, blockedUntilMs]);
 
   useEffect(() => {
     syncTimers();
@@ -86,10 +197,12 @@ export function ForgotPasswordFlow({
     const onWake = () => syncTimers();
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
+    window.addEventListener('pageshow', onWake);
     return () => {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onWake);
       window.removeEventListener('focus', onWake);
+      window.removeEventListener('pageshow', onWake);
     };
   }, [syncTimers]);
 
@@ -97,11 +210,14 @@ export function ForgotPasswordFlow({
   const formatBlockedRemaining = () => {
     const ms = Math.max(0, blockedUntilMs - Date.now());
     const h = Math.floor(ms / 3600000);
-    const m = Math.ceil((ms % 3600000) / 60000);
-    return h > 0 ? `${h}h ${m}min` : `${m} min`;
+    const m = Math.floor((ms % 3600000) / 60000);
+    const s = Math.floor((ms % 60000) / 1000);
+    if (h > 0) return `${h}h ${m.toString().padStart(2, '0')}min`;
+    if (m > 0) return `${m}min ${s.toString().padStart(2, '0')}s`;
+    return `${s}s`;
   };
 
-  // Étape 1 : Demande d'envoi du code sécurisé (OWASP anti-énumération)
+  // Étape 1 : Demande d'envoi du code sécurisé (verrouillé 10 min tant qu'un code est actif, 5 demandes / 24h en arrière-plan)
   const triggerResetCodeRequest = async (isResendAction: boolean) => {
     const cleanEmail = accountEmail.trim().toLowerCase();
     if (!cleanEmail) {
@@ -110,6 +226,14 @@ export function ForgotPasswordFlow({
     }
     if (!isValidEmail(cleanEmail)) {
       setError("Le format de votre adresse email est invalide (ex : exemple@gmail.com).");
+      return;
+    }
+
+    // Bloquer tout renvoi côté client si les 10 minutes ne sont pas encore écoulées (double vérification serveur)
+    if (isResendAction && (codeRemainingSec > 0 || resendCooldownSec > 0)) {
+      setError(
+        `Un code est déjà en cours de validité. Veuillez patienter la fin du délai (${formatMMSS(Math.max(codeRemainingSec, resendCooldownSec))}) avant d’en demander un nouveau.`
+      );
       return;
     }
 
@@ -124,14 +248,19 @@ export function ForgotPasswordFlow({
     try {
       const res: any = await StudyCloudAPI.requestPasswordReset(cleanEmail);
       const validSec = Number(res?.expiresInSeconds) > 0 ? Number(res.expiresInSeconds) : CODE_VALIDITY_SEC;
-      const cooldownSec = Number(res?.resendCooldownSeconds) > 0 ? Number(res.resendCooldownSeconds) : RESEND_COOLDOWN_SEC;
       const now = Date.now();
+      const parsedExpMs = res?.expiresAt ? Date.parse(res.expiresAt) : NaN;
+      const expiresAtMs = Number.isFinite(parsedExpMs) && parsedExpMs > now ? parsedExpMs : now + validSec * 1000;
 
       setAccountEmail(cleanEmail);
-      setCodeExpiresAtMs(now + validSec * 1000);
-      setResendReadyAtMs(now + cooldownSec * 1000);
+      setCodeExpiresAtMs(expiresAtMs);
+      setResendReadyAtMs(expiresAtMs);
+      setCodeRemainingSec(Math.max(1, Math.ceil((expiresAtMs - now) / 1000)));
+      setResendCooldownSec(Math.max(1, Math.ceil((expiresAtMs - now) / 1000)));
+      setCodeExpiredBanner(false);
       setCameViaExistingCode(false);
       setResetCode('');
+      saveStoredFpActiveSession({ email: cleanEmail, expiresAtMs, dismissed: false });
       setInfoNotice(
         res?.message ||
           'Si un compte StudyCloud est associé à cette adresse, un code de vérification à 6 chiffres vient d’être envoyé (valable 10 minutes).'
@@ -141,10 +270,42 @@ export function ForgotPasswordFlow({
       const errData = err?.data || {};
       if (errData.isBlocked && errData.blockedUntil) {
         const ts = Date.parse(errData.blockedUntil);
-        if (Number.isFinite(ts) && ts > Date.now()) setBlockedUntilMs(ts);
+        if (Number.isFinite(ts) && ts > Date.now()) {
+          setBlockedUntilMs(ts);
+          saveStoredFpBlockedUntil(cleanEmail, ts);
+        }
+        saveStoredFpActiveSession(null);
+        setError(
+          err?.message ||
+            'Votre limite de demandes pour aujourd’hui est expirée. Vous ne pouvez plus demander de code pour le moment.'
+        );
+        return;
       }
-      if (errData.isCooldown && Number(errData.retryAfterSec) > 0) {
-        setResendReadyAtMs(Date.now() + Number(errData.retryAfterSec) * 1000);
+      if (errData.isCooldown) {
+        const parsedServerExp = errData.activeCodeExpiresAt ? Date.parse(errData.activeCodeExpiresAt) : NaN;
+        const retrySec = Number(errData.retryAfterSec) > 0 ? Number(errData.retryAfterSec) : 0;
+        const activeExpMs =
+          Number.isFinite(parsedServerExp) && parsedServerExp > Date.now()
+            ? parsedServerExp
+            : retrySec > 0
+              ? Date.now() + retrySec * 1000
+              : 0;
+        if (activeExpMs > Date.now()) {
+          setAccountEmail(cleanEmail);
+          setCodeExpiresAtMs(activeExpMs);
+          setResendReadyAtMs(activeExpMs);
+          setCodeRemainingSec(Math.max(1, Math.ceil((activeExpMs - Date.now()) / 1000)));
+          setResendCooldownSec(Math.max(1, Math.ceil((activeExpMs - Date.now()) / 1000)));
+          setCodeExpiredBanner(false);
+          setCameViaExistingCode(false);
+          saveStoredFpActiveSession({ email: cleanEmail, expiresAtMs: activeExpMs, dismissed: false });
+          setInfoNotice(
+            'Un code de sécurité est déjà en cours de validité pour cette adresse. Saisissez le code reçu par email avant la fin du délai.'
+          );
+          setStep('verify');
+          setError(null);
+          return;
+        }
       }
       setError(err?.message || 'Impossible de contacter le serveur. Veuillez réessayer.');
     } finally {
@@ -176,7 +337,9 @@ export function ForgotPasswordFlow({
     }
 
     if (codeExpiresAtMs > 0 && codeRemainingSec === 0) {
-      setError('Ce code a expiré (validité 10 minutes). Cliquez sur « Renvoyer un code » pour en recevoir un nouveau.');
+      setCodeExpiredBanner(true);
+      saveStoredFpActiveSession(null);
+      setError('Le délai de 10 minutes pour saisir ce code est écoulé. Cliquez sur « Renvoyer un nouveau code » pour réessayer.');
       return;
     }
 
@@ -203,15 +366,40 @@ export function ForgotPasswordFlow({
       });
 
       if (res?.success) {
+        saveStoredFpActiveSession(null);
+        saveStoredFpBlockedUntil('', 0);
+        try {
+          localStorage.removeItem('sc_login_lockout');
+        } catch {}
         setStep('success');
       } else {
         setError(res?.error || 'Code invalide ou expiré.');
       }
     } catch (err: any) {
+      if (err?.data?.codeInvalidated || err?.status === 429) {
+        saveStoredFpActiveSession(null);
+        setCodeExpiresAtMs(0);
+        setResendReadyAtMs(0);
+        setCodeRemainingSec(0);
+        setResendCooldownSec(0);
+      }
       setError(err?.message || 'Code invalide ou expiré. Veuillez vérifier ou demander un nouveau code.');
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleCancelFlow = () => {
+    if (step === 'verify' && codeExpiresAtMs > Date.now() && accountEmail.trim()) {
+      saveStoredFpActiveSession({
+        email: accountEmail.trim().toLowerCase(),
+        expiresAtMs: codeExpiresAtMs,
+        dismissed: true,
+      });
+    } else if (codeExpiresAtMs <= Date.now()) {
+      saveStoredFpActiveSession(null);
+    }
+    onCancel();
   };
 
   const stepOrder: { id: Step; num: string; title: string; desc: string }[] = [
@@ -224,13 +412,17 @@ export function ForgotPasswordFlow({
   const passwordsMatch = confirmPassword.length > 0 && newPassword === confirmPassword;
   const passwordsMismatch = confirmPassword.length > 0 && newPassword !== confirmPassword;
 
+  const waitBeforeResendSec = Math.max(codeRemainingSec, resendCooldownSec);
+  const canResendNow = !isResending && !isBlocked && waitBeforeResendSec === 0 && isValidEmail(accountEmail);
+  const isCodeExpiredNow = step === 'verify' && (codeExpiredBanner || (codeExpiresAtMs > 0 && codeRemainingSec === 0));
+
   return (
     <div
-      className="fixed inset-0 z-[99998] overflow-y-auto overflow-x-hidden overscroll-contain text-white"
+      className="sc-auth-viewport z-[99998] text-white"
       style={AUTH_CANVAS_STYLE}
     >
       <div
-        className="min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
+        className="sc-auth-center-wrap min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
         style={{
           paddingTop: 'calc(1.25rem + env(safe-area-inset-top, 0px))',
           paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
@@ -328,15 +520,15 @@ export function ForgotPasswordFlow({
 
             {/* Colonne droite : Formulaires */}
             <div className="md:col-span-8 p-5 sm:p-7 lg:p-8 flex flex-col justify-center">
-              {/* Bannière limite temporaire si bloqué */}
+              {/* Bannière limite journalière expirée si bloqué */}
               {isBlocked && (
                 <div className="mb-4 p-3.5 rounded-[4px] bg-amber-500/12 border border-amber-400/45 text-amber-100 space-y-1.5">
                   <div className="flex items-center gap-2 font-bold text-xs text-amber-200">
                     <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
-                    <span>Envoi temporairement limité</span>
+                    <span>Limite de demandes atteinte pour aujourd’hui</span>
                   </div>
                   <p className="text-[11.5px] text-amber-100/85 leading-relaxed">
-                    Par mesure de protection, veuillez patienter <strong>{formatBlockedRemaining()}</strong> avant de demander un nouveau code.
+                    Votre limite de demandes pour aujourd’hui est expirée. Vous ne pouvez plus demander de code pour le moment. Temps d’attente restant : <strong>{formatBlockedRemaining()}</strong>.
                   </p>
                 </div>
               )}
@@ -431,7 +623,7 @@ export function ForgotPasswordFlow({
                   <div className="mt-5 pt-4 border-t border-white/12 flex flex-wrap items-center justify-between gap-3 text-xs">
                     <button
                       type="button"
-                      onClick={onCancel}
+                      onClick={handleCancelFlow}
                       className="text-white/75 hover:text-white inline-flex items-center gap-1.5 font-semibold transition-colors cursor-pointer"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
@@ -466,7 +658,36 @@ export function ForgotPasswordFlow({
                     </h2>
                   </div>
 
-                  {infoNotice && (
+                  {isCodeExpiredNow && (
+                    <div className="mb-4 p-3.5 rounded-[4px] bg-red-600/20 border-2 border-red-400/75 text-red-100 space-y-2">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+                        <div className="text-xs leading-relaxed">
+                          <p className="font-bold text-red-100 uppercase tracking-wide text-[11px] mb-0.5">
+                            Délai écoulé — Code expiré
+                          </p>
+                          <p>
+                            Le temps de 10 minutes pour saisir le code envoyé par email est écoulé. Ce code n’est plus valide ; veuillez demander un nouveau code pour réessayer.
+                          </p>
+                        </div>
+                      </div>
+                      {!isBlocked && (
+                        <div className="flex justify-end pt-1">
+                          <button
+                            type="button"
+                            disabled={!canResendNow}
+                            onClick={() => triggerResetCodeRequest(true)}
+                            className="h-9 px-4 rounded-[4px] font-bold text-xs text-white bg-[#EA580C] hover:bg-[#D94E07] border border-orange-300/40 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
+                            <span>{isResending ? 'Envoi en cours...' : 'Renvoyer un nouveau code'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {!isCodeExpiredNow && infoNotice && (
                     <div className="mb-4 p-3 rounded-[4px] bg-emerald-500/15 border border-emerald-400/45 flex items-start gap-2.5 text-emerald-100 text-xs leading-relaxed">
                       <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
                       <span>{infoNotice}</span>
@@ -533,7 +754,7 @@ export function ForgotPasswordFlow({
                         </label>
                         <button
                           type="button"
-                          disabled={isResending || isBlocked || resendCooldownSec > 0 || !isValidEmail(accountEmail)}
+                          disabled={!canResendNow}
                           onClick={() => triggerResetCodeRequest(true)}
                           className="text-[11px] font-semibold text-orange-400 hover:text-orange-300 disabled:text-white/40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1"
                         >
@@ -541,9 +762,11 @@ export function ForgotPasswordFlow({
                           <span>
                             {isResending
                               ? 'Envoi...'
-                              : resendCooldownSec > 0
-                                ? `Renvoyer (${resendCooldownSec}s)`
-                                : 'Renvoyer un code'}
+                              : isBlocked
+                                ? 'Limite atteinte'
+                                : waitBeforeResendSec > 0
+                                  ? `Renvoyer disponible dans ${formatMMSS(waitBeforeResendSec)}`
+                                  : 'Renvoyer un nouveau code'}
                           </span>
                         </button>
                       </div>
@@ -678,7 +901,7 @@ export function ForgotPasswordFlow({
                     <div className="pt-2 border-t border-white/12 flex items-center justify-between gap-3">
                       <button
                         type="button"
-                        onClick={onCancel}
+                        onClick={handleCancelFlow}
                         className="h-11 px-4 rounded-[4px] font-semibold text-xs text-white/85 hover:text-white bg-white/[0.08] hover:bg-white/[0.15] border border-white/22 transition-colors cursor-pointer inline-flex items-center gap-1.5"
                       >
                         <ArrowLeft className="w-3.5 h-3.5" />
@@ -687,7 +910,7 @@ export function ForgotPasswordFlow({
 
                       <button
                         type="submit"
-                        disabled={isLoading || (codeExpiresAtMs > 0 && codeRemainingSec === 0)}
+                        disabled={isLoading || isCodeExpiredNow}
                         className="flex-1 sm:flex-none h-11 px-6 rounded-[4px] font-bold text-white text-sm flex items-center justify-center gap-2 bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {isLoading ? (

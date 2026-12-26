@@ -1,13 +1,65 @@
 import React, { useState, useEffect } from 'react';
-import { Eye, EyeOff, ArrowLeft, AlertCircle, CheckCircle2, X, ChevronRight, ChevronUp } from 'lucide-react';
+import { Eye, EyeOff, ArrowLeft, AlertCircle, CheckCircle2, X, ChevronRight, ChevronUp, Clock } from 'lucide-react';
 import { StudyCloudAPI, getLegalPortalUrl } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { DnaLogo } from '../DnaLogo';
 import { LanguageSelector } from '../LanguageSelector';
 import { EmailPendingVerification } from './EmailPendingVerification';
 import { PhonePushNotification } from './PhonePushNotification';
-import { ForgotPasswordFlow } from './ForgotPasswordFlow';
+import { ForgotPasswordFlow, readStoredFpActiveSession, FP_ACTIVE_SESSION_KEY } from './ForgotPasswordFlow';
 import { GmailBrandLogo, GoogleBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock } from './AuthBrandIcons';
+
+const LOGIN_LOCKOUT_STORAGE_KEY = 'sc_login_lockout';
+
+interface StoredLoginLockout {
+  email: string;
+  lockedUntilMs: number;
+  lockStage: number;
+}
+
+function readStoredLoginLockout(): StoredLoginLockout | null {
+  try {
+    const raw = localStorage.getItem(LOGIN_LOCKOUT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const ts = Number(parsed?.lockedUntilMs || 0);
+    if (!parsed?.email || !Number.isFinite(ts) || ts <= Date.now()) {
+      localStorage.removeItem(LOGIN_LOCKOUT_STORAGE_KEY);
+      return null;
+    }
+    return {
+      email: String(parsed.email).trim().toLowerCase(),
+      lockedUntilMs: ts,
+      lockStage: Number(parsed.lockStage || 1),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredLoginLockout(lock: StoredLoginLockout | null) {
+  try {
+    if (!lock || lock.lockedUntilMs <= Date.now()) {
+      localStorage.removeItem(LOGIN_LOCKOUT_STORAGE_KEY);
+    } else {
+      localStorage.setItem(LOGIN_LOCKOUT_STORAGE_KEY, JSON.stringify(lock));
+    }
+  } catch {}
+}
+
+function formatLoginLockCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) {
+    return `${h}h ${m.toString().padStart(2, '0')}m ${s.toString().padStart(2, '0')}s`;
+  }
+  if (m > 0) {
+    return `${m} min ${s.toString().padStart(2, '0')} s`;
+  }
+  return `${s} s`;
+}
 
 interface AuthPageProps {
   onBack?: () => void;
@@ -77,7 +129,17 @@ export function AuthPage({ onBack }: AuthPageProps) {
     return localStorage.getItem('sc_auth_redirect_mode') === 'register' && Boolean(localStorage.getItem('sc_auth_prefill_email'));
   });
   const [email, setEmail] = useState(() => {
-    return localStorage.getItem('sc_auth_prefill_email') || '';
+    const prefill = localStorage.getItem('sc_auth_prefill_email');
+    if (prefill) return prefill;
+    const activeFp = readStoredFpActiveSession();
+    if (activeFp && activeFp.expiresAtMs > Date.now() && !activeFp.dismissed) {
+      return activeFp.email;
+    }
+    const activeLock = readStoredLoginLockout();
+    if (activeLock && activeLock.lockedUntilMs > Date.now()) {
+      return activeLock.email;
+    }
+    return '';
   });
   const [emailTouched, setEmailTouched] = useState(false);
   const [password, setPassword] = useState('');
@@ -143,8 +205,59 @@ export function AuthPage({ onBack }: AuthPageProps) {
 
   const [acceptedTerms, setAcceptedTerms] = useState(false);
 
-  // Flux de mot de passe oublié
-  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  // Flux de mot de passe oublié : reprendre automatiquement si un code de 10 min est toujours en cours au retour
+  const [showForgotPassword, setShowForgotPassword] = useState<boolean>(() => {
+    const activeFp = readStoredFpActiveSession();
+    if (!activeFp) return false;
+    if (activeFp.expiresAtMs <= Date.now()) {
+      try {
+        localStorage.removeItem(FP_ACTIVE_SESSION_KEY);
+      } catch {}
+      return false;
+    }
+    return !activeFp.dismissed;
+  });
+
+  // Verrouillage progressif de connexion email/mot de passe (2 min -> 4 min -> 6 min -> 24 h), calculé en arrière-plan
+  const [loginLockout, setLoginLockout] = useState<StoredLoginLockout | null>(() => readStoredLoginLockout());
+  const [loginLockRemainingSec, setLoginLockRemainingSec] = useState<number>(() => {
+    const saved = readStoredLoginLockout();
+    return saved ? Math.max(0, Math.ceil((saved.lockedUntilMs - Date.now()) / 1000)) : 0;
+  });
+
+  useEffect(() => {
+    const syncLoginLock = () => {
+      if (!loginLockout) {
+        setLoginLockRemainingSec(0);
+        return;
+      }
+      const rem = Math.max(0, Math.ceil((loginLockout.lockedUntilMs - Date.now()) / 1000));
+      setLoginLockRemainingSec(rem);
+      if (rem <= 0) {
+        setLoginLockout(null);
+        saveStoredLoginLockout(null);
+      }
+    };
+    syncLoginLock();
+    const id = window.setInterval(syncLoginLock, 500);
+    const onWake = () => syncLoginLock();
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('pageshow', onWake);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('pageshow', onWake);
+    };
+  }, [loginLockout]);
+
+  const isCurrentEmailLoginLocked = Boolean(
+    mode === 'login' &&
+    loginLockout &&
+    loginLockRemainingSec > 0 &&
+    email.trim().toLowerCase() === loginLockout.email
+  );
 
   // Notification WhatsApp / Téléphone en haut de l'écran
   const [pushNotification, setPushNotification] = useState<{
@@ -252,6 +365,11 @@ export function AuthPage({ onBack }: AuthPageProps) {
       }
     }
 
+    if (mode === 'login' && isCurrentEmailLoginLocked) {
+      setError(null);
+      return;
+    }
+
     setIsLoading(true);
     try {
       let res: any;
@@ -293,6 +411,10 @@ export function AuthPage({ onBack }: AuthPageProps) {
 
       // Si confirmation email requise (inscription OU connexion 2FA)
       if (res.requiresVerification) {
+        if (res.isLogin) {
+          setLoginLockout(null);
+          saveStoredLoginLockout(null);
+        }
         const targetEmail = email.trim().toLowerCase();
         const isLogin = mode === 'login' || !!res.isLogin;
         localStorage.setItem('sc_pending_verification_email', targetEmail);
@@ -326,13 +448,34 @@ export function AuthPage({ onBack }: AuthPageProps) {
       }
 
       if (res.success && res.token && res.user) {
+        setLoginLockout(null);
+        saveStoredLoginLockout(null);
         loginWithToken(res.token, res.user);
         return;
       } else {
         setError(res.error || 'Une erreur est survenue.');
       }
     } catch (err: any) {
-      if (err?.accountBlocked || err?.code === 'ACCOUNT_BLOCKED' || err?.data?.accountBlocked) {
+      const errData = err?.data || {};
+      if (errData.isLoginLocked || errData.code === 'LOGIN_TEMP_LOCKED') {
+        const cleanTarget = email.trim().toLowerCase();
+        const parsedUntil = errData.lockedUntil ? Date.parse(errData.lockedUntil) : NaN;
+        const remSec = Number(errData.remainingSeconds) > 0 ? Number(errData.remainingSeconds) : 120;
+        const lockedUntilMs =
+          Number.isFinite(parsedUntil) && parsedUntil > Date.now()
+            ? parsedUntil
+            : Date.now() + remSec * 1000;
+        const nextLock: StoredLoginLockout = {
+          email: cleanTarget,
+          lockedUntilMs,
+          lockStage: Number(errData.lockStage || 1),
+        };
+        setLoginLockout(nextLock);
+        setLoginLockRemainingSec(Math.max(1, Math.ceil((lockedUntilMs - Date.now()) / 1000)));
+        saveStoredLoginLockout(nextLock);
+        setPassword('');
+        setError(null);
+      } else if (err?.accountBlocked || err?.code === 'ACCOUNT_BLOCKED' || err?.data?.accountBlocked) {
         setPassword('');
         setError(null);
       } else if (err.alreadyRegistered || err.code === 'ACCOUNT_ALREADY_EXISTS' || err.status === 409 || err.message?.includes('existe déjà') || err.message?.includes('associé à un compte')) {
@@ -401,6 +544,8 @@ export function AuthPage({ onBack }: AuthPageProps) {
         onPasswordResetSuccess={(resetEmail) => {
           if (resetEmail) setEmail(resetEmail);
           setPassword('');
+          setLoginLockout(null);
+          saveStoredLoginLockout(null);
           setShowForgotPassword(false);
           setMode('login');
           setError(null);
@@ -446,7 +591,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
 
   return (
     <div
-      className="fixed inset-0 z-[99998] overflow-y-auto overflow-x-hidden overscroll-contain text-white"
+      className="sc-auth-viewport z-[99998] text-white"
       style={AUTH_CANVAS_STYLE}
     >
       {/* Notification bannière en haut de l'écran */}
@@ -464,7 +609,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
       </div>
 
       <div
-        className="min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
+        className="sc-auth-center-wrap min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
         style={{
           paddingTop: 'calc(3.5rem + env(safe-area-inset-top, 0px))',
           paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
@@ -1040,8 +1185,35 @@ export function AuthPage({ onBack }: AuthPageProps) {
                           </>
                         )}
 
+                        {/* Verrouillage progressif connexion email/mot de passe (temps restant calculé en arrière-plan, sans mentionner Google) */}
+                        {isCurrentEmailLoginLocked && loginLockout && (
+                          <div className="p-3.5 rounded-[4px] bg-red-600/20 border-2 border-red-400/75 text-red-100 space-y-2">
+                            <div className="flex items-start gap-2.5">
+                              <Clock className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+                              <div className="text-xs leading-relaxed flex-1 min-w-0">
+                                <p className="font-bold text-red-100 uppercase tracking-wide text-[11px] mb-0.5">
+                                  {loginLockout.lockStage >= 4
+                                    ? 'Connexion bloquée jusqu’à demain'
+                                    : 'Connexion temporairement impossible'}
+                                </p>
+                                <p className="text-red-100/90">
+                                  {loginLockout.lockStage >= 4
+                                    ? 'Vous ne pouvez plus vous connecter pour aujourd’hui. Veuillez patienter avant de réessayer.'
+                                    : 'Vous ne pouvez pas vous connecter pour le moment. Veuillez patienter avant de réessayer.'}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-red-400/30">
+                              <span className="text-[11px] font-semibold text-red-200">Temps d’attente restant :</span>
+                              <span className="font-mono font-black text-sm text-white bg-red-600 border border-red-300/80 px-2.5 py-0.5 rounded-[3px] tabular-nums">
+                                {formatLoginLockCountdown(loginLockRemainingSec)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
                         {/* Error / Success */}
-                        {error && (
+                        {error && !isCurrentEmailLoginLocked && (
                           <div className="p-3 rounded-[4px] bg-red-500/15 border border-red-500/40 text-red-200 text-xs space-y-2">
                             <div className="flex items-start gap-2">
                               <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
@@ -1110,7 +1282,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                         <button
                           id="auth-submit-btn"
                           type="submit"
-                          disabled={isLoading || (mode === 'register' && !acceptedTerms)}
+                          disabled={isLoading || (mode === 'register' && !acceptedTerms) || isCurrentEmailLoginLocked}
                           className="w-full h-11 px-5 rounded-[4px] font-bold text-white text-sm flex items-center justify-center gap-2 bg-[#EA580C] hover:bg-[#D94E07] border border-orange-400/35 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                         >
                           {isLoading ? (
@@ -1120,6 +1292,11 @@ export function AuthPage({ onBack }: AuthPageProps) {
                                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                               </svg>
                               {mode === 'register' ? 'Création du compte...' : 'Connexion en cours...'}
+                            </span>
+                          ) : isCurrentEmailLoginLocked ? (
+                            <span className="flex items-center gap-2 tabular-nums">
+                              <Clock className="w-4 h-4" />
+                              <span>Patientez ({formatLoginLockCountdown(loginLockRemainingSec)})</span>
                             </span>
                           ) : (
                             mode === 'register' ? 'Créer mon compte' : 'Se connecter'

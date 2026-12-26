@@ -408,11 +408,11 @@ export function EmailPendingVerification({
 
   return (
     <div
-      className="fixed inset-0 z-[99998] overflow-y-auto overflow-x-hidden overscroll-contain text-white"
+      className="sc-auth-viewport z-[99998] text-white"
       style={AUTH_CANVAS_STYLE}
     >
       <div
-        className="min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
+        className="sc-auth-center-wrap min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 lg:px-8"
         style={{
           paddingTop: 'calc(1.5rem + env(safe-area-inset-top, 0px))',
           paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',

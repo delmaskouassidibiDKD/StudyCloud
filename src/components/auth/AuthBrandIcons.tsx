@@ -124,12 +124,12 @@ export const AUTH_CANVAS_STYLE: React.CSSProperties = {
 };
 
 /**
- * Verrouille la couleur du body & theme-color sur le bleu StudyCloud pendant les écrans d'authentification.
- * Empêche totalement le fond marron/beige d'apparaître sur iPhone lors du défilement ou de l'ouverture du clavier.
+ * Verrouille la couleur du body & theme-color sur le bleu StudyCloud pendant les écrans d'authentification,
+ * ET adapte dynamiquement la fenêtre visible au clavier virtuel sur Android & iPhone (visualViewport + auto-scroll du champ actif).
  */
 export function useAuthViewportLock(): void {
   useEffect(() => {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const html = document.documentElement;
     const prevAttr = html.dataset.scAuth;
     html.dataset.scAuth = '1';
@@ -140,11 +140,163 @@ export function useAuthViewportLock(): void {
       metaTheme.setAttribute('content', '#0f0c29');
     }
 
+    const isEditableField = (el: EventTarget | null): el is HTMLElement => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'hidden', 'file'].includes(type);
+      }
+      return el.isContentEditable;
+    };
+
+    const isMobileLike = () =>
+      window.innerWidth < 1024 ||
+      'ontouchstart' in window ||
+      (navigator.maxTouchPoints || 0) > 0;
+
+    let baseViewportHeight = Math.max(window.innerHeight, window.visualViewport?.height || 0);
+    let blurTimer: number | null = null;
+    let scrollTimers: number[] = [];
+
+    const clearScrollTimers = () => {
+      scrollTimers.forEach((id) => window.clearTimeout(id));
+      scrollTimers = [];
+    };
+
+    const scrollActiveFieldIntoView = (targetEl?: HTMLElement | null) => {
+      const el = targetEl || (document.activeElement as HTMLElement | null);
+      if (!el || !isEditableField(el)) return;
+      const scroller = el.closest('.sc-auth-viewport') as HTMLElement | null;
+      if (!scroller) return;
+
+      const scrollerRect = scroller.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      const visibleHeight = scrollerRect.height || window.visualViewport?.height || window.innerHeight;
+      if (visibleHeight <= 0) return;
+
+      // Positionne le champ saisi dans le tiers supérieur visible (laisse le label au-dessus et le clavier en dessous)
+      const desiredTopOffset = Math.max(72, Math.min(132, Math.round(visibleHeight * 0.28)));
+      const currentRelativeTop = elRect.top - scrollerRect.top;
+      const currentRelativeBottom = elRect.bottom - scrollerRect.top;
+
+      // Sur mobile ou dès que le champ est masqué / trop bas / trop haut, on remonte proprement
+      const needsAdjustment =
+        isMobileLike() ||
+        currentRelativeBottom > visibleHeight - 64 ||
+        currentRelativeTop < 56;
+
+      if (!needsAdjustment) return;
+
+      const delta = currentRelativeTop - desiredTopOffset;
+      if (Math.abs(delta) < 8) return;
+
+      const nextTop = Math.max(0, scroller.scrollTop + delta);
+      try {
+        scroller.scrollTo({ top: nextTop, behavior: 'smooth' });
+      } catch {
+        scroller.scrollTop = nextTop;
+      }
+    };
+
+    const syncVisualViewport = () => {
+      const vv = window.visualViewport;
+      const vvHeight = Math.round(vv?.height || window.innerHeight);
+      const vvTop = Math.max(0, Math.round(vv?.offsetTop || 0));
+
+      const activeEditable = isEditableField(document.activeElement);
+      if (!activeEditable && vvHeight > baseViewportHeight) {
+        baseViewportHeight = vvHeight;
+      }
+
+      const kbHeight = Math.max(0, baseViewportHeight - vvHeight);
+      html.style.setProperty('--sc-auth-vv-height', `${vvHeight}px`);
+      html.style.setProperty('--sc-auth-vv-top', `${vvTop}px`);
+      html.style.setProperty('--sc-auth-kb-height', `${kbHeight}px`);
+
+      const kbOpen = isMobileLike() && (activeEditable || kbHeight > 90);
+      html.dataset.scAuthKb = kbOpen ? '1' : '0';
+
+      if (vvTop > 0) {
+        try {
+          window.scrollTo(0, 0);
+        } catch {}
+      }
+
+      if (activeEditable && isMobileLike()) {
+        scrollActiveFieldIntoView();
+      }
+    };
+
+    const handleFocusIn = (e: FocusEvent) => {
+      if (!isEditableField(e.target)) return;
+      if (blurTimer !== null) {
+        window.clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      if (isMobileLike()) {
+        html.dataset.scAuthKb = '1';
+      }
+      syncVisualViewport();
+      clearScrollTimers();
+      // 3 paliers pour couvrir le temps d'animation du clavier sur Android et iPhone (Safari & PWA)
+      [70, 210, 400].forEach((delay) => {
+        const id = window.setTimeout(() => {
+          syncVisualViewport();
+          scrollActiveFieldIntoView(e.target as HTMLElement);
+        }, delay);
+        scrollTimers.push(id);
+      });
+    };
+
+    const handleFocusOut = (e: FocusEvent) => {
+      if (isEditableField(e.relatedTarget)) return;
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(() => {
+        blurTimer = null;
+        if (!isEditableField(document.activeElement)) {
+          html.dataset.scAuthKb = '0';
+          syncVisualViewport();
+        }
+      }, 140);
+    };
+
+    const handleOrientation = () => {
+      window.setTimeout(() => {
+        baseViewportHeight = Math.max(window.innerHeight, window.visualViewport?.height || 0);
+        syncVisualViewport();
+      }, 220);
+    };
+
+    syncVisualViewport();
     try {
       window.scrollTo(0, 0);
     } catch {}
 
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncVisualViewport);
+    vv?.addEventListener('scroll', syncVisualViewport);
+    window.addEventListener('resize', syncVisualViewport);
+    window.addEventListener('orientationchange', handleOrientation);
+    document.addEventListener('focusin', handleFocusIn, true);
+    document.addEventListener('focusout', handleFocusOut, true);
+
     return () => {
+      clearScrollTimers();
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+      vv?.removeEventListener('resize', syncVisualViewport);
+      vv?.removeEventListener('scroll', syncVisualViewport);
+      window.removeEventListener('resize', syncVisualViewport);
+      window.removeEventListener('orientationchange', handleOrientation);
+      document.removeEventListener('focusin', handleFocusIn, true);
+      document.removeEventListener('focusout', handleFocusOut, true);
+
+      html.style.removeProperty('--sc-auth-vv-height');
+      html.style.removeProperty('--sc-auth-vv-top');
+      html.style.removeProperty('--sc-auth-kb-height');
+      delete html.dataset.scAuthKb;
+
       if (prevAttr) {
         html.dataset.scAuth = prevAttr;
       } else {

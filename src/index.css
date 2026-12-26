@@ -48,6 +48,27 @@ html[data-sc-auth="1"] body {
   height: 100% !important;
 }
 
+/* Conteneur plein écran adaptatif au clavier mobile (Android & iPhone / Safari / Chrome / PWA) */
+.sc-auth-viewport {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--sc-auth-vv-top, 0px);
+  height: var(--sc-auth-vv-height, 100dvh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-padding-top: 76px;
+  scroll-padding-bottom: 140px;
+}
+
+/* Quand un champ est actif / clavier ouvert sur mobile : aligne en haut et libère l'espace bas pour remonter tous les champs */
+html[data-sc-auth-kb="1"] .sc-auth-center-wrap {
+  justify-content: flex-start !important;
+  padding-bottom: calc(13rem + env(safe-area-inset-bottom, 0px)) !important;
+}
+
 
 /* Thème Ciel & Nuages StudyCloud (pour Partager & Liens Actifs) */
 

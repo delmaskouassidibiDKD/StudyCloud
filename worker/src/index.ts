@@ -8467,6 +8467,69 @@ a:hover{transform:translateY(-2px)}
         } catch {}
       }
 
+      async function getRateLimitStateD1(
+        db: D1Database,
+        rawKey: string
+      ): Promise<{ attempts: number; resetAtMs: number; remainingMs: number }> {
+        try {
+          await ensureAuthRateLimitTable(db);
+          const keyHash = await hashToken(rawKey);
+          const nowMs = Date.now();
+          const row: any = await db.prepare(
+            'SELECT attempts, reset_at FROM auth_rate_limits WHERE rate_key = ? LIMIT 1'
+          ).bind(keyHash).first();
+          if (!row) return { attempts: 0, resetAtMs: 0, remainingMs: 0 };
+          const resetAtMs = Number(row.reset_at || 0);
+          if (resetAtMs <= nowMs) {
+            await db.prepare('DELETE FROM auth_rate_limits WHERE rate_key = ?').bind(keyHash).run();
+            return { attempts: 0, resetAtMs: 0, remainingMs: 0 };
+          }
+          return {
+            attempts: Number(row.attempts || 0),
+            resetAtMs,
+            remainingMs: Math.max(0, resetAtMs - nowMs),
+          };
+        } catch {
+          return { attempts: 0, resetAtMs: 0, remainingMs: 0 };
+        }
+      }
+
+      async function ensureLoginLockoutsTable(db: D1Database): Promise<void> {
+        const g: any = globalThis as any;
+        if (g.__scLoginLockoutsReady) return;
+        await db.prepare(`
+          CREATE TABLE IF NOT EXISTS login_lockouts (
+            email TEXT PRIMARY KEY,
+            fail_streak INTEGER NOT NULL DEFAULT 0,
+            lock_stage INTEGER NOT NULL DEFAULT 0,
+            locked_until_ms INTEGER NOT NULL DEFAULT 0,
+            last_fail_ms INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )
+        `).run();
+        g.__scLoginLockoutsReady = true;
+      }
+
+      function formatWaitDurationFr(ms: number): string {
+        const totalSec = Math.max(1, Math.ceil(ms / 1000));
+        if (totalSec >= 3600) {
+          const hours = Math.floor(totalSec / 3600);
+          const mins = Math.ceil((totalSec % 3600) / 60);
+          if (mins === 0 || mins === 60) {
+            const h = mins === 60 ? hours + 1 : hours;
+            return `${h} heure${h > 1 ? 's' : ''}`;
+          }
+          return `${hours} h ${mins} min`;
+        }
+        if (totalSec >= 60) {
+          const mins = Math.floor(totalSec / 60);
+          const secs = totalSec % 60;
+          if (secs === 0) return `${mins} minute${mins > 1 ? 's' : ''}`;
+          return `${mins} min ${secs} s`;
+        }
+        return `${totalSec} seconde${totalSec > 1 ? 's' : ''}`;
+      }
+
       function generateId(): string {
         return crypto.randomUUID();
       }
@@ -10831,7 +10894,7 @@ a:hover{transform:translateY(-2px)}
 
         const cleanEmail = email.toLowerCase().trim();
 
-        // REJET IMMÉDIAT EN BASE DE DONNÉES SI L'E-MAIL EST BLOQUÉ
+        // REJET IMMÉDIAT SI L'E-MAIL EST BLOQUÉ
         if (await isEmailOrUserBlocked(env.DB, cleanEmail)) {
           return jsonResponse({
             success: false,
@@ -10840,20 +10903,58 @@ a:hover{transform:translateY(-2px)}
             error: BLOCKED_ACCOUNT_MESSAGE,
           }, 403, origin);
         }
-        // Protection anti-force brute persistante en D1 (max 8 échecs / 10 min par email+IP, 25 / 10 min par IP)
+
+        // Protection anti-flood IP globale (40 essais / 15 min) + verrouillage progressif par compte en D1
+        // Cycle progressif email/mot de passe : 3 erreurs -> 2 min, 3 erreurs -> 4 min, 3 erreurs -> 6 min, 3 erreurs -> 24 h
+        // (La connexion Google reste indépendante et utilisable sans être mentionnée dans le message de blocage)
         const loginIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
-        const loginLockKey = `login_fail_${cleanEmail}_${loginIp}`;
         const loginIpKey = `login_ip_${loginIp}`;
+        if (await isRateLimitedD1(env.DB, loginIpKey, 40)) {
+          return errorResponse('Action temporairement limitée. Veuillez patienter quelques minutes avant de réessayer.', 429, origin);
+        }
+
+        await ensureLoginLockoutsTable(env.DB);
+        const now = Date.now();
+        const TWENTY_FOUR_HOURS_MS = 24 * 3600 * 1000;
+        let lockRow: any = await env.DB.prepare(
+          'SELECT email, fail_streak, lock_stage, locked_until_ms, last_fail_ms FROM login_lockouts WHERE email = ? LIMIT 1'
+        ).bind(cleanEmail).first();
+
+        let currentStreak = Number(lockRow?.fail_streak || 0);
+        let currentStage = Number(lockRow?.lock_stage || 0);
+        const lockedUntilMs = Number(lockRow?.locked_until_ms || 0);
+        const lastFailMs = Number(lockRow?.last_fail_ms || 0);
+
+        if (lockedUntilMs > now) {
+          const remainingMs = lockedUntilMs - now;
+          const remainingSec = Math.max(1, Math.ceil(remainingMs / 1000));
+          const waitText = formatWaitDurationFr(remainingMs);
+          return jsonResponse({
+            success: false,
+            isLoginLocked: true,
+            code: 'LOGIN_TEMP_LOCKED',
+            lockStage: currentStage,
+            lockedUntil: new Date(lockedUntilMs).toISOString(),
+            remainingSeconds: remainingSec,
+            error: currentStage >= 4
+              ? `Vous ne pouvez plus vous connecter pour aujourd’hui. Veuillez patienter ${waitText} avant de réessayer.`
+              : `Vous ne pouvez pas vous connecter pour le moment. Veuillez patienter ${waitText} avant de réessayer.`,
+          }, 429, origin);
+        }
+
+        // Réinitialiser le cycle après expiration du verrouillage 24h ou après 24h sans nouvel échec
         if (
-          (await isRateLimitedD1(env.DB, loginLockKey, 8)) ||
-          (await isRateLimitedD1(env.DB, loginIpKey, 25))
+          (currentStage >= 4 && lockedUntilMs > 0 && now >= lockedUntilMs) ||
+          (lastFailMs > 0 && now - lastFailMs >= TWENTY_FOUR_HOURS_MS)
         ) {
-          return errorResponse('Trop de tentatives de connexion échouées. Veuillez patienter 10 minutes ou réinitialiser votre mot de passe.', 429, origin);
+          currentStreak = 0;
+          currentStage = 0;
+          await env.DB.prepare('DELETE FROM login_lockouts WHERE email = ?').bind(cleanEmail).run().catch(() => {});
         }
 
         const existingUser: any = await env.DB.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
         if (!existingUser) {
-          await recordRateLimitHitD1(env.DB, loginIpKey, 10 * 60 * 1000);
+          await recordRateLimitHitD1(env.DB, loginIpKey, 15 * 60 * 1000);
           return jsonResponse({
             success: false,
             userNotFound: true,
@@ -10877,11 +10978,57 @@ a:hover{transform:translateY(-2px)}
 
         const valid = await verifyPassword(password, existingUser.password_hash);
         if (!valid) {
-          await recordRateLimitHitD1(env.DB, loginLockKey, 10 * 60 * 1000);
-          await recordRateLimitHitD1(env.DB, loginIpKey, 10 * 60 * 1000);
+          await recordRateLimitHitD1(env.DB, loginIpKey, 15 * 60 * 1000);
+          const nextStreak = currentStreak + 1;
+          if (nextStreak >= 3) {
+            const nextStage = Math.min(4, currentStage + 1);
+            const stageDurationsMs: Record<number, number> = {
+              1: 2 * 60 * 1000,       // 2 minutes
+              2: 4 * 60 * 1000,       // 4 minutes
+              3: 6 * 60 * 1000,       // 6 minutes
+              4: 24 * 3600 * 1000,    // 24 heures (demain)
+            };
+            const lockDurationMs = stageDurationsMs[nextStage] || TWENTY_FOUR_HOURS_MS;
+            const nextLockedUntilMs = now + lockDurationMs;
+            await env.DB.prepare(`
+              INSERT INTO login_lockouts (email, fail_streak, lock_stage, locked_until_ms, last_fail_ms, updated_at)
+              VALUES (?, 0, ?, ?, ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(email) DO UPDATE SET
+                fail_streak = 0,
+                lock_stage = excluded.lock_stage,
+                locked_until_ms = excluded.locked_until_ms,
+                last_fail_ms = excluded.last_fail_ms,
+                updated_at = CURRENT_TIMESTAMP
+            `).bind(cleanEmail, nextStage, nextLockedUntilMs, now).run();
+
+            const waitText = formatWaitDurationFr(lockDurationMs);
+            return jsonResponse({
+              success: false,
+              isLoginLocked: true,
+              code: 'LOGIN_TEMP_LOCKED',
+              lockStage: nextStage,
+              lockedUntil: new Date(nextLockedUntilMs).toISOString(),
+              remainingSeconds: Math.ceil(lockDurationMs / 1000),
+              error: nextStage >= 4
+                ? `Vous ne pouvez plus vous connecter pour aujourd’hui. Veuillez patienter ${waitText} avant de réessayer.`
+                : `Vous ne pouvez pas vous connecter pour le moment. Veuillez patienter ${waitText} avant de réessayer.`,
+            }, 429, origin);
+          }
+
+          await env.DB.prepare(`
+            INSERT INTO login_lockouts (email, fail_streak, lock_stage, locked_until_ms, last_fail_ms, updated_at)
+            VALUES (?, ?, ?, 0, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(email) DO UPDATE SET
+              fail_streak = excluded.fail_streak,
+              lock_stage = excluded.lock_stage,
+              locked_until_ms = 0,
+              last_fail_ms = excluded.last_fail_ms,
+              updated_at = CURRENT_TIMESTAMP
+          `).bind(cleanEmail, nextStreak, currentStage, now).run();
+
           return errorResponse('Mot de passe incorrect. Veuillez vérifier votre saisie ou réinitialiser votre mot de passe.', 401, origin);
         }
-        await clearRateLimitD1(env.DB, loginLockKey);
+        await env.DB.prepare('DELETE FROM login_lockouts WHERE email = ?').bind(cleanEmail).run().catch(() => {});
 
         const user = existingUser;
 
@@ -10928,12 +11075,13 @@ a:hover{transform:translateY(-2px)}
         const reqIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
         const now = Date.now();
         const CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes exactes
-        const RESEND_COOLDOWN_MS = 60 * 1000; // 60 secondes
+        const RESEND_COOLDOWN_MS = CODE_TTL_MS; // Impossible de renvoyer tant que les 10 minutes ne sont pas écoulées
+        const DAILY_MAX_REQUESTS = 5; // 5 demandes max par 24h enregistrées en arrière-plan (non dévoilé avant blocage)
         const TWENTY_FOUR_HOURS_MS = 24 * 3600 * 1000;
 
         // 1. Rate-limit global par IP
         const ipRateKey = `fp_req_ip_${reqIp}`;
-        if (await isRateLimitedD1(env.DB, ipRateKey, 10)) {
+        if (await isRateLimitedD1(env.DB, ipRateKey, 15)) {
           return jsonResponse({
             success: false,
             error: 'Demande temporairement indisponible. Veuillez patienter quelques minutes avant de réessayer.',
@@ -10941,37 +11089,38 @@ a:hover{transform:translateY(-2px)}
           }, 429, origin);
         }
 
-        // 2. Cooldown anti-spam uniforme par couple (email + IP) de 60s
-        const pairCooldownKey = `fp_cd_${cleanEmail}_${reqIp}`;
-        if (await isRateLimitedD1(env.DB, pairCooldownKey, 1)) {
-          return jsonResponse({
-            success: false,
-            isCooldown: true,
-            retryAfterSec: 60,
-            error: 'Un code vient déjà d’être envoyé pour cette adresse. Veuillez patienter quelques instants avant d’en demander un nouveau.',
-          }, 429, origin);
-        }
-
-        // 3. Quota journalier uniforme par couple (email + IP)
+        // 2. Quota journalier uniforme par couple (email + IP) : 5 / 24h persistant en D1
         const pairDailyKey = `fp_day_${cleanEmail}_${reqIp}`;
-        if (await isRateLimitedD1(env.DB, pairDailyKey, 4)) {
+        const pairDailyState = await getRateLimitStateD1(env.DB, pairDailyKey);
+        if (pairDailyState.attempts >= DAILY_MAX_REQUESTS && pairDailyState.resetAtMs > now) {
           return jsonResponse({
             success: false,
             isBlocked: true,
-            blockedUntil: new Date(now + TWENTY_FOUR_HOURS_MS).toISOString(),
-            error: 'Limite temporaire d’envoi de codes atteinte. Veuillez patienter avant de recommencer.',
+            blockedUntil: new Date(pairDailyState.resetAtMs).toISOString(),
+            error: `Votre limite de demandes pour aujourd’hui est expirée. Veuillez patienter ${formatWaitDurationFr(pairDailyState.remainingMs)} avant de réessayer.`,
           }, 429, origin);
         }
 
-        await recordRateLimitHitD1(env.DB, ipRateKey, 15 * 60 * 1000);
-        await recordRateLimitHitD1(env.DB, pairCooldownKey, RESEND_COOLDOWN_MS);
-        await recordRateLimitHitD1(env.DB, pairDailyKey, TWENTY_FOUR_HOURS_MS);
+        // 3. Verrou strict de 10 minutes tant qu'un code est déjà actif (aucun renvoi avant expiration des 10 min)
+        const pairCooldownKey = `fp_cd_${cleanEmail}_${reqIp}`;
+        const pairCooldownState = await getRateLimitStateD1(env.DB, pairCooldownKey);
+        if (pairCooldownState.attempts >= 1 && pairCooldownState.resetAtMs > now) {
+          const retryAfterSec = Math.max(1, Math.ceil(pairCooldownState.remainingMs / 1000));
+          return jsonResponse({
+            success: false,
+            isCooldown: true,
+            activeCodeExpiresAt: new Date(pairCooldownState.resetAtMs).toISOString(),
+            retryAfterSec,
+            error: `Un code de vérification est déjà en cours de validité. Veuillez attendre la fin du délai (${formatWaitDurationFr(pairCooldownState.remainingMs)}) avant de demander un nouveau code.`,
+          }, 429, origin);
+        }
 
-        const genericSuccessResponse = () => {
+        const genericSuccessResponse = (expiresAtIsoValue: string) => {
           const resp = jsonResponse({
             success: true,
             expiresInSeconds: 600,
-            resendCooldownSeconds: 60,
+            expiresAt: expiresAtIsoValue,
+            resendCooldownSeconds: 600,
             message:
               'Si un compte StudyCloud est associé à cette adresse email, un code de vérification à 6 chiffres vient d’être envoyé (valable 10 minutes).',
           }, 200, origin);
@@ -10985,49 +11134,60 @@ a:hover{transform:translateY(-2px)}
           'SELECT id, name, email FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1'
         ).bind(cleanEmail).first();
 
+        const defaultExpiresAtIso = new Date(now + CODE_TTL_MS).toISOString();
         if (!user) {
-          return genericSuccessResponse();
+          await recordRateLimitHitD1(env.DB, ipRateKey, 15 * 60 * 1000);
+          await recordRateLimitHitD1(env.DB, pairCooldownKey, RESEND_COOLDOWN_MS);
+          await recordRateLimitHitD1(env.DB, pairDailyKey, TWENTY_FOUR_HOURS_MS);
+          return genericSuccessResponse(defaultExpiresAtIso);
         }
         if (await isEmailOrUserBlocked(env.DB, cleanEmail, user.id)) {
-          return genericSuccessResponse();
+          await recordRateLimitHitD1(env.DB, ipRateKey, 15 * 60 * 1000);
+          await recordRateLimitHitD1(env.DB, pairCooldownKey, RESEND_COOLDOWN_MS);
+          await recordRateLimitHitD1(env.DB, pairDailyKey, TWENTY_FOUR_HOURS_MS);
+          return genericSuccessResponse(defaultExpiresAtIso);
         }
 
-        // 5. Quota strict côté base D1 sur user_id (max 4 codes / 24h, calculé en millisecondes UTC exactes)
+        // 5. Quota strict persistant côté base D1 sur user_id (5 demandes / 24h, même si l'utilisateur sort, revient ou change d'appareil)
         const recentRows: any = await env.DB.prepare(
-          'SELECT id, created_at, last_requested_at FROM password_resets WHERE user_id = ? ORDER BY created_at DESC LIMIT 12'
+          'SELECT id, created_at, last_requested_at, expires_at, used FROM password_resets WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 15'
         ).bind(user.id).all();
         const rowsIn24h = (recentRows?.results || []).filter((r: any) => {
           const ts = parseD1UtcMs(r.created_at) || parseD1UtcMs(r.last_requested_at);
           return ts > 0 && now - ts < TWENTY_FOUR_HOURS_MS;
         });
 
-        if (rowsIn24h.length >= 4) {
+        // Vérifier d'abord si un code actif (< 10 min, non utilisé) existe déjà en base pour cet utilisateur (même sur un autre appareil / après reconnexion)
+        const activeRow = rowsIn24h.find((r: any) => {
+          if (Number(r.used || 0) !== 0) return false;
+          const expMs = parseD1UtcMs(r.expires_at);
+          return expMs > now;
+        });
+        if (activeRow) {
+          const expMs = parseD1UtcMs(activeRow.expires_at);
+          const remMs = Math.max(1000, expMs - now);
+          const retryAfterSec = Math.max(1, Math.ceil(remMs / 1000));
+          return jsonResponse({
+            success: false,
+            isCooldown: true,
+            activeCodeExpiresAt: new Date(expMs).toISOString(),
+            retryAfterSec,
+            error: `Un code de vérification est déjà en cours de validité. Veuillez attendre la fin du délai (${formatWaitDurationFr(remMs)}) avant de demander un nouveau code.`,
+          }, 429, origin);
+        }
+
+        if (rowsIn24h.length >= DAILY_MAX_REQUESTS) {
           const oldestTs = Math.min(
             ...rowsIn24h.map((r: any) => parseD1UtcMs(r.created_at) || parseD1UtcMs(r.last_requested_at) || now)
           );
           const unblockTime = oldestTs + TWENTY_FOUR_HOURS_MS;
-          const remainingHours = Math.max(1, Math.ceil((unblockTime - now) / (3600 * 1000)));
+          const remMs = Math.max(60 * 1000, unblockTime - now);
           return jsonResponse({
             success: false,
             isBlocked: true,
             blockedUntil: new Date(unblockTime).toISOString(),
-            error: `Limite temporaire d’envoi de codes atteinte. Veuillez patienter environ ${remainingHours} heure(s) avant de recommencer.`,
+            error: `Votre limite de demandes pour aujourd’hui est expirée. Vous ne pouvez plus demander de code pour le moment. Veuillez patienter ${formatWaitDurationFr(remMs)}.`,
           }, 429, origin);
-        }
-
-        // Cooldown strict 60s sur user_id (même si l'attaquant change d'IP)
-        if (rowsIn24h.length > 0) {
-          const latestTs = parseD1UtcMs(rowsIn24h[0].last_requested_at) || parseD1UtcMs(rowsIn24h[0].created_at);
-          const elapsed = now - latestTs;
-          if (latestTs > 0 && elapsed < RESEND_COOLDOWN_MS) {
-            const retryAfterSec = Math.max(1, Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000));
-            return jsonResponse({
-              success: false,
-              isCooldown: true,
-              retryAfterSec,
-              error: `Veuillez patienter ${retryAfterSec} seconde(s) avant de demander un nouveau code.`,
-            }, 429, origin);
-          }
         }
 
         // 6. Génération uniforme du code à 6 chiffres + stockage HACHÉ avec sel aléatoire (jamais en clair)
@@ -11051,15 +11211,19 @@ a:hover{transform:translateY(-2px)}
           VALUES (?, ?, ?, ?, 0, CURRENT_TIMESTAMP, ?, 0)
         `).bind(resetRowId, user.id, cleanEmail, storedCodeRecord, expiresAtIso).run();
 
-        // 7. Envoi réel vérifié via Resend (annule le code si le fournisseur email échoue)
+        // 7. Envoi réel vérifié via Resend (annule le code et ne décompte pas le quota si le fournisseur email échoue)
         const emailSent = await sendPasswordResetEmail(cleanEmail, user.name || 'Utilisateur', resetCode);
         if (!emailSent) {
-          await env.DB.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').bind(resetRowId).run().catch(() => {});
-          await clearRateLimitD1(env.DB, pairCooldownKey).catch(() => {});
+          await env.DB.prepare('DELETE FROM password_resets WHERE id = ?').bind(resetRowId).run().catch(() => {});
           return errorResponse("Le service d'envoi d'email est momentanément indisponible. Veuillez réessayer dans un instant.", 503, origin);
         }
 
-        return genericSuccessResponse();
+        // Enregistrer les compteurs persistants uniquement une fois l'email envoyé avec succès
+        await recordRateLimitHitD1(env.DB, ipRateKey, 15 * 60 * 1000);
+        await recordRateLimitHitD1(env.DB, pairCooldownKey, RESEND_COOLDOWN_MS);
+        await recordRateLimitHitD1(env.DB, pairDailyKey, TWENTY_FOUR_HOURS_MS);
+
+        return genericSuccessResponse(expiresAtIso);
       }
 
       // Anciennes routes KBA (questions secrètes) retirées
@@ -11161,7 +11325,12 @@ a:hover{transform:translateY(-2px)}
             await env.DB.prepare('UPDATE password_resets SET used = 1, attempts_today = ? WHERE id = ?')
               .bind(nextWrongAttempts, activeReset.id)
               .run();
-            return errorResponse('Ce code de sécurité n’est plus valide. Veuillez demander un nouveau code par email.', 429, origin);
+            await clearRateLimitD1(env.DB, `fp_cd_${cleanEmail}_${resetIp}`).catch(() => {});
+            return jsonResponse({
+              success: false,
+              codeInvalidated: true,
+              error: 'Ce code de sécurité n’est plus valide. Veuillez demander un nouveau code par email.',
+            }, 429, origin);
           }
           await env.DB.prepare('UPDATE password_resets SET attempts_today = ? WHERE id = ?')
             .bind(nextWrongAttempts, activeReset.id)
@@ -11192,7 +11361,10 @@ a:hover{transform:translateY(-2px)}
           .run();
         await revokeUserSessions(env.DB, user.id);
 
-        // Débloquer un éventuel verrouillage login sur cette IP pour permettre la reconnexion immédiate
+        // Débloquer un éventuel verrouillage login & cooldown reset pour permettre la reconnexion immédiate
+        await ensureLoginLockoutsTable(env.DB);
+        await env.DB.prepare('DELETE FROM login_lockouts WHERE email = ?').bind(cleanEmail).run().catch(() => {});
+        await clearRateLimitD1(env.DB, `fp_cd_${cleanEmail}_${resetIp}`).catch(() => {});
         await clearRateLimitD1(env.DB, `login_fail_${cleanEmail}_${resetIp}`).catch(() => {});
         await clearRateLimitD1(env.DB, resetIpKey).catch(() => {});
 

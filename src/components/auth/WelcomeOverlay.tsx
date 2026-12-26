@@ -25,7 +25,7 @@ export function WelcomeOverlay({ onConnect }: WelcomeOverlayProps) {
 
   return (
     <div
-      className={`fixed inset-0 z-[99999] flex flex-col items-center justify-center overflow-y-auto p-4 sm:p-6 transition-opacity duration-200 text-white ${
+      className={`sc-auth-viewport z-[99999] flex flex-col items-center justify-center p-4 sm:p-6 transition-opacity duration-200 text-white ${
         isExiting ? 'opacity-0' : 'opacity-100'
       }`}
       style={AUTH_CANVAS_STYLE}

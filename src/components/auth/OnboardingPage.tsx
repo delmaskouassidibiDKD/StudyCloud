@@ -747,11 +747,11 @@ export function OnboardingPage() {
 
   return (
     <div
-      className="fixed inset-0 z-[99997] overflow-y-auto overflow-x-hidden overscroll-contain text-white"
+      className="sc-auth-viewport z-[99997] text-white"
       style={AUTH_CANVAS_STYLE}
     >
       <div
-        className="min-h-full w-full flex flex-col items-center justify-center px-3 sm:px-5 lg:px-6"
+        className="sc-auth-center-wrap min-h-full w-full flex flex-col items-center justify-center px-3 sm:px-5 lg:px-6"
         style={{
           paddingTop: 'calc(0.85rem + env(safe-area-inset-top, 0px))',
           paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom, 0px))',
