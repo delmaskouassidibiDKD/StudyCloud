@@ -13,6 +13,7 @@ import {
   Underline,
   Undo2,
 } from 'lucide-react';
+import { sanitizeHtml } from '../../utils/sanitizeHtml';
 
 interface PlannerModalProps {
   initialHtml: string;
@@ -42,10 +43,10 @@ export const PlannerModal: React.FC<PlannerModalProps> = ({
   const initializedRef = useRef(false);
   const [showColorPicker, setShowColorPicker] = useState(false);
 
-  // Initialiser le contenu UNE SEULE FOIS au montage pour ne jamais renvoyer le curseur à l'index 0 pendant la frappe
+  // Initialiser le contenu UNE SEULE FOIS au montage (nettoyé anti-XSS) pour ne jamais renvoyer le curseur à l'index 0 pendant la frappe
   useEffect(() => {
     if (editorRef.current && !initializedRef.current) {
-      editorRef.current.innerHTML = initialHtml || '';
+      editorRef.current.innerHTML = sanitizeHtml(initialHtml || '');
       initializedRef.current = true;
     }
   }, [initialHtml]);
@@ -71,18 +72,21 @@ export const PlannerModal: React.FC<PlannerModalProps> = ({
 
   const syncHtml = () => {
     if (editorRef.current) {
-      onSaveHtml(editorRef.current.innerHTML);
+      onSaveHtml(sanitizeHtml(editorRef.current.innerHTML));
     }
   };
 
   const execCmd = (cmd: string, value: string = '') => {
     editorRef.current?.focus();
+    try {
+      document.execCommand('styleWithCSS', false, 'true');
+    } catch {}
     document.execCommand(cmd, false, value);
     syncHtml();
   };
 
   const handleSubmit = () => {
-    const html = editorRef.current?.innerHTML || '';
+    const html = sanitizeHtml(editorRef.current?.innerHTML || '');
     const text = (editorRef.current?.innerText || '').trim();
     onSaveHtml(html);
     if (!text) return;

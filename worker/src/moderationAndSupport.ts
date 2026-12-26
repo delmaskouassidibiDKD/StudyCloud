@@ -1216,6 +1216,92 @@ function getTargetTypeLabelFr(t: string): string {
   return 'Contenu';
 }
 
+function getSupportSigningSecret(rawEnv: Record<string, any>): string {
+  return String(
+    rawEnv?.JWT_SECRET ||
+      rawEnv?.STUDYCLOUD_JWT_SECRET ||
+      rawEnv?.ADMIN_API_SECRET ||
+      rawEnv?.STUDYCLOUD_ADMIN_SECRET ||
+      ''
+  ).trim();
+}
+
+function isTrustedSupportCorsOrigin(origin?: string | null): boolean {
+  if (!origin) return false;
+  const o = origin.trim();
+  return (
+    /^https:\/\/([a-z0-9-]+\.)?dkd-technologies\.com$/i.test(o) ||
+    /^https:\/\/([a-z0-9-]+\.)?delmaskouassidibi\.workers\.dev$/i.test(o) ||
+    /^https:\/\/([a-z0-9-]+\.)?studycloud\.workers\.dev$/i.test(o) ||
+    /^https?:\/\/localhost(:\d+)?$/i.test(o) ||
+    /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(o)
+  );
+}
+
+async function computeSupportHmacHex(secret: string, message: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(message));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function constantTimeHexEq(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function signSupportAttachmentUrl(
+  rawUrl: string,
+  r2Key: string,
+  rawEnv: Record<string, any>,
+  ttlMs = 24 * 3600 * 1000
+): Promise<string> {
+  if (!rawUrl || !r2Key) return rawUrl;
+  const secret = getSupportSigningSecret(rawEnv);
+  if (!secret) return rawUrl;
+  const cleanUrl = rawUrl.split('?')[0];
+  const exp = String(Date.now() + ttlMs);
+  const sig = await computeSupportHmacHex(secret, `support-att:${r2Key}:${exp}`);
+  return `${cleanUrl}?exp=${exp}&sig=${sig}`;
+}
+
+async function verifySupportAttachmentSig(
+  r2Key: string,
+  expStr: string,
+  sig: string,
+  rawEnv: Record<string, any>
+): Promise<boolean> {
+  const secret = getSupportSigningSecret(rawEnv);
+  if (!secret || !r2Key || !expStr || !sig) return false;
+  const expMs = Number(expStr);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) return false;
+  const expected = await computeSupportHmacHex(secret, `support-att:${r2Key}:${expStr}`);
+  return constantTimeHexEq(sig.trim().toLowerCase(), expected.toLowerCase());
+}
+
+async function signSupportMessagesList(messages: any[], rawEnv: Record<string, any>): Promise<any[]> {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  return Promise.all(
+    messages.map(async (m) => {
+      if (m && m.image_url && m.image_r2_key) {
+        const signed = await signSupportAttachmentUrl(String(m.image_url), String(m.image_r2_key), rawEnv);
+        return { ...m, image_url: signed };
+      }
+      return m;
+    })
+  );
+}
+
 // ============================================================================
 // ROUTEUR PRINCIPAL MODÉRATION, OBSERVATION & SUPPORT
 // ============================================================================
@@ -1231,7 +1317,7 @@ export async function handleModerationAndSupportRoutes(
   if (!db) return null;
 
   // --------------------------------------------------------------------------
-  // 1. SERVIR LES PIÈCES JOINTES IMAGES DU SERVICE CLIENT (SÉCURISÉ STRICT)
+  // 1. SERVIR LES PIÈCES JOINTES IMAGES DU SERVICE CLIENT (AUTH / HMAC STRICT)
   // --------------------------------------------------------------------------
   if (path.startsWith('/api/support/attachments/') && method === 'GET') {
     let key = '';
@@ -1243,6 +1329,24 @@ export async function handleModerationAndSupportRoutes(
     if (!key || !key.startsWith('support-attachments/') || key.includes('..') || key.includes('\\')) {
       return errorResponse('Pièce jointe invalide', 400, origin);
     }
+
+    // Sécurité anti-IDOR : exige une signature HMAC valide (?exp=&sig=), une clé admin valide, OU le JWT du propriétaire
+    const expStr = url.searchParams.get('exp') || '';
+    const sigStr = url.searchParams.get('sig') || '';
+    let authorized = await verifySupportAttachmentSig(key, expStr, sigStr, rawEnv);
+    if (!authorized && verifyModerationAdminAuth(request, rawEnv)) {
+      authorized = true;
+    }
+    if (!authorized) {
+      const authUser = await extractSafeUser(request, url, ctx);
+      if (authUser?.userId && key.startsWith(`support-attachments/${authUser.userId}/`)) {
+        authorized = true;
+      }
+    }
+    if (!authorized) {
+      return errorResponse('Authentification requise pour accéder à cette pièce jointe.', 401, origin);
+    }
+
     if (!bucket) return errorResponse('Stockage indisponible', 503, origin);
     const obj = await bucket.get(key).catch(() => null);
     if (!obj) return errorResponse('Image introuvable', 404, origin);
@@ -1255,7 +1359,10 @@ export async function handleModerationAndSupportRoutes(
     headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
     headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
     headers.set('Cache-Control', 'private, max-age=3600');
-    if (origin) headers.set('Access-Control-Allow-Origin', origin);
+    if (origin && isTrustedSupportCorsOrigin(origin)) {
+      headers.set('Access-Control-Allow-Origin', origin);
+      headers.set('Vary', 'Origin');
+    }
     return new Response(obj.body, { status: 200, headers });
   }
 
@@ -1597,6 +1704,7 @@ export async function handleModerationAndSupportRoutes(
 
     const primaryConv = chatConvs[chatConvs.length - 1] || null;
     const { supportAutoExpireDays } = await getModerationSettings(db);
+    const signedMessages = await signSupportMessagesList(mergedMessages, rawEnv);
 
     return jsonResponse(
       {
@@ -1604,7 +1712,7 @@ export async function handleModerationAndSupportRoutes(
         conversationId: primaryConv?.id || null,
         status: primaryConv?.status || 'open',
         unreadCount,
-        messages: mergedMessages,
+        messages: signedMessages,
         supportAutoExpireDays,
       },
       200,
@@ -1719,6 +1827,8 @@ export async function handleModerationAndSupportRoutes(
       .bind(msgId, convId, auth.userId, auth.userName, parsed.body.slice(0, 4000), imageR2Key, imageUrl)
       .run();
 
+    const signedImageUrl = imageUrl && imageR2Key ? await signSupportAttachmentUrl(imageUrl, imageR2Key, rawEnv) : imageUrl;
+
     return jsonResponse(
       {
         success: true,
@@ -1730,7 +1840,7 @@ export async function handleModerationAndSupportRoutes(
           sender_id: auth.userId,
           sender_name: auth.userName,
           body: parsed.body.slice(0, 4000),
-          image_url: imageUrl,
+          image_url: signedImageUrl,
           created_at: new Date().toISOString(),
         },
       },
@@ -1768,7 +1878,8 @@ export async function handleModerationAndSupportRoutes(
         .bind(c.id)
         .all()
         .catch(() => ({ results: [] }));
-      withMessages.push({ ...c, messages: mRes?.results || [] });
+      const signedMsgs = await signSupportMessagesList(mRes?.results || [], rawEnv);
+      withMessages.push({ ...c, messages: signedMsgs });
     }
 
     const { supportAutoExpireDays } = await getModerationSettings(db);
@@ -1928,12 +2039,14 @@ export async function handleModerationAndSupportRoutes(
       .bind(msgId, convId, auth.userId, auth.userName, parsed.body.slice(0, 4000), imageR2Key, imageUrl)
       .run();
 
+    const signedImageUrl = imageUrl && imageR2Key ? await signSupportAttachmentUrl(imageUrl, imageR2Key, rawEnv) : imageUrl;
+
     return jsonResponse(
       {
         success: true,
         conversationId: convId,
         messageId: msgId,
-        imageUrl,
+        imageUrl: signedImageUrl,
         message: 'Votre message a bien été envoyé au service client StudyCloud.',
       },
       201,
@@ -2005,7 +2118,9 @@ export async function handleModerationAndSupportRoutes(
       .bind((parsed.body || '[Capture image]').slice(0, 180), convId)
       .run();
 
-    return jsonResponse({ success: true, messageId: msgId, imageUrl }, 201, origin);
+    const signedImageUrl = imageUrl && imageR2Key ? await signSupportAttachmentUrl(imageUrl, imageR2Key, rawEnv) : imageUrl;
+
+    return jsonResponse({ success: true, messageId: msgId, imageUrl: signedImageUrl }, 201, origin);
   }
 
   // POST /api/support/conversations/:id/read — Marquer la conversation comme lue côté utilisateur
@@ -3759,12 +3874,13 @@ export async function handleModerationAndSupportRoutes(
         .catch(() => ({ results: [] }));
 
       const restr = conv.user_id ? await getUserModerationRestrictions(db, String(conv.user_id)) : null;
+      const signedAdminMessages = await signSupportMessagesList(msgsRes?.results || [], rawEnv);
 
       return jsonResponse(
         {
           success: true,
           conversation: { ...conv, unread_by_admin: 0 },
-          messages: msgsRes?.results || [],
+          messages: signedAdminMessages,
           userRestrictions: restr,
         },
         200,
