@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-25-v82';
+const DASHBOARD_BUILD_VERSION = '2026-12-26-v84';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -866,8 +866,8 @@ async function ensureStorageTables(db) {
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('assistant-delmas', 'Assistant Delmas', 'Chat & Tuteur IA', 'Discussion pédagogique principale, aide aux devoirs et analyse de cours.', 'CHAT', 1, 1, 2)`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('creation-ia', 'Menu Création IA', 'Génération de documents', 'Fiches de révision, QCM, flashcards, cartes mentales, schémas et PDF.', 'DOC', 1, 1, 3)`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('moyennes', 'Moyennes', 'Scolarité & Notes', 'Carnet de notes, calculs de moyennes et assistant enseignant/élève.', 'NOTE', 1, 1, 4)`),
-        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('cliptok', 'ClipTok / ClipChat', 'Média & Communauté', 'Résumés intelligents, modération, légendes et discussions vidéo.', 'CLIP', 1, 1, 5)`),
-        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('seller-center', 'StudyMarket', 'Boutiques & Ventes', 'Assistance vendeurs, fiches produits et support marketplace.', 'SHOP', 1, 1, 6)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('drive-pro', 'Espace Cloud Pro', 'Stockage Entreprise', 'Stockage cloud professionnel, dossiers personnalisés, partage sécurisé et versioning.', 'PRO', 1, 1, 5)`),
+        db.prepare(`UPDATE ai_apps_registry SET is_active = 0 WHERE id IN ('cliptok', 'seller-center')`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('tableau-de-bord', 'Tableau de Bord', 'Administration', 'Console admin, diagnostics IA et vérifications en direct.', 'ADM', 1, 1, 7)`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('maintpro', 'StudyCloud Maintenance', 'Maintenance & GMAO', 'IA Maintenance en lecture seule : équipements, DI/OT, préventif, stocks, équipes, habilitations, factures et diagnostics.', 'GMAO', 1, 1, 8)`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('studyhr', 'Axio (Entreprise & RH)', 'RH & Gestion Entreprise', 'Assistant IA Axio : employés, sections, présences, congés, paie, contrats, annonces et analyse de documents RH.', 'AXIO', 1, 1, 9)`)
@@ -1002,22 +1002,6 @@ async function ensureStorageTables(db) {
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `).run().catch(() => {});
-
-    // 2. Table 'shop_profiles' pour les boutiques et services
-    await db.prepare(`
-      CREATE TABLE IF NOT EXISTS shop_profiles (
-        user_id TEXT PRIMARY KEY,
-        shop_name TEXT NOT NULL,
-        shop_phone TEXT DEFAULT '',
-        shop_whatsapp TEXT DEFAULT '',
-        shop_avatar_url TEXT DEFAULT '',
-        shop_category TEXT DEFAULT 'Vente digital (PDF)',
-        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )
-    `).run();
-    try { await db.prepare("ALTER TABLE shop_profiles ADD COLUMN shop_category TEXT DEFAULT 'Vente digital (PDF)'").run(); } catch (e) {}
-    try { await db.prepare("ALTER TABLE shop_profiles ADD COLUMN shop_phone TEXT DEFAULT ''").run(); } catch (e) {}
-    try { await db.prepare("ALTER TABLE shop_profiles ADD COLUMN shop_whatsapp TEXT DEFAULT ''").run(); } catch (e) {}
 
     // 3. Table 'auth_sessions' pour la présence en ligne
     await db.prepare(`
@@ -1353,7 +1337,7 @@ async function ensureStorageTables(db) {
         id TEXT PRIMARY KEY DEFAULT 'default',
         provider TEXT DEFAULT 'paystack',
         paystack_enabled INTEGER DEFAULT 1,
-        manual_receipt_enabled INTEGER DEFAULT 1,
+        manual_receipt_enabled INTEGER DEFAULT 0,
         default_currency TEXT DEFAULT 'XOF',
         callback_url TEXT DEFAULT 'https://studycloud.dkd-technologies.com/?payment=paystack-return',
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -1363,8 +1347,9 @@ async function ensureStorageTables(db) {
     await db.prepare(`
       INSERT OR IGNORE INTO payment_gateway_config (
         id, provider, paystack_enabled, manual_receipt_enabled, default_currency, callback_url
-      ) VALUES ('default', 'paystack', 1, 1, 'XOF', 'https://studycloud.dkd-technologies.com/?payment=paystack-return')
+      ) VALUES ('default', 'paystack', 1, 0, 'XOF', 'https://studycloud.dkd-technologies.com/?payment=paystack-return')
     `).run().catch(() => {});
+    await db.prepare("UPDATE payment_gateway_config SET manual_receipt_enabled = 0 WHERE id = 'default'").run().catch(() => {});
 
     // Compteurs KPI persistants (conservent Revenus du mois / Cumulés même après vidage de la table transactions)
     await db.prepare(`
@@ -1441,17 +1426,7 @@ async function ensureStorageTables(db) {
       )
     `).run().catch(() => {});
 
-    await db.prepare(`
-      INSERT OR IGNORE INTO monetized_apps (
-        app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order, billing_scope, category, source_catalog
-      ) VALUES (
-        'studymarket',
-        'StudyMarket — Publicités & Boost',
-        'SM',
-        'Offres publicitaires et crédits Carte Pub Visa pour promouvoir vos produits, bannières carrousel, ventes flash et boutiques sur StudyMarket.',
-        0, 0, 0, 1, 2, 'user', 'commerce', 'core'
-      )
-    `).run().catch(() => {});
+    await db.prepare("UPDATE monetized_apps SET is_active = 0 WHERE app_key IN ('studymarket', 'clipchat')").run().catch(() => {});
 
     await db.prepare(`
       INSERT OR IGNORE INTO monetized_apps (
@@ -1503,82 +1478,6 @@ async function ensureStorageTables(db) {
       "ALTER TABLE app_subscription_plans ADD COLUMN pricing_model TEXT DEFAULT 'subscription'",
     ]) {
       await db.prepare(planColSql).run().catch(() => {});
-    }
-
-    // Tables publicitaires StudyMarket (Carte Pub Visa, Crédit Cadeau Bienvenue, Validation Admin)
-    await db.prepare(`
-      CREATE TABLE IF NOT EXISTS ad_global_config (
-        id TEXT PRIMARY KEY,
-        welcome_ad_credit_fcfa REAL DEFAULT 2000,
-        default_cpc_fcfa REAL DEFAULT 25,
-        default_cpm_fcfa REAL DEFAULT 500,
-        min_daily_budget_fcfa REAL DEFAULT 500,
-        max_daily_budget_fcfa REAL DEFAULT 500000,
-        moderation_mode TEXT DEFAULT 'manual',
-        auto_approve_verified_shops INTEGER DEFAULT 0,
-        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )
-    `).run().catch(() => {});
-    await db.prepare(`
-      INSERT OR IGNORE INTO ad_global_config (
-        id, welcome_ad_credit_fcfa, default_cpc_fcfa, default_cpm_fcfa,
-        min_daily_budget_fcfa, max_daily_budget_fcfa, moderation_mode, auto_approve_verified_shops
-      ) VALUES ('default', 2000, 25, 500, 500, 500000, 'manual', 0)
-    `).run().catch(() => {});
-    await db.prepare(`
-      CREATE TABLE IF NOT EXISTS seller_ad_wallets (
-        user_id TEXT PRIMARY KEY,
-        card_bin TEXT DEFAULT '4532',
-        card_number_last4 TEXT DEFAULT '',
-        gift_balance_fcfa REAL DEFAULT 0,
-        paid_balance_fcfa REAL DEFAULT 0,
-        reserved_balance_fcfa REAL DEFAULT 0,
-        total_gifted_fcfa REAL DEFAULT 0,
-        total_recharged_fcfa REAL DEFAULT 0,
-        total_spent_fcfa REAL DEFAULT 0,
-        welcome_credit_granted INTEGER DEFAULT 0,
-        welcome_credit_granted_at TEXT DEFAULT '',
-        preferred_currency TEXT DEFAULT 'XOF',
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )
-    `).run().catch(() => {});
-    await db.prepare(`
-      CREATE TABLE IF NOT EXISTS seller_ad_wallet_ledger (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        seller_id TEXT NOT NULL,
-        entry_type TEXT NOT NULL,
-        amount_fcfa REAL NOT NULL,
-        balance_type TEXT DEFAULT 'paid',
-        campaign_id TEXT DEFAULT '',
-        payment_reference TEXT DEFAULT '',
-        note TEXT DEFAULT '',
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )
-    `).run().catch(() => {});
-    const smPlansCnt = await safeFirst(db, "SELECT COUNT(*) AS cnt FROM app_subscription_plans WHERE app_key = 'studymarket'");
-    if (!smPlansCnt || Number(smPlansCnt.cnt || 0) === 0) {
-      const defaultSmPlans = [
-        ['sm_ad_pack_24h', 'Boost Express 24h', '', 'Mise en avant immédiate de vos produits sur StudyMarket pendant 24 heures.', 1000, 1, 1, '[{"text":"Produit sponsorisé en tête Accueil & Catégories (24h)","enabled":true},{"text":"Ciblage produits sélectionnés, catégorie ou toute la boutique","enabled":true},{"text":"Crédité sur votre Carte Pub Visa liée au compte","enabled":true}]'],
-        ['sm_ad_pack_3d', 'Boost Croissance 3 Jours', '', 'Accélérez vos ventes sur 72 heures (Accueil, Recherche & Similaires).', 2500, 3, 2, '[{"text":"Diffusion continue 3 jours sur tous les emplacements produits","enabled":true},{"text":"Ciblage par mots-clés de recherche inclus","enabled":true},{"text":"Protection anti-fraude sur les clics et impressions","enabled":true}]'],
-        ['sm_ad_pack_7d', 'Boost Pro 7 Jours', 'Populaire', 'Visibilité maximale pendant une semaine complète sur StudyMarket.', 5000, 7, 3, '[{"text":"7 jours de diffusion prioritaire Accueil, Recherche & Rayons","enabled":true},{"text":"Compatible multi-produits, catégorie ou catalogue complet","enabled":true},{"text":"Suivi ROI / ROAS et commandes attribuées en direct","enabled":true}]'],
-        ['sm_ad_flash_48h', 'Vente Flash Sponsorisée 48h', 'Flash', 'Carte compte à rebours haute conversion dans le carrousel Accueil et Offres.', 3500, 2, 4, '[{"text":"Carte FLASH avec compte à rebours temps réel","enabled":true},{"text":"Placement prioritaire dans l’onglet Offres","enabled":true},{"text":"Prix barré et pourcentage de réduction mis en avant","enabled":true}]'],
-        ['sm_ad_shop_7d', 'Boutique à la Une 7 Jours', '', 'Faites connaître votre marque dans le carrousel Boutiques et vos spécialités.', 8000, 7, 5, '[{"text":"Carrousel principal du menu Boutiques StudyMarket","enabled":true},{"text":"Position prioritaire dans vos spécialités (jusqu’à 5)","enabled":true},{"text":"Suggestion prioritaire dans la barre de recherche","enabled":true}]'],
-        ['sm_ad_banner_7d', 'Bannière Carrousel Accueil 7 Jours', 'Premium', 'Emplacement visuel premium dans le grand carrousel défilant de l’Accueil.', 10000, 7, 6, '[{"text":"Grande bannière interactive Accueil & Catégories","enabled":true},{"text":"Visuel personnalisé, titre, accroche et bouton d’action","enabled":true},{"text":"Redirection directe vers produits, catégorie ou boutique","enabled":true}]'],
-        ['sm_ad_credit_10k', 'Recharge Carte Pub — 10 000 FCFA', '', 'Crédit flexible consommé progressivement au clic (CPC) ou aux 1 000 vues (CPM).', 10000, 30, 7, '[{"text":"10 000 FCFA crédités sur votre Carte Pub Visa StudyMarket","enabled":true},{"text":"Utilisable sur les 4 formats pub (Packs ou Budget CPC/CPM)","enabled":true},{"text":"Débit progressif uniquement sur clics ou vues réels","enabled":true}]'],
-        ['sm_ad_credit_25k', 'Recharge Carte Pub Entreprise — 25 000 FCFA', 'Entreprise', 'Budget publicitaire multi-campagnes conçu pour les marques et boutiques pro.', 25000, 60, 8, '[{"text":"25 000 FCFA crédités sur votre Carte Pub Visa","enabled":true},{"text":"Campagnes simultanées (Bannières + Produits + Flash)","enabled":true},{"text":"Contrôle strict du budget journalier et pause en un clic","enabled":true}]'],
-      ];
-      for (const sp of defaultSmPlans) {
-        const conv = JSON.stringify({ XOF: sp[4], EUR: Math.round((sp[4] / 655.957) * 100) / 100, USD: Math.round((sp[4] / 610) * 100) / 100 });
-        await db.prepare(`
-          INSERT OR IGNORE INTO app_subscription_plans (
-            id, app_key, name, badge, description, price, primary_currency,
-            currencies_enabled, currency_conversions, billing_mode, duration_days,
-            is_auto_billing, features, is_active, sort_order
-          ) VALUES (?, 'studymarket', ?, ?, ?, ?, 'XOF', '["XOF","EUR","USD"]', ?, 'manual', ?, 0, ?, 1, ?)
-        `).bind(sp[0], sp[1], sp[2], sp[3], sp[4], conv, sp[5], sp[7], sp[6]).run().catch(() => {});
-      }
     }
 
     await db.prepare(`
@@ -2070,762 +1969,76 @@ async function ensureStorageTables(db) {
  * Dictionnaire de TOUTES les tables Cloudflare D1 avec leur rôle, connexion UI et exemple
  */
 const TABLES_METADATA = [
-  {
-    table: 'study_files',
-    label: 'Fichiers d\'étude & Documents importés',
-    uiConnection: "Espace d'étude IA > Documents importés, Page 1 Fichiers d'étude",
-    role: "Enregistre tous les documents, cours et polycopiés importés par l'étudiant pour ses sessions d'étude assistées par l'IA.",
-    usage: "Lecture/Écriture lors de l'import d'un support de cours pour analyse Delmas IA.",
-    example: "{ id: 'sf_1', name: 'Synthese_Thermodynamique.pdf', size_bytes: 3120000, r2_key: 'study-files/...' }"
-  },
-  {
-    table: 'video_files',
-    label: 'Vidéos de cours enregistrées',
-    uiConnection: "Page 1 > Mes fichiers > Onglet Vidéos",
-    role: "Gère les fichiers vidéo de cours, enregistrements de visio-conférences et tutoriels vidéo de l'élève.",
-    usage: "Stockage physique R2 et métadonnées D1.",
-    example: "{ id: 'vid_1', name: 'Cours_Oscilloscope.mp4', size_bytes: 45000000 }"
-  },
-  {
-    table: 'audio_files',
-    label: 'Enregistrements audio & Podcasts de cours',
-    uiConnection: "Page 1 > Mes fichiers > Onglet Audio",
-    role: "Conserve les enregistrements vocaux d'amphithéâtre, mémos oraux et podcasts éducatifs.",
-    usage: "Lecture audio et synchronisation R2/D1.",
-    example: "{ id: 'aud_1', name: 'Audio_Amphi_Droit.mp3', size_bytes: 12500000 }"
-  },
-  {
-    table: 'image_files',
-    label: 'Images de cours & Schémas d\'exercices',
-    uiConnection: "Page 1 > Mes fichiers > Onglet Images",
-    role: "Photos de tableau noir, diagrammes, schémas de circuits électroniques et figures géométriques.",
-    usage: "Affichage dans la galerie et zoom de document.",
-    example: "{ id: 'img_1', name: 'Schema_Montage_Inverseur.png', size_bytes: 1850000 }"
-  },
-  {
-    table: 'document_files',
-    label: 'Documents PDF, Word & Fiches de révision',
-    uiConnection: "Page 1 > Mes fichiers > Onglet Documents",
-    role: "Documents écrits de cours, fiches de TD, polycopiés et résumés personnels.",
-    usage: "Visualisation dans la liseuse PDF intégrée.",
-    example: "{ id: 'doc_1', name: 'Polycopie_Automatique.pdf', size_bytes: 4200000 }"
-  },
-  {
-    table: 'classeur_files',
-    label: 'Fichiers classés dans les classeurs',
-    uiConnection: "Page 1 > Mes fichiers > Classeurs thématiques",
-    role: "Documents et médias organisés minutieusement par matière ou semestre.",
-    usage: "Navigation par dossier classeur.",
-    example: "{ id: 'clf_1', folder_id: 'cl_maths', name: 'DS_2026.pdf', size_bytes: 2100000 }"
-  },
-  {
-    table: 'classeur_folders',
-    label: 'Dossiers et classeurs de l\'étudiant',
-    uiConnection: "Page 1 > Mes fichiers > Mes classeurs",
-    role: "Structure arborescente des dossiers créés par l'utilisateur pour ranger ses cours.",
-    usage: "Affichage des dossiers.",
-    example: "{ id: 'cl_1', name: 'Semestre 1 - Électronique' }"
-  },
-  {
-    table: 'download_files',
-    label: 'Fichiers téléchargés hors-ligne',
-    uiConnection: "Page 1 > Mes fichiers > Fichiers téléchargés",
-    role: "Trace les fichiers et documents sauvegardés pour consultation hors-ligne ou téléchargement rapide.",
-    usage: "Lecture/Écriture lors du téléchargement local de supports de cours.",
-    example: "{ id: 'dl_1', user_id: 'usr_1', name: 'Cours_Optique.pdf', size_bytes: 3500000 }"
-  },
-  {
-    table: 'secure_files',
-    label: 'Fichiers protégés du coffre-fort sécurisé',
-    uiConnection: "Menu latéral > Dossier Sécurisé (Coffre-fort privé)",
-    role: "Héberge les documents confidentiels, relevés de notes officiels et pièces privées protégés par code PIN.",
-    usage: "Accessible uniquement après saisie du code PIN secret du dossier sécurisé.",
-    example: "{ id: 'sec_1', user_id: 'usr_1', name: 'Releve_Notes_Officiel.pdf', size_bytes: 1200000 }"
-  },
-  {
-    table: 'secure_folder_config',
-    label: 'Configuration et code PIN du coffre-fort',
-    uiConnection: "Menu Dossier Sécurisé > Paramètres de sécurité & Déverrouillage",
-    role: "Conserve l'empreinte chiffrée (hash) du code PIN à 4 ou 6 chiffres et l'indice de récupération.",
-    usage: "Vérification lors de l'ouverture du dossier sécurisé.",
-    example: "{ user_id: 'usr_1', pin_hash: 'e3b0c44298fc...', is_locked: 1, updated_at: '2026-09-27' }"
-  },
-  {
-    table: 'trash_files',
-    label: 'Corbeille de fichiers supprimés',
-    uiConnection: "Menu latéral > Corbeille (Restauration ou suppression définitive)",
-    role: "Conserve temporairement les fichiers supprimés pendant 30 jours avec possibilité de restauration immédiate.",
-    usage: "Alimentée lors de la suppression d'un document, purgée lors du vidage de la corbeille.",
-    example: "{ id: 'tr_1', user_id: 'usr_1', name: 'Brouillon_TP.docx', size_bytes: 450000, deleted_at: '2026-09-27' }"
-  },
-  {
-    table: 'files',
-    label: 'Fichiers personnels & Sessions IA (Matières)',
-    uiConnection: "Écran d'accueil > Mes fichiers, Menu latéral gauche > Mes fichiers & Matières, Espace d'étude IA",
-    role: "Stocke les métadonnées de chaque document déposé par l'étudiant (PDF, Word, photos d'exercices, polycopiés). Fait le lien direct avec le fichier physique hébergé dans Cloudflare R2.",
-    usage: "Écriture lors du téléversement d'un document. Lecture à l'ouverture de 'Mes fichiers', d'une matière ou lors du démarrage d'une session IA.",
-    example: "{ id: 'file_1728...', user_id: 'user_abc', matiere_id: 'Mathématiques', name: 'Cours_Matrices.pdf', size: 2458120, type: 'application/pdf', r2_key: 'user-files/user_abc/...' }"
-  },
-  {
-    table: 'notes',
-    label: 'Bloc-notes & Mémos rapides',
-    uiConnection: "Écran d'accueil > Bloc-notes",
-    role: "Enregistre toutes les fiches de révision, pense-bêtes et notes personnelles créées par l'étudiant, avec leurs couleurs personnalisées et images éventuelles.",
-    usage: "Sauvegarde automatique à chaque frappe dans le bloc-notes, synchronisation continue vers le Cloud.",
-    example: "{ id: 'note_123', user_id: 'user_abc', title: 'Formules Trigonométrie', content: 'cos²(x) + sin²(x) = 1...', color: '#1E293B', is_pinned: 1 }"
-  },
-  {
-    table: 'matieres',
-    label: 'Matières & Disciplines de cours',
-    uiConnection: "Menu latéral gauche > Liste des matières, Écran d'accueil > Mes fichiers (dossiers de matières)",
-    role: "Définit les matières créées par l'étudiant (Maths, Physique, Électronique...), leurs coefficients pour le calcul de moyenne et leur couleur distinctive.",
-    usage: "Lue au chargement de l'application pour afficher les dossiers de matières dans le menu gauche et sur l'accueil. Modifiée lors de l'ajout/suppression d'une matière.",
-    example: "{ id: 'mat_45', user_id: 'user_abc', name: 'Électronique de puissance', coefficient: 3, color: '#EA580C' }"
-  },
-  {
-    table: 'pinned_items',
-    label: 'Éléments et raccourcis épinglés',
-    uiConnection: "Écran d'accueil > Section Accès rapide & Éléments épinglés",
-    role: "Mémorise les documents, notes ou cours que l'étudiant a épinglés en haut de son espace pour un accès direct.",
-    usage: "Lue au chargement de la page d'accueil pour afficher les raccourcis prioritaires.",
-    example: "{ id: 'pin_1', user_id: 'usr_1', item_id: 'doc_1', category: 'documents', created_at: '2026-09-27' }"
-  },
-  {
-    table: 'user_favorites',
-    label: 'Favoris étudiants (Cours, créations & articles)',
-    uiConnection: "Menu Favoris (Étoile) & Signets rapides",
-    role: "Stocke la liste des ressources, cours, articles de la boutique ou fiches que l'élève a mis en favoris.",
-    usage: "Alimentée au clic sur le bouton favori (étoile / signet).",
-    example: "{ id: 'fav_1', user_id: 'usr_1', item_id: 'prod_9', category: 'boutique' }"
-  },
-  {
-    table: 'chat_messages',
-    label: 'Messages échangés avec l\'IA d\'assistance',
-    uiConnection: "Espace d'étude IA > Chat avec Delmas Robot",
-    role: "Messages directs posés au tuteur IA pendant l'étude d'un document.",
-    usage: "Historique de chat de travail.",
-    example: "{ id: 'cm_1', user_id: 'user_1', message_text: 'Explique-moi la formule de Shannon' }"
-  },
-  {
-    table: 'conversations',
-    label: 'Fils de discussion avec l\'assistant IA',
-    uiConnection: "Bouton DELMAS IA (en haut à droite) > Chat Assistant",
-    role: "Enregistre chaque fil de discussion thématique ouvert par l'utilisateur avec l'assistant virtuel StudyCloud.",
-    usage: "Créé au lancement d'un nouveau chat, lu pour afficher l'historique des conversations passées.",
-    example: "{ id: 'conv_77', user_id: 'user_abc', title: 'Explication montage inverseur' }"
-  },
-  {
-    table: 'messages',
-    label: 'Messages échangés dans le chat IA',
-    uiConnection: "Bouton DELMAS IA > Fenêtre de messagerie",
-    role: "Contient chaque message individuel (utilisateur ou IA) avec ses formules LaTeX et ses métadonnées.",
-    usage: "Enregistré en temps réel à chaque échange dans le chat d'assistance.",
-    example: "{ id: 'msg_10', conversation_id: 'conv_77', role: 'user', content: 'Comment calculer la fréquence de coupure ?' }",
-    isExempted: true,
-    exemptReason: "Messages reçus & chat d'assistance : table générale (non décomptée du quota personnel)"
-  },
-  {
-    table: 'ai_generated_contents',
-    label: 'Contenus d\'étude générés par l\'IA',
-    uiConnection: "Menu latéral droit > Onglet Créations IA (Questionnaires, QCM, Résumés, Cartes mentales, Devoirs)",
-    role: "Stocke au format JSON tous les exercices et modules d'apprentissage créés par l'intelligence artificielle Gemini à partir des polycopiés de cours.",
-    usage: "Écriture quand l'élève clique sur 'Générer un QCM' ou 'Créer une fiche de révision'. Lecture lors de l'ouverture du questionnaire ou de la carte mentale.",
-    example: "{ id: 'ai_987', tool_type: 'questionnaire', title: 'QCM Amplificateur Opérationnel', content_json: '{\"questions\": [...]}' }"
-  },
-  {
-    table: 'ai_creations',
-    label: 'Modules interactifs de cours IA',
-    uiConnection: "Menu Créations IA > Modules d'auto-évaluation et fiches mémoires",
-    role: "Enregistre les devoirs types, examens chronométrés et cartes mémoires générés par l'IA.",
-    usage: "Consulté lors de la réalisation d'un devoir d'entraînement en ligne.",
-    example: "{ id: 'crea_55', type: 'devoir-complet', title: 'Examen partiel Automatique', content: '{...}' }"
-  },
-  {
-    table: 'user_ai_workspace',
-    label: 'Espace de travail et brouillons IA',
-    uiConnection: "Espace d'étude IA > Panneau d'interaction Delmas Robot",
-    role: "Conserve l'historique complet des prompts, des réponses pédagogiques, des notes de l'élève et des documents joints en session d'étude.",
-    usage: "Mis à jour à chaque question posée au robot tuteur pendant l'étude d'un document.",
-    example: "{ id: 'ws_01', session_id: 'sess_99', role: 'assistant', message_text: 'Le théorème de Thévenin permet de simplifier...', attached_file_name: 'TP1.pdf' }"
-  },
-  {
-    table: 'study_sessions',
-    label: 'Historique des sessions d\'étude',
-    uiConnection: "Espace d'étude IA > Historique de révision & Statistiques",
-    role: "Suit le temps passé, les matières révisées et les objectifs atteints lors de chaque session d'étude.",
-    usage: "Enregistre la durée et la date de chaque session de révision.",
-    example: "{ id: 'ss_1', user_id: 'usr_1', subject_id: 'mat_1', duration_minutes: 45, date: '2026-09-27' }"
-  },
-  {
-    table: 'ai_tasks',
-    label: 'Tâches d\'arrière-plan IA',
-    uiConnection: "Notifications & Indicateurs de chargement IA",
-    role: "Suit l'état d'avancement des générations IA complexes (en cours, terminé, erreur).",
-    usage: "Écrit lors du lancement d'une analyse de long document, mis à jour à la fin.",
-    example: "{ id: 'task_02', task_type: 'synthese-cours', status: 'completed' }"
-  },
-  {
-    table: 'user_ai_credits',
-    label: 'Crédits et quota d\'utilisation Delmas IA',
-    uiConnection: "Espace d'étude IA & Menu Forfaits IA",
-    role: "Comptabilise le solde de crédits et de mots restants pour les requêtes à l'IA Delmas.",
-    usage: "Vérifiée avant chaque requête IA, débitée du nombre de jetons consommés.",
-    example: "{ user_id: 'usr_1', total_credits: 50000, remaining_credits: 42150, used_credits: 7850 }",
-    isExempted: true,
-    exemptReason: "Table technique de comptabilisation des crédits IA (non comptée dans le stockage)"
-  },
-  {
-    table: 'ai_subscription_plans',
-    label: 'Grille tarifaire des forfaits crédits IA',
-    uiConnection: "Boutique StudyCloud > Onglet Forfaits IA & Cartes d'abonnement",
-    role: "Définit les formules d'accès et recharges de crédits IA (Forfait Découverte, Étudiant Pro, Illimité).",
-    usage: "Lue pour afficher les cartes de tarification des forfaits de l'assistante IA.",
-    example: "{ id: 'ai_pro', name: 'Pack IA Pro 100K Mots', price: 2000, credits_count: 100000, is_active: 1 }",
-    isExempted: true,
-    exemptReason: "Configuration tarifaire globale des forfaits IA (table administrative)"
-  },
-  {
-    table: 'user_certificates',
-    label: 'Certificats & Diplômes de réussite',
-    uiConnection: "Profil étudiant > Mes certifications d'évaluation",
-    role: "Génère et authentifie les certificats de réussite aux examens et questionnaires passés sur StudyCloud avec un code unique de validation.",
-    usage: "Créé quand un étudiant obtient une note supérieure au seuil (ex: >= 16/20) lors d'un test.",
-    example: "{ id: 'cert_1', certificate_code: 'SC-2026-9812', topic: 'Électronique Linéaire', score: 18.5, max_score: 20 }"
-  },
-  {
-    table: 'schedule_slots',
-    label: 'Créneaux de l\'emploi du temps',
-    uiConnection: "Écran d'accueil > Mon emploi du temps",
-    role: "Définit les cours, salles, professeurs et couleurs par jour de la semaine et tranche horaire.",
-    usage: "Modifié quand l'élève édite son planning hebdomadaire. Synchronisé en continu.",
-    example: "{ id: 'slot_1', day: 'Lundi', hour_slot: '08h00', subject: 'Mathématiques', room: 'Amphi B', color: '#10B981' }"
-  },
-  {
-    table: 'schedule_config',
-    label: 'Configuration de l\'emploi du temps',
-    uiConnection: "Écran d'accueil > Mon emploi du temps (Boutons zoom & colonnes)",
-    role: "Enregistre les jours actifs (Lundi-Samedi), la liste des heures et le niveau de zoom du tableau.",
-    usage: "Lue à l'ouverture du planning pour restituer l'agencement exact choisi par l'utilisateur.",
-    example: "{ user_id: 'user_abc', zoom_level: 100, days_json: '[\"Lundi\",\"Mardi\"...]' }"
-  },
-  {
-    table: 'grades',
-    label: 'Notes d\'évaluation & Moyennes',
-    uiConnection: "Écran d'accueil > Mes notes d'évaluation",
-    role: "Enregistre les notes obtenues par matière, les coefficients, les devoirs/examens et calcule la moyenne générale.",
-    usage: "Mis à jour à l'ajout d'une note de devoir ou d'interrogation écrite.",
-    example: "{ id: 'grd_8', trimester: 1, subject_name: 'Physique', coefficient: 2, average: 15.2, sub_grades_json: '[{\"note\":14,\"coef\":1}]' }"
-  },
-  {
-    table: 'grade_settings',
-    label: 'Barème et paramètres des notes',
-    uiConnection: "Écran d'accueil > Mes notes d'évaluation > Paramètres",
-    role: "Stocke la base de notation (ex: /20 ou /100) et les options de calcul automatique des moyennes.",
-    usage: "Lue pour afficher les calculs selon le barème du pays de l'étudiant.",
-    example: "{ user_id: 'user_abc', scale_max: 20, passing_grade: 10 }"
-  },
-  {
-    table: 'calendar_events',
-    label: 'Événements & Agenda des cours',
-    uiConnection: "Écran d'accueil > Mon agenda / Calendrier",
-    role: "Planning des devoirs, examens partiels, TP et événements importants avec rappels de date.",
-    usage: "Affiché dans le calendrier mensuel/hebdomadaire.",
-    example: "{ id: 'ev_12', title: 'Partiel Électromagnétisme', start_date: '2026-09-30 08:30:00', color: '#EF4444' }"
-  },
-  {
-    table: 'alarms',
-    label: 'Alarmes & Rappels d\'étude',
-    uiConnection: "Menu latéral gauche > Horloge & Alarmes",
-    role: "Enregistre les réveils programmés, sonneries et minuteries d'étude de l'étudiant.",
-    usage: "Déclenche les sonneries et notifications aux heures choisies.",
-    example: "{ id: 'alm_4', time: '06:30', label: 'Révision avant amphi', enabled: 1, sound: 'classic_bell' }"
-  },
-  {
-    table: 'published_documents',
-    label: 'Documents partagés dans la bibliothèque (Ressources)',
-    uiConnection: "Menu Ressources > Bibliothèque partagée",
-    role: "Enregistre les métadonnées de tous les polycopiés, fiches et annales d'examens partagés publiquement pour toute la communauté. Totalement exonéré de quota.",
-    usage: "Consultation, recherche et téléchargement direct par les étudiants de toutes les filières.",
-    example: "{ id: 'pub_301', user_id: 'user_xyz', title: 'Annales Corrigées Mathématiques 2025', views_count: 342, downloads_count: 89 }",
-    isExempted: true,
-    exemptReason: "Bibliothèque collaborative publique pour toute la communauté (strictement non décomptée)"
-  },
-  {
-    table: 'published_document_downloads',
-    label: 'Historique des téléchargements publics',
-    uiConnection: "Menu Ressources > Compteurs de popularité des documents",
-    role: "Trace chaque téléchargement d'un document public afin d'éviter les doubles comptages et récompenser les meilleurs créateurs.",
-    usage: "Incrémenté au téléchargement d'une ressource de la bibliothèque.",
-    example: "{ id: 'dl_99', document_id: 'pub_301', user_id: 'user_abc', downloaded_at: '2026-09-27 10:14:00' }",
-    isExempted: true,
-    exemptReason: "Métadonnées de popularité de la bibliothèque publique (non décompté du quota personnel)"
-  },
-  {
-    table: 'user_document_interactions',
-    label: 'Vues & Interactions sur les documents',
-    uiConnection: "Menu Ressources & Fiches de cours partagées",
-    role: "Enregistre les vues uniques, likes et commentaires sur les cours partagés par d'autres étudiants.",
-    usage: "Mis à jour à l'ouverture d'une fiche ressource.",
-    example: "{ id: 'int_1', document_id: 'pub_301', user_id: 'user_abc', interaction_type: 'view' }",
-    isExempted: true,
-    exemptReason: "Interactions sur documents publics (non décompté du quota personnel)"
-  },
-  {
-    table: 'shared_folders',
-    label: 'Dossiers partagés par lien public & QR Code',
-    uiConnection: "Bouton Partager > Générer un lien public / QR code",
-    role: "Enregistre les dossiers et classeurs rendus accessibles par lien web de partage direct.",
-    usage: "Créé au partage, consulté par les personnes accédant au lien externe.",
-    example: "{ id: 'sh_21', user_id: 'user_abc', name: 'Polycopiés Semestre 1', share_code: 'sc_82f19a', downloads_count: 14 }"
-  },
-  {
-    table: 'shared_folder_files',
-    label: 'Fichiers contenus dans les partages',
-    uiConnection: "Page de téléchargement du lien partagé",
-    role: "Lie les fichiers spécifiques inclus dans un dossier partagé par lien.",
-    usage: "Lue par le visiteur externe pour télécharger les documents partagés.",
-    example: "{ folder_id: 'sh_21', file_id: 'file_1728...', name: 'Cours_Optique.pdf' }"
-  },
-  {
-    table: 'shared_folder_downloads',
-    label: 'Téléchargements des partages externes',
-    uiConnection: "Statistiques des liens de partage créés",
-    role: "Trace le nombre et les adresses IP de téléchargement des dossiers partagés par lien externe.",
-    usage: "Incrémenté chaque fois qu'un camarade télécharge les fichiers du lien.",
-    example: "{ id: 'sfd_1', shared_folder_id: 'sh_21', ip_address: '154.0.12.3', created_at: '2026-09-27' }",
-    isExempted: true,
-    exemptReason: "Traçabilité des téléchargements externes (non décompté du quota personnel)"
-  },
-  {
-    table: 'shop_profiles',
-    label: 'Profils des boutiques d\'étudiants vendeurs',
-    uiConnection: "Boutique StudyCloud > Profil Vendeur & Coordonnées marchandes",
-    role: "Enregistre les informations professionnelles des étudiants qui vendent leurs services ou matériels (nom de boutique, téléphone Wave/OM, WhatsApp, photo/bannière).",
-    usage: "Affiché sur la fiche boutique et dans l'en-tête des articles en vente.",
-    example: "{ user_id: 'user_abc', shop_name: 'Tech & Fournitures DKD', shop_phone: '+225 07 00 00 00 00', shop_category: 'Matériel électronique' }"
-  },
-  {
-    table: 'products',
-    label: 'Articles & Services de la boutique DKD',
-    uiConnection: "Boutique StudyCloud > Vitrine articles & Fiches produits",
-    role: "Catalogue des produits mis en vente par les étudiants ou l'administration : calculatrices, livres, composants électroniques, polycopiés imprimés.",
-    usage: "Affiché dans la vitrine. Mis à jour lors de l'ajout, modification ou suppression d'un article.",
-    example: "{ id: 'prod_9', seller_id: 'user_abc', title: 'Calculatrice Casio Graph 35+', price: 15000, currency: 'FCFA', stock: 2 }"
-  },
-  {
-    table: 'cart_items',
-    label: 'Paniers d\'achats de la boutique',
-    uiConnection: "Boutique StudyCloud > Panier d'achat (en haut à droite)",
-    role: "Conserve les articles sélectionnés par l'acheteur avant validation de sa commande.",
-    usage: "Alimenté à chaque clic sur 'Ajouter au panier'. Vidé à la finalisation de la commande.",
-    example: "{ id: 'cart_1', user_id: 'user_123', product_id: 'prod_9', quantity: 1 }"
-  },
-  {
-    table: 'seller_follows',
-    label: 'Abonnements aux vendeurs de la boutique',
-    uiConnection: "Boutique StudyCloud > Bouton 'Suivre ce vendeur'",
-    role: "Permet aux acheteurs de s'abonner à un étudiant vendeur pour être notifiés de ses nouveaux articles.",
-    usage: "Mis à jour au clic sur 'Suivre / Ne plus suivre'.",
-    example: "{ user_id: 'user_123', seller_id: 'user_abc', created_at: '2026-09-27' }"
-  },
-  {
-    table: 'user_product_interactions',
-    label: 'Vues et interactions sur les articles boutique',
-    uiConnection: "Boutique StudyCloud > Vues et popularité des fiches produits",
-    role: "Enregistre le nombre de clics, vues et interactions sur les articles proposés en boutique.",
-    usage: "Incrémenté lors de la consultation d'une fiche article par un étudiant.",
-    example: "{ id: 'upi_1', user_id: 'usr_1', product_id: 'prod_9', interaction_type: 'view' }"
-  },
-  {
-    table: 'user_purchases_history',
-    label: 'Historique des achats et commandes confirmées',
-    uiConnection: "Tableau de bord admin > Commandes & Abonnements, Espace Factures",
-    role: "Conserve l'historique complet des paiements, forfaits de stockage achetés, articles commandés et reçus officiels.",
-    usage: "Alimentée lors de la confirmation d'un paiement ou de la validation d'une commande.",
-    example: "{ id: 'ord_1', user_id: 'usr_1', pack_name: 'Forfait 50 Go', price_paid: 2500, currency: 'FCFA', status: 'confirmed' }"
-  },
-  {
-    table: 'storage_subscription_plans',
-    label: 'Grille tarifaire des forfaits de stockage',
-    uiConnection: "Menu d'Administration > Demande de stockage > Cartes d'abonnement",
-    role: "Définit les forfaits et paliers de stockage payants (+10 Go, +50 Go, +100 Go) avec leurs prix et devises.",
-    usage: "Lue pour afficher les cartes de tarification des forfaits de stockage cloud.",
-    example: "{ id: 'plan_50go', name: 'Pack Pro 50 Go', storage_mb: 51200, price: 2500, is_active: 1 }",
-    isExempted: true,
-    exemptReason: "Configuration tarifaire globale des forfaits de stockage (table administrative)"
-  },
-  {
-    table: 'storage_upgrade_requests',
-    label: 'Demandes d\'augmentation de stockage & Preuves',
-    uiConnection: "Menu d'Administration > Demande de stockage",
-    role: "Enregistre chaque demande d'upgrade soumise par un étudiant : volume additionnel demandé (+Go/Mo), prix payé, image ou reçu du paiement Wave/Orange Money, et statut d'approbation.",
-    usage: "Écriture lors de la soumission de la demande d'upgrade, lecture et validation dans le panneau d'administration.",
-    example: "{ id: 'req_89', user_id: 'user_123', pack_name: 'Pack Pro 50 Go', additional_mb: 51200, price_paid: 2500, status: 'pending', receipt_r2_key: 'storage-receipts/user_123/recu.jpg' }"
-  },
-  {
-    table: 'user_subscriptions',
-    label: 'Abonnements de stockage en cours & Résiliations',
-    uiConnection: "Menu d'Administration > Demande de stockage (Abonnements en cours & Annulés)",
-    role: "Trace tous les abonnements payants attribués : volume total, date et heure de début/fin, prix mensuel, ainsi que les motifs et l'ancien quota pour les abonnements annulés.",
-    usage: "Créé à l'approbation d'une demande, mis à jour lors de l'annulation ou de l'expiration de l'abonnement.",
-    example: "{ id: 'sub_44', user_id: 'user_123', plan_name: 'Pack Pro 50 Go', total_storage_mb: 51200, monthly_price: 2500, status: 'active', previous_storage_mb: 30 }"
-  },
-  {
-    table: 'user_requests_history_purge',
-    label: 'Journal des purges et nettoyages programmés',
-    uiConnection: "Administration Cloudflare > Journal de maintenance",
-    role: "Trace les dates d'archivage et de purge des anciennes requêtes de paiement ou comptes désactivés.",
-    usage: "Enregistrement lors des opérations périodiques de maintenance et d'archivage.",
-    example: "{ id: 'purg_1', request_id: 'req_89', user_id: 'usr_1', purge_effective_at: '2026-10-01' }",
-    isExempted: true,
-    exemptReason: "Journal technique de maintenance serveur (non décompté du quota personnel)"
-  },
-  {
-    table: 'company_profile',
-    label: 'Profil de l\'entreprise DKD & Comptes marchands',
-    uiConnection: "Menu d'Administration > Demande de stockage (Espace Entreprise)",
-    role: "Contient les coordonnées officielles de l'entreprise DKD et les numéros marchands Wave, Orange Money, MTN et Moov Money pour les encaissements.",
-    usage: "Affiché aux étudiants lors du paiement d'un forfait ou achat boutique.",
-    example: "{ id: 'company_dkd', company_name: 'DELMAS KOUASSI DIBI (DKD)', wave_number: '+225 07 00 00 00 00' }",
-    isExempted: true,
-    exemptReason: "Profil administratif général de l'entreprise (non décompté du quota personnel)"
-  },
-  {
-    table: 'user_storage_quotas',
-    label: 'Quotas de stockage personnalisés par utilisateur',
-    uiConnection: "Tableau de bord admin > Vue Globale & Consommation des Utilisateurs",
-    role: "Enregistre pour chaque utilisateur son quota gratuit de bienvenue (Total, R2, D1), ses extensions payantes et ses bonus attribués par l'administrateur.",
-    usage: "Lue à chaque vérification de téléversement pour bloquer les dépassements de quota.",
-    example: "{ user_id: 'user_abc', welcome_total_mb: 30.0, paid_total_mb: 51200.0, plan_name: 'Pack Pro 50 Go' }",
-    isExempted: true,
-    exemptReason: "Configuration administrative des quotas (strictement non décomptée)"
-  },
-  {
-    table: 'storage_global_config',
-    label: 'Paramètres globaux de stockage Cloudflare',
-    uiConnection: "Tableau de bord admin > Configuration globale (Bouton modifier les quotas)",
-    role: "Définit les valeurs par défaut attribuées à chaque nouvel inscrit sur StudyCloud : Quota gratuit total (ex: 30 Mo), part Cloudflare R2 (10 Mo) et part SQLite D1 (20 Mo).",
-    usage: "Lue lors de l'inscription d'un nouvel étudiant pour initialiser son compte.",
-    example: "{ default_welcome_total_mb: 30.0, default_welcome_r2_mb: 10.0, default_welcome_d1_mb: 20.0 }",
-    isExempted: true,
-    exemptReason: "Configuration système générale (strictement non décomptée)"
-  },
-  {
-    table: 'user_storage_usage',
-    label: 'Table de consommation & facturation D1/R2',
-    uiConnection: "Tableau de bord admin > Consommation des Utilisateurs, Menu Mon Stockage",
-    role: "Table maîtresse consolidée stockant en temps réel le total brut facturé, l'espace physique R2 compressé, les octets D1, l'économie réalisée et le détail JSON de chaque table.",
-    usage: "Calcul du quota et facturation sans perte. Mise à jour automatique à chaque action.",
-    example: "{ user_id: 'usr_1', total_original_bytes: 25400000, total_r2_compressed_bytes: 8400000, compression_ratio: 66.9 }",
-    isExempted: true,
-    exemptReason: "Table technique centrale de facturation et de traçabilité (strictement non décomptée)"
-  },
-  {
-    table: 'file_compression_records',
-    label: 'Historique des compressions de fichiers',
-    uiConnection: "Administration & Télémétrie Cloudflare",
-    role: "Trace pour chaque document importé la taille avant/après compression et le ratio d'économie.",
-    usage: "Journal d'audit de l'optimisation serveur.",
-    example: "{ id: 'fcr_1', original_size_bytes: 5000000, compressed_size_bytes: 1200000, saved_bytes: 3800000 }",
-    isExempted: true,
-    exemptReason: "Journal technique de compression (non décompté du quota personnel)"
-  },
-  {
-    table: 'user_word_counts',
-    label: 'Compteurs de mots de chaque utilisateur',
-    uiConnection: "Menu d'Administration > Demande de stockage (Compteurs de mots)",
-    role: "Comptabilise le nombre total de mots et tokens saisis par l'étudiant dans ses notes, devoirs et requêtes IA.",
-    usage: "Incrémenté lors de la rédaction de notes ou de questions à l'IA.",
-    example: "{ user_id: 'user_abc', word_count: 15420, token_count: 21800 }",
-    isExempted: true,
-    exemptReason: "Table technique de comptage (strictement non décomptée du quota personnel)"
-  },
-  {
-    table: 'users',
-    label: 'Comptes et profils des utilisateurs',
-    uiConnection: "En-tête profil, Menu latéral, Écran d'accueil",
-    role: "Stocke les informations personnelles des étudiants : nom, email, téléphone, école, filière, niveau d'études, avatar et date d'inscription.",
-    usage: "Lue à l'ouverture de session pour afficher le profil et adapter l'interface.",
-    example: "{ id: 'user_abc', name: 'Kouassi Delmas', email: 'delmas@studycloud.ci', school: 'INP-HB', filiere: 'Informatique' }"
-  },
-  {
-    table: 'user_preferences',
-    label: 'Préférences & Personnalisation',
-    uiConnection: "Menu latéral > Paramètres (Thème sombre/clair, langue, alertes)",
-    role: "Mémorise les choix d'affichage de l'étudiant pour lui restituer son environnement personnalisé à chaque visite.",
-    usage: "Lue au chargement de l'interface pour appliquer le bon thème.",
-    example: "{ user_id: 'user_abc', theme: 'dark', language: 'fr', sound_enabled: 1 }"
-  },
-  {
-    table: 'notifications',
-    label: 'Notifications & Alertes de cours',
-    uiConnection: "Icône Cloche (en haut à droite) > Centre de notifications",
-    role: "Distribue les rappels de révision, alertes d'évaluation, confirmations de commande et annonces de cours.",
-    usage: "Créé par le système lors d'un événement, affiché dans la bulle de notifications.",
-    example: "{ id: 'notif_1', user_id: 'user_abc', title: 'Rappel Devoir', message: 'Partiel dans 24h', is_read: 0 }"
-  },
-  {
-    table: 'referrals',
-    label: 'Parrainages & Recommandations entre étudiants',
-    uiConnection: "Menu latéral > Parrainer un ami (+15 jours de stockage offert)",
-    role: "Enregistre chaque invitation réussie entre étudiants pour débloquer automatiquement du bonus de stockage gratuit.",
-    usage: "Créé quand un filleul s'inscrit avec le code de parrainage de son camarade.",
-    example: "{ id: 'ref_1', referrer_id: 'user_abc', referred_user_id: 'user_xyz', status: 'rewarded' }"
-  },
-  {
-    table: 'referral_rewards_config',
-    label: 'Configuration des récompenses de parrainage',
-    uiConnection: "Administration > Paramètres du système de parrainage",
-    role: "Définit les règles et paliers de récompense (jours de stockage offerts par filleul invité).",
-    usage: "Lue lors de l'attribution des bonus de parrainage.",
-    example: "{ id: 'default', days_per_referral: 15, updated_at: '2026-09-27' }",
-    isExempted: true,
-    exemptReason: "Configuration administrative globale du parrainage (table système)"
-  },
-  {
-    table: 'auth_sessions',
-    label: 'Sessions actives & Sécurité des connexions',
-    uiConnection: "Système d'authentification & Sécurité des sessions",
-    role: "Gère les jetons de session chiffrés pour maintenir l'utilisateur connecté en toute sécurité.",
-    usage: "Vérifié à chaque requête vers les API Cloudflare.",
-    example: "{ id: 'sess_1', user_id: 'user_abc', token_hash: 'a1b2c3...', expires_at: '2026-10-27' }",
-    isExempted: true,
-    exemptReason: "Sessions techniques de connexion et sécurité (non décompté du quota personnel)"
-  },
-  {
-    table: 'email_verifications',
-    label: 'Vérification des adresses e-mail',
-    uiConnection: "Écran d'inscription > Validation du code reçu par mail",
-    role: "Stocke les codes OTP temporaires à 6 chiffres pour valider l'adresse email des nouveaux membres.",
-    usage: "Généré à la création de compte, supprimé dès validation réussie.",
-    example: "{ email: 'etudiant@inphb.ci', code: '482910', expires_at: '2026-09-27 10:30:00' }",
-    isExempted: true,
-    exemptReason: "Codes techniques de validation temporaires (non décompté du quota personnel)"
-  },
-  {
-    table: 'password_resets',
-    label: 'Réinitialisation des mots de passe oubliés',
-    uiConnection: "Écran de connexion > Mot de passe oublié",
-    role: "Gère les codes temporaires de récupération de mot de passe par email.",
-    usage: "Créé à la demande de réinitialisation, consommé lors du changement de mot de passe.",
-    example: "{ id: 'pr_5', reset_code: '719302', used: 0 }",
-    isExempted: true,
-    exemptReason: "Codes de récupération de sécurité (non décompté du quota personnel)"
-  },
-  {
-    table: 'app_external_links',
-    label: 'Liens externes de support & Tutoriels',
-    uiConnection: "Menu latéral > Liens utiles (YouTube, WhatsApp, Telegram)",
-    role: "Permet de mettre à jour dynamiquement les canaux de support officiel sans recompiler l'application.",
-    usage: "Lue à l'ouverture du menu pour afficher les bons liens d'aide.",
-    example: "{ id: 'youtube', name: 'Tutoriels Vidéo', url: 'https://youtube.com/...' }",
-    isExempted: true,
-    exemptReason: "Liens utiles globaux de la plateforme (non décompté du quota personnel)"
-  },
-  {
-    table: 'dkd_store_sites',
-    label: 'Catalogue des sites et pépites du DKD store',
-    uiConnection: "Menu d'Administration > DKD store & Application DKD store (Écran d'accueil)",
-    role: "Enregistre tous les sites web, outils, simulateurs, logos, catégories, mode d'ouverture (dans StudyCloud ou hors StudyCloud via is_external), statut actif/masqué et ordre d'affichage ajoutés depuis le tableau de bord.",
-    usage: "Alimente en direct l'application DKD store dans StudyCloud.",
-    example: "{ id: 'site_1', name: 'PhET Simulations', url: 'https://phet.colorado.edu', is_external: 0, is_active: 1, sort_order: 1 }",
-    isExempted: true,
-    exemptReason: "Catalogue officiel de la plateforme DKD store"
-  },
-  {
-    table: 'dkd_store_categories',
-    label: 'Catégories du catalogue DKD store',
-    uiConnection: "Menu d'Administration > DKD store > Catégories",
-    role: "Stocke les catégories de classement des pépites web et leur ordre d'affichage.",
-    usage: "Permet de filtrer horizontalement et de classer les sites dans DKD store.",
-    example: "{ id: 'cat_cme', name: 'Électrotechnique & CME', icon: '⚡', sort_order: 1 }",
-    isExempted: true,
-    exemptReason: "Catégories officielles du DKD store"
-  },
-  {
-    table: 'dkd_store_subcategories',
-    label: 'Sous-catégories du catalogue DKD store',
-    uiConnection: "Menu d'Administration > DKD store > Sous-catégories",
-    role: "Stocke les sous-catégories rattachées aux catégories (ex: Google rattaché à IA).",
-    usage: "Permet d'affiner le classement et la recherche des pépites web dans DKD store.",
-    example: "{ id: 'subcat_google', category_id: 'cat_ia', name: 'Google', icon: '🏷️', sort_order: 1 }",
-    isExempted: true,
-    exemptReason: "Sous-catégories officielles du DKD store"
-  },
-  // === TABLES STUDYMARKET, SELLER CENTER, PUBLICITÉS & CLIPTOK (100 % FACTURÉES AU COMPTE) ===
-  { table: 'seller_stores', label: 'Multi-boutiques vendeur (StudyMarket)', uiConnection: 'Seller Center > Multi-Boutiques', role: 'Enregistre les sous-boutiques, noms, logos, bannières et coordonnées du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'st_1', seller_id: 'usr_1', name: 'Boutique Campus' }" },
-  { table: 'seller_shop_categories', label: 'Rayons & catégories personnalisés boutique', uiConnection: 'Seller Center > Catégories boutique', role: 'Stocke les rayons personnalisés créés par le vendeur pour organiser son catalogue.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'scat_1', seller_id: 'usr_1', name: 'Accessoires PC' }" },
-  { table: 'seller_collections', label: 'Collections produits boutique', uiConnection: 'Seller Center > Collections', role: 'Enregistre les collections thématiques de produits, descriptions et couvertures.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'col_1', seller_id: 'usr_1', name: 'Pack Rentrée' }" },
-  { table: 'marketplace_orders', label: 'Commandes StudyMarket (Boutiques & Acheteurs)', uiConnection: 'StudyMarket > Mes Commandes & Seller Center > Commandes', role: 'Conserve toutes les commandes, adresses de livraison, suivis, statuts, litiges et historiques events_json.', usage: 'Facturé sur le quota D1.', example: "{ id: 'ord_1', order_ref: 'SC-1024', seller_id: 'usr_1', total_amount: 15000 }" },
-  { table: 'seller_warehouses', label: 'Entrepôts & Stocks multi-sites vendeur', uiConnection: 'Seller Center > Inventaire & Entrepôts', role: 'Enregistre les entrepôts, adresses, capacités et quantités par entrepôt (stocks_json).', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'wh_1', seller_id: 'usr_1', name: 'Dépôt Cocody' }" },
-  { table: 'seller_stock_movements', label: 'Journal des mouvements de stock vendeur', uiConnection: 'Seller Center > Inventaire > Historique', role: 'Trace chaque entrée, sortie, transfert ou ajustement de stock effectué par la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'mv_1', seller_id: 'usr_1', movement_type: 'in', qty_delta: 20 }" },
-  { table: 'seller_suppliers', label: 'Fournisseurs de la boutique', uiConnection: 'Seller Center > Fournisseurs', role: 'Stocke le répertoire fournisseurs, contacts, délais et notes du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'sup_1', seller_id: 'usr_1', name: 'Grossiste Plateau' }" },
-  { table: 'seller_purchase_orders', label: 'Bons de commande fournisseurs', uiConnection: 'Seller Center > Réapprovisionnements', role: 'Conserve les bons de commande fournisseurs, lignes items_json et factures.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'po_1', seller_id: 'usr_1', reference: 'PO-2026-01' }" },
-  { table: 'seller_ad_campaigns', label: 'Campagnes publicitaires StudyMarket', uiConnection: 'Seller Center > Publicités & Marketing', role: 'Enregistre les campagnes sponsorisées, visuels, ciblage, mots-clés, budgets et performances.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'ad_1', seller_id: 'usr_1', ad_format: 'carousel_banner' }" },
-  { table: 'seller_ad_wallets', label: 'Portefeuilles Carte Pub Visa vendeur', uiConnection: 'Seller Center > Publicités > Carte Pub Visa', role: 'Stocke les paramètres et soldes de la Carte Pub virtuelle du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ user_id: 'usr_1', card_number_last4: '4821', preferred_currency: 'XOF' }" },
-  { table: 'seller_ad_wallet_ledger', label: 'Relevé comptable Carte Pub Visa', uiConnection: 'Seller Center > Publicités > Relevé', role: 'Trace toutes les recharges, débits, remboursements et crédits cadeaux publicitaires.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'adled_1', seller_id: 'usr_1', entry_type: 'campaign_lock' }" },
-  { table: 'ad_tracking_events', label: 'Événements de suivi publicitaire (vues/clics)', uiConnection: 'StudyMarket Ads > Anti-fraude & Statistiques', role: 'Enregistre chaque impression unique, clic, ajout panier et conversion attribuée à la campagne.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'ev_1', seller_id: 'usr_1', event_type: 'click' }" },
-  { table: 'ad_daily_stats', label: 'Statistiques journalières des publicités', uiConnection: 'Seller Center > Publicités > Graphiques', role: 'Agrège les performances quotidiennes par campagne publicitaire.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ campaign_id: 'ad_1', day_key: '2026-12-04', impressions: 420 }" },
-  { table: 'seller_promotions', label: 'Codes promo & Offres Flash vendeur', uiConnection: 'Seller Center > Promotions & Offres Flash', role: 'Stocke les coupons, codes de réduction et offres flash à compte à rebours du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'pr_1', seller_id: 'usr_1', promo_type: 'flash_sale' }" },
-  { table: 'seller_wallet_transactions', label: 'Écritures comptables & finances vendeur', uiConnection: 'Seller Center > Finances & Trésorerie', role: 'Enregistre les revenus, dépenses manuelles et mouvements financiers de la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'tx_1', seller_id: 'usr_1', tx_type: 'expense', amount: 5000 }" },
-  { table: 'seller_payout_methods', label: 'Comptes de paiement / encaissement vendeur', uiConnection: 'Seller Center > Finances > Moyens de paiement', role: 'Enregistre les numéros Wave, Orange Money, MTN, Moov et IBAN de la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'pm_1', seller_id: 'usr_1', provider: 'Wave' }" },
-  { table: 'seller_payout_requests', label: 'Demandes de retrait vendeur', uiConnection: 'Seller Center > Finances > Retraits', role: 'Trace les demandes de décaissement effectuées par le vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'prq_1', seller_id: 'usr_1', amount: 25000 }" },
-  { table: 'seller_videos', label: 'Vidéos vitrine & démonstrations produits', uiConnection: 'Seller Center > Vidéos & Lives', role: 'Stocke les fiches vidéos, titres, descriptions, liens R2 et statistiques de rétention.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'svid_1', seller_id: 'usr_1', title: 'Démo Casio FX-991' }" },
-  { table: 'seller_video_views', label: 'Vues enregistrées sur les vidéos vendeur', uiConnection: 'StudyMarket > Vidéos produits', role: 'Trace les vues uniques sur les vidéos publiées par la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ video_id: 'svid_1', viewer_key: 'u_9' }" },
-  { table: 'seller_lives', label: 'Sessions Live Shopping vendeur', uiConnection: 'Seller Center > Vidéos & Lives', role: 'Enregistre les lives planifiés/passés, produits épinglés et commentaires.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'live_1', seller_id: 'usr_1', title: 'Live Rentrée' }" },
-  { table: 'seller_customer_groups', label: 'Groupes CRM clients vendeur', uiConnection: 'Seller Center > Messages & CRM', role: 'Segmente les clients de la boutique (VIP, grossistes, habitués).', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'cg_1', seller_id: 'usr_1', name: 'Clients VIP' }" },
-  { table: 'seller_quick_replies', label: 'Réponses rapides CRM vendeur', uiConnection: 'Seller Center > Messages & CRM', role: 'Stocke les modèles de messages pré-enregistrés du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'qr_1', seller_id: 'usr_1', shortcut: '/livraison' }" },
-  { table: 'seller_announcements', label: 'Annonces communauté de la boutique', uiConnection: 'Seller Center > Communauté & Vitrine Boutique', role: 'Stocke les annonces, nouveautés et communications publiées aux abonnés.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'ann_1', seller_id: 'usr_1', title: 'Nouvel arrivage !' }" },
-  { table: 'seller_team_members', label: 'Collaborateurs & employés de la boutique', uiConnection: 'Seller Center > Paramètres > Équipe', role: 'Enregistre les membres autorisés, rôles, permissions JSON et codes d’accès.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'tm_1', seller_id: 'usr_1', role: 'Gestionnaire commandes' }" },
-  { table: 'seller_team_sessions', label: 'Sessions de connexion de l’équipe boutique', uiConnection: 'Seller Center > Équipe > Présence', role: 'Trace les heures de connexion et présence des collaborateurs de la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'ts_1', seller_id: 'usr_1', is_active: 1 }" },
-  { table: 'seller_activity_logs', label: 'Journal d’audit & activité vendeur', uiConnection: 'Seller Center > Activité & Sécurité', role: 'Conserve l’historique de toutes les actions réalisées dans le tableau de bord vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'log_1', seller_id: 'usr_1', action: 'Produit modifié' }" },
-  { table: 'shop_verification_requests', label: 'Demandes de vérification boutique', uiConnection: 'Seller Center > Badge Vérifié', role: 'Stocke les demandes de certification boutique et justificatifs.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'vr_1', seller_id: 'usr_1', status: 'approved' }" },
-  { table: 'seller_admin_messages', label: 'Boîte de réception officielle boutique', uiConnection: 'Seller Center > Messages Admin', role: 'Conserve les notifications et messages officiels reçus par la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'sam_1', seller_id: 'usr_1', title: 'Badge approuvé' }" },
-  { table: 'seller_meta_settings', label: 'Paramètres avancés boutique (Fidélité, Objectifs, A/B, Agenda)', uiConnection: 'Seller Center > Paramètres & Fidélité', role: 'Stocke les configurations JSON de fidélité, sécurité, objectifs de vente, tests A/B et agenda vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ seller_id: 'usr_1', loyalty_json: '{...}' }" },
-  { table: 'seller_ai_conversations', label: 'Discussions Assistant IA Vendeur', uiConnection: 'Seller Center > Assistant IA Vendeur', role: 'Enregistre les conversations stratégiques et rédactionnelles du vendeur avec l’IA.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'saic_1', seller_id: 'usr_1', title: 'Plan marketing' }" },
-  { table: 'seller_ai_messages', label: 'Messages Assistant IA Vendeur', uiConnection: 'Seller Center > Assistant IA Vendeur', role: 'Stocke chaque question, réponse IA et pièces jointes JSON de l’assistant vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'saim_1', seller_id: 'usr_1', sender: 'assistant' }" },
-  { table: 'seller_ai_files', label: 'Fichiers & textes extraits IA Vendeur', uiConnection: 'Seller Center > Assistant IA Vendeur', role: 'Stocke les métadonnées, aperçus base64 et textes extraits des fichiers importés dans l’IA vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'saif_1', seller_id: 'usr_1', file_name: 'catalogue.pdf' }" },
-  { table: 'product_reviews', label: 'Avis clients & réponses boutique', uiConnection: 'StudyMarket > Fiche Produit > Avis & Seller Center > Avis', role: 'Enregistre les notes, commentaires, médias et réponses officielles du vendeur.', usage: 'Facturé sur le quota stockage.', example: "{ id: 'rev_1', product_id: 'prod_1', rating: 5 }" },
-  { table: 'product_review_helpful', label: 'Votes « Utile » sur avis produits', uiConnection: 'StudyMarket > Avis clients', role: 'Enregistre les votes d’utilité sur les avis produits.', usage: 'Facturé sur le quota stockage.', example: "{ review_id: 'rev_1', user_id: 'usr_2' }" },
-  { table: 'cliptok_conversations', label: 'Conversations messagerie ClipTok', uiConnection: 'StudyMarket > ClipTok (Boutiques ↔ Clients)', role: 'Enregistre les fils de discussion directs entre boutiques et acheteurs.', usage: 'Facturé sur le quota stockage.', example: "{ id: 'ctc_1', participant_a: 'usr_1', participant_b: 'usr_2' }" },
-  { table: 'cliptok_messages', label: 'Messages messagerie ClipTok', uiConnection: 'StudyMarket > ClipTok', role: 'Stocke tous les messages texte, fiches produits partagées et références photos ClipTok.', usage: 'Facturé sur le quota stockage de l’expéditeur.', example: "{ id: 'ctm_1', sender_id: 'usr_1', message_type: 'text' }" }
+  { table: 'users', label: 'Comptes Utilisateurs', uiConnection: 'Authentification, Profil & Paramètres', role: "Identité, email, téléphone, établissement, dernière activité et statut du compte.", usage: "Lue à chaque connexion et affichée dans Utilisateurs & Quotas.", examples: "Nom, Email, Téléphone, École, Dernière activité" },
+  { table: 'auth_sessions', label: 'Sessions Actives', uiConnection: 'Connexion multi-appareils & Sécurité', role: "Stocke les sessions actives des utilisateurs connectés.", usage: "Permet le suivi en ligne et la révocation instantanée.", isExempted: true, exemptReason: "Table technique de sécurité" },
+  { table: 'user_passkeys', label: 'Passkeys Biométriques (WebAuthn)', uiConnection: 'Profil > Sécurité & Empreinte', role: "Stocke les clés publiques biométriques (empreinte, Face ID, Windows Hello).", usage: "Connexion rapide anti-phishing sans mot de passe.", isExempted: true, exemptReason: "Table technique de sécurité" },
+  { table: 'login_lockouts', label: 'Verrouillages Anti-Brute-Force', uiConnection: 'Connexion > Protection contre les attaques', role: "Enregistre les paliers de blocage progressif (2 min / 4 min / 6 min / 24h) après échecs répétés.", usage: "Consultable et déblocable en 1 clic dans Utilisateurs.", isExempted: true, exemptReason: "Table technique de sécurité" },
+  { table: 'files', label: 'Espace Cloud — Fichiers & Matières', uiConnection: 'Espace Cloud > Mes fichiers & Matières', role: "Métadonnées des fichiers personnels importés dans Espace Cloud.", usage: "Liée aux objets physiques dans R2." },
+  { table: 'video_files', label: 'Espace Cloud — Vidéos', uiConnection: 'Espace Cloud > Vidéos', role: "Catalogue des vidéos personnelles stockées dans le Cloud.", usage: "Lecture streaming et aperçus." },
+  { table: 'audio_files', label: 'Espace Cloud — Audios', uiConnection: 'Espace Cloud > Audios', role: "Enregistrements vocaux et fichiers audio.", usage: "Lecture audio intégrée." },
+  { table: 'image_files', label: 'Espace Cloud — Images', uiConnection: 'Espace Cloud > Images', role: "Photos de cours, schémas et captures.", usage: "Galerie et visionneuse HD." },
+  { table: 'document_files', label: 'Espace Cloud — Documents', uiConnection: 'Espace Cloud > Documents', role: "PDF, Word, Excel et présentations.", usage: "Visionneuse PDF/Office multi-appareil." },
+  { table: 'classeur_files', label: 'Espace Cloud — Fichiers Classeur', uiConnection: 'Espace Cloud > Classeur', role: "Documents rangés dans des classeurs thématiques.", usage: "Organisation visuelle par dossiers personnalisés." },
+  { table: 'classeur_folders', label: 'Espace Cloud — Dossiers Classeur', uiConnection: 'Espace Cloud > Classeur', role: "Structure, couleurs et modèles de dossiers.", usage: "Personnalisation des classeurs." },
+  { table: 'secure_files', label: 'Coffre-fort Privé', uiConnection: 'Espace Cloud > Coffre sécurisé', role: "Fichiers protégés par code PIN.", usage: "Accès chiffré et isolé." },
+  { table: 'trash_files', label: 'Corbeille Cloud', uiConnection: 'Espace Cloud > Corbeille', role: "Fichiers supprimés en attente de restauration ou purge.", usage: "Prévention contre la perte accidentelle." },
+  { table: 'dp_files', label: 'Espace Cloud Pro — Fichiers (DrivePro)', uiConnection: 'Espace Cloud Pro > Tous les fichiers', role: "Fichiers professionnels isolés par compte, avec checksum et versioning.", usage: "Stockage professionnel multi-appareils." },
+  { table: 'dp_folders', label: 'Espace Cloud Pro — Dossiers (DrivePro)', uiConnection: 'Espace Cloud Pro > Dossiers personnalisés', role: "Arborescence hiérarchique et styles visuels personnalisés.", usage: "Classement professionnel des documents." },
+  { table: 'dp_shares', label: 'Espace Cloud Pro — Liens & Partages', uiConnection: 'Espace Cloud Pro > Partages & Portail /s/', role: "Liens de partage chiffrés et partages directs StudyCloud.", usage: "Téléchargement sécurisé avec mot de passe/expiration." },
+  { table: 'dp_file_versions', label: 'Espace Cloud Pro — Versions', uiConnection: 'Espace Cloud Pro > Historique des versions', role: "Historique des révisions de fichiers professionnels.", usage: "Restauration d'une version antérieure." },
+  { table: 'dp_activities', label: 'Espace Cloud Pro — Activités', uiConnection: 'Espace Cloud Pro > Journal d’activité', role: "Traçabilité des imports, partages et actions.", usage: "Audit professionnel par compte." },
+  { table: 'mp_assets', label: 'MaintPro — Équipements & Machines', uiConnection: 'MaintPro > Parc Équipements', role: "Inventaire technique des équipements industriels et QR codes.", usage: "Suivi GMAO." },
+  { table: 'mp_tasks', label: 'MaintPro — Ordres de Travail (OT)', uiConnection: 'MaintPro > Interventions & Planning', role: "Ordres de travail curatifs/préventifs, temps d'arrêt et coûts.", usage: "Pilotage de la maintenance." },
+  { table: 'mp_requests', label: 'MaintPro — Demandes d’Intervention (DI)', uiConnection: 'MaintPro > Demandes (DI)', role: "Signalements de pannes et conversions en OT.", usage: "Workflow maintenance." },
+  { table: 'mp_ai_conversations', label: 'MaintPro — Conversations IA Maintenance', uiConnection: 'MaintPro > IA Maintenance', role: "Historique des échanges avec Agent Delmas Maintenance.", usage: "Diagnostic et analyses tableaux de suivi." },
+  { table: 'mp_ai_messages', label: 'MaintPro — Messages IA Maintenance', uiConnection: 'MaintPro > IA Maintenance', role: "Messages, graphiques, tokens et crédits consommés par l'IA Maintenance.", usage: "Suivi consommation IA MaintPro." },
+  { table: 'shr_companies', label: 'Axio — Entreprises & Organisations', uiConnection: 'Axio > Entreprise & RH', role: "Profils sociétés gérés dans Axio.", usage: "Multi-sociétés RH." },
+  { table: 'shr_employees', label: 'Axio — Employés & Dossiers RH', uiConnection: 'Axio > Équipe & Employés', role: "Fiches employés, postes, salaires et statuts.", usage: "Gestion RH complète." },
+  { table: 'shr_contracts', label: 'Axio — Contrats & Paie', uiConnection: 'Axio > Contrats', role: "Contrats de travail, périodes d'essai et rémunérations.", usage: "Suivi contractuel." },
+  { table: 'shr_finance_entries', label: 'Axio — Caisse & Dépenses', uiConnection: 'Axio > Finances & Caisse', role: "Entrées et sorties financières de l'entreprise.", usage: "Pilotage de trésorerie." },
+  { table: 'shr_ai_conversations', label: 'Axio — Conversations IA Axio', uiConnection: 'Axio > Assistant IA Delmas', role: "Discussions RH & gestion assistées par IA.", usage: "Aide décisionnelle entreprise." },
+  { table: 'shr_ai_messages', label: 'Axio — Messages IA Axio', uiConnection: 'Axio > Assistant IA Delmas', role: "Réponses IA et crédits consommés dans Axio.", usage: "Traçabilité IA Axio." },
+  { table: 'nf_school_spaces', label: 'NoteFlow — Espaces Écoles', uiConnection: 'NoteFlow / Moyennes > Écoles', role: "Établissements scolaires configurés sur NoteFlow.", usage: "Gestion scolaire multi-classes." },
+  { table: 'teacher_classes', label: 'Moyennes — Classes Enseignants', uiConnection: 'Moyennes > Mes classes', role: "Classes, matières, barèmes et carnets de notes.", usage: "Calcul automatique des moyennes." },
+  { table: 'grades', label: 'Moyennes — Notes & Évaluations', uiConnection: 'Moyennes > Bulletins & Notes', role: "Notes individuelles et coefficients.", usage: "Calcul des moyennes générales." },
+  { table: 'teacher_delmas_conversations', label: 'Moyennes — Conversations IA', uiConnection: 'Moyennes > Assistant IA', role: "Discussions IA liées aux fiches de notes.", usage: "Analyse pédagogique." },
+  { table: 'dkd_studio_projects', label: 'DKD Studio — Projets & Apps', uiConnection: 'DKD Studio > IDE Cloud', role: "Projets web/React créés avec l'agent développeur IA.", usage: "Développement & prévisualisation." },
+  { table: 'dkd_studio_published_sites', label: 'DKD Studio — Sites Publiés', uiConnection: 'DKD Studio > Déploiements', role: "Sites web publiés et nombre de vues.", usage: "Hébergement instantané." },
+  { table: 'ai_generated_contents', label: 'Création IA — Contenus Générés', uiConnection: 'Menu Création IA (Fiches, QCM, PDF, Infographies)', role: "Stocke les documents et visuels générés par l'IA.", usage: "Révision et export PDF." },
+  { table: 'ai_usage_logs', label: 'Journal Consommation IA (Tokens & Crédits)', uiConnection: 'Veille des Applications & Facturation IA', role: "Trace chaque appel IA, tokens prompt/completion, modèle utilisé et crédits débités.", usage: "Facturation proportionnelle & veille temps réel.", isExempted: true, exemptReason: "Journal comptable IA" },
+  { table: 'user_ai_credits', label: 'Soldes Crédits IA Utilisateurs', uiConnection: 'Facturation & Quotas IA', role: "Solde cadeau/acheté, tokens cumulés et statut IA par compte.", usage: "Contrôle quota IA temps réel.", isExempted: true, exemptReason: "Compteur de crédits" },
+  { table: 'shared_folders', label: 'Liens de Partage Publics / Privés', uiConnection: 'Menu Partager & Liens Actifs', role: "Liens de téléchargement de fichiers avec PIN/expiration.", usage: "Partage externe sécurisé." },
+  { table: 'published_documents', label: 'Bibliothèque Publique (Explorer)', uiConnection: 'Menu Explorer / Ressources', role: "Documents partagés publiquement par la communauté (exonérés de quota).", usage: "Consultation et téléchargement communautaire.", isExempted: true, exemptReason: "Bibliothèque publique exonérée" },
+  { table: 'dkd_store_sites', label: 'DKD Store — Catalogue des Sites', uiConnection: 'DKD Store', role: "Sites, outils web, logos et recommandations gérés par l'admin.", usage: "Découverte d'outils utiles.", isExempted: true, exemptReason: "Catalogue global" },
+  { table: 'payment_transactions', label: 'Transactions Paystack', uiConnection: 'Transactions & Paiements', role: "Paiements confirmés, en attente ou échoués via Paystack.", usage: "Suivi financier automatisé.", isExempted: true, exemptReason: "Journal financier" },
+  { table: 'active_subscriptions', label: 'Abonnements Actifs', uiConnection: 'Abonnements en cours', role: "Abonnements Stockage, IA et Applications actifs ou en grâce.", usage: "Renouvellements et relances.", isExempted: true, exemptReason: "Gestion abonnements" },
+  { table: 'user_storage_usage', label: 'Synthèse Stockage par Utilisateur', uiConnection: 'Utilisateurs & Quotas', role: "Cache rapide R2 + D1 + compression par compte.", usage: "Affichage instantané des quotas.", isExempted: true, exemptReason: "Table de synthèse" },
+  { table: 'user_storage_quotas', label: 'Quotas de Stockage Utilisateurs', uiConnection: 'Utilisateurs & Quotas', role: "Quotas Bienvenue, Payant et Bonus par compte.", usage: "Contrôle de capacité.", isExempted: true, exemptReason: "Configuration quotas" },
+  { table: 'notes', label: 'Bloc-notes Personnel', uiConnection: 'Outils > Notes', role: "Notes texte synchronisées dans le cloud.", usage: "Prise de notes rapide." },
+  { table: 'calendar_events', label: 'Agenda & Calendrier', uiConnection: 'Outils > Calendrier', role: "Événements et rappels planifiés.", usage: "Organisation personnelle." },
+  { table: 'notifications', label: 'Notifications Utilisateurs', uiConnection: 'Cloche Notifications', role: "Alertes système, partages et messages admin.", usage: "Information temps réel." }
 ];
 
 /**
  * Dictionnaire de TOUS les dossiers Cloudflare R2
  */
 const R2_FOLDERS_METADATA = [
-  {
-    folder: 'user-files/',
-    name: 'Fichiers personnels de cours (« Mes fichiers » et Matières)',
-    uiConnection: "Écran d'accueil > Mes fichiers, Menu latéral gauche > Dossiers de matières",
-    role: "Stocke physiquement tous les documents personnels de l'étudiant : polycopiés de cours, fiches de TD, devoirs, examens passés, photos d'exercices, vidéos et audios.",
-    usage: "Téléversement par l'étudiant lors de l'ajout d'un document. Téléchargement et prévisualisation directe (PDF, images, Word, vidéo, audio). Le fichier réside une seule fois dans R2 et D1 gère ses liaisons.",
-    examples: "Cours_Electronique.pdf, TP_Physique_Ondes.docx, Photo_Exercice_Calcul.jpg, Video_Cours_Maths.mp4",
-  },
-  {
-    folder: 'study-files/',
-    name: 'Documents d\'étude importés pour analyse Delmas IA',
-    uiConnection: "Espace d'étude IA > Documents importés & Sessions d'apprentissage",
-    role: "Héberge les documents complets (PDF, polycopiés, fiches) que l'étudiant importe pour analyse approfondie par l'intelligence artificielle Delmas.",
-    usage: "Téléversé pour nourrir les synthèses, QCM et explications pas-à-pas générés par l'IA.",
-    examples: "Livre_Thermodynamique.pdf, Support_Chimie_Organique.pdf",
-  },
-  {
-    folder: 'ai-studies/',
-    name: 'Fichiers des sessions d\'étude assistées par l\'IA',
-    uiConnection: "Espace d'étude IA > Documents de session IA & Synthèses",
-    role: "Conserve les supports de cours traités lors d'une session interactive avec le tuteur IA Delmas.",
-    usage: "Consulté lors des sessions de travail assistées par l'IA.",
-    examples: "Synthese_Electronique_Lineaire.pdf, Fiche_Memo_Automatique.pdf",
-  },
-  {
-    folder: 'published/files/',
-    name: 'Documents publiés dans la bibliothèque (Menu Ressources)',
-    uiConnection: "Bibliothèque partagée StudyCloud > Menu Ressources",
-    role: "Héberge les fichiers que les étudiants publient comme ressource dans le menu Ressources pour tout le monde. Totalement exonéré de quota.",
-    usage: "Accessible en téléchargement direct par tous les membres. Ne compte pas dans l'espace personnel de l'élève.",
-    examples: "Annales_Bac_Scientifique.pdf, Resumes_Prepa_Maths.pdf",
-    isExempted: true,
-    exemptReason: "Ressource publique partagée pour tout le monde dans le menu Ressources (non comptée ni pénalisée)"
-  },
-  {
-    folder: 'shared-links/files/',
-    name: 'Fichiers des liens de partage créés',
-    uiConnection: "Bouton Partager > Lien de partage externe & QR code",
-    role: "Stocke les fichiers attachés à un lien de téléchargement partagé à des camarades par WhatsApp, email ou QR code.",
-    usage: "Téléchargé par les personnes qui ouvrent le lien public sans nécessairement avoir créé de compte StudyCloud.",
-    examples: "Devoir_Maison_Groupe_3.pdf, Compte_Rendu_TP.pdf",
-  },
-  {
-    folder: 'products/images/',
-    name: 'Photos des articles StudyMarket (ancien dossier)',
-    uiConnection: "StudyMarket > Fiches articles & Carrousel photos",
-    role: "Contient les photographies des produits mis en vente sur StudyMarket.",
-    usage: "Facturé à 100 % sur le quota R2 du vendeur.",
-    examples: "products/images/usr_1/casio_graph35_front.jpg",
-  },
-  {
-    folder: 'marketplace/seller/',
-    name: 'Médias complets Seller Center (Photos, Vidéos, Logos, Bannières, Pubs, Preuves, Fichiers IA)',
-    uiConnection: "Seller Center > Produits, Vidéos, Vitrine, Publicités, Retours & Assistant IA Vendeur",
-    role: "Héberge l’ensemble des fichiers physiques téléversés par les vendeurs StudyMarket dans Cloudflare R2.",
-    usage: "Scanné en direct dans R2 et facturé à l’octet exact sur le quota stockage du propriétaire de la boutique.",
-    examples: "marketplace/seller/usr_1/products/photo.webp, marketplace/seller/usr_1/videos/demo.mp4, marketplace/seller/usr_1/branding/banner.jpg",
-  },
-  {
-    folder: 'cliptok-media/',
-    name: 'Images & pièces jointes envoyées sur ClipTok (Boutiques ↔ Clients)',
-    uiConnection: "StudyMarket > Messagerie directe ClipTok",
-    role: "Héberge les photos échangées entre vendeurs et acheteurs dans les conversations ClipTok.",
-    usage: "Facturé à l’octet exact sur le quota stockage de l’expéditeur.",
-    examples: "cliptok-media/ctc_123/ctm_456.jpg",
-  },
-  {
-    folder: 'avatars/',
-    name: 'Photos de profil et avatars des étudiants',
-    uiConnection: "En-tête profil, Menu latéral, Fiche utilisateur",
-    role: "Stocke la photo personnalisée de profil choisie par l'étudiant ou le vendeur pour personnaliser son compte.",
-    usage: "Affiché dans le coin supérieur de l'application et sur les créations partagées.",
-    examples: "avatar_user_123.jpg, profile_delmas.png",
-  },
-  {
-    folder: 'storage-receipts/',
-    name: 'Reçus de paiement des demandes de stockage (Wave / OM / Moov / MTN)',
-    uiConnection: "Tableau de bord admin > Demande de stockage > Espace reçu de paiement",
-    role: "Stocke physiquement dans Cloudflare R2 les captures d'écran, photos et reçus de transfert téléversés par les étudiants pour justifier le paiement de leur abonnement de stockage. Classé strictement par identifiant utilisateur pour ne rien mélanger.",
-    usage: "Téléversé lors de la demande d'upgrade de stockage, prévisualisé et agrandi par l'administrateur avant validation.",
-    examples: "storage-receipts/user_123/recu_wave_2500fcfa.jpg, storage-receipts/user_456/recu_om.png",
-    isExempted: true,
-    exemptReason: "Reçus comptables et administratifs de paiement (non décomptés du quota personnel de l'élève)"
-  },
-  {
-    folder: 'payment-methods/',
-    name: 'Logos et cartes marchandes de l\'entreprise (Wave / OM / Moov / MTN)',
-    uiConnection: "Menu Administration > Profil Entreprise > QR Codes et Cartes Commerçants",
-    role: "Héberge les captures d'écran, QR codes et cartes officielles des comptes marchands de l'entreprise affichés aux étudiants pour effectuer leurs paiements.",
-    usage: "Affiché sur la page de paiement lors de l'achat d'un abonnement ou d'un article boutique.",
-    examples: "payment-methods/wave_merchant.png, payment-methods/orange_money_qr.jpg",
-    isExempted: true,
-    exemptReason: "Moyens de paiement officiels de la plateforme (table et assets de l'entreprise)"
-  },
-  {
-    folder: 'secure-files/',
-    name: 'Fichiers confidentiels du coffre-fort sécurisé',
-    uiConnection: "Menu Dossier Sécurisé > Fichiers chiffrés",
-    role: "Conserve les documents sensibles, pièces d'identité et relevés de notes protégés par le code PIN secret de l'étudiant.",
-    usage: "Téléchargé et affiché uniquement après saisie du code PIN valide.",
-    examples: "Releve_S1_Confidentiel.pdf, Attestation_Reussite.pdf"
-  },
-  {
-    folder: 'trash/',
-    name: 'Corbeille et archives temporaires de fichiers',
-    uiConnection: "Menu Corbeille > Fichiers en attente de purge",
-    role: "Conserve les fichiers supprimés pendant leur période de rétention de 30 jours avant suppression définitive.",
-    usage: "Restauré vers son dossier d'origine ou purgé définitivement.",
-    examples: "trash/usr_1/vieux_brouillon.pdf, trash/usr_1/exercice_rate.png"
-  },
-  {
-    folder: 'dkd-store-logos/',
-    name: 'Logos et icônes des applications DKD store',
-    uiConnection: "Tableau de bord admin > DKD store, Application StudyCloud > DKD store",
-    role: "Stocke physiquement dans Cloudflare R2 les logos, icônes et vignettes des applications et sites référencés dans le kiosque DKD store.",
-    usage: "Téléversé depuis le tableau de bord lors de l'ajout ou la modification d'un site pépite. Affiché dans le catalogue DKD store de StudyCloud.",
-    examples: "dkd-store-logos/site_17947812_logo.png",
-    isExempted: true,
-    exemptReason: "Ressources publiques officielles du kiosque DKD store (non décomptées du quota étudiant)"
-  }
+  { folder: 'user-files/', name: 'Fichiers personnels Espace Cloud', uiConnection: 'Espace Cloud > Mes fichiers & Matières', role: 'Stocke physiquement les documents, images, audios et vidéos personnels.', usage: 'Téléversement et lecture sécurisée.' },
+  { folder: 'drive-pro/', name: 'Fichiers Espace Cloud Pro (DrivePro)', uiConnection: 'Espace Cloud Pro', role: 'Documents professionnels isolés, versions et partages entreprise.', usage: 'Stockage cloud professionnel.' },
+  { folder: 'study-files/', name: 'Documents analysés par Delmas IA', uiConnection: 'Assistant Delmas & Création IA', role: 'Supports importés pour analyse IA et créations pédagogiques.', usage: 'Alimente les synthèses, QCM et infographies.' },
+  { folder: 'ai-studies/', name: 'Sessions & Créations IA', uiConnection: 'Menu Création IA', role: 'Sorties médias et infographies générées par l’IA.', usage: 'Consultation et export.' },
+  { folder: 'maintpro/', name: 'Pièces jointes & Photos MaintPro', uiConnection: 'MaintPro (GMAO)', role: 'Photos d’interventions, notes vocales et documents techniques.', usage: 'Suivi maintenance.' },
+  { folder: 'axio/', name: 'Documents Entreprise Axio', uiConnection: 'Axio (RH & Entreprise)', role: 'Pièces RH, contrats et justificatifs entreprise.', usage: 'Archivage RH.' },
+  { folder: 'dkd-studio/', name: 'Workspaces & Sites DKD Studio', uiConnection: 'DKD Studio', role: 'Archives de projets et sites web publiés.', usage: 'Hébergement de créations.' },
+  { folder: 'shared-links/files/', name: 'Fichiers des liens de partage', uiConnection: 'Menu Partager', role: 'Fichiers attachés aux liens de partage externes.', usage: 'Téléchargement sur le portail /s/.' },
+  { folder: 'published/files/', name: 'Bibliothèque Publique (Explorer)', uiConnection: 'Menu Explorer / Ressources', role: 'Ressources publiques partagées (exonérées de quota).', usage: 'Téléchargement communautaire.', isExempted: true, exemptReason: 'Ressource publique exonérée' },
+  { folder: 'dkd-store-logos/', name: 'Logos DKD Store', uiConnection: 'DKD Store', role: 'Logos officiels des outils et sites du DKD Store.', usage: 'Affichage catalogue.', isExempted: true, exemptReason: 'Catalogue global' },
+  { folder: 'dkd-store-promo-images/', name: 'Visuels DKD Store', uiConnection: 'DKD Store', role: 'Captures et bannières promotionnelles des sites DKD Store.', usage: 'Aperçus catalogue.', isExempted: true, exemptReason: 'Catalogue global' },
+  { folder: 'avatars/', name: 'Photos de profil Utilisateurs', uiConnection: 'Profil StudyCloud', role: 'Avatars choisis par les utilisateurs.', usage: 'Affiché dans l’en-tête et le profil.' },
+  { folder: 'secure-files/', name: 'Fichiers Coffre-fort Privé', uiConnection: 'Espace Cloud > Coffre sécurisé', role: 'Fichiers privés protégés par PIN.', usage: 'Accès restreint.' },
+  { folder: 'trash/', name: 'Corbeille R2', uiConnection: 'Espace Cloud > Corbeille', role: 'Fichiers en attente de suppression définitive.', usage: 'Restauration possible avant purge.' }
 ];
 
-/**
- * Analyse détaillée et complète de TOUTES les tables D1 pour un utilisateur spécifique
- */
-
-/**
- * Mesure exhaustive StudyMarket / Seller Center / Publicités / ClipTok (41 tables D1 + 100 % R2 réel)
- * Strictement synchronisée avec worker/src/studyMarketStorage.ts — rien n'est gratuit pour les vendeurs.
- */
-const _adminTableColsCache = new Map();
 async function queryAdminD1TableExact(db, tableName, whereClause, params) {
   try {
     let cols = _adminTableColsCache.get(tableName);
@@ -2847,228 +2060,6 @@ async function queryAdminD1TableExact(db, tableName, whereClause, params) {
   }
 }
 
-function extractAdminStudyMarketR2Key(raw) {
-  const s = String(raw || '').trim();
-  if (!s || s.startsWith('data:')) return '';
-  const m1 = s.match(/\/api\/storage\/file\/([^?#]+)/i);
-  if (m1 && m1[1]) { try { return decodeURIComponent(m1[1]).replace(/^\/+/, ''); } catch (_) { return m1[1].replace(/^\/+/, ''); } }
-  const m2 = s.match(/\/api\/cliptok\/media\/([^?#]+)/i);
-  if (m2 && m2[1]) { try { return decodeURIComponent(m2[1]).replace(/^\/+/, ''); } catch (_) { return m2[1].replace(/^\/+/, ''); } }
-  const m3 = s.match(/\/api\/cloud\/file\/([^?#]+)/i);
-  if (m3 && m3[1]) { try { return decodeURIComponent(m3[1]).replace(/^\/+/, ''); } catch (_) { return m3[1].replace(/^\/+/, ''); } }
-  if (s.startsWith('marketplace/') || s.startsWith('products/images/') || s.startsWith('cliptok-media/')) return s.replace(/^\/+/, '');
-  return '';
-}
-
-async function computeStudyMarketStorageAdmin(db, userId, bucket) {
-  const specs = [
-    ['shop_profiles', 'user_id = ?', [userId]],
-    ['products', 'seller_id = ?', [userId]],
-    ['seller_stores', 'seller_id = ?', [userId]],
-    ['seller_shop_categories', 'seller_id = ?', [userId]],
-    ['seller_collections', 'seller_id = ?', [userId]],
-    ['marketplace_orders', 'seller_id = ? OR buyer_id = ?', [userId, userId]],
-    ['seller_warehouses', 'seller_id = ?', [userId]],
-    ['seller_stock_movements', 'seller_id = ?', [userId]],
-    ['seller_suppliers', 'seller_id = ?', [userId]],
-    ['seller_purchase_orders', 'seller_id = ?', [userId]],
-    ['seller_ad_campaigns', 'seller_id = ?', [userId]],
-    ['seller_ad_wallets', 'user_id = ?', [userId]],
-    ['seller_ad_wallet_ledger', 'user_id = ? OR seller_id = ?', [userId, userId]],
-    ['ad_tracking_events', 'seller_id = ?', [userId]],
-    ['ad_daily_stats', 'campaign_id IN (SELECT id FROM seller_ad_campaigns WHERE seller_id = ?)', [userId]],
-    ['seller_promotions', 'seller_id = ?', [userId]],
-    ['seller_wallet_transactions', 'seller_id = ?', [userId]],
-    ['seller_payout_methods', 'seller_id = ?', [userId]],
-    ['seller_payout_requests', 'seller_id = ?', [userId]],
-    ['seller_videos', 'seller_id = ?', [userId]],
-    ['seller_video_views', 'video_id IN (SELECT id FROM seller_videos WHERE seller_id = ?)', [userId]],
-    ['seller_lives', 'seller_id = ?', [userId]],
-    ['seller_customer_groups', 'seller_id = ?', [userId]],
-    ['seller_quick_replies', 'seller_id = ?', [userId]],
-    ['seller_announcements', 'seller_id = ?', [userId]],
-    ['seller_team_members', 'seller_id = ?', [userId]],
-    ['seller_team_sessions', 'seller_id = ?', [userId]],
-    ['seller_activity_logs', 'seller_id = ?', [userId]],
-    ['shop_verification_requests', 'seller_id = ?', [userId]],
-    ['seller_admin_messages', 'seller_id = ?', [userId]],
-    ['seller_meta_settings', 'seller_id = ?', [userId]],
-    ['seller_ai_conversations', 'seller_id = ?', [userId]],
-    ['seller_ai_messages', 'seller_id = ?', [userId]],
-    ['seller_ai_files', 'seller_id = ?', [userId]],
-    ['product_reviews', 'user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)', [userId, userId]],
-    ['product_review_helpful', 'user_id = ? OR review_id IN (SELECT r.id FROM product_reviews r INNER JOIN products p ON p.id = r.product_id WHERE p.seller_id = ?)', [userId, userId]],
-    ['cart_items', 'user_id = ?', [userId]],
-    ['seller_follows', 'user_id = ? OR seller_id = ?', [userId, userId]],
-    ['user_product_interactions', 'user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)', [userId, userId]],
-    ['cliptok_conversations', 'participant_a = ? OR participant_b = ?', [userId, userId]],
-    ['cliptok_messages', 'sender_id = ?', [userId]],
-  ];
-
-  const statsArr = await Promise.all(specs.map((sp) => queryAdminD1TableExact(db, sp[0], sp[1], sp[2])));
-  const tables = {};
-  let d1RowsCount = 0;
-  let d1TextBytes = 0;
-  let d1EstimatedBytes = 0;
-  let totalTablesWithData = 0;
-  for (let i = 0; i < specs.length; i++) {
-    const tName = specs[i][0];
-    const st = statsArr[i];
-    tables[tName] = st;
-    d1RowsCount += st.count;
-    d1TextBytes += st.textBytes;
-    d1EstimatedBytes += st.estimatedBytes;
-    if (st.count > 0) totalTablesWithData++;
-  }
-
-  const r2Breakdown = {
-    marketplaceSellerProducts: { count: 0, bytes: 0 },
-    marketplaceSellerVideos: { count: 0, bytes: 0 },
-    marketplaceSellerBranding: { count: 0, bytes: 0 },
-    marketplaceSellerProofs: { count: 0, bytes: 0 },
-    marketplaceSellerAiFiles: { count: 0, bytes: 0 },
-    marketplaceSellerOther: { count: 0, bytes: 0 },
-    legacyProductImages: { count: 0, bytes: 0 },
-    cliptokMedia: { count: 0, bytes: 0 },
-  };
-  const seenKeys = new Map();
-  const addObj = (key, sz) => {
-    const k = String(key || '').replace(/^\/+/, '');
-    if (!k || sz <= 0 || seenKeys.has(k)) return;
-    seenKeys.set(k, sz);
-    if (k.startsWith('cliptok-media/')) { r2Breakdown.cliptokMedia.count++; r2Breakdown.cliptokMedia.bytes += sz; }
-    else if (k.startsWith('products/images/')) { r2Breakdown.legacyProductImages.count++; r2Breakdown.legacyProductImages.bytes += sz; }
-    else if (k.includes('/products/')) { r2Breakdown.marketplaceSellerProducts.count++; r2Breakdown.marketplaceSellerProducts.bytes += sz; }
-    else if (k.includes('/videos/')) { r2Breakdown.marketplaceSellerVideos.count++; r2Breakdown.marketplaceSellerVideos.bytes += sz; }
-    else if (k.includes('/branding/')) { r2Breakdown.marketplaceSellerBranding.count++; r2Breakdown.marketplaceSellerBranding.bytes += sz; }
-    else if (k.includes('/proofs/')) { r2Breakdown.marketplaceSellerProofs.count++; r2Breakdown.marketplaceSellerProofs.bytes += sz; }
-    else if (k.includes('/ai_files/')) { r2Breakdown.marketplaceSellerAiFiles.count++; r2Breakdown.marketplaceSellerAiFiles.bytes += sz; }
-    else { r2Breakdown.marketplaceSellerOther.count++; r2Breakdown.marketplaceSellerOther.bytes += sz; }
-  };
-
-  if (bucket && typeof bucket.list === 'function') {
-    const cleanFull = String(userId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-    const clean24 = cleanFull.slice(0, 24);
-    const prefixes = Array.from(new Set([
-      'marketplace/seller/' + userId + '/',
-      cleanFull ? 'marketplace/seller/' + cleanFull + '/' : '',
-      clean24 && clean24.length >= 12 ? 'marketplace/seller/' + clean24 + '/' : '',
-      'products/images/' + userId + '/',
-      cleanFull ? 'products/images/' + cleanFull + '/' : '',
-      'marketplace/' + userId + '/',
-    ].filter(Boolean)));
-    for (const pfx of prefixes) {
-      try {
-        let cursor = undefined;
-        let trunc = true;
-        let pg = 0;
-        while (trunc && pg < 10) {
-          pg++;
-          const res = await bucket.list({ prefix: pfx, cursor, limit: 1000 });
-          for (const o of (res && res.objects ? res.objects : [])) {
-            if (o && o.key) addObj(o.key, Number(o.size || 0));
-          }
-          trunc = Boolean(res && res.truncated);
-          cursor = res ? res.cursor : undefined;
-        }
-      } catch (_) {}
-    }
-  }
-
-  const [prodRows, shopRow, storeRows, vidRows, collRows, adRows, aiRows, ordRows, revRows, ctRows] = await Promise.all([
-    db.prepare('SELECT image_urls_json, video_url FROM products WHERE seller_id = ?').bind(userId).all().catch(() => db.prepare('SELECT image_urls_json FROM products WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] }))),
-    db.prepare('SELECT shop_avatar_url, shop_banner_url FROM shop_profiles WHERE user_id = ? LIMIT 1').bind(userId).first().catch(() => db.prepare('SELECT shop_avatar_url FROM shop_profiles WHERE user_id = ? LIMIT 1').bind(userId).first().catch(() => null)),
-    db.prepare('SELECT logo_url, banner_url FROM seller_stores WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
-    db.prepare('SELECT video_url, thumbnail_url FROM seller_videos WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
-    db.prepare('SELECT cover_url FROM seller_collections WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
-    db.prepare('SELECT creative_image_url FROM seller_ad_campaigns WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
-    db.prepare('SELECT r2_key, file_url, size_bytes FROM seller_ai_files WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
-    db.prepare("SELECT return_proof_url FROM marketplace_orders WHERE (seller_id = ? OR buyer_id = ?) AND COALESCE(return_proof_url, '') != ''").bind(userId, userId).all().catch(() => ({ results: [] })),
-    db.prepare("SELECT media_urls_json FROM product_reviews WHERE (user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)) AND COALESCE(media_urls_json, '[]') != '[]'").bind(userId, userId).all().catch(() => ({ results: [] })),
-    db.prepare("SELECT image_key, image_url FROM cliptok_messages WHERE sender_id = ? AND (COALESCE(image_key, '') != '' OR COALESCE(image_url, '') != '')").bind(userId).all().catch(() => ({ results: [] })),
-  ]);
-
-  const missingMap = new Map();
-  const reg = (rawVal, fallbackSz) => {
-    const k = extractAdminStudyMarketR2Key(rawVal);
-    if (!k || seenKeys.has(k)) return;
-    const prev = missingMap.get(k) || 0;
-    if (!missingMap.has(k) || fallbackSz > prev) missingMap.set(k, Math.max(prev, fallbackSz || 0));
-  };
-  for (const p of (prodRows && prodRows.results ? prodRows.results : [])) {
-    try { const arr = JSON.parse(p.image_urls_json || '[]'); if (Array.isArray(arr)) arr.forEach((u) => reg(u, 0)); } catch (_) {}
-    if (p.video_url) reg(p.video_url, 0);
-  }
-  if (shopRow) { reg(shopRow.shop_avatar_url, 0); reg(shopRow.shop_banner_url, 0); }
-  for (const s of (storeRows && storeRows.results ? storeRows.results : [])) { reg(s.logo_url, 0); reg(s.banner_url, 0); }
-  for (const v of (vidRows && vidRows.results ? vidRows.results : [])) { reg(v.video_url, 0); reg(v.thumbnail_url, 0); }
-  for (const c of (collRows && collRows.results ? collRows.results : [])) { reg(c.cover_url, 0); }
-  for (const a of (adRows && adRows.results ? adRows.results : [])) { reg(a.creative_image_url, 0); }
-  for (const f of (aiRows && aiRows.results ? aiRows.results : [])) {
-    const sz = Math.max(0, Number(f.size_bytes || 0));
-    if (f.r2_key) reg(f.r2_key, sz);
-    else if (f.file_url) reg(f.file_url, sz);
-    else if (sz > 0) { r2Breakdown.marketplaceSellerAiFiles.count++; r2Breakdown.marketplaceSellerAiFiles.bytes += sz; }
-  }
-  for (const o of (ordRows && ordRows.results ? ordRows.results : [])) { reg(o.return_proof_url, 0); }
-  for (const r of (revRows && revRows.results ? revRows.results : [])) {
-    try { const arr = JSON.parse(r.media_urls_json || '[]'); if (Array.isArray(arr)) arr.forEach((u) => reg(u, 0)); } catch (_) {}
-  }
-  for (const m of (ctRows && ctRows.results ? ctRows.results : [])) {
-    if (m.image_key) reg(m.image_key, 0);
-    else if (m.image_url) reg(m.image_url, 0);
-  }
-
-  const pend = Array.from(missingMap.entries()).slice(0, 120);
-  if (pend.length > 0) {
-    const heads = await Promise.all(pend.map(async ([k, fb]) => {
-      let realSz = 0;
-      if (bucket && typeof bucket.head === 'function') {
-        try { const h = await bucket.head(k); if (h && Number(h.size || 0) > 0) realSz = Number(h.size); } catch (_) {}
-      }
-      return { k, sz: realSz > 0 ? realSz : fb };
-    }));
-    for (const h of heads) if (h.sz > 0) addObj(h.k, h.sz);
-  }
-
-  const sellerPfxCount = r2Breakdown.marketplaceSellerProducts.count + r2Breakdown.marketplaceSellerVideos.count + r2Breakdown.marketplaceSellerBranding.count + r2Breakdown.marketplaceSellerProofs.count + r2Breakdown.marketplaceSellerAiFiles.count + r2Breakdown.marketplaceSellerOther.count;
-  const sellerPfxBytes = r2Breakdown.marketplaceSellerProducts.bytes + r2Breakdown.marketplaceSellerVideos.bytes + r2Breakdown.marketplaceSellerBranding.bytes + r2Breakdown.marketplaceSellerProofs.bytes + r2Breakdown.marketplaceSellerAiFiles.bytes + r2Breakdown.marketplaceSellerOther.bytes;
-  const r2FilesCount = sellerPfxCount + r2Breakdown.legacyProductImages.count + r2Breakdown.cliptokMedia.count;
-  const r2Bytes = sellerPfxBytes + r2Breakdown.legacyProductImages.bytes + r2Breakdown.cliptokMedia.bytes;
-
-  return {
-    r2FilesCount,
-    r2Bytes,
-    d1RowsCount,
-    d1TextBytes,
-    d1EstimatedBytes,
-    totalBytes: r2Bytes + d1EstimatedBytes,
-    r2Breakdown,
-    r2Folders: {
-      'marketplace/seller/': { count: sellerPfxCount, bytes: sellerPfxBytes },
-      'products/images/': { count: r2Breakdown.legacyProductImages.count, bytes: r2Breakdown.legacyProductImages.bytes },
-      'cliptok-media/': { count: r2Breakdown.cliptokMedia.count, bytes: r2Breakdown.cliptokMedia.bytes },
-    },
-    tables,
-    summary: {
-      hasShop: (tables.shop_profiles && tables.shop_profiles.count > 0) || (tables.products && tables.products.count > 0),
-      productsCount: (tables.products && tables.products.count) || 0,
-      ordersCount: (tables.marketplace_orders && tables.marketplace_orders.count) || 0,
-      adsCount: (tables.seller_ad_campaigns && tables.seller_ad_campaigns.count) || 0,
-      promotionsCount: (tables.seller_promotions && tables.seller_promotions.count) || 0,
-      videosCount: (tables.seller_videos && tables.seller_videos.count) || 0,
-      aiMessagesCount: (tables.seller_ai_messages && tables.seller_ai_messages.count) || 0,
-      cliptokMessagesCount: (tables.cliptok_messages && tables.cliptok_messages.count) || 0,
-      teamMembersCount: (tables.seller_team_members && tables.seller_team_members.count) || 0,
-      totalTablesWithData,
-    },
-  };
-}
-
-/**
- * Recalcule rigoureusement le stockage de l'utilisateur sur TOUTES les tables (Cloud + 41 tables StudyMarket/Seller/ClipTok + Moyenne + R2)
- * et met à jour user_storage_usage.
- */
 async function recalculateAndSaveUserStorage(db, userId, bucket = null) {
   if (!db || !userId) return null;
   try {
@@ -3163,14 +2154,30 @@ async function recalculateAndSaveUserStorage(db, userId, bucket = null) {
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(perception_report) + LENGTH(COALESCE(file_name, '')) + LENGTH(file_signature)), 0) as textBytes FROM ai_document_perceptions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(content) + LENGTH(id) + LENGTH(category)), 0) as textBytes FROM sync_items WHERE user_id = ? AND is_deleted = 0").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
-      // Mesure exhaustive des 41 tables D1 + 100 % R2 réel StudyMarket, Seller Center, Publicités & ClipTok
-      computeStudyMarketStorageAdmin(db, userId, bucket)
+      // Mesure des nouvelles applications modernes (DrivePro, MaintPro, Axio, NoteFlow, DKD Studio)
+      Promise.all([
+        db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as r2Bytes FROM dp_files WHERE owner_id = ? AND deleted_at IS NULL").bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0 })),
+        db.prepare("SELECT COUNT(*) as cnt FROM mp_tasks WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0 })),
+        db.prepare("SELECT COUNT(*) as cnt FROM shr_employees WHERE tenant_id IN (SELECT id FROM shr_companies WHERE id = ? OR tenant_id = ?)").bind(userId, userId).first().catch(() => ({ cnt: 0 })),
+        db.prepare("SELECT COUNT(*) as cnt FROM teacher_classes WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0 })),
+        db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(COALESCE(r2_bytes, size_bytes, 0)), 0) as r2Bytes FROM dkd_studio_projects WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0 }))
+      ]).then(([dp, mp, shr, tc, st]) => ({
+        r2Bytes: Number(dp?.r2Bytes || 0) + Number(st?.r2Bytes || 0),
+        r2FilesCount: Number(dp?.cnt || 0) + Number(st?.cnt || 0),
+        d1RowsCount: Number(dp?.cnt || 0) + Number(mp?.cnt || 0) + Number(shr?.cnt || 0) + Number(tc?.cnt || 0) + Number(st?.cnt || 0),
+        d1TextBytes: (Number(mp?.cnt || 0) + Number(shr?.cnt || 0) + Number(tc?.cnt || 0)) * 280,
+        d1EstimatedBytes: (Number(mp?.cnt || 0) + Number(shr?.cnt || 0) + Number(tc?.cnt || 0)) * 320,
+        appsSummary: { dpFiles: Number(dp?.cnt || 0), mpTasks: Number(mp?.cnt || 0), shrEmployees: Number(shr?.cnt || 0), teacherClasses: Number(tc?.cnt || 0), studioProjects: Number(st?.cnt || 0) },
+        tables: {},
+        r2Folders: {},
+        r2Breakdown: { marketplaceSellerProducts: { count: 0, bytes: 0 }, legacyProductImages: { count: 0, bytes: 0 }, marketplaceSellerVideos: { count: 0, bytes: 0 }, marketplaceSellerBranding: { count: 0, bytes: 0 }, marketplaceSellerProofs: { count: 0, bytes: 0 }, marketplaceSellerAiFiles: { count: 0, bytes: 0 }, cliptokMedia: { count: 0, bytes: 0 } }
+      }))
     ]);
 
     const smR2Bytes = Number(studyMarketStorage && studyMarketStorage.r2Bytes ? studyMarketStorage.r2Bytes : 0);
     const smR2FilesCount = Number(studyMarketStorage && studyMarketStorage.r2FilesCount ? studyMarketStorage.r2FilesCount : 0);
-    const smProductMediaBytes = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
-    const smProductMediaCount = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.count || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.count || 0);
+    const smProductMediaBytes = 0;
+    const smProductMediaCount = 0;
 
     const totalFiles = Number(videoStats?.cnt || 0) + Number(audioStats?.cnt || 0) + Number(imageStats?.cnt || 0) + 
                        Number(docStats?.cnt || 0) + Number(classeurStats?.cnt || 0) + Number(matiereFileStats?.cnt || 0) + 
@@ -3366,6 +2373,756 @@ async function recalculateAndSaveUserStorage(db, userId, bucket = null) {
   }
 }
 
+
+
+/**
+ * Précharge en 1 seul lot parallèle (< 60ms) toutes les données utilisateurs (quotas, stockage, IA,
+ * abonnements actifs, dernière session, passkeys biométriques, verrouillages login_lockouts).
+ * Élimine définitivement le goulet N+1 de 15+ secondes sur GET /.
+ */
+async function preloadAllUsersAdminContext(db) {
+  const emptyRes = { results: [] };
+  const nowMs = Date.now();
+  const [
+    quotasRes,
+    usagesRes,
+    aiCreditsRes,
+    activeSubsRes,
+    sessionsRes,
+    passkeysRes,
+    lockoutsRes,
+    pubStatsRes,
+    aiUsageAggRes,
+    dpUsageRes
+  ] = await Promise.all([
+    safeQuery(db, 'SELECT * FROM user_storage_quotas', [], emptyRes),
+    safeQuery(db, 'SELECT * FROM user_storage_usage', [], emptyRes),
+    safeQuery(db, 'SELECT * FROM user_ai_credits', [], emptyRes),
+    safeQuery(db, "SELECT user_id, product_type, plan_name, granted_storage_mb, is_infinite, renewal_mode, status FROM active_subscriptions WHERE status IN ('active', 'grace', 'trialing')", [], emptyRes),
+    safeQuery(db, "SELECT user_id, MAX(created_at) AS last_session_at, SUM(CASE WHEN expires_at > CURRENT_TIMESTAMP THEN 1 ELSE 0 END) AS active_sessions_count, MAX(CASE WHEN expires_at > CURRENT_TIMESTAMP THEN expires_at ELSE NULL END) AS latest_expires_at FROM auth_sessions GROUP BY user_id", [], emptyRes),
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(last_used_at) AS last_used_at FROM user_passkeys GROUP BY user_id", [], emptyRes),
+    safeQuery(db, "SELECT LOWER(TRIM(email)) AS email, fail_streak, lock_stage, locked_until_ms, last_fail_ms FROM login_lockouts WHERE locked_until_ms > ?", [nowMs], emptyRes),
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, COALESCE(SUM(file_size), 0) AS total_bytes, COALESCE(SUM(views_count), 0) AS total_views, COALESCE(SUM(downloads_count), 0) AS total_downloads FROM published_documents GROUP BY user_id", [], emptyRes),
+    safeQuery(db, "SELECT user_id, COUNT(*) AS calls_count, COALESCE(SUM(total_tokens), 0) AS total_tokens, COALESCE(SUM(credits_deducted), 0) AS total_credits, MAX(created_at) AS last_ai_at FROM ai_usage_logs GROUP BY user_id", [], emptyRes),
+    safeQuery(db, "SELECT owner_id AS user_id, COUNT(*) AS files_count, COALESCE(SUM(size_bytes), 0) AS total_bytes, MAX(updated_at) AS last_dp_at FROM dp_files WHERE deleted_at IS NULL GROUP BY owner_id", [], emptyRes)
+  ]);
+
+  const toMap = (res, keyField = 'user_id') => {
+    const m = new Map();
+    for (const r of (res?.results || [])) {
+      if (r && r[keyField] !== undefined && r[keyField] !== null) m.set(String(r[keyField]), r);
+    }
+    return m;
+  };
+
+  const subsByUser = new Map();
+  for (const s of (activeSubsRes?.results || [])) {
+    const uid = String(s.user_id || '');
+    if (!uid) continue;
+    if (!subsByUser.has(uid)) subsByUser.set(uid, []);
+    subsByUser.get(uid).push(s);
+  }
+
+  return {
+    quotasMap: toMap(quotasRes, 'user_id'),
+    usagesMap: toMap(usagesRes, 'user_id'),
+    aiCreditsMap: toMap(aiCreditsRes, 'user_id'),
+    subsByUser,
+    sessionsMap: toMap(sessionsRes, 'user_id'),
+    passkeysMap: toMap(passkeysRes, 'user_id'),
+    lockoutsMap: toMap(lockoutsRes, 'email'),
+    pubStatsMap: toMap(pubStatsRes, 'user_id'),
+    aiUsageAggMap: toMap(aiUsageAggRes, 'user_id'),
+    dpUsageMap: toMap(dpUsageRes, 'user_id'),
+    nowMs
+  };
+}
+
+function parseSqlDateMs(raw) {
+  if (!raw) return 0;
+  let s = String(raw).trim();
+  if (!s) return 0;
+  if (/^\d{10,13}$/.test(s)) {
+    const n = Number(s);
+    return n < 1e12 ? n * 1000 : n;
+  }
+  if (!s.endsWith('Z') && !s.includes('+') && !s.includes('T')) {
+    s = s.replace(' ', 'T') + 'Z';
+  } else if (!s.endsWith('Z') && !s.includes('+')) {
+    s = s + 'Z';
+  }
+  const ms = new Date(s).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function buildDetailedUserFast(user, globalConfig, ctx, aiBillingConfigRow = {}) {
+  const userId = String(user.id);
+  const emailLower = String(user.email || '').trim().toLowerCase();
+  const quotaRow = ctx.quotasMap.get(userId) || {};
+  const usage = ctx.usagesMap.get(userId) || null;
+  const userSubs = ctx.subsByUser.get(userId) || [];
+  const sessRow = ctx.sessionsMap.get(userId) || null;
+  const pkRow = ctx.passkeysMap.get(userId) || null;
+  const lockRow = emailLower ? (ctx.lockoutsMap.get(emailLower) || null) : null;
+  const pubStats = ctx.pubStatsMap.get(userId) || { cnt: 0, total_bytes: 0, total_views: 0, total_downloads: 0 };
+  const aiAgg = ctx.aiUsageAggMap.get(userId) || { calls_count: 0, total_tokens: 0, total_credits: 0, last_ai_at: '' };
+  const dpUsage = ctx.dpUsageMap.get(userId) || { files_count: 0, total_bytes: 0, last_dp_at: '' };
+
+  const defaultWelcomeTotal = Number(globalConfig?.default_welcome_total_mb ?? ((Number(globalConfig?.default_welcome_r2_mb || 10) + Number(globalConfig?.default_welcome_d1_mb || 20)) || 30));
+  const welcomeTotalMb = Number(quotaRow.welcome_total_mb ?? defaultWelcomeTotal);
+  const welcomeR2Mb = Number(quotaRow.welcome_r2_mb ?? Math.round(welcomeTotalMb / 3));
+  const welcomeD1Mb = Number(quotaRow.welcome_d1_mb ?? Math.round((welcomeTotalMb * 2) / 3));
+
+  let paidTotalMb = Number(quotaRow.paid_total_mb ?? (Number(quotaRow.paid_r2_mb || 0) + Number(quotaRow.paid_d1_mb || 0)));
+  let isUnlimitedQuota = Number(quotaRow.is_unlimited || 0) === 1;
+  const activePlans = [];
+  for (const s of userSubs) {
+    if (s.plan_name) activePlans.push(String(s.plan_name));
+    if (s.product_type === 'storage') {
+      const subMb = Math.max(0, Number(s.granted_storage_mb || 0));
+      if (subMb > paidTotalMb) paidTotalMb = subMb;
+      if (Number(s.is_infinite || 0) === 1 || String(s.renewal_mode || '').toLowerCase() === 'infinite') {
+        isUnlimitedQuota = true;
+      }
+    }
+  }
+  const paidR2Mb = Number(quotaRow.paid_r2_mb ?? Math.round(paidTotalMb / 2));
+  const paidD1Mb = Number(quotaRow.paid_d1_mb ?? Math.round(paidTotalMb / 2));
+  const bonusR2Mb = Number(quotaRow.bonus_r2_mb ?? 0);
+  const bonusD1Mb = Number(quotaRow.bonus_d1_mb ?? 0);
+  const bonusTotalMb = Number(quotaRow.bonus_total_mb ?? (bonusR2Mb + bonusD1Mb));
+  const totalAllowedMb = welcomeTotalMb + paidTotalMb + bonusTotalMb;
+  const totalAllowedBytes = totalAllowedMb * 1024 * 1024;
+
+  let breakdown = {};
+  if (usage && usage.breakdown_json) {
+    try { breakdown = typeof usage.breakdown_json === 'string' ? JSON.parse(usage.breakdown_json) : usage.breakdown_json; } catch (_) {}
+  }
+  const media = breakdown.fichiers_media || {};
+  const ia = breakdown.espace_etude_ia || {};
+  const apps = breakdown.applications || {};
+
+  const dpBytes = Number(dpUsage.total_bytes || 0);
+  const rawR2Bytes = Number(usage?.total_r2_compressed_bytes || 0);
+  const r2TotalBytes = rawR2Bytes > 0 ? rawR2Bytes : dpBytes;
+  const d1TotalBytes = Number(usage?.total_d1_database_bytes || 0);
+  const origTotalBytes = Math.max(Number(usage?.total_original_bytes || 0), r2TotalBytes + d1TotalBytes);
+  const savedTotalBytes = Number(usage?.total_saved_bytes || 0);
+  const compressionRatio = Number(usage?.compression_ratio || 0);
+  const totalFilesCount = Math.max(Number(usage?.total_files_count || 0), Number(dpUsage.files_count || 0));
+
+  const usagePercentage = isUnlimitedQuota
+    ? 0
+    : totalAllowedBytes > 0
+      ? Math.min(100, parseFloat(((origTotalBytes / totalAllowedBytes) * 100).toFixed(1)))
+      : 0;
+
+  const exemptR2Bytes = Number(pubStats.total_bytes || 0);
+  const exemptD1Bytes = (Number(pubStats.cnt || 0) * 450) + (Number(pubStats.total_views || 0) * 64) + (Number(pubStats.total_downloads || 0) * 64);
+  const totalExemptBytes = exemptR2Bytes + exemptD1Bytes;
+
+  // Statut connexion & dernière activité précise (meilleur timestamp entre last_active_at et auth_sessions.created_at)
+  const lastActiveMs = parseSqlDateMs(user.last_active_at);
+  const lastSessionMs = parseSqlDateMs(sessRow?.last_session_at);
+  const bestLoginMs = Math.max(lastActiveMs, lastSessionMs);
+  const bestLoginIso = bestLoginMs > 0 ? new Date(bestLoginMs).toISOString() : '';
+
+  let isOnline = false;
+  let lastSeenText = 'Jamais connecté';
+  if (bestLoginMs > 0) {
+    const diffMin = Math.floor((ctx.nowMs - bestLoginMs) / 60000);
+    if (diffMin >= -5 && diffMin <= 20) {
+      isOnline = true;
+      lastSeenText = 'En ligne maintenant';
+    } else if (diffMin < 60) {
+      lastSeenText = 'Vu il y a ' + Math.max(1, diffMin) + ' min';
+    } else if (diffMin < 1440) {
+      lastSeenText = 'Vu il y a ' + Math.floor(diffMin / 60) + ' h';
+    } else {
+      lastSeenText = 'Vu il y a ' + Math.floor(diffMin / 1440) + ' j';
+    }
+  }
+  const activeSessionsCount = Number(sessRow?.active_sessions_count || 0);
+  const passkeysCount = Number(pkRow?.cnt || 0);
+  const lockedUntilMs = Number(lockRow?.locked_until_ms || 0);
+  const isLoginLocked = lockedUntilMs > ctx.nowMs;
+  const lockRemainingMinutes = isLoginLocked ? Math.max(1, Math.ceil((lockedUntilMs - ctx.nowMs) / 60000)) : 0;
+
+  const isPendingCompletion = Number(user.is_onboarded) !== 1;
+  const createdAtMs = parseSqlDateMs(user.created_at) || ctx.nowMs;
+  const globalDeadlineMs = Number(user.onboarding_deadline_at) > 0 ? Number(user.onboarding_deadline_at) : (createdAtMs + 30 * 60 * 1000);
+  const remainingMinutes = isPendingCompletion ? Math.max(0, Math.ceil((globalDeadlineMs - ctx.nowMs) / 60000)) : 0;
+
+  const userTablesStats = {
+    files: { count: media.matieres_files?.count || 0, bytes: media.matieres_files?.originalBytes || 0, formatted: formatBytes(media.matieres_files?.originalBytes || 0), isExempted: false },
+    video_files: { count: media.videos?.count || 0, bytes: media.videos?.originalBytes || 0, formatted: formatBytes(media.videos?.originalBytes || 0), isExempted: false },
+    audio_files: { count: media.audio?.count || 0, bytes: media.audio?.originalBytes || 0, formatted: formatBytes(media.audio?.originalBytes || 0), isExempted: false },
+    image_files: { count: media.images?.count || 0, bytes: media.images?.originalBytes || 0, formatted: formatBytes(media.images?.originalBytes || 0), isExempted: false },
+    document_files: { count: media.documents?.count || 0, bytes: media.documents?.originalBytes || 0, formatted: formatBytes(media.documents?.originalBytes || 0), isExempted: false },
+    classeur_files: { count: media.classeur?.count || 0, bytes: media.classeur?.originalBytes || 0, formatted: formatBytes(media.classeur?.originalBytes || 0), isExempted: false },
+    secure_files: { count: media.secure?.count || 0, bytes: media.secure?.originalBytes || 0, formatted: formatBytes(media.secure?.originalBytes || 0), isExempted: false },
+    trash_files: { count: media.trash?.count || 0, bytes: media.trash?.originalBytes || 0, formatted: formatBytes(media.trash?.originalBytes || 0), isExempted: false },
+    dp_files: { count: Number(dpUsage.files_count || 0), bytes: dpBytes, formatted: formatBytes(dpBytes), isExempted: false },
+    notes: { count: apps.bloc_notes?.count || 0, bytes: apps.bloc_notes?.bytes || 0, formatted: formatBytes(apps.bloc_notes?.bytes || 0), isExempted: false },
+    grades: { count: apps.moyennes_notes?.count || 0, bytes: apps.moyennes_notes?.bytes || 0, formatted: formatBytes(apps.moyennes_notes?.bytes || 0), isExempted: false },
+    calendar_events: { count: apps.agenda_calendrier?.count || 0, bytes: apps.agenda_calendrier?.bytes || 0, formatted: formatBytes(apps.agenda_calendrier?.bytes || 0), isExempted: false },
+    shared_folders: { count: apps.dossiers_partages?.count || 0, bytes: apps.dossiers_partages?.bytes || 0, formatted: formatBytes(apps.dossiers_partages?.bytes || 0), isExempted: false },
+    ai_generated_contents: { count: ia.ai_creations_count || 0, bytes: ia.ai_creations_bytes || 0, formatted: formatBytes(ia.ai_creations_bytes || 0), isExempted: false },
+    published_documents: { count: Number(pubStats.cnt || 0), bytes: Number(pubStats.cnt || 0) * 450, formatted: formatBytes(Number(pubStats.cnt || 0) * 450), isExempted: true },
+    auth_sessions: { count: activeSessionsCount, bytes: activeSessionsCount * 180, formatted: formatBytes(activeSessionsCount * 180), isExempted: true },
+    user_passkeys: { count: passkeysCount, bytes: passkeysCount * 240, formatted: formatBytes(passkeysCount * 240), isExempted: true },
+    users: { count: 1, bytes: 400, formatted: '400 Octets', isExempted: false }
+  };
+
+  const userR2FoldersStats = {
+    'user-files/': {
+      count: (media.matieres_files?.count || 0) + (media.documents?.count || 0) + (media.classeur?.count || 0) + (media.videos?.count || 0) + (media.audio?.count || 0) + (media.images?.count || 0) + (media.downloads?.count || 0),
+      bytes: (media.matieres_files?.compressedBytes || 0) + (media.documents?.compressedBytes || 0) + (media.classeur?.compressedBytes || 0) + (media.videos?.compressedBytes || 0) + (media.audio?.compressedBytes || 0) + (media.images?.compressedBytes || 0) + (media.downloads?.compressedBytes || 0),
+      formatted: formatBytes((media.matieres_files?.compressedBytes || 0) + (media.documents?.compressedBytes || 0) + (media.classeur?.compressedBytes || 0) + (media.videos?.compressedBytes || 0) + (media.audio?.compressedBytes || 0) + (media.images?.compressedBytes || 0) + (media.downloads?.compressedBytes || 0)),
+      isExempted: false
+    },
+    'drive-pro/': { count: Number(dpUsage.files_count || 0), bytes: dpBytes, formatted: formatBytes(dpBytes), isExempted: false },
+    'study-files/': { count: media.study_files?.count || 0, bytes: media.study_files?.compressedBytes || 0, formatted: formatBytes(media.study_files?.compressedBytes || 0), isExempted: false },
+    'shared-links/files/': { count: apps.dossiers_partages?.count || 0, bytes: apps.dossiers_partages?.bytes || 0, formatted: formatBytes(apps.dossiers_partages?.bytes || 0), isExempted: false },
+    'published/files/': { count: Number(pubStats.cnt || 0), bytes: exemptR2Bytes, formatted: formatBytes(exemptR2Bytes), isExempted: true },
+    'secure-files/': { count: media.secure?.count || 0, bytes: media.secure?.compressedBytes || 0, formatted: formatBytes(media.secure?.compressedBytes || 0), isExempted: false },
+    'trash/': { count: media.trash?.count || 0, bytes: media.trash?.compressedBytes || 0, formatted: formatBytes(media.trash?.compressedBytes || 0), isExempted: false }
+  };
+
+  const aiCreditsRow = ctx.aiCreditsMap.get(userId) || {
+    credits_balance: (aiBillingConfigRow.welcome_credits !== undefined ? aiBillingConfigRow.welcome_credits : 50.0),
+    total_tokens_consumed: Number(aiAgg.total_tokens || 0),
+    total_credits_purchased: 0,
+    total_credits_consumed: Number(aiAgg.total_credits || 0),
+    last_daily_grant_date: '',
+    plan_tier: 'gratuit'
+  };
+
+  return {
+    user: {
+      id: userId,
+      name: user.name || 'Utilisateur StudyCloud',
+      email: user.email || '',
+      phone: user.phone || 'Non renseigné',
+      school: user.school || '',
+      filiere: user.filiere || '',
+      level: user.level || 'Utilisateur',
+      country: user.country || "Côte d'Ivoire",
+      avatar_url: user.avatar_url || '',
+      created_at: user.created_at || '',
+      last_active_at: user.last_active_at || '',
+      last_login_at: bestLoginIso || user.last_active_at || user.created_at || '',
+      last_login_ms: bestLoginMs,
+      last_session_at: sessRow?.last_session_at || '',
+      activeSessionsCount,
+      passkeysCount,
+      lastPasskeyUsedAt: pkRow?.last_used_at || '',
+      loginLockout: {
+        isLocked: isLoginLocked,
+        lockedUntilMs,
+        remainingMinutes: lockRemainingMinutes,
+        failStreak: Number(lockRow?.fail_streak || 0),
+        lockStage: Number(lockRow?.lock_stage || 0)
+      },
+      hasPaidPlan: paidTotalMb > 0 || activePlans.length > 0 || isUnlimitedQuota,
+      activePlans,
+      aiCallsCount: Number(aiAgg.calls_count || 0),
+      aiTokensTotal: Number(aiAgg.total_tokens || aiCreditsRow.total_tokens_consumed || 0),
+      lastAiAt: aiAgg.last_ai_at || '',
+      is_onboarded: isPendingCompletion ? 0 : 1,
+      isPendingCompletion,
+      isBlocked: Number(user.is_blocked) === 1,
+      registration_status: isPendingCompletion ? 'en_attente_de_finition' : 'termine',
+      remainingMinutes,
+      isOnline,
+      lastSeenText,
+      hasActiveSession: activeSessionsCount > 0,
+      hasShop: false
+    },
+    aiCredits: aiCreditsRow,
+    quotaConfig: {
+      welcomeR2Mb,
+      welcomeD1Mb,
+      welcomeTotalMb,
+      paidR2Mb,
+      paidD1Mb,
+      paidTotalMb,
+      bonusR2Mb,
+      bonusD1Mb,
+      totalAllowedMb,
+      totalAllowedBytes,
+      totalAllowedFormatted: isUnlimitedQuota ? 'Illimité' : (totalAllowedMb >= 1024 ? (totalAllowedMb / 1024).toFixed(2) + ' Go' : totalAllowedMb.toFixed(0) + ' Mo'),
+      planName: isUnlimitedQuota ? 'illimité' : (quotaRow.plan_name || (paidTotalMb > 0 ? 'payant' : 'gratuit')),
+      notes: quotaRow.notes || ''
+    },
+    storage: {
+      totalBytes: origTotalBytes,
+      totalFormatted: formatBytes(origTotalBytes),
+      usagePercentage,
+      original: { totalBytes: origTotalBytes, totalFormatted: formatBytes(origTotalBytes), billableFormatted: formatBytes(origTotalBytes) },
+      r2: { totalBytes: r2TotalBytes, totalFormatted: formatBytes(r2TotalBytes), folders: userR2FoldersStats },
+      d1: { totalBytes: d1TotalBytes, totalFormatted: formatBytes(d1TotalBytes), totalRows: Number(breakdown?.meta?.total_d1_rows || (totalFilesCount + 12)), tables: userTablesStats },
+      compression: { savedBytes: savedTotalBytes, savedFormatted: formatBytes(savedTotalBytes), ratio: compressionRatio },
+      filesCount: totalFilesCount,
+      breakdown,
+      net: {
+        totalBytes: origTotalBytes,
+        totalFormatted: formatBytes(origTotalBytes),
+        usagePercentage,
+        r2Bytes: r2TotalBytes,
+        r2Formatted: formatBytes(r2TotalBytes),
+        d1Bytes: d1TotalBytes,
+        d1Formatted: formatBytes(d1TotalBytes),
+        d1Rows: Number(breakdown?.meta?.total_d1_rows || (totalFilesCount + 12))
+      },
+      gross: {
+        totalBytes: origTotalBytes + totalExemptBytes,
+        totalFormatted: formatBytes(origTotalBytes + totalExemptBytes),
+        usagePercentage,
+        r2Bytes: r2TotalBytes + exemptR2Bytes,
+        r2Formatted: formatBytes(r2TotalBytes + exemptR2Bytes),
+        d1Bytes: d1TotalBytes + exemptD1Bytes,
+        d1Formatted: formatBytes(d1TotalBytes + exemptD1Bytes),
+        d1Rows: totalFilesCount + 20
+      },
+      exempted: {
+        totalBytes: totalExemptBytes,
+        totalFormatted: formatBytes(totalExemptBytes),
+        r2Bytes: exemptR2Bytes,
+        r2Formatted: formatBytes(exemptR2Bytes),
+        d1Bytes: exemptD1Bytes,
+        d1Formatted: formatBytes(exemptD1Bytes),
+        items: [
+          { name: 'Ressources publiques partagées (Explorer)', bytes: exemptR2Bytes, formatted: formatBytes(exemptR2Bytes), icon: '📚' }
+        ]
+      }
+    }
+  };
+}
+
+/**
+ * Synthèse infrastructure instantanée (< 100ms) pour ouverture fluide de GET / sans scan bloquant
+ */
+async function buildFastInfraSummary(db, detailedUsers) {
+  const [pCountRow, pSizeRow, dpSumRow, pubSumRow] = await Promise.all([
+    safeFirst(db, 'PRAGMA page_count', [], null),
+    safeFirst(db, 'PRAGMA page_size', [], null),
+    safeFirst(db, 'SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM dp_files WHERE deleted_at IS NULL', [], { cnt: 0, bytes: 0 }),
+    safeFirst(db, 'SELECT COUNT(*) AS cnt, COALESCE(SUM(file_size), 0) AS bytes FROM published_documents', [], { cnt: 0, bytes: 0 })
+  ]);
+  const pCount = pCountRow ? Number(pCountRow.page_count || Object.values(pCountRow)[0] || 0) : 0;
+  const pSize = pSizeRow ? Number(pSizeRow.page_size || Object.values(pSizeRow)[0] || 0) : 0;
+  const physicalD1Bytes = pCount > 0 && pSize > 0 ? pCount * pSize : 0;
+
+  let sumR2 = 0, sumD1 = 0, sumOrig = 0, sumSaved = 0, sumFiles = 0, sumRows = 0;
+  let onlineUsersCount = 0;
+  for (const du of detailedUsers) {
+    if (du?.user?.isOnline) onlineUsersCount++;
+    sumR2 += Number(du?.storage?.r2?.totalBytes || 0);
+    sumD1 += Number(du?.storage?.d1?.totalBytes || 0);
+    sumOrig += Number(du?.storage?.original?.totalBytes || du?.storage?.totalBytes || 0);
+    sumSaved += Number(du?.storage?.compression?.savedBytes || 0);
+    sumFiles += Number(du?.storage?.filesCount || 0);
+    sumRows += Number(du?.storage?.d1?.totalRows || 0);
+  }
+  const totalR2Bytes = Math.max(sumR2, Number(dpSumRow?.bytes || 0) + Number(pubSumRow?.bytes || 0));
+  const totalD1Bytes = Math.max(physicalD1Bytes, sumD1);
+  const totalR2Files = sumFiles + Number(pubSumRow?.cnt || 0);
+
+  return {
+    totalUsers: detailedUsers.length,
+    onlineUsersCount,
+    totalStorageBytes: totalR2Bytes + totalD1Bytes,
+    totalStorageFormatted: formatBytes(totalR2Bytes + totalD1Bytes),
+    totalOriginalBytes: Math.max(sumOrig, totalR2Bytes + totalD1Bytes),
+    totalOriginalFormatted: formatBytes(Math.max(sumOrig, totalR2Bytes + totalD1Bytes)),
+    totalSavedBytes: sumSaved,
+    totalSavedFormatted: formatBytes(sumSaved),
+    totalR2Bytes,
+    totalR2Formatted: formatBytes(totalR2Bytes),
+    totalR2Files,
+    totalD1Bytes,
+    totalD1Formatted: formatBytes(totalD1Bytes),
+    totalD1Rows: sumRows,
+    cloudflareR2FreeQuota: '10 Go (10737418240 Octets)',
+    cloudflareD1FreeQuota: '5 Go (5368709120 Octets)',
+    estimatedCostUsd: '0.00 $ (Inclus dans les quotas gratuits)',
+    isFastEstimate: true
+  };
+}
+
+/**
+ * Veille complète de toutes les applications StudyCloud (utilisateurs connectés/actifs, données,
+ * appels IA, tokens prompt/completion, crédits IA consommés, modèles et top utilisateurs).
+ */
+async function buildAppsMonitorPayload(db, period = 'all') {
+  const nowMs = Date.now();
+  const safePeriod = ['today', '7d', '30d', 'all'].includes(period) ? period : 'all';
+  let sinceSql = null;
+  if (safePeriod === 'today') sinceSql = new Date(nowMs - 24 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+  else if (safePeriod === '7d') sinceSql = new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+  else if (safePeriod === '30d') sinceSql = new Date(nowMs - 30 * 24 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+  const since20mSql = new Date(nowMs - 20 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+  const since24hSql = new Date(nowMs - 24 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+
+  const normalizeIsoTs = (val) => {
+    if (val === null || val === undefined || val === '') return '';
+    if (typeof val === 'number' || /^\d{10,13}$/.test(String(val).trim())) {
+      const n = Number(val);
+      const ms = n > 1e12 ? n : n * 1000;
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? '' : d.toISOString().replace('T', ' ').slice(0, 19);
+    }
+    return String(val).replace('T', ' ').slice(0, 19);
+  };
+
+  // 1. Une seule salve parallèle rapide (sans sous-requêtes corrélées)
+  const [
+    allUsersRes,
+    activeSessionsRes,
+    aiLogsRes,
+    monetizedRes,
+    // Espace Cloud (toutes les tables fichiers réelles)
+    cloudFilesRes,
+    cloudClasseurRes,
+    cloudMediaRes,
+    // Espace Cloud Pro (DrivePro)
+    dpFilesRes,
+    dpSharesRes,
+    // MaintPro
+    mpAssetsRes,
+    mpTasksRes,
+    mpAiRes,
+    // Axio (StudyHR)
+    shrOrgRes,
+    shrMemberRes,
+    shrEmpRes,
+    shrAiRes,
+    // NoteFlow & Moyennes
+    nfSchoolsRes,
+    teacherSchoolsRes,
+    teacherClassesRes,
+    teacherAiRes,
+    // DKD Studio
+    studioProjRes,
+    studioSitesRes,
+    // Menu Création IA
+    aiCreationsRes,
+    // Assistant Delmas
+    delmasSessionsRes,
+    delmasFilesRes,
+    // Partage & Bibliothèque
+    sharedLinksRes,
+    pubDocsRes,
+    // DKD Store
+    dkdStoreRes,
+    dkdSitesTotal
+  ] = await Promise.all([
+    safeQuery(db, "SELECT id, name, email, last_active_at FROM users WHERE id NOT IN ('default-user','user_anonymous')", [], { results: [] }),
+    safeQuery(db, "SELECT DISTINCT user_id FROM auth_sessions WHERE created_at >= ? AND expires_at > CURRENT_TIMESTAMP", [since20mSql], { results: [] }),
+    safeQuery(db, sinceSql
+      ? "SELECT user_id, action_type, model_used, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS prompt_tokens, COALESCE(SUM(completion_tokens),0) AS completion_tokens, COALESCE(SUM(total_tokens),0) AS total_tokens, COALESCE(SUM(credits_deducted),0) AS credits, MAX(created_at) AS last_at FROM ai_usage_logs WHERE created_at >= ? GROUP BY user_id, action_type, model_used"
+      : "SELECT user_id, action_type, model_used, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS prompt_tokens, COALESCE(SUM(completion_tokens),0) AS completion_tokens, COALESCE(SUM(total_tokens),0) AS total_tokens, COALESCE(SUM(credits_deducted),0) AS credits, MAX(created_at) AS last_at FROM ai_usage_logs GROUP BY user_id, action_type, model_used",
+      sinceSql ? [sinceSql] : [], { results: [] }),
+    safeQuery(db, "SELECT app_key, is_paid, is_active FROM monetized_apps", [], { results: [] }),
+
+    // Espace Cloud (files.size + classeur_files + tables médias/documents/coffre)
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, COALESCE(SUM(COALESCE(size, 0)), 0) AS bytes, MAX(created_at) AS last_at FROM files GROUP BY user_id", [], { results: [] }),
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, COALESCE(SUM(COALESCE(size_bytes, 0)), 0) AS bytes, MAX(created_at) AS last_at FROM classeur_files GROUP BY user_id", [], { results: [] }),
+    safeQuery(db, `
+      SELECT user_id, COUNT(*) AS cnt, COALESCE(SUM(bytes), 0) AS bytes, MAX(last_at) AS last_at FROM (
+        SELECT user_id, COALESCE(size_bytes, 0) AS bytes, created_at AS last_at FROM image_files
+        UNION ALL SELECT user_id, COALESCE(size_bytes, 0) AS bytes, created_at AS last_at FROM video_files
+        UNION ALL SELECT user_id, COALESCE(size_bytes, 0) AS bytes, created_at AS last_at FROM audio_files
+        UNION ALL SELECT user_id, COALESCE(size_bytes, 0) AS bytes, created_at AS last_at FROM document_files
+        UNION ALL SELECT user_id, COALESCE(size_bytes, 0) AS bytes, created_at AS last_at FROM secure_files
+      ) GROUP BY user_id
+    `, [], { results: [] }),
+
+    // Espace Cloud Pro (DrivePro)
+    safeQuery(db, "SELECT owner_id AS user_id, COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes, MAX(updated_at) AS last_at FROM dp_files WHERE deleted_at IS NULL GROUP BY owner_id", [], { results: [] }),
+    safeFirst(db, "SELECT COUNT(*) AS cnt, COALESCE(SUM(download_count), 0) AS downloads FROM dp_shares WHERE revoked_at IS NULL", [], { cnt: 0, downloads: 0 }),
+    // MaintPro
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM mp_assets GROUP BY user_id", [], { results: [] }),
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM mp_tasks GROUP BY user_id", [], { results: [] }),
+    safeQuery(db, sinceSql
+      ? "SELECT user_id, COUNT(*) AS calls, COALESCE(SUM(tokens_used), 0) AS tokens, COALESCE(SUM(credits_used), 0) AS credits, MAX(created_at) AS last_at FROM mp_ai_messages WHERE role = 'assistant' AND created_at >= ? GROUP BY user_id"
+      : "SELECT user_id, COUNT(*) AS calls, COALESCE(SUM(tokens_used), 0) AS tokens, COALESCE(SUM(credits_used), 0) AS credits, MAX(created_at) AS last_at FROM mp_ai_messages WHERE role = 'assistant' GROUP BY user_id",
+      sinceSql ? [sinceSql] : [], { results: [] }),
+    // Axio (shr_organizations + shr_memberships + shr_employees)
+    safeQuery(db, "SELECT owner_user_id AS user_id, COUNT(*) AS cnt, MAX(created_at) AS last_at FROM shr_organizations GROUP BY owner_user_id", [], { results: [] }),
+    safeQuery(db, "SELECT user_id, 0 AS cnt, MAX(created_at) AS last_at FROM shr_memberships GROUP BY user_id", [], { results: [] }),
+    safeFirst(db, "SELECT COUNT(*) AS cnt FROM shr_employees", [], { cnt: 0 }),
+    safeQuery(db, sinceSql
+      ? "SELECT user_id, COUNT(*) AS calls, COALESCE(SUM(credits_used), 0) AS credits, MAX(created_at) AS last_at FROM shr_ai_messages WHERE role = 'assistant' AND created_at >= ? GROUP BY user_id"
+      : "SELECT user_id, COUNT(*) AS calls, COALESCE(SUM(credits_used), 0) AS credits, MAX(created_at) AS last_at FROM shr_ai_messages WHERE role = 'assistant' GROUP BY user_id",
+      sinceSql ? [sinceSql] : [], { results: [] }),
+    // NoteFlow / Moyennes
+    safeQuery(db, "SELECT owner_user_id AS user_id, COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM nf_school_spaces GROUP BY owner_user_id", [], { results: [] }),
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM teacher_schools GROUP BY user_id", [], { results: [] }),
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM teacher_classes GROUP BY user_id", [], { results: [] }),
+    safeQuery(db, sinceSql
+      ? "SELECT user_id, COUNT(*) AS calls, COALESCE(SUM(tokens), 0) AS tokens, COALESCE(SUM(credits), 0) AS credits, MAX(created_at) AS last_at FROM teacher_delmas_messages WHERE sender = 'ai' AND created_at >= ? GROUP BY user_id"
+      : "SELECT user_id, COUNT(*) AS calls, COALESCE(SUM(tokens), 0) AS tokens, COALESCE(SUM(credits), 0) AS credits, MAX(created_at) AS last_at FROM teacher_delmas_messages WHERE sender = 'ai' GROUP BY user_id",
+      sinceSql ? [sinceSql] : [], { results: [] }),
+    // DKD Studio (size_bytes)
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, COALESCE(SUM(COALESCE(size_bytes, 0)), 0) AS bytes, MAX(updated_at) AS last_at FROM dkd_studio_projects GROUP BY user_id", [], { results: [] }),
+    safeFirst(db, "SELECT COUNT(*) AS cnt, COALESCE(SUM(views_count), 0) AS views FROM dkd_studio_published_sites WHERE is_active = 1", [], { cnt: 0, views: 0 }),
+    // Menu Création IA
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(created_at) AS last_at FROM ai_generated_contents GROUP BY user_id", [], { results: [] }),
+    // Assistant Delmas (completed_at + study_imported_files)
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(completed_at) AS last_at FROM study_sessions GROUP BY user_id", [], { results: [] }),
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, COALESCE(SUM(COALESCE(size, 0)), 0) AS bytes, MAX(created_at) AS last_at FROM study_imported_files GROUP BY user_id", [], { results: [] }),
+    // Partage & Bibliothèque
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(created_at) AS last_at FROM shared_folders GROUP BY user_id", [], { results: [] }),
+    safeFirst(db, "SELECT COUNT(*) AS cnt, COALESCE(SUM(downloads_count), 0) AS downloads FROM published_documents", [], { cnt: 0, downloads: 0 }),
+    // DKD Store
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(created_at) AS last_at FROM user_dashboard_sites GROUP BY user_id", [], { results: [] }),
+    safeFirst(db, "SELECT COUNT(*) AS cnt FROM dkd_store_sites", [], { cnt: 0 })
+  ]);
+
+  const allUsersRows = allUsersRes?.results || [];
+  const activeSessionIds = new Set((activeSessionsRes?.results || []).map(s => String(s.user_id)));
+  const userInfoMap = new Map();
+  const onlineUserIds = new Set();
+  const onlineUsersList = [];
+  let active24hUsersGlobal = 0;
+
+  for (const u of allUsersRows) {
+    const uid = String(u.id);
+    const lastActive = normalizeIsoTs(u.last_active_at);
+    userInfoMap.set(uid, { name: u.name || 'Utilisateur', email: u.email || '' });
+    if (lastActive && lastActive >= since24hSql) active24hUsersGlobal++;
+    if ((lastActive && lastActive >= since20mSql) || activeSessionIds.has(uid)) {
+      onlineUserIds.add(uid);
+      if (onlineUsersList.length < 30) {
+        onlineUsersList.push({
+          id: u.id,
+          name: u.name || 'Utilisateur',
+          email: u.email || '',
+          last_active_at: lastActive || ''
+        });
+      }
+    }
+  }
+  const monetizedMap = new Map();
+  for (const m of (monetizedRes?.results || [])) {
+    monetizedMap.set(String(m.app_key), { isPaid: Number(m.is_paid) === 1, isActive: Number(m.is_active) !== 0 });
+  }
+
+  // Classifier chaque action_type de ai_usage_logs dans l'application exacte
+  const classifyActionApp = (actionTypeRaw) => {
+    const a = String(actionTypeRaw || '').toLowerCase();
+    if (a.includes('maintpro') || a.includes('maint_')) return 'maintpro';
+    if (a.includes('axio') || a.includes('studyhr') || a.includes('shr_')) return 'axio';
+    if (a.includes('studio') || a.includes('dkd_studio') || a.includes('dkd-studio')) return 'dkd-studio';
+    if (a.includes('moyenne') || a.includes('teacher') || a.includes('noteflow') || a.includes('gradebook')) return 'moyennes';
+    if (a.includes('drive_pro') || a.includes('drivepro')) return 'drive-pro';
+    if (a.includes('creation') || a.includes('infograph') || a.includes('quiz') || a.includes('flashcard') || a.includes('mindmap') || a.includes('fiche') || a.includes('course_pdf') || a.includes('summary') || a.includes('schema')) return 'creation-ia';
+    if (a.includes('perception') || a.includes('file_')) return 'espace-cloud';
+    if (a.includes('admin_') || a.includes('admin')) return null; // ajustements manuels admin exclus des appels IA utilisateurs
+    return 'assistant-delmas';
+  };
+
+  const aiByApp = {};
+  const initAiBucket = (k) => {
+    if (!aiByApp[k]) aiByApp[k] = { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, credits: 0, users: new Set(), models: {}, userStats: {}, lastAt: '' };
+    return aiByApp[k];
+  };
+
+  for (const row of (aiLogsRes?.results || [])) {
+    const appId = classifyActionApp(row.action_type);
+    if (!appId) continue;
+    const b = initAiBucket(appId);
+    const calls = Number(row.calls || 0);
+    const pt = Number(row.prompt_tokens || 0);
+    const ct = Number(row.completion_tokens || 0);
+    const tt = Number(row.total_tokens || (pt + ct) || 0);
+    const cr = Number(row.credits || 0);
+    const rowTs = normalizeIsoTs(row.last_at);
+    b.calls += calls;
+    b.promptTokens += pt;
+    b.completionTokens += ct;
+    b.totalTokens += tt;
+    b.credits += cr;
+    if (row.user_id) {
+      const uid = String(row.user_id);
+      b.users.add(uid);
+      if (!b.userStats[uid]) b.userStats[uid] = { userId: uid, calls: 0, tokens: 0, credits: 0, lastAt: '' };
+      b.userStats[uid].calls += calls;
+      b.userStats[uid].tokens += tt;
+      b.userStats[uid].credits += cr;
+      if (rowTs && rowTs > b.userStats[uid].lastAt) b.userStats[uid].lastAt = rowTs;
+    }
+    const mdl = String(row.model_used || 'Modèle par défaut').trim() || 'Modèle par défaut';
+    if (!b.models[mdl]) b.models[mdl] = { model: mdl, calls: 0, tokens: 0, credits: 0 };
+    b.models[mdl].calls += calls;
+    b.models[mdl].tokens += tt;
+    b.models[mdl].credits += cr;
+    if (rowTs && rowTs > b.lastAt) b.lastAt = rowTs;
+  }
+
+  // Compléter MaintPro / Axio si certains messages IA n'ont été enregistrés que dans leur table dédiée
+  const mergeDedicatedAi = (appId, rows) => {
+    const b = initAiBucket(appId);
+    let dCalls = 0, dTokens = 0, dCredits = 0;
+    let dLast = '';
+    for (const r of (rows || [])) {
+      dCalls += Number(r.calls || 0);
+      dTokens += Number(r.tokens || 0);
+      dCredits += Number(r.credits || 0);
+      if (r.user_id) b.users.add(String(r.user_id));
+      const ts = normalizeIsoTs(r.last_at);
+      if (ts && ts > dLast) dLast = ts;
+    }
+    if (dCalls > b.calls) b.calls = dCalls;
+    if (dTokens > b.totalTokens) b.totalTokens = dTokens;
+    if (dCredits > b.credits) b.credits = dCredits;
+    if (dLast && dLast > b.lastAt) b.lastAt = dLast;
+  };
+  mergeDedicatedAi('maintpro', mpAiRes?.results);
+  mergeDedicatedAi('axio', shrAiRes?.results);
+  mergeDedicatedAi('moyennes', teacherAiRes?.results);
+
+  const summarizeUserRows = (...resultSets) => {
+    const users = new Set();
+    let totalCount = 0;
+    let totalBytes = 0;
+    let lastAt = '';
+    for (const rs of resultSets) {
+      for (const r of (rs?.results || [])) {
+        if (r.user_id) users.add(String(r.user_id));
+        totalCount += Number(r.cnt || 0);
+        totalBytes += Number(r.bytes || 0);
+        const ts = normalizeIsoTs(r.last_at);
+        if (ts && ts > lastAt) lastAt = ts;
+      }
+    }
+    let onlineCount = 0;
+    for (const uid of users) {
+      if (onlineUserIds.has(uid)) onlineCount++;
+    }
+    return { users, totalUsers: users.size, onlineUsers: onlineCount, totalCount, totalBytes, lastAt };
+  };
+
+  const buildAppEntry = (cfg, dataAgg) => {
+    const ai = aiByApp[cfg.id] || { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, credits: 0, users: new Set(), models: {}, userStats: {}, lastAt: '' };
+    const mergedUsers = new Set([...(dataAgg.users || []), ...(ai.users || [])]);
+    let onlineCount = 0;
+    for (const uid of mergedUsers) {
+      if (onlineUserIds.has(uid)) onlineCount++;
+    }
+    const lastActivity = [dataAgg.lastAt || '', ai.lastAt || ''].sort().pop() || '';
+    const mon = monetizedMap.get(cfg.monetizeKey || cfg.id) || { isPaid: false, isActive: true };
+    const topUsers = Object.values(ai.userStats || {})
+      .sort((a, b) => (b.tokens - a.tokens) || (b.calls - a.calls))
+      .slice(0, 8)
+      .map(u => ({
+        userId: u.userId,
+        name: userInfoMap.get(u.userId)?.name || u.userId,
+        email: userInfoMap.get(u.userId)?.email || '',
+        isOnline: onlineUserIds.has(u.userId),
+        calls: u.calls,
+        tokens: u.tokens,
+        credits: Math.round(u.credits * 100) / 100,
+        lastAt: u.lastAt
+      }));
+    const modelsBreakdown = Object.values(ai.models || {})
+      .sort((a, b) => b.tokens - a.tokens)
+      .slice(0, 8)
+      .map(m => ({ model: m.model, calls: m.calls, tokens: m.tokens, credits: Math.round(m.credits * 100) / 100 }));
+
+    return {
+      id: cfg.id,
+      name: cfg.name,
+      category: cfg.category,
+      icon: cfg.icon,
+      accent: cfg.accent,
+      isPaid: mon.isPaid,
+      isActive: mon.isActive,
+      onlineUsers: onlineCount,
+      totalUsers: mergedUsers.size,
+      recordsCount: dataAgg.totalCount,
+      recordsLabel: cfg.recordsLabel(dataAgg),
+      storageBytes: dataAgg.totalBytes,
+      storageFormatted: formatBytes(dataAgg.totalBytes),
+      aiCalls: ai.calls,
+      aiPromptTokens: ai.promptTokens,
+      aiCompletionTokens: ai.completionTokens,
+      aiTotalTokens: ai.totalTokens,
+      aiCredits: Math.round(ai.credits * 100) / 100,
+      lastActivity,
+      modelsBreakdown,
+      topUsers
+    };
+  };
+
+  const apps = [
+    buildAppEntry(
+      { id: 'espace-cloud', name: 'Espace Cloud', category: 'Stockage Personnel', icon: '☁️', accent: '#3b82f6', recordsLabel: d => d.totalCount + ' fichier(s)' },
+      summarizeUserRows(cloudFilesRes, cloudClasseurRes, cloudMediaRes)
+    ),
+    buildAppEntry(
+      { id: 'drive-pro', monetizeKey: 'drive_pro', name: 'Espace Cloud Pro', category: 'Stockage Entreprise', icon: '🗄️', accent: '#f97316', recordsLabel: d => d.totalCount + ' fichier(s) · ' + Number(dpSharesRes?.cnt || 0) + ' partage(s)' },
+      summarizeUserRows(dpFilesRes)
+    ),
+    buildAppEntry(
+      { id: 'maintpro', name: 'MaintPro (GMAO)', category: 'Maintenance Industrielle', icon: '🔧', accent: '#f59e0b', recordsLabel: d => d.totalCount + ' équipement(s) & OT' },
+      summarizeUserRows(mpAssetsRes, mpTasksRes)
+    ),
+    buildAppEntry(
+      { id: 'axio', name: 'Axio (Entreprise & RH)', category: 'RH & Finances', icon: '🏢', accent: '#10b981', recordsLabel: d => d.totalCount + ' société(s) · ' + Number(shrEmpRes?.cnt || 0) + ' employé(s)' },
+      summarizeUserRows(shrOrgRes, shrMemberRes)
+    ),
+    buildAppEntry(
+      { id: 'moyennes', name: 'NoteFlow & Moyennes', category: 'Éducation & Écoles', icon: '🎓', accent: '#8b5cf6', recordsLabel: d => d.totalCount + ' école(s) & classe(s)' },
+      summarizeUserRows(nfSchoolsRes, teacherSchoolsRes, teacherClassesRes)
+    ),
+    buildAppEntry(
+      { id: 'dkd-studio', name: 'DKD Studio', category: 'IDE & Générateur Apps', icon: '💻', accent: '#06b6d4', recordsLabel: d => d.totalCount + ' projet(s) · ' + Number(studioSitesRes?.cnt || 0) + ' publié(s)' },
+      summarizeUserRows(studioProjRes)
+    ),
+    buildAppEntry(
+      { id: 'assistant-delmas', name: 'Assistant Delmas', category: 'Tuteur & Chat IA', icon: '🤖', accent: '#6366f1', recordsLabel: d => d.totalCount + ' session(s) & doc(s)' },
+      summarizeUserRows(delmasSessionsRes, delmasFilesRes)
+    ),
+    buildAppEntry(
+      { id: 'creation-ia', name: 'Menu Création IA', category: 'Fiches, QCM & Infographies', icon: '✨', accent: '#ec4899', recordsLabel: d => d.totalCount + ' création(s) IA' },
+      summarizeUserRows(aiCreationsRes)
+    ),
+    buildAppEntry(
+      { id: 'partage-ressources', name: 'Partage & Bibliothèque', category: 'Liens & Explorer', icon: '🔗', accent: '#14b8a6', recordsLabel: d => d.totalCount + ' lien(s) · ' + Number(pubDocsRes?.cnt || 0) + ' ressource(s)' },
+      summarizeUserRows(sharedLinksRes)
+    ),
+    buildAppEntry(
+      { id: 'dkd-store', name: 'DKD Store', category: 'Catalogue Web', icon: '🛍️', accent: '#eab308', recordsLabel: () => Number(dkdSitesTotal?.cnt || 0) + ' site(s) au catalogue' },
+      summarizeUserRows(dkdStoreRes)
+    )
+  ];
+
+  const totals = apps.reduce((acc, a) => {
+    acc.aiCalls += a.aiCalls;
+    acc.aiTotalTokens += a.aiTotalTokens;
+    acc.aiCredits += a.aiCredits;
+    acc.recordsCount += a.recordsCount;
+    acc.storageBytes += a.storageBytes;
+    return acc;
+  }, { aiCalls: 0, aiTotalTokens: 0, aiCredits: 0, recordsCount: 0, storageBytes: 0 });
+  totals.aiCredits = Math.round(totals.aiCredits * 100) / 100;
+  totals.storageFormatted = formatBytes(totals.storageBytes);
+  totals.onlineUsersGlobal = onlineUserIds.size;
+  totals.active24hUsersGlobal = active24hUsersGlobal;
+  totals.totalUsersGlobal = allUsersRows.length;
+
+  return {
+    success: true,
+    period: safePeriod,
+    generatedAt: new Date().toISOString(),
+    totals,
+    onlineUsersList,
+    apps
+  };
+}
 
 async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloadedUsage = null) {
   const userId = user.id;
@@ -3938,61 +3695,36 @@ async function inspectAllD1TablesGlobal(db) {
   let totalD1Bytes = 0;
   let totalD1Rows = 0;
 
-  for (const tableName of allTableNames) {
-    let meta = metadataMap.get(tableName);
-    let columns = [];
-    let sampleRow = null;
+  // Filtrer les anciennes tables StudyMarket/ClipTok mortes de la vue globale (elles ne sont plus utilisées)
+  const obsoletePrefixRe = /^(seller_|shop_|product_review|ad_daily|ad_global|ad_tracking|marketplace_|cliptok_|cart_items|user_product_interactions|products$)/i;
+  const activeTableNames = allTableNames.filter(t => !obsoletePrefixRe.test(t));
 
-    if (!meta) {
-      try {
-        const colInfo = await safeQuery(db, `PRAGMA table_info("${tableName}")`, [], null);
-        if (colInfo && colInfo.results) columns = colInfo.results;
-        sampleRow = await safeFirst(db, `SELECT * FROM "${tableName}" LIMIT 1`, [], null);
-      } catch (eMeta) {}
-      meta = inferTableMetadata(tableName, columns, sampleRow);
-    }
-    dynamicTablesMeta.push(meta);
-
-    let count = 0;
-    let tableBytes = 0;
-    try {
-      const row = await safeFirst(db, `SELECT COUNT(*) as count FROM "${tableName}"`, [], { count: 0 });
-      count = row ? (row.count || 0) : 0;
-
-      if (count > 0) {
-        let computed = false;
-        try {
-          const colInfo = await safeQuery(db, `PRAGMA table_info("${tableName}")`, [], null);
-          if (colInfo && colInfo.results && colInfo.results.length > 0) {
-            const sumCols = colInfo.results.map(c => `COALESCE(LENGTH("${c.name}"), 0)`).join(' + ');
-            const bRow = await safeFirst(db, `SELECT SUM(${sumCols}) as total_data_bytes FROM "${tableName}"`, [], null);
-            if (bRow && bRow.total_data_bytes !== null && !isNaN(bRow.total_data_bytes)) {
-              tableBytes = Math.max(0, Number(bRow.total_data_bytes) + (count * 32));
-              computed = true;
-            }
-          }
-        } catch (ePragma) {}
-
-        if (!computed) {
-          let avgBytesPerRow = 200;
-          if (tableName.includes('ai') || tableName.includes('workspace') || tableName.includes('contents')) avgBytesPerRow = 3200;
-          else if (tableName.includes('files') || tableName.includes('documents')) avgBytesPerRow = 500;
-          else if (tableName.includes('notes')) avgBytesPerRow = 800;
-          else if (tableName.includes('sessions') || tableName.includes('profile')) avgBytesPerRow = 400;
-          tableBytes = count * avgBytesPerRow;
-        }
+  const BATCH_SIZE = 20;
+  for (let i = 0; i < activeTableNames.length; i += BATCH_SIZE) {
+    const chunk = activeTableNames.slice(i, i + BATCH_SIZE);
+    const chunkResults = await Promise.all(chunk.map(async (tableName) => {
+      let meta = metadataMap.get(tableName);
+      if (!meta) {
+        meta = inferTableMetadata(tableName, [], null);
       }
-
-      totalD1Bytes += tableBytes;
-      totalD1Rows += count;
-
-      results[tableName] = {
-        count,
-        bytes: tableBytes,
-        formatted: formatBytes(tableBytes)
+      const row = await safeFirst(db, `SELECT COUNT(*) as count FROM "${tableName}"`, [], { count: 0 });
+      const count = row ? Number(row.count || 0) : 0;
+      let avgBytesPerRow = 220;
+      if (tableName.includes('ai') || tableName.includes('message') || tableName.includes('content')) avgBytesPerRow = 1800;
+      else if (tableName.includes('file') || tableName.includes('doc')) avgBytesPerRow = 480;
+      else if (tableName.includes('note') || tableName.includes('project')) avgBytesPerRow = 900;
+      const tableBytes = count * avgBytesPerRow;
+      return { tableName, meta, count, tableBytes };
+    }));
+    for (const item of chunkResults) {
+      dynamicTablesMeta.push(item.meta);
+      totalD1Bytes += item.tableBytes;
+      totalD1Rows += item.count;
+      results[item.tableName] = {
+        count: item.count,
+        bytes: item.tableBytes,
+        formatted: formatBytes(item.tableBytes)
       };
-    } catch (e) {
-      results[tableName] = { count: 0, bytes: 0, formatted: '0 Octets' };
     }
   }
 
@@ -5261,9 +4993,15 @@ function renderDashboardHtml(data) {
         <span class="nav-item-title font-semibold truncate">Vue d'ensemble</span>
       </button>
 
-      <button type="button" onclick="switchView('statistiques')" id="nav-btn-statistiques" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
-        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19h16M7 16v-5m5 5V7m5 9v-3"/></svg>
-        <span class="nav-item-title font-semibold truncate">Statistiques &amp; Métriques</span>
+      <button type="button" onclick="switchView('apps-monitor')" id="nav-btn-apps-monitor" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13h4l3-8 4 14 3-6h4"/></svg>
+          <span class="min-w-0">
+            <span class="nav-item-title block font-semibold truncate">Veille des Applications</span>
+            <span class="nav-item-sub block text-[10.5px] text-[var(--sc-ink-muted)] truncate">Connectés, IA &amp; tokens</span>
+          </span>
+        </span>
+        <span id="sidebar-apps-online-badge" class="nav-item-count text-[10.5px] font-mono font-semibold text-emerald-500 shrink-0">${data.summary.onlineUsersCount || 0}</span>
       </button>
 
       <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Utilisateurs &amp; Stockage</div>
@@ -5272,21 +5010,11 @@ function renderDashboardHtml(data) {
         <span class="flex items-center gap-2.5 min-w-0">
           <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path stroke-linecap="round" stroke-linejoin="round" d="M22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>
           <span class="min-w-0">
-            <span class="nav-item-title block font-semibold truncate">Utilisateurs</span>
-            <span class="nav-item-sub block text-[10.5px] text-[var(--sc-ink-muted)] truncate">Stockage D1/R2 &amp; comptes</span>
+            <span class="nav-item-title block font-semibold truncate">Utilisateurs &amp; Quotas</span>
+            <span class="nav-item-sub block text-[10.5px] text-[var(--sc-ink-muted)] truncate">Connexions, blocage &amp; stockage</span>
           </span>
         </span>
-        <span class="nav-item-count text-[10.5px] font-mono font-semibold text-[var(--sc-ink-muted)] shrink-0">${data.summary.totalUsers}</span>
-      </button>
-
-      <button type="button" onclick="switchView('demandes')" id="nav-btn-demandes" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
-        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"/></svg>
-        <span class="nav-item-title font-semibold truncate">Demandes de stockage</span>
-      </button>
-
-      <button type="button" onclick="switchView('distribution')" id="nav-btn-distribution" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
-        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M20 12v8a2 2 0 01-2 2H6a2 2 0 01-2-2v-8m16 0H4m16 0l-1.5-5.5A2 2 0 0016.6 5H7.4a2 2 0 00-1.9 1.5L4 12m8-7v17"/></svg>
-        <span class="nav-item-title font-semibold truncate">Distribution stockage</span>
+        <span id="sidebar-users-total-count" class="nav-item-count text-[10.5px] font-mono font-semibold text-[var(--sc-ink-muted)] shrink-0">${data.summary.totalUsers}</span>
       </button>
 
       <button type="button" onclick="switchView('alertes-stockage')" id="nav-btn-alertes-stockage" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
@@ -5297,7 +5025,7 @@ function renderDashboardHtml(data) {
         </span>
       </button>
 
-      <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Facturation &amp; Apps</div>
+      <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Facturation &amp; Catalogue</div>
 
       <button type="button" onclick="switchView('active-subs')" id="nav-btn-active-subs" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
         <span class="flex items-center gap-2.5 min-w-0">
@@ -5309,7 +5037,7 @@ function renderDashboardHtml(data) {
 
       <button type="button" onclick="switchView('abonnements')" id="nav-btn-abonnements" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
         <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path stroke-linecap="round" d="M2 10h20"/></svg>
-        <span class="nav-item-title font-semibold truncate">Transactions &amp; Paiements</span>
+        <span class="nav-item-title font-semibold truncate">Transactions Paystack</span>
       </button>
 
       <button type="button" onclick="switchView('apps-monetization')" id="nav-btn-apps-monetization" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
@@ -5320,6 +5048,14 @@ function renderDashboardHtml(data) {
       <button type="button" onclick="switchView('profil-pro')" id="nav-btn-profil-pro" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
         <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7h18M5 7v11a2 2 0 002 2h10a2 2 0 002-2V7M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2"/></svg>
         <span class="nav-item-title font-semibold truncate">Forfaits &amp; Infos Pro</span>
+      </button>
+
+      <button type="button" onclick="switchView('dkd-store')" id="nav-btn-dkd-store" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
+        <span class="flex items-center gap-2.5 min-w-0">
+          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12l1 13H5L6 7zM9 7V5a3 3 0 016 0v2"/></svg>
+          <span class="nav-item-title font-bold truncate">DKD store</span>
+        </span>
+        <span id="sidebar-dkd-sites-count" class="nav-item-count text-[10.5px] font-mono font-semibold text-[var(--sc-ink-muted)] shrink-0">0</span>
       </button>
 
       <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Intelligence Artificielle</div>
@@ -5342,34 +5078,6 @@ function renderDashboardHtml(data) {
       <button type="button" onclick="switchView('facturation-ia')" id="nav-btn-facturation-ia" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
         <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 7v10m3-7.5c0-1.1-1.3-2-3-2s-3 .9-3 2 1.3 2 3 2 3 .9 3 2-1.3 2-3 2-3-.9-3-2"/></svg>
         <span class="nav-item-title font-semibold truncate">Facturation &amp; Quotas IA</span>
-      </button>
-
-      <button type="button" onclick="switchView('demandes-ia')" id="nav-btn-demandes-ia" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
-        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v8m-4-4h8M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-        <span class="nav-item-title font-semibold truncate">Demandes de crédits IA</span>
-      </button>
-
-      <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Boutiques &amp; Store</div>
-
-      <button type="button" onclick="switchView('gestion-boutiques')" id="nav-btn-gestion-boutiques" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
-        <span class="flex items-center gap-2.5 min-w-0">
-          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 9l1.5-5h15L21 9M4 9v10a2 2 0 002 2h12a2 2 0 002-2V9M9 21V13h6v8"/></svg>
-          <span class="nav-item-title font-semibold truncate">Gestion des Boutiques</span>
-        </span>
-        <span id="sidebar-gestion-boutiques-badge" class="hidden px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px] font-bold font-mono shrink-0 sc-keep-white">0</span>
-      </button>
-
-      <button type="button" onclick="switchView('obs-shops')" id="nav-btn-obs-shops" class="sidebar-nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
-        <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
-        <span class="nav-item-title font-semibold truncate">Observation Boutiques</span>
-      </button>
-
-      <button type="button" onclick="switchView('dkd-store')" id="nav-btn-dkd-store" class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl transition-all text-left cursor-pointer">
-        <span class="flex items-center gap-2.5 min-w-0">
-          <svg class="nav-item-icon w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12l1 13H5L6 7zM9 7V5a3 3 0 016 0v2"/></svg>
-          <span class="nav-item-title font-bold truncate">DKD store</span>
-        </span>
-        <span id="sidebar-dkd-sites-count" class="nav-item-count text-[10.5px] font-mono font-semibold text-[var(--sc-ink-muted)] shrink-0">0</span>
       </button>
 
       <div class="sidebar-cat-label px-2.5 pt-4 pb-1 text-[11px] font-semibold text-[var(--sc-ink-muted)]">Modération &amp; Support</div>
@@ -5566,7 +5274,7 @@ function renderDashboardHtml(data) {
             </div>
             <div>
               <div id="stat-total-users" class="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--sc-ink)] tabular-nums">${data.summary.totalUsers}</div>
-              <div class="text-xs text-[var(--sc-ink-muted)] mt-1">Comptes enregistrés dans D1</div>
+              <div class="text-xs text-[var(--sc-ink-muted)] mt-1 flex items-center gap-1.5 flex-wrap"><span>Comptes D1</span><span>·</span><button type="button" onclick="openUsersWithFilter('online')" class="font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"><span id="stat-online-users">${data.summary.onlineUsersCount || 0}</span> en ligne</button></div>
             </div>
           </div>
 
@@ -5618,9 +5326,17 @@ function renderDashboardHtml(data) {
               <h3 class="text-sm font-bold text-[var(--sc-ink)]">Consommation globale de l'infrastructure</h3>
               <p class="text-xs text-[var(--sc-ink-muted)] mt-0.5">Suivi temps réel des capacités Cloudflare D1 et R2</p>
             </div>
-            <span id="live-indicator-badge" class="text-xs font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5 shrink-0">
-              <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Synchronisation en direct
-            </span>
+            <div class="flex items-center gap-2 flex-wrap shrink-0">
+              <span id="live-indicator-badge" class="text-xs font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Chargement rapide actif
+              </span>
+              <button type="button" onclick="pollLiveStorageStats(true, true)" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] border border-[var(--sc-border)] text-[11px] font-bold text-[var(--sc-ink)] cursor-pointer transition-colors">
+                Scanner D1 &amp; R2
+              </button>
+              <button type="button" onclick="switchView('apps-monitor')" class="px-2.5 py-1 rounded-lg bg-[#16242E] dark:bg-[#C89B54] text-white dark:text-slate-950 text-[11px] font-bold cursor-pointer transition-opacity hover:opacity-90">
+                Veille des Applications →
+              </button>
+            </div>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
@@ -5654,6 +5370,18 @@ function renderDashboardHtml(data) {
               </div>
             </div>
           </div>
+        </div>
+
+        <!-- TOP CONSOMMATION STOCKAGE PAR UTILISATEUR (FUSIONNÉ DE STATISTIQUES) -->
+        <div class="neo-card p-5 space-y-3">
+          <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--sc-border)]">
+            <div>
+              <h3 class="text-sm font-bold text-[var(--sc-ink)]">Répartition du stockage par utilisateur</h3>
+              <p class="text-xs text-[var(--sc-ink-muted)] mt-0.5">Comptes consommant le plus d'espace — cliquez sur un utilisateur pour gérer son quota</p>
+            </div>
+            <button type="button" onclick="switchView('users')" class="text-xs font-bold text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] underline cursor-pointer shrink-0">Voir tous les comptes</button>
+          </div>
+          <div id="global-top-storage-users" class="divide-y divide-[var(--sc-border)] text-xs"></div>
         </div>
 
         <!-- BARRE DE RECHERCHE D1 / R2 -->
@@ -5700,272 +5428,219 @@ function renderDashboardHtml(data) {
 
       </div>
 
-    <!-- ================================================================== -->
-    <!-- VUE 2 : TOUT LES UTILISATEURS (DIVISÉE EN 2, COLONNES SCROLLABLES INDÉPENDANTES, PAGE FIXE) -->
-    <!-- ================================================================== -->
-    <div id="view-users" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
-      <!-- DEUX COLONNES SCROLLABLES INDÉPENDANTES (LA PAGE EXTÉRIEURE NE BOUGE PAS) -->
-      <div id="users-split-grid" class="mobile-split-grid grid grid-cols-1 md:grid-cols-12 gap-3 h-full min-h-0 overflow-hidden">
-        
-        <!-- COLONNE GAUCHE (4/12) : LISTE DES NOMS SCROLLABLE INDÉPENDANTE -->
-        <div class="mobile-master-pane md:col-span-4 neo-card h-full flex flex-col min-h-0 overflow-hidden">
-          <div class="p-2.5 border-b border-slate-800 shrink-0">
-            <input 
-              type="text" 
-              id="users-search-left" 
-              name="sc_nofill_users_left"
-              autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
-              data-lpignore="true" data-1p-ignore="true" data-form-type="other" data-no-autofill="1"
-              readonly onfocus="this.removeAttribute('readonly')"
-              placeholder="Filtrer nom, numéro, école..." 
-              oninput="filterUsersLeft()"
-              class="w-full bg-slate-900 text-slate-200 placeholder-slate-500 text-xs rounded-lg px-3 py-2 border border-slate-700 focus:outline-none focus:border-orange-500"
-            >
+
+      <!-- ================================================================ -->
+      <!-- VUE 1B : VEILLE DES APPLICATIONS STUDYCLOUD (LIVE & IA TOKENS)   -->
+      <!-- ================================================================ -->
+      <div id="view-apps-monitor" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
+        <div class="flex-1 overflow-y-auto space-y-4 pb-16 pr-0.5 overscroll-contain">
+
+          <!-- En-tête Veille des Applications -->
+          <div class="neo-card p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <h2 class="text-base sm:text-lg font-extrabold tracking-tight text-[var(--sc-ink)]">Veille des Applications StudyCloud</h2>
+                <span id="apps-monitor-updated-at" class="text-[11px] font-mono px-2 py-0.5 rounded-md bg-[var(--sc-surface-2)] text-[var(--sc-ink-muted)] border border-[var(--sc-border)]">En direct</span>
+              </div>
+              <p class="text-xs text-[var(--sc-ink-muted)] mt-1">
+                Vue consolidée et alignée de chaque application : utilisateurs connectés, volume de données, appels IA, tokens consommés et crédits facturés.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <div class="inline-flex rounded-xl bg-[var(--sc-surface-2)] p-1 border border-[var(--sc-border)] text-xs font-bold">
+                <button type="button" onclick="setAppsMonitorPeriod('all')" id="apps-period-all" class="px-2.5 py-1 rounded-lg bg-[#16242E] dark:bg-[#C89B54] text-white dark:text-slate-950 cursor-pointer transition">Tout</button>
+                <button type="button" onclick="setAppsMonitorPeriod('today')" id="apps-period-today" class="px-2.5 py-1 rounded-lg text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition">Aujourd'hui</button>
+                <button type="button" onclick="setAppsMonitorPeriod('7d')" id="apps-period-7d" class="px-2.5 py-1 rounded-lg text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition">7 jours</button>
+                <button type="button" onclick="setAppsMonitorPeriod('30d')" id="apps-period-30d" class="px-2.5 py-1 rounded-lg text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition">30 jours</button>
+              </div>
+              <input
+                type="text"
+                id="apps-monitor-search"
+                data-no-autofill="1"
+                autocomplete="off"
+                oninput="renderAppsMonitorTable()"
+                placeholder="Filtrer une application..."
+                class="w-44 sm:w-52 px-3 py-1.5 rounded-xl bg-[var(--sc-surface)] border border-[var(--sc-border)] text-xs text-[var(--sc-ink)] placeholder-[var(--sc-ink-muted)] focus:outline-none focus:border-[var(--sc-ink)]"
+              />
+              <button
+                type="button"
+                onclick="loadAppsMonitor(true)"
+                id="btn-refresh-apps-monitor"
+                class="px-3 py-1.5 rounded-xl bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] border border-[var(--sc-border)] text-xs font-bold text-[var(--sc-ink)] cursor-pointer transition flex items-center gap-1.5"
+              >
+                <span id="apps-monitor-spinner">↻</span>
+                <span>Actualiser</span>
+              </button>
+            </div>
           </div>
-          <!-- ÉLÉMENTS SCROLLABLES GAUCHE (UNIQUEMENT LA LISTE QUI DÉFILE) -->
-          <div id="users-left-list" class="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/60 text-xs font-medium overscroll-contain"></div>
+
+          <!-- 4 Cartes KPI Globales Veille -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div class="neo-card p-4 flex flex-col justify-between gap-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-[var(--sc-ink-muted)]">Connectés en direct</span>
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              </div>
+              <div>
+                <div id="apps-kpi-online" class="text-2xl sm:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">0</div>
+                <div id="apps-kpi-active24" class="text-[11px] text-[var(--sc-ink-muted)] mt-0.5">0 actif(s) sur 24h</div>
+              </div>
+            </div>
+
+            <div class="neo-card p-4 flex flex-col justify-between gap-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-[var(--sc-ink-muted)]">Appels IA cumulés</span>
+                <span class="text-xs font-mono text-[var(--sc-ink-muted)]">IA</span>
+              </div>
+              <div>
+                <div id="apps-kpi-ai-calls" class="text-2xl sm:text-3xl font-extrabold text-[var(--sc-ink)] tabular-nums">0</div>
+                <div class="text-[11px] text-[var(--sc-ink-muted)] mt-0.5">Requêtes IA toutes apps</div>
+              </div>
+            </div>
+
+            <div class="neo-card p-4 flex flex-col justify-between gap-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-[var(--sc-ink-muted)]">Tokens IA consommés</span>
+                <span class="text-xs font-mono text-[#C89B54]">TOK</span>
+              </div>
+              <div>
+                <div id="apps-kpi-ai-tokens" class="text-2xl sm:text-3xl font-extrabold text-[var(--sc-ink)] tabular-nums">0</div>
+                <div id="apps-kpi-ai-tokens-exact" class="text-[11px] text-[var(--sc-ink-muted)] mt-0.5 font-mono">0 tokens exacts</div>
+              </div>
+            </div>
+
+            <div class="neo-card p-4 flex flex-col justify-between gap-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-[var(--sc-ink-muted)]">Crédits IA facturés</span>
+                <span class="text-xs font-mono text-indigo-500">CRD</span>
+              </div>
+              <div>
+                <div id="apps-kpi-ai-credits" class="text-2xl sm:text-3xl font-extrabold text-[var(--sc-ink)] tabular-nums">0</div>
+                <div class="text-[11px] text-[var(--sc-ink-muted)] mt-0.5">Crédits débités sur la période</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tableau aligné des Applications StudyCloud -->
+          <div class="neo-card overflow-hidden">
+            <div class="px-4 sm:px-5 py-3 bg-[var(--sc-surface-2)] border-b border-[var(--sc-border)] flex items-center justify-between gap-2 flex-wrap">
+              <h3 class="text-xs sm:text-sm font-bold text-[var(--sc-ink)]">Tableau de veille par application</h3>
+              <span id="apps-monitor-count-label" class="text-[11px] text-[var(--sc-ink-muted)] font-mono">10 applications surveillées</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="responsive-admin-table w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-[var(--sc-surface-2)]/70 text-[10.5px] uppercase tracking-wider text-[var(--sc-ink-muted)] border-b border-[var(--sc-border)]">
+                    <th class="px-4 py-3 font-bold">Application</th>
+                    <th class="px-3 py-3 font-bold">Statut</th>
+                    <th class="px-3 py-3 font-bold text-right">Connectés / Actifs</th>
+                    <th class="px-3 py-3 font-bold">Données &amp; Usage</th>
+                    <th class="px-3 py-3 font-bold text-right">Appels IA</th>
+                    <th class="px-3 py-3 font-bold text-right">Tokens IA</th>
+                    <th class="px-3 py-3 font-bold text-right">Crédits IA</th>
+                    <th class="px-3 py-3 font-bold">Dernière activité</th>
+                    <th class="px-4 py-3 font-bold text-right">Détails</th>
+                  </tr>
+                </thead>
+                <tbody id="apps-monitor-tbody" class="divide-y divide-[var(--sc-border)]">
+                  <tr>
+                    <td colspan="9" class="px-4 py-10 text-center text-[var(--sc-ink-muted)]">Chargement de la veille des applications...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Panneau détail d'une application sélectionnée (Modèles IA + Top utilisateurs) -->
+          <div id="apps-monitor-detail-panel" class="hidden neo-card p-4 sm:p-5 space-y-4"></div>
+
+          <!-- Liste rapide des utilisateurs actuellement connectés -->
+          <div class="neo-card p-4 sm:p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2 pb-2 border-b border-[var(--sc-border)]">
+              <h3 class="text-xs sm:text-sm font-bold text-[var(--sc-ink)] flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span>Utilisateurs connectés en ce moment</span>
+              </h3>
+              <button type="button" onclick="openUsersWithFilter('online')" class="text-xs font-bold text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] underline cursor-pointer">Ouvrir dans Utilisateurs →</button>
+            </div>
+            <div id="apps-monitor-online-list" class="flex flex-wrap gap-2 text-xs text-[var(--sc-ink-muted)]">
+              <span>Chargement...</span>
+            </div>
+          </div>
+
         </div>
-
-        <!-- COLONNE DROITE (8/12) : DÉTAILS COMPLETS ET DONNÉES SCROLLABLES INDÉPENDANTS -->
-        <!-- ÉLÉMENTS SCROLLABLES DROITE (UNIQUEMENT LE CONTENU QUI DÉFILE) -->
-        <div class="mobile-detail-pane md:col-span-8 neo-card p-4 space-y-4 h-full min-h-0 overflow-y-auto overscroll-contain" id="user-details-right-panel"></div>
-
       </div>
-    </div>
 
-    <!-- ================================================================== -->
-    <!-- VUE 3 : DEMANDES DE STOCKAGE (NOUVEAU MENU : VALIDATION, REÇUS R2, HISTORIQUE & ABONNEMENTS) -->
-    <!-- ================================================================== -->
-    <div id="view-demandes" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
-      <!-- DEUX COLONNES SCROLLABLES INDÉPENDANTES (LA PAGE EXTÉRIEURE NE BOUGE PAS) -->
-      <div id="demandes-split-grid" class="mobile-split-grid grid grid-cols-1 md:grid-cols-12 gap-3 h-full min-h-0 overflow-hidden">
-        
-        <!-- COLONNE GAUCHE (4/12) : FILTRES, RECHERCHE ET LISTE DÉFILANTE -->
-        <div class="mobile-master-pane md:col-span-4 neo-card h-full flex flex-col min-h-0 overflow-hidden">
-          
-          <!-- Filtres onglets en haut -->
-          <div class="p-2.5 border-b border-slate-800 space-y-2 shrink-0">
-            <div class="grid grid-cols-2 gap-1 text-[11px] font-bold">
-              <button 
-                onclick="setDemandesTab('pending')" 
-                id="demande-tab-pending"
-                class="px-2 py-1.5 rounded-lg bg-orange-600 text-white flex items-center justify-between transition-all cursor-pointer shadow-sm"
-              >
-                <span>🟡 En attente</span>
-                <span id="tab-count-pending" class="px-1.5 py-0.2 rounded-full bg-black/30 text-[10px] font-mono">0</span>
-              </button>
-              <button 
-                onclick="setDemandesTab('active')" 
-                id="demande-tab-active"
-                class="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700/80 flex items-center justify-between transition-all cursor-pointer"
-              >
-                <span>🟢 Abonnés</span>
-                <span id="tab-count-active" class="px-1.5 py-0.2 rounded-full bg-black/30 text-[10px] font-mono">0</span>
-              </button>
-              <button 
-                onclick="setDemandesTab('cancelled')" 
-                id="demande-tab-cancelled"
-                class="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700/80 flex items-center justify-between transition-all cursor-pointer"
-              >
-                <span>🔴 Annulés</span>
-                <span id="tab-count-cancelled" class="px-1.5 py-0.2 rounded-full bg-black/30 text-[10px] font-mono">0</span>
-              </button>
-              <button 
-                onclick="setDemandesTab('all')" 
-                id="demande-tab-all"
-                class="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700/80 flex items-center justify-between transition-all cursor-pointer"
-              >
-                <span>👥 Tous</span>
-                <span id="tab-count-all" class="px-1.5 py-0.2 rounded-full bg-black/30 text-[10px] font-mono">0</span>
-              </button>
-            </div>
+      <!-- ================================================================== -->
+      <!-- VUE 2 : UTILISATEURS & QUOTAS (REGROUPEMENT, CONNEXIONS, SÉCURITÉ) -->
+      <!-- ================================================================== -->
+      <div id="view-users" class="hidden w-full h-full flex flex-col gap-2.5 min-h-0 overflow-hidden">
 
-            <!-- Barre de recherche -->
-            <div class="relative">
-              <input 
-                type="text" 
-                id="demandes-search-input" 
-                name="sc_nofill_demandes_search"
-                autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
-                data-lpignore="true" data-1p-ignore="true" data-form-type="other" data-no-autofill="1"
-                readonly onfocus="this.removeAttribute('readonly')"
-                placeholder="Rechercher nom, numéro, offre..." 
-                oninput="filterDemandesLeft()"
-                class="w-full bg-slate-900 text-slate-200 placeholder-slate-500 text-xs rounded-lg px-3 py-2 pl-8 border border-slate-700 focus:outline-none focus:border-orange-500"
-              >
-              <span class="absolute left-2.5 top-2.5 text-slate-500 text-xs">🔍</span>
-            </div>
-
-            <div class="flex items-center justify-between gap-2 text-[10px] text-slate-400">
-              <span id="demandes-filter-label" class="font-medium text-amber-400 truncate">Demandes en attente de validation</span>
-              <button type="button" onclick="bulkDeleteRejectedRequests('storage')" class="shrink-0 px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 font-bold cursor-pointer" title="Supprimer les demandes refusées/annulées">🧹 Nettoyer</button>
-            </div>
+        <!-- Barre supérieure compacte : Stockage de bienvenue global (fusionné depuis Distribution stockage) -->
+        <div class="neo-card px-3.5 py-2.5 shrink-0 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="px-2 py-1 rounded-lg bg-[var(--sc-accent-soft)] text-[#A16207] dark:text-[#D6A75E] text-xs font-bold shrink-0">Stockage bienvenue</span>
+            <span class="text-xs text-[var(--sc-ink-muted)] truncate">Quota gratuit automatique attribué à chaque nouvel utilisateur (R2 + D1 cumulés).</span>
           </div>
-
-          <!-- LISTE SCROLLABLE GAUCHE (PAGE FIXE, SEULE LA LISTE DÉFILE) -->
-          <div id="demandes-left-items-list" class="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/60 text-xs font-medium overscroll-contain"></div>
-        </div>
-
-        <!-- COLONNE DROITE (8/12) : DÉTAILS DEMANDE, REÇU R2, OPTIONS 3 TRAITS, ACTIONS ADMIN -->
-        <div class="mobile-detail-pane md:col-span-8 neo-card p-4 space-y-4 h-full min-h-0 overflow-y-auto overscroll-contain" id="demandes-right-detail-panel">
-          <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-20">
-            <div class="w-16 h-16 rounded-2xl bg-slate-800/60 text-3xl flex items-center justify-center mb-3">📥</div>
-            <h3 class="text-sm font-bold text-slate-300">Aucune demande ou abonnement sélectionné</h3>
-            <p class="text-xs text-slate-500 mt-1 max-w-sm">Choisissez un élément dans la colonne de gauche pour afficher les informations de l'étudiant, l'offre souscrite, le reçu de paiement et allouer le stockage.</p>
-          </div>
-        </div>
-
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- VUE : DEMANDES DE CRÉDITS IA (VALIDATION, REÇUS R2, ATTRIBUTION DE MOTS IA) -->
-    <!-- ================================================================== -->
-    <div id="view-demandes-ia" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
-      <!-- DEUX COLONNES SCROLLABLES INDÉPENDANTES (PAGE FIXE) -->
-      <div id="demandes-ia-split-grid" class="mobile-split-grid grid grid-cols-1 md:grid-cols-12 gap-3 h-full min-h-0 overflow-hidden">
-        
-        <!-- COLONNE GAUCHE (4/12) : FILTRES ONGLETS, RECHERCHE ET LISTE DÉFILANTE -->
-        <div class="mobile-master-pane md:col-span-4 neo-card h-full flex flex-col min-h-0 overflow-hidden">
-          
-          <!-- Filtres onglets en haut -->
-          <div class="p-2.5 border-b border-slate-800 space-y-2 shrink-0">
-            <div class="grid grid-cols-2 gap-1 text-[11px] font-bold">
-              <button 
-                onclick="setDemandesIaTab('pending')" 
-                id="demande-ia-tab-pending"
-                class="px-2 py-1.5 rounded-lg bg-orange-600 text-white flex items-center justify-between transition-all cursor-pointer shadow-sm"
-              >
-                <span>🟡 En attente</span>
-                <span id="tab-ia-count-pending" class="px-1.5 py-0.2 rounded-full bg-black/30 text-[10px] font-mono">0</span>
-              </button>
-              <button 
-                onclick="setDemandesIaTab('active')" 
-                id="demande-ia-tab-active"
-                class="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700/80 flex items-center justify-between transition-all cursor-pointer"
-              >
-                <span>🟢 Validés</span>
-                <span id="tab-ia-count-active" class="px-1.5 py-0.2 rounded-full bg-black/30 text-[10px] font-mono">0</span>
-              </button>
-              <button 
-                onclick="setDemandesIaTab('cancelled')" 
-                id="demande-ia-tab-cancelled"
-                class="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700/80 flex items-center justify-between transition-all cursor-pointer"
-              >
-                <span>🔴 Refusés</span>
-                <span id="tab-ia-count-cancelled" class="px-1.5 py-0.2 rounded-full bg-black/30 text-[10px] font-mono">0</span>
-              </button>
-              <button 
-                onclick="setDemandesIaTab('all')" 
-                id="demande-ia-tab-all"
-                class="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700/80 flex items-center justify-between transition-all cursor-pointer"
-              >
-                <span>👥 Tous</span>
-                <span id="tab-ia-count-all" class="px-1.5 py-0.2 rounded-full bg-black/30 text-[10px] font-mono">0</span>
-              </button>
-            </div>
-
-            <!-- Barre de recherche -->
-            <div class="relative">
-              <input 
-                type="text" 
-                id="demandes-ia-search-input" 
-                name="sc_nofill_demandes_ia_search"
-                autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
-                data-lpignore="true" data-1p-ignore="true" data-form-type="other" data-no-autofill="1"
-                readonly onfocus="this.removeAttribute('readonly')"
-                placeholder="Rechercher nom, numéro, pack IA..." 
-                oninput="filterDemandesIaLeft()"
-                class="w-full bg-slate-900 text-slate-200 placeholder-slate-500 text-xs rounded-lg px-3 py-2 pl-8 border border-slate-700 focus:outline-none focus:border-orange-500"
-              >
-              <span class="absolute left-2.5 top-2.5 text-slate-500 text-xs">🔍</span>
-            </div>
-
-            <div class="flex items-center justify-between gap-2 text-[10px] text-slate-400">
-              <span id="demandes-ia-filter-label" class="font-medium text-amber-400 truncate">Demandes de crédits IA en attente de validation</span>
-              <button type="button" onclick="bulkDeleteRejectedRequests('ai')" class="shrink-0 px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 font-bold cursor-pointer" title="Supprimer les demandes IA refusées">🧹 Nettoyer</button>
-            </div>
-          </div>
-
-          <!-- LISTE SCROLLABLE GAUCHE (PAGE FIXE, SEULE LA LISTE DÉFILE) -->
-          <div id="demandes-ia-left-items-list" class="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/60 text-xs font-medium overscroll-contain"></div>
-        </div>
-
-        <!-- COLONNE DROITE (8/12) : DÉTAILS DEMANDE IA, REÇU R2, VALIDATION & ALLOCATION -->
-        <div class="mobile-detail-pane md:col-span-8 neo-card p-4 space-y-4 h-full min-h-0 overflow-y-auto overscroll-contain" id="demandes-ia-right-detail-panel">
-          <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-20">
-            <div class="w-16 h-16 rounded-2xl bg-slate-800/60 text-3xl flex items-center justify-center mb-3">🤖</div>
-            <h3 class="text-sm font-bold text-slate-300">Aucune demande de crédits IA sélectionnée</h3>
-            <p class="text-xs text-slate-500 mt-1 max-w-sm">Choisissez un élément dans la colonne de gauche pour afficher les informations de l'étudiant, le pack IA souscrit, le reçu de paiement et allouer les crédits IA.</p>
-          </div>
-        </div>
-
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- VUE 4 : DISTRIBUTION DE STOCKAGE (ANCIEN : BIENVENUE 30 MO & AJUSTEMENT QUOTAS) -->
-    <!-- ================================================================== -->
-    <div id="view-distribution" class="hidden w-full h-full flex flex-col space-y-2 min-h-0 overflow-hidden">
-      
-      <!-- BANNIÈRE EN HAUT : PARAMÈTRES DU STOCKAGE DE BIENVENUE POUR TOUS -->
-      <div class="neo-card p-2.5 sm:p-3 bg-gradient-to-r from-slate-900 via-[#131b2e] to-slate-900 border-l-4 border-l-orange-500 shrink-0">
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div>
-            <h4 class="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5">
-              <span>🎁</span> Paramètres Globaux : Stockage de Bienvenue Automatique à l'Inscription
-            </h4>
-            <p class="text-[10px] text-slate-400 mt-0.5">Quota global attribué automatiquement à tout nouvel utilisateur (partagé librement entre fichiers et base de données, sans limiteur individuel). S'applique à tous les utilisateurs actuels et futurs.</p>
-          </div>
-
           <div class="flex items-center gap-2 flex-wrap shrink-0">
-            <div class="flex items-center gap-1 bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700">
-              <span class="text-[10px] text-slate-400 font-bold">Nouveau quota :</span>
-              <input type="number" id="global-cfg-total" class="w-20 bg-slate-900 text-orange-400 font-bold font-mono text-xs px-2 py-0.5 rounded border border-slate-600 text-center" value="${data.globalConfig?.default_welcome_total_mb ?? ((data.globalConfig?.default_welcome_r2_mb ?? 10) + (data.globalConfig?.default_welcome_d1_mb ?? 20))}" oninput="document.getElementById('users-welcome-input').value=this.value">
+            <div class="flex items-center gap-1.5 bg-[var(--sc-surface-2)] px-2.5 py-1 rounded-lg border border-[var(--sc-border)]">
+              <input type="number" id="global-cfg-total" class="w-16 bg-transparent text-[var(--sc-ink)] font-bold font-mono text-xs text-center outline-none" value="${data.globalConfig?.default_welcome_total_mb ?? ((data.globalConfig?.default_welcome_r2_mb ?? 10) + (data.globalConfig?.default_welcome_d1_mb ?? 20))}" oninput="var h=document.getElementById('users-welcome-input'); if(h) h.value=this.value;">
               <input type="hidden" id="users-welcome-input" value="${data.globalConfig?.default_welcome_total_mb ?? 30}">
-              <span class="text-[10px] text-slate-400 font-bold">Mo</span>
+              <span class="text-[11px] text-[var(--sc-ink-muted)] font-semibold">Mo</span>
             </div>
-
-            <button 
-              onclick="saveGlobalWelcomeConfig()" 
-              class="px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs rounded-lg transition-all shadow-md shadow-orange-600/20 active:scale-95 cursor-pointer flex items-center gap-1.5"
-            >
-              <span>💾</span> Enregistrer
-            </button>
-
-            <button 
-              onclick="applyWelcomeStorageToAllUsers()" 
-              class="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs rounded-lg transition-all shadow-md shadow-emerald-700/20 active:scale-95 cursor-pointer flex items-center gap-1.5"
-              title="Enregistre ET applique immédiatement à TOUS les utilisateurs existants et futurs"
-            >
-              <span>⚡</span> Appliquer à tous
-            </button>
+            <button type="button" onclick="saveGlobalWelcomeConfig()" class="px-2.5 py-1.5 rounded-lg bg-[#16242E] dark:bg-[#C89B54] text-white dark:text-slate-950 font-bold text-[11px] cursor-pointer hover:opacity-90 transition">Enregistrer</button>
+            <button type="button" onclick="applyWelcomeStorageToAllUsers()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer transition" title="Appliquer ce quota de bienvenue à tous les comptes existants et futurs">Appliquer à tous</button>
           </div>
+        </div>
+
+        <!-- Barre de regroupement des utilisateurs par statut + tri -->
+        <div class="neo-card px-3 py-2 shrink-0 flex flex-wrap items-center justify-between gap-2">
+          <div id="users-group-tabs" class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+            <button type="button" onclick="setUsersGroupFilter('all')" id="ugf-all" class="px-2.5 py-1 rounded-lg bg-[#16242E] dark:bg-[#C89B54] text-white dark:text-slate-950 cursor-pointer transition">Tous (<span id="ugf-cnt-all">0</span>)</button>
+            <button type="button" onclick="setUsersGroupFilter('online')" id="ugf-online" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition">En ligne (<span id="ugf-cnt-online">0</span>)</button>
+            <button type="button" onclick="setUsersGroupFilter('today')" id="ugf-today" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition">Actifs 24h (<span id="ugf-cnt-today">0</span>)</button>
+            <button type="button" onclick="setUsersGroupFilter('blocked')" id="ugf-blocked" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition">Bloqués / Verrouillés (<span id="ugf-cnt-blocked">0</span>)</button>
+            <button type="button" onclick="setUsersGroupFilter('passkey')" id="ugf-passkey" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition">Passkey (<span id="ugf-cnt-passkey">0</span>)</button>
+            <button type="button" onclick="setUsersGroupFilter('paid')" id="ugf-paid" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition">Payants (<span id="ugf-cnt-paid">0</span>)</button>
+            <button type="button" onclick="setUsersGroupFilter('pending')" id="ugf-pending" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition">Incomplets (<span id="ugf-cnt-pending">0</span>)</button>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <label for="users-sort-select" class="text-[11px] font-semibold text-[var(--sc-ink-muted)]">Trier :</label>
+            <select id="users-sort-select" onchange="filterUsersLeft()" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] border border-[var(--sc-border)] text-[11px] font-bold text-[var(--sc-ink)] outline-none cursor-pointer">
+              <option value="last_login">Dernière connexion (récent)</option>
+              <option value="created">Inscription (récent)</option>
+              <option value="storage">Stockage utilisé (élevé)</option>
+              <option value="name">Nom (A → Z)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- DEUX COLONNES SCROLLABLES INDÉPENDANTES -->
+        <div id="users-split-grid" class="mobile-split-grid grid grid-cols-1 md:grid-cols-12 gap-3 flex-1 min-h-0 overflow-hidden">
+
+          <!-- COLONNE GAUCHE (4/12) : RECHERCHE + LISTE UTILISATEURS -->
+          <div class="mobile-master-pane md:col-span-4 neo-card h-full flex flex-col min-h-0 overflow-hidden">
+            <div class="p-2.5 border-b border-[var(--sc-border)] shrink-0">
+              <input
+                type="text"
+                id="users-search-left"
+                name="sc_nofill_users_left"
+                autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+                data-lpignore="true" data-1p-ignore="true" data-form-type="other" data-no-autofill="1"
+                readonly onfocus="this.removeAttribute('readonly')"
+                placeholder="Rechercher nom, email, numéro, école..."
+                oninput="filterUsersLeft()"
+                class="w-full bg-[var(--sc-surface-2)] text-[var(--sc-ink)] placeholder-[var(--sc-ink-muted)] text-xs rounded-lg px-3 py-2 border border-[var(--sc-border)] focus:outline-none focus:border-[var(--sc-ink)]"
+              >
+            </div>
+            <div id="users-left-list" class="flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--sc-border)] text-xs font-medium overscroll-contain"></div>
+          </div>
+
+          <!-- COLONNE DROITE (8/12) : FICHE UTILISATEUR COMPLÈTE (CONNEXIONS, SÉCURITÉ, QUOTAS, IA, STOCKAGE) -->
+          <div class="mobile-detail-pane md:col-span-8 neo-card p-4 space-y-4 h-full min-h-0 overflow-y-auto overscroll-contain" id="user-details-right-panel"></div>
+
         </div>
       </div>
-
-      <!-- ÉCRAN DIVISÉ EN 2 POUR LA GESTION DES QUOTAS UTILISATEURS -->
-      <div id="distribution-split-grid" class="mobile-split-grid grid grid-cols-1 md:grid-cols-12 gap-3 flex-1 min-h-0 overflow-hidden">
-        <!-- COLONNE GAUCHE (4/12) : LISTE DES UTILISATEURS SCROLLABLE -->
-        <div class="mobile-master-pane md:col-span-4 neo-card h-full flex flex-col min-h-0 overflow-hidden">
-          <div class="p-2.5 border-b border-slate-800 flex items-center justify-between text-xs font-bold text-slate-400 shrink-0">
-            <span>Utilisateurs & Quotas</span>
-            <span class="text-[10px] font-mono text-orange-400">(${data.users.length})</span>
-          </div>
-          <!-- ÉLÉMENTS SCROLLABLES GAUCHE (UNIQUEMENT LA LISTE QUI DÉFILE) -->
-          <div id="distribution-users-left-list" class="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/60 text-xs overscroll-contain"></div>
-        </div>
-
-        <!-- COLONNE DROITE (8/12) : FORMULAIRE COMPLET D'AJUSTEMENT DU STOCKAGE SCROLLABLE -->
-        <!-- ÉLÉMENTS SCROLLABLES DROITE (UNIQUEMENT LE CONTENU QUI DÉFILE) -->
-        <div class="mobile-detail-pane md:col-span-8 neo-card p-4 space-y-4 h-full min-h-0 overflow-y-auto overscroll-contain" id="distribution-right-panel">
-          <div class="py-20 text-center text-slate-500 text-xs">
-            Sélectionnez un utilisateur sur la gauche pour afficher et ajuster son stockage de bienvenue ou son stockage payant.
-          </div>
-        </div>
-      </div>
-
-    </div>
 
     <!-- ================================================================== -->
     <!-- VUE 4 : MESSAGES DES UTILISATEURS, SUPPORT & ANNONCES              -->
@@ -6248,77 +5923,6 @@ function renderDashboardHtml(data) {
       </div>
     </div>
 
-    <!-- ================================================================== -->
-    <!-- VUE 5C : OBSERVATION BOUTIQUES & PRODUITS (MARKETPLACE)            -->
-    <!-- ================================================================== -->
-    <div id="view-obs-shops" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
-      <div class="flex-1 overflow-y-auto p-2 sm:p-3 space-y-4 pb-20">
-        <div class="neo-card p-4 border-l-4 border-l-orange-500 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div>
-            <h2 class="text-base font-black text-white flex items-center gap-2"><span>🏪</span> <span>Observation Boutiques &amp; Produits Marketplace</span></h2>
-            <p class="text-[11px] text-slate-400 mt-0.5">Observez tous les produits en vente, entrez dans chaque boutique, supprimez un produit avec motif ou bloquez une boutique en temps réel.</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2 text-xs">
-            <span class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-bold">Produits : <strong id="obs-shop-prods-total">0</strong></span>
-            <span class="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-300 font-bold">Boutiques : <strong id="obs-shop-shops-total">0</strong></span>
-            <span class="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-bold">Bloquées : <strong id="obs-shop-blocked-total">0</strong></span>
-            <button type="button" onclick="loadObsShops(1)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 cursor-pointer">🔄 Actualiser</button>
-          </div>
-        </div>
-
-        <div class="neo-card p-3 flex flex-wrap items-center gap-2.5">
-          <div class="flex items-center gap-1.5">
-            <button type="button" id="obs-shops-tab-products" onclick="switchObsShopsMode('products')" class="px-3 py-2 rounded-xl bg-orange-600 text-white text-xs font-extrabold cursor-pointer">🛍️ Tous les produits</button>
-            <button type="button" id="obs-shops-tab-shops" onclick="switchObsShopsMode('shops')" class="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-extrabold cursor-pointer">🏪 Liste des boutiques</button>
-          </div>
-          <input type="text" id="obs-shops-search" data-no-autofill="1" autocomplete="off" oninput="loadObsShops(1)" placeholder="Rechercher produit, boutique, nom vendeur, email..." class="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-orange-500" />
-          <select id="obs-shops-status" onchange="loadObsShops(1)" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
-            <option value="all">Tous les statuts</option>
-            <option value="active">Actifs</option>
-            <option value="hidden">Masqués</option>
-            <option value="quarantined">En quarantaine</option>
-            <option value="blocked">Boutiques bloquées</option>
-          </select>
-        </div>
-
-        <div id="obs-shop-selected-header" class="hidden"></div>
-        <div id="obs-shops-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
-        <div id="obs-shops-pagination" class="flex items-center justify-center gap-2"></div>
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- VUE 5D : OBSERVATION LIENS PUBLICS                                 -->
-    <!-- ================================================================== -->
-    <div id="view-obs-links" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
-      <div class="flex-1 overflow-y-auto p-2 sm:p-3 space-y-4 pb-20">
-        <div class="neo-card p-4 border-l-4 border-l-purple-500 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div>
-            <h2 class="text-base font-black text-white flex items-center gap-2"><span>🔗</span> <span>Observation Liens publics</span></h2>
-            <p class="text-[11px] text-slate-400 mt-0.5">Inspectez tous les liens partagés rendus publics, ouvrez leurs fichiers, repassez en privé, bloquez le passage public ou supprimez.</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2 text-xs">
-            <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">Publics : <strong id="obs-links-public">0</strong></span>
-            <span class="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-bold">Bloqués : <strong id="obs-links-blocked">0</strong></span>
-            <button type="button" onclick="loadObsLinks(1)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 cursor-pointer">🔄 Actualiser</button>
-          </div>
-        </div>
-
-        <div class="neo-card p-3 flex flex-wrap items-center gap-2.5">
-          <input type="text" id="obs-links-search" data-no-autofill="1" autocomplete="off" oninput="loadObsLinks(1)" placeholder="Rechercher par titre, code, nom auteur, email..." class="flex-1 min-w-[230px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-purple-500" />
-          <select id="obs-links-status" onchange="loadObsLinks(1)" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
-            <option value="all">Tous (publics + bloqués)</option>
-            <option value="public">Publics actifs</option>
-            <option value="blocked">Bloqués contre le mode public</option>
-            <option value="quarantined">En quarantaine</option>
-          </select>
-        </div>
-
-        <div id="obs-links-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
-        <div id="obs-links-pagination" class="flex items-center justify-center gap-2"></div>
-      </div>
-    </div>
-
     <!-- MODALES PARTAGÉES MODÉRATION & SUPPORT -->
     <div id="mod-preview-modal" class="hidden fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" onclick="if(event.target===this) closeModPreviewModal()">
       <div class="w-full max-w-4xl max-h-[90vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
@@ -6426,15 +6030,6 @@ function renderDashboardHtml(data) {
               </div>
             </label>
 
-            <!-- Interrupteur Bouton Payer manuellement dans l'application -->
-            <label class="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-900/90 border border-amber-500/40 cursor-pointer select-none hover:border-amber-400 transition">
-              <input type="checkbox" id="toggle-manual-receipt-enabled" onchange="savePaymentGatewayConfigAdmin()" class="w-4 h-4 accent-amber-500 cursor-pointer" ${pgManualChecked ? 'checked' : ''} />
-              <div>
-                <div class="text-[11px] font-extrabold text-amber-300 leading-tight">Bouton « Payer manuellement »</div>
-                <div id="manual-receipt-status-hint" class="text-[9.5px] font-bold ${pgManualChecked ? 'text-emerald-400' : 'text-rose-400'}">${pgManualChecked ? 'Visible dans StudyCloud' : 'Masqué dans StudyCloud'}</div>
-              </div>
-            </label>
-
             <button type="button" onclick="loadAdminPaymentsOverview()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-slate-700 cursor-pointer">
               🔄 Actualiser
             </button>
@@ -6484,7 +6079,7 @@ function renderDashboardHtml(data) {
         <div class="neo-card p-4 space-y-2.5">
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <h3 class="text-xs font-black text-white uppercase tracking-wider">📡 Répartition par réseau de paiement</h3>
-            <span class="text-[10px] text-slate-400">Wave · Orange Money · MTN MoMo · Cartes · Manuel</span>
+            <span class="text-[10px] text-slate-400">Wave · Orange Money · MTN MoMo · Cartes (Paystack)</span>
           </div>
           <div id="pay-network-breakdown" class="flex flex-wrap gap-2 text-xs text-slate-400">
             <span>Aucune transaction enregistrée pour le moment.</span>
@@ -7613,40 +7208,6 @@ function renderDashboardHtml(data) {
     <!-- ================================================================== -->
     <!-- VUE 7 : STATISTIQUES & MÉTRIQUES -->
     <!-- ================================================================== -->
-    <div id="view-statistiques" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
-      <div class="flex-1 overflow-y-auto p-4 space-y-4">
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div class="neo-card p-4 border-l-4 border-l-blue-500">
-            <div class="text-[10px] uppercase font-bold text-slate-400">Utilisateurs</div>
-            <div class="text-2xl font-black text-white mt-1">${data.summary.totalUsers}</div>
-            <div class="text-[10px] text-blue-400 mt-0.5">Comptes enregistrés</div>
-          </div>
-          <div class="neo-card p-4 border-l-4 border-l-orange-500">
-            <div class="text-[10px] uppercase font-bold text-slate-400">Stockage R2</div>
-            <div class="text-2xl font-black text-orange-400 mt-1">${data.summary.totalR2Formatted}</div>
-            <div class="text-[10px] text-slate-400 mt-0.5">Fichiers hébergés</div>
-          </div>
-          <div class="neo-card p-4 border-l-4 border-l-emerald-500">
-            <div class="text-[10px] uppercase font-bold text-slate-400">Stockage D1</div>
-            <div class="text-2xl font-black text-emerald-400 mt-1">${data.summary.totalD1Formatted}</div>
-            <div class="text-[10px] text-slate-400 mt-0.5">${data.summary.totalD1Rows} lignes SQL</div>
-          </div>
-          <div class="neo-card p-4 border-l-4 border-l-purple-500">
-            <div class="text-[10px] uppercase font-bold text-slate-400">Boutiques</div>
-            <div class="text-2xl font-black text-purple-400 mt-1">${(data.users || []).filter(u => (u && u.user && u.user.hasShop) || (u && u.hasShop)).length}</div>
-            <div class="text-[10px] text-slate-400 mt-0.5">Boutiques actives</div>
-          </div>
-        </div>
-
-        <div class="neo-card p-4 space-y-3">
-          <h3 class="text-xs font-bold text-white flex items-center gap-2"><span>📊</span> Répartition du Stockage par Utilisateur</h3>
-          <div class="divide-y divide-slate-800/60 text-xs">
-            ${data.users.slice(0, 20).map(item => '<div class="py-2 flex items-center gap-3"><div class="w-24 truncate font-bold text-white text-[11px]">' + item.user.name + '</div><div class="flex-1"><div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden"><div class="h-full bg-gradient-to-r from-orange-500 to-amber-400 rounded-full" style="width: ' + Math.max(1, Math.min(100, item.storage.net ? item.storage.net.usagePercentage : item.storage.usagePercentage)) + '%"></div></div></div><div class="text-[10px] font-mono text-orange-400 shrink-0 w-16 text-right">' + (item.storage.net ? item.storage.net.totalFormatted : item.storage.totalFormatted) + '</div><div class="text-[10px] text-slate-500 shrink-0 w-10 text-right">' + (item.storage.net ? item.storage.net.usagePercentage : item.storage.usagePercentage) + '%</div></div>').join('')}
-          </div>
-        </div>
-      </div>
-    </div>
-
     <!-- ================================================================== -->
     <!-- VUE 8 : INFORMATIONS PROFESSIONNELLES (GESTION PRO, CONTACTS & COMPTES MARCHANDS) -->
     <!-- ================================================================== -->
@@ -7661,7 +7222,7 @@ function renderDashboardHtml(data) {
               <span>Cartes d'Abonnement Stockage / IA &amp; Infos Pro</span>
             </h3>
             <p class="text-xs text-slate-400 mt-0.5">
-              Créez et pilotez vos cartes d'abonnement Stockage &amp; Crédits IA, la Carte Maîtresse dynamique, ainsi que vos coordonnées officielles et comptes de réception Mobile Money.
+              Créez et pilotez vos cartes d'abonnement Stockage &amp; Crédits IA, la Carte Maîtresse dynamique, ainsi que les coordonnées officielles de votre entreprise (paiements 100 % automatisés via Paystack).
             </p>
           </div>
           <div class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-orange-500/10 border border-orange-500/20 text-orange-400 text-xs font-bold shrink-0">
@@ -7928,599 +7489,8 @@ function renderDashboardHtml(data) {
           </div>
         </div>
 
-        <!-- BLOC 3 : COMPTES ET NUMÉROS DE PAIEMENT MOBILE (WAVE, ORANGE, MTN, MOOV DISTINCTS) -->
+        <!-- BLOC 3 : FORFAITS & CARTES D'ABONNEMENT (PAYSTACK) -->
         <div class="neo-card p-4 sm:p-5 space-y-4">
-          <div class="border-b border-slate-800 pb-3 flex items-center justify-between flex-wrap gap-2">
-            <div class="flex items-center gap-2 text-white font-bold text-xs sm:text-sm">
-              <span class="text-base">💳</span>
-              <span>Numéros Officiels pour Recevoir les Paiements Mobiles</span>
-            </div>
-            <span class="text-[10px] text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-full font-bold">
-              Affichés individuellement aux étudiants lors du réabonnement
-            </span>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            
-            <!-- 1. WAVE -->
-            <div class="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 border-t-4 border-t-blue-500 flex flex-col justify-between">
-              <div>
-                <!-- En-tête Réseau + Switch Activation Réseau -->
-                <div class="flex items-center justify-between pb-2 border-b border-slate-800/80">
-                  <span class="text-xs font-black uppercase text-blue-400 flex items-center gap-1.5">
-                    <span class="w-2 h-2 rounded-full bg-blue-500"></span> Wave
-                  </span>
-                  <div class="flex items-center gap-1.5">
-                    <label class="relative inline-flex items-center cursor-pointer select-none">
-                      <input 
-                        type="checkbox" 
-                        id="pro-wave-enabled" 
-                        ${cp.wave_enabled !== 0 ? 'checked' : ''} 
-                        onchange="togglePaymentSetting('wave_enabled', this.checked, 'pro-wave-enabled')" 
-                        class="sr-only peer"
-                      >
-                      <div class="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all peer-checked:bg-blue-600"></div>
-                      <span class="ml-1.5 text-[10px] font-bold ${cp.wave_enabled !== 0 ? 'text-blue-400' : 'text-slate-500'}" id="status-label-pro-wave-enabled">
-                        ${cp.wave_enabled !== 0 ? 'Actif' : 'Inactif'}
-                      </span>
-                    </label>
-                    <div id="spinner-pro-wave-enabled" class="text-xs"></div>
-                  </div>
-                </div>
-
-                <!-- Options d'affichage : Numéro et/ou Image -->
-                <div class="bg-slate-900/90 rounded-xl p-2 border border-slate-800 my-2 space-y-1">
-                  <span class="text-[9px] font-black uppercase tracking-wider text-slate-400 block">
-                    Affichage aux étudiants :
-                  </span>
-                  <div class="flex flex-col gap-1">
-                    <label class="flex items-center justify-between cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition">
-                      <span class="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-                        <span>📞</span> Afficher le numéro
-                      </span>
-                      <div class="flex items-center gap-1">
-                        <input 
-                          type="checkbox" 
-                          id="pro-wave-show-number" 
-                          ${cp.wave_show_number !== 0 ? 'checked' : ''} 
-                          onchange="togglePaymentSetting('wave_show_number', this.checked, 'pro-wave-show-number')" 
-                          class="rounded border-slate-700 text-blue-600 focus:ring-0 cursor-pointer h-3.5 w-3.5"
-                        >
-                        <div id="spinner-pro-wave-show-number" class="text-[10px]"></div>
-                      </div>
-                    </label>
-                    <label class="flex items-center justify-between cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition">
-                      <span class="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-                        <span>🖼️</span> Afficher la carte / QR
-                      </span>
-                      <div class="flex items-center gap-1">
-                        <input 
-                          type="checkbox" 
-                          id="pro-wave-show-image" 
-                          ${cp.wave_show_image !== 0 ? 'checked' : ''} 
-                          onchange="togglePaymentSetting('wave_show_image', this.checked, 'pro-wave-show-image')" 
-                          class="rounded border-slate-700 text-blue-600 focus:ring-0 cursor-pointer h-3.5 w-3.5"
-                        >
-                        <div id="spinner-pro-wave-show-image" class="text-[10px]"></div>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-
-                <!-- Champs Numéro & Titulaire -->
-                <div class="space-y-1">
-                  <label class="text-[10px] text-slate-400 block font-bold">Numéro Wave :</label>
-                  <div class="relative group cursor-pointer" onclick="openFieldEditModal('pro-wave-number', 'Numéro Wave de réception', 'wave_number', 'text')">
-                    <input 
-                      type="text" 
-                      id="pro-wave-number" 
-                      value="${safeAttr(cp.wave_number, "+225 07 00 00 00 00")}"
-                      placeholder="+225 07 00 00 00 00" 
-                      readonly
-                      class="w-full bg-slate-900 text-white font-mono text-xs rounded-xl px-3 py-2 pr-14 border border-slate-700 hover:border-blue-500/60 transition cursor-pointer select-none font-bold"
-                    >
-                    <div id="spinner-pro-wave-number" class="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center text-xs pointer-events-none">
-                      <span class="text-slate-500 group-hover:text-blue-400 transition text-xs">✏️</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="space-y-1 mt-2">
-                  <label class="text-[10px] text-slate-400 block font-bold">Titulaire affiché :</label>
-                  <div class="relative group cursor-pointer" onclick="openFieldEditModal('pro-wave-name', 'Nom du Titulaire Wave', 'wave_name', 'text')">
-                    <input 
-                      type="text" 
-                      id="pro-wave-name" 
-                      value="${safeAttr(cp.wave_name, "StudyCloud CI")}"
-                      placeholder="Ex: StudyCloud CI" 
-                      readonly
-                      class="w-full bg-slate-900 text-slate-300 text-xs rounded-xl px-3 py-2 pr-14 border border-slate-700 hover:border-blue-500/60 transition cursor-pointer select-none"
-                    >
-                    <div id="spinner-pro-wave-name" class="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center text-xs pointer-events-none">
-                      <span class="text-slate-500 group-hover:text-blue-400 transition text-xs">✏️</span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- ZONE IMAGE CARTE COMMERÇANT / QR CODE (R2) -->
-                <div class="mt-2.5 pt-2 border-t border-slate-800 space-y-1.5">
-                  <div class="flex items-center justify-between">
-                    <label class="text-[10px] font-bold text-slate-300 flex items-center gap-1">
-                      <span>🏷️</span>
-                      <span>Carte Commerçant / QR :</span>
-                    </label>
-                    <div id="spinner-pro-wave-image" class="text-[10px]"></div>
-                  </div>
-
-                  <input type="file" id="file-pro-wave" accept="image/*" class="hidden" onchange="uploadPaymentImage('wave', event)">
-
-                  <div id="container-img-wave">
-                    ${cp.wave_image_url ? `
-                      <div class="relative group rounded-xl overflow-hidden border border-slate-700 bg-slate-900">
-                        <img src="${safeAttr(cp.wave_image_url)}" alt="Carte Wave" class="w-full h-24 object-contain bg-slate-950 p-1 cursor-pointer" onclick="openImageZoomModal('${safeAttr(cp.wave_image_url)}', 'Carte Commerçant / QR Wave')" />
-                        <div class="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                          <button type="button" onclick="document.getElementById('file-pro-wave').click()" class="px-2 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded text-[10px] font-bold shadow cursor-pointer">
-                            Changer
-                          </button>
-                          <button type="button" onclick="deletePaymentImage('wave')" class="px-2 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-[10px] font-bold shadow cursor-pointer">
-                            Supprimer
-                          </button>
-                        </div>
-                      </div>
-                    ` : `
-                      <button type="button" onclick="document.getElementById('file-pro-wave').click()" class="w-full py-2.5 px-2 border-2 border-dashed border-slate-700 hover:border-blue-500/60 rounded-xl bg-slate-900/60 hover:bg-slate-900 text-slate-400 hover:text-blue-300 flex flex-col items-center justify-center gap-1 transition cursor-pointer text-center">
-                        <span class="text-base">📸</span>
-                        <span class="text-[10px] font-bold">+ Ajouter Carte / QR</span>
-                        <span class="text-[8px] text-slate-500">PNG, JPG, WEBP (R2)</span>
-                      </button>
-                    `}
-                  </div>
-                </div>
-
-              </div>
-            </div>
-
-            <!-- 2. ORANGE MONEY -->
-            <div class="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 border-t-4 border-t-orange-500 flex flex-col justify-between">
-              <div>
-                <!-- En-tête Réseau + Switch Activation Réseau -->
-                <div class="flex items-center justify-between pb-2 border-b border-slate-800/80">
-                  <span class="text-xs font-black uppercase text-orange-400 flex items-center gap-1.5">
-                    <span class="w-2 h-2 rounded-full bg-orange-500"></span> Orange Money
-                  </span>
-                  <div class="flex items-center gap-1.5">
-                    <label class="relative inline-flex items-center cursor-pointer select-none">
-                      <input 
-                        type="checkbox" 
-                        id="pro-orange-enabled" 
-                        ${cp.orange_enabled !== 0 ? 'checked' : ''} 
-                        onchange="togglePaymentSetting('orange_enabled', this.checked, 'pro-orange-enabled')" 
-                        class="sr-only peer"
-                      >
-                      <div class="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all peer-checked:bg-orange-600"></div>
-                      <span class="ml-1.5 text-[10px] font-bold ${cp.orange_enabled !== 0 ? 'text-orange-400' : 'text-slate-500'}" id="status-label-pro-orange-enabled">
-                        ${cp.orange_enabled !== 0 ? 'Actif' : 'Inactif'}
-                      </span>
-                    </label>
-                    <div id="spinner-pro-orange-enabled" class="text-xs"></div>
-                  </div>
-                </div>
-
-                <!-- Options d'affichage : Numéro et/ou Image -->
-                <div class="bg-slate-900/90 rounded-xl p-2 border border-slate-800 my-2 space-y-1">
-                  <span class="text-[9px] font-black uppercase tracking-wider text-slate-400 block">
-                    Affichage aux étudiants :
-                  </span>
-                  <div class="flex flex-col gap-1">
-                    <label class="flex items-center justify-between cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition">
-                      <span class="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-                        <span>📞</span> Afficher le numéro
-                      </span>
-                      <div class="flex items-center gap-1">
-                        <input 
-                          type="checkbox" 
-                          id="pro-orange-show-number" 
-                          ${cp.orange_show_number !== 0 ? 'checked' : ''} 
-                          onchange="togglePaymentSetting('orange_show_number', this.checked, 'pro-orange-show-number')" 
-                          class="rounded border-slate-700 text-orange-600 focus:ring-0 cursor-pointer h-3.5 w-3.5"
-                        >
-                        <div id="spinner-pro-orange-show-number" class="text-[10px]"></div>
-                      </div>
-                    </label>
-                    <label class="flex items-center justify-between cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition">
-                      <span class="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-                        <span>🖼️</span> Afficher la carte / QR
-                      </span>
-                      <div class="flex items-center gap-1">
-                        <input 
-                          type="checkbox" 
-                          id="pro-orange-show-image" 
-                          ${cp.orange_show_image !== 0 ? 'checked' : ''} 
-                          onchange="togglePaymentSetting('orange_show_image', this.checked, 'pro-orange-show-image')" 
-                          class="rounded border-slate-700 text-orange-600 focus:ring-0 cursor-pointer h-3.5 w-3.5"
-                        >
-                        <div id="spinner-pro-orange-show-image" class="text-[10px]"></div>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-
-                <!-- Champs Numéro & Titulaire -->
-                <div class="space-y-1">
-                  <label class="text-[10px] text-slate-400 block font-bold">Numéro Orange :</label>
-                  <div class="relative group cursor-pointer" onclick="openFieldEditModal('pro-orange-number', 'Numéro Orange de réception', 'orange_number', 'text')">
-                    <input 
-                      type="text" 
-                      id="pro-orange-number" 
-                      value="${safeAttr(cp.orange_number, "+225 07 00 00 00 00")}"
-                      placeholder="+225 07 00 00 00 00" 
-                      readonly
-                      class="w-full bg-slate-900 text-white font-mono text-xs rounded-xl px-3 py-2 pr-14 border border-slate-700 hover:border-orange-500/60 transition cursor-pointer select-none font-bold"
-                    >
-                    <div id="spinner-pro-orange-number" class="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center text-xs pointer-events-none">
-                      <span class="text-slate-500 group-hover:text-orange-400 transition text-xs">✏️</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="space-y-1 mt-2">
-                  <label class="text-[10px] text-slate-400 block font-bold">Titulaire affiché :</label>
-                  <div class="relative group cursor-pointer" onclick="openFieldEditModal('pro-orange-name', 'Nom du Titulaire Orange', 'orange_name', 'text')">
-                    <input 
-                      type="text" 
-                      id="pro-orange-name" 
-                      value="${safeAttr(cp.orange_name, "Orange Money Côte d'Ivoire")}"
-                      placeholder="Ex: Orange Money CI" 
-                      readonly
-                      class="w-full bg-slate-900 text-slate-300 text-xs rounded-xl px-3 py-2 pr-14 border border-slate-700 hover:border-orange-500/60 transition cursor-pointer select-none"
-                    >
-                    <div id="spinner-pro-orange-name" class="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center text-xs pointer-events-none">
-                      <span class="text-slate-500 group-hover:text-orange-400 transition text-xs">✏️</span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- ZONE IMAGE CARTE COMMERÇANT / QR CODE (R2) -->
-                <div class="mt-2.5 pt-2 border-t border-slate-800 space-y-1.5">
-                  <div class="flex items-center justify-between">
-                    <label class="text-[10px] font-bold text-slate-300 flex items-center gap-1">
-                      <span>🏷️</span>
-                      <span>Carte Commerçant / QR :</span>
-                    </label>
-                    <div id="spinner-pro-orange-image" class="text-[10px]"></div>
-                  </div>
-
-                  <input type="file" id="file-pro-orange" accept="image/*" class="hidden" onchange="uploadPaymentImage('orange', event)">
-
-                  <div id="container-img-orange">
-                    ${cp.orange_image_url ? `
-                      <div class="relative group rounded-xl overflow-hidden border border-slate-700 bg-slate-900">
-                        <img src="${safeAttr(cp.orange_image_url)}" alt="Carte Orange" class="w-full h-24 object-contain bg-slate-950 p-1 cursor-pointer" onclick="openImageZoomModal('${safeAttr(cp.orange_image_url)}', 'Carte Commerçant / QR Orange Money')" />
-                        <div class="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                          <button type="button" onclick="document.getElementById('file-pro-orange').click()" class="px-2 py-1 bg-orange-600 hover:bg-orange-500 text-white rounded text-[10px] font-bold shadow cursor-pointer">
-                            Changer
-                          </button>
-                          <button type="button" onclick="deletePaymentImage('orange')" class="px-2 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-[10px] font-bold shadow cursor-pointer">
-                            Supprimer
-                          </button>
-                        </div>
-                      </div>
-                    ` : `
-                      <button type="button" onclick="document.getElementById('file-pro-orange').click()" class="w-full py-2.5 px-2 border-2 border-dashed border-slate-700 hover:border-orange-500/60 rounded-xl bg-slate-900/60 hover:bg-slate-900 text-slate-400 hover:text-orange-300 flex flex-col items-center justify-center gap-1 transition cursor-pointer text-center">
-                        <span class="text-base">📸</span>
-                        <span class="text-[10px] font-bold">+ Ajouter Carte / QR</span>
-                        <span class="text-[8px] text-slate-500">PNG, JPG, WEBP (R2)</span>
-                      </button>
-                    `}
-                  </div>
-                </div>
-
-              </div>
-            </div>
-
-            <!-- 3. MTN MONEY -->
-            <div class="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 border-t-4 border-t-yellow-500 flex flex-col justify-between">
-              <div>
-                <!-- En-tête Réseau + Switch Activation Réseau -->
-                <div class="flex items-center justify-between pb-2 border-b border-slate-800/80">
-                  <span class="text-xs font-black uppercase text-yellow-400 flex items-center gap-1.5">
-                    <span class="w-2 h-2 rounded-full bg-yellow-500"></span> MTN Money
-                  </span>
-                  <div class="flex items-center gap-1.5">
-                    <label class="relative inline-flex items-center cursor-pointer select-none">
-                      <input 
-                        type="checkbox" 
-                        id="pro-mtn-enabled" 
-                        ${cp.mtn_enabled !== 0 ? 'checked' : ''} 
-                        onchange="togglePaymentSetting('mtn_enabled', this.checked, 'pro-mtn-enabled')" 
-                        class="sr-only peer"
-                      >
-                      <div class="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all peer-checked:bg-yellow-600"></div>
-                      <span class="ml-1.5 text-[10px] font-bold ${cp.mtn_enabled !== 0 ? 'text-yellow-400' : 'text-slate-500'}" id="status-label-pro-mtn-enabled">
-                        ${cp.mtn_enabled !== 0 ? 'Actif' : 'Inactif'}
-                      </span>
-                    </label>
-                    <div id="spinner-pro-mtn-enabled" class="text-xs"></div>
-                  </div>
-                </div>
-
-                <!-- Options d'affichage : Numéro et/ou Image -->
-                <div class="bg-slate-900/90 rounded-xl p-2 border border-slate-800 my-2 space-y-1">
-                  <span class="text-[9px] font-black uppercase tracking-wider text-slate-400 block">
-                    Affichage aux étudiants :
-                  </span>
-                  <div class="flex flex-col gap-1">
-                    <label class="flex items-center justify-between cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition">
-                      <span class="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-                        <span>📞</span> Afficher le numéro
-                      </span>
-                      <div class="flex items-center gap-1">
-                        <input 
-                          type="checkbox" 
-                          id="pro-mtn-show-number" 
-                          ${cp.mtn_show_number !== 0 ? 'checked' : ''} 
-                          onchange="togglePaymentSetting('mtn_show_number', this.checked, 'pro-mtn-show-number')" 
-                          class="rounded border-slate-700 text-yellow-600 focus:ring-0 cursor-pointer h-3.5 w-3.5"
-                        >
-                        <div id="spinner-pro-mtn-show-number" class="text-[10px]"></div>
-                      </div>
-                    </label>
-                    <label class="flex items-center justify-between cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition">
-                      <span class="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-                        <span>🖼️</span> Afficher la carte / QR
-                      </span>
-                      <div class="flex items-center gap-1">
-                        <input 
-                          type="checkbox" 
-                          id="pro-mtn-show-image" 
-                          ${cp.mtn_show_image !== 0 ? 'checked' : ''} 
-                          onchange="togglePaymentSetting('mtn_show_image', this.checked, 'pro-mtn-show-image')" 
-                          class="rounded border-slate-700 text-yellow-600 focus:ring-0 cursor-pointer h-3.5 w-3.5"
-                        >
-                        <div id="spinner-pro-mtn-show-image" class="text-[10px]"></div>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-
-                <!-- Champs Numéro & Titulaire -->
-                <div class="space-y-1">
-                  <label class="text-[10px] text-slate-400 block font-bold">Numéro MTN :</label>
-                  <div class="relative group cursor-pointer" onclick="openFieldEditModal('pro-mtn-number', 'Numéro MTN de réception', 'mtn_number', 'text')">
-                    <input 
-                      type="text" 
-                      id="pro-mtn-number" 
-                      value="${safeAttr(cp.mtn_number, "+225 05 00 00 00 00")}"
-                      placeholder="+225 05 00 00 00 00" 
-                      readonly
-                      class="w-full bg-slate-900 text-white font-mono text-xs rounded-xl px-3 py-2 pr-14 border border-slate-700 hover:border-yellow-500/60 transition cursor-pointer select-none font-bold"
-                    >
-                    <div id="spinner-pro-mtn-number" class="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center text-xs pointer-events-none">
-                      <span class="text-slate-500 group-hover:text-yellow-400 transition text-xs">✏️</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="space-y-1 mt-2">
-                  <label class="text-[10px] text-slate-400 block font-bold">Titulaire affiché :</label>
-                  <div class="relative group cursor-pointer" onclick="openFieldEditModal('pro-mtn-name', 'Nom du Titulaire MTN Money', 'mtn_name', 'text')">
-                    <input 
-                      type="text" 
-                      id="pro-mtn-name" 
-                      value="${safeAttr(cp.mtn_name, "MTN Mobile Money CI")}"
-                      placeholder="Ex: MTN Money CI" 
-                      readonly
-                      class="w-full bg-slate-900 text-slate-300 text-xs rounded-xl px-3 py-2 pr-14 border border-slate-700 hover:border-yellow-500/60 transition cursor-pointer select-none"
-                    >
-                    <div id="spinner-pro-mtn-name" class="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center text-xs pointer-events-none">
-                      <span class="text-slate-500 group-hover:text-yellow-400 transition text-xs">✏️</span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- ZONE IMAGE CARTE COMMERÇANT / QR CODE (R2) -->
-                <div class="mt-2.5 pt-2 border-t border-slate-800 space-y-1.5">
-                  <div class="flex items-center justify-between">
-                    <label class="text-[10px] font-bold text-slate-300 flex items-center gap-1">
-                      <span>🏷️</span>
-                      <span>Carte Commerçant / QR :</span>
-                    </label>
-                    <div id="spinner-pro-mtn-image" class="text-[10px]"></div>
-                  </div>
-
-                  <input type="file" id="file-pro-mtn" accept="image/*" class="hidden" onchange="uploadPaymentImage('mtn', event)">
-
-                  <div id="container-img-mtn">
-                    ${cp.mtn_image_url ? `
-                      <div class="relative group rounded-xl overflow-hidden border border-slate-700 bg-slate-900">
-                        <img src="${safeAttr(cp.mtn_image_url)}" alt="Carte MTN" class="w-full h-24 object-contain bg-slate-950 p-1 cursor-pointer" onclick="openImageZoomModal('${safeAttr(cp.mtn_image_url)}', 'Carte Commerçant / QR MTN Money')" />
-                        <div class="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                          <button type="button" onclick="document.getElementById('file-pro-mtn').click()" class="px-2 py-1 bg-yellow-600 hover:bg-yellow-500 text-white rounded text-[10px] font-bold shadow cursor-pointer">
-                            Changer
-                          </button>
-                          <button type="button" onclick="deletePaymentImage('mtn')" class="px-2 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-[10px] font-bold shadow cursor-pointer">
-                            Supprimer
-                          </button>
-                        </div>
-                      </div>
-                    ` : `
-                      <button type="button" onclick="document.getElementById('file-pro-mtn').click()" class="w-full py-2.5 px-2 border-2 border-dashed border-slate-700 hover:border-yellow-500/60 rounded-xl bg-slate-900/60 hover:bg-slate-900 text-slate-400 hover:text-yellow-300 flex flex-col items-center justify-center gap-1 transition cursor-pointer text-center">
-                        <span class="text-base">📸</span>
-                        <span class="text-[10px] font-bold">+ Ajouter Carte / QR</span>
-                        <span class="text-[8px] text-slate-500">PNG, JPG, WEBP (R2)</span>
-                      </button>
-                    `}
-                  </div>
-                </div>
-
-              </div>
-            </div>
-
-            <!-- 4. MOOV MONEY -->
-            <div class="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 border-t-4 border-t-emerald-500 flex flex-col justify-between">
-              <div>
-                <!-- En-tête Réseau + Switch Activation Réseau -->
-                <div class="flex items-center justify-between pb-2 border-b border-slate-800/80">
-                  <span class="text-xs font-black uppercase text-emerald-400 flex items-center gap-1.5">
-                    <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Moov Money
-                  </span>
-                  <div class="flex items-center gap-1.5">
-                    <label class="relative inline-flex items-center cursor-pointer select-none">
-                      <input 
-                        type="checkbox" 
-                        id="pro-moov-enabled" 
-                        ${cp.moov_enabled !== 0 ? 'checked' : ''} 
-                        onchange="togglePaymentSetting('moov_enabled', this.checked, 'pro-moov-enabled')" 
-                        class="sr-only peer"
-                      >
-                      <div class="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all peer-checked:bg-emerald-600"></div>
-                      <span class="ml-1.5 text-[10px] font-bold ${cp.moov_enabled !== 0 ? 'text-emerald-400' : 'text-slate-500'}" id="status-label-pro-moov-enabled">
-                        ${cp.moov_enabled !== 0 ? 'Actif' : 'Inactif'}
-                      </span>
-                    </label>
-                    <div id="spinner-pro-moov-enabled" class="text-xs"></div>
-                  </div>
-                </div>
-
-                <!-- Options d'affichage : Numéro et/ou Image -->
-                <div class="bg-slate-900/90 rounded-xl p-2 border border-slate-800 my-2 space-y-1">
-                  <span class="text-[9px] font-black uppercase tracking-wider text-slate-400 block">
-                    Affichage aux étudiants :
-                  </span>
-                  <div class="flex flex-col gap-1">
-                    <label class="flex items-center justify-between cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition">
-                      <span class="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-                        <span>📞</span> Afficher le numéro
-                      </span>
-                      <div class="flex items-center gap-1">
-                        <input 
-                          type="checkbox" 
-                          id="pro-moov-show-number" 
-                          ${cp.moov_show_number !== 0 ? 'checked' : ''} 
-                          onchange="togglePaymentSetting('moov_show_number', this.checked, 'pro-moov-show-number')" 
-                          class="rounded border-slate-700 text-emerald-600 focus:ring-0 cursor-pointer h-3.5 w-3.5"
-                        >
-                        <div id="spinner-pro-moov-show-number" class="text-[10px]"></div>
-                      </div>
-                    </label>
-                    <label class="flex items-center justify-between cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition">
-                      <span class="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-                        <span>🖼️</span> Afficher la carte / QR
-                      </span>
-                      <div class="flex items-center gap-1">
-                        <input 
-                          type="checkbox" 
-                          id="pro-moov-show-image" 
-                          ${cp.moov_show_image !== 0 ? 'checked' : ''} 
-                          onchange="togglePaymentSetting('moov_show_image', this.checked, 'pro-moov-show-image')" 
-                          class="rounded border-slate-700 text-emerald-600 focus:ring-0 cursor-pointer h-3.5 w-3.5"
-                        >
-                        <div id="spinner-pro-moov-show-image" class="text-[10px]"></div>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-
-                <!-- Champs Numéro & Titulaire -->
-                <div class="space-y-1">
-                  <label class="text-[10px] text-slate-400 block font-bold">Numéro Moov :</label>
-                  <div class="relative group cursor-pointer" onclick="openFieldEditModal('pro-moov-number', 'Numéro Moov de réception', 'moov_number', 'text')">
-                    <input 
-                      type="text" 
-                      id="pro-moov-number" 
-                      value="${safeAttr(cp.moov_number, "+225 01 00 00 00 00")}"
-                      placeholder="+225 01 00 00 00 00" 
-                      readonly
-                      class="w-full bg-slate-900 text-white font-mono text-xs rounded-xl px-3 py-2 pr-14 border border-slate-700 hover:border-emerald-500/60 transition cursor-pointer select-none font-bold"
-                    >
-                    <div id="spinner-pro-moov-number" class="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center text-xs pointer-events-none">
-                      <span class="text-slate-500 group-hover:text-emerald-400 transition text-xs">✏️</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="space-y-1 mt-2">
-                  <label class="text-[10px] text-slate-400 block font-bold">Titulaire affiché :</label>
-                  <div class="relative group cursor-pointer" onclick="openFieldEditModal('pro-moov-name', 'Nom du Titulaire Moov Money', 'moov_name', 'text')">
-                    <input 
-                      type="text" 
-                      id="pro-moov-name" 
-                      value="${safeAttr(cp.moov_name, "Moov Money Côte d'Ivoire")}"
-                      placeholder="Ex: Moov Money CI" 
-                      readonly
-                      class="w-full bg-slate-900 text-slate-300 text-xs rounded-xl px-3 py-2 pr-14 border border-slate-700 hover:border-emerald-500/60 transition cursor-pointer select-none"
-                    >
-                    <div id="spinner-pro-moov-name" class="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center text-xs pointer-events-none">
-                      <span class="text-slate-500 group-hover:text-emerald-400 transition text-xs">✏️</span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- ZONE IMAGE CARTE COMMERÇANT / QR CODE (R2) -->
-                <div class="mt-2.5 pt-2 border-t border-slate-800 space-y-1.5">
-                  <div class="flex items-center justify-between">
-                    <label class="text-[10px] font-bold text-slate-300 flex items-center gap-1">
-                      <span>🏷️</span>
-                      <span>Carte Commerçant / QR :</span>
-                    </label>
-                    <div id="spinner-pro-moov-image" class="text-[10px]"></div>
-                  </div>
-
-                  <input type="file" id="file-pro-moov" accept="image/*" class="hidden" onchange="uploadPaymentImage('moov', event)">
-
-                  <div id="container-img-moov">
-                    ${cp.moov_image_url ? `
-                      <div class="relative group rounded-xl overflow-hidden border border-slate-700 bg-slate-900">
-                        <img src="${safeAttr(cp.moov_image_url)}" alt="Carte Moov" class="w-full h-24 object-contain bg-slate-950 p-1 cursor-pointer" onclick="openImageZoomModal('${safeAttr(cp.moov_image_url)}', 'Carte Commerçant / QR Moov Money')" />
-                        <div class="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                          <button type="button" onclick="document.getElementById('file-pro-moov').click()" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[10px] font-bold shadow cursor-pointer">
-                            Changer
-                          </button>
-                          <button type="button" onclick="deletePaymentImage('moov')" class="px-2 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-[10px] font-bold shadow cursor-pointer">
-                            Supprimer
-                          </button>
-                        </div>
-                      </div>
-                    ` : `
-                      <button type="button" onclick="document.getElementById('file-pro-moov').click()" class="w-full py-2.5 px-2 border-2 border-dashed border-slate-700 hover:border-emerald-500/60 rounded-xl bg-slate-900/60 hover:bg-slate-900 text-slate-400 hover:text-emerald-300 flex flex-col items-center justify-center gap-1 transition cursor-pointer text-center">
-                        <span class="text-base">📸</span>
-                        <span class="text-[10px] font-bold">+ Ajouter Carte / QR</span>
-                        <span class="text-[8px] text-slate-500">PNG, JPG, WEBP (R2)</span>
-                      </button>
-                    `}
-                  </div>
-                </div>
-
-              </div>
-            </div>
-
-          </div>
-
-          <!-- Instructions de paiement affichées aux étudiants -->
-          <div class="space-y-1 pt-2">
-            <div class="flex items-center justify-between">
-              <label class="text-[11px] font-bold text-slate-300 block flex items-center gap-1">
-                <span>📝</span>
-                <span>Consignes et Instructions de Paiement (affichées aux utilisateurs à l'Étape 1)</span>
-              </label>
-              <span class="text-[10px] text-orange-400/80 hover:text-orange-300 cursor-pointer font-semibold flex items-center gap-1" onclick="openFieldEditModal('pro-payment-instructions', 'Consignes et Instructions de Paiement', 'payment_instructions', 'textarea')">
-                <span>✏️</span> <span>Modifier</span>
-              </span>
-            </div>
-            <div class="relative group cursor-pointer" onclick="openFieldEditModal('pro-payment-instructions', 'Consignes et Instructions de Paiement', 'payment_instructions', 'textarea')">
-              <textarea 
-                id="pro-payment-instructions" 
-                rows="2"
-                readonly
-                placeholder="Ex: Transférez le montant exact sur l'un de nos numéros ci-dessous, puis prenez une capture..." 
-                class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 pr-20 border border-slate-700 hover:border-orange-500/60 transition cursor-pointer select-none resize-none"
-              >${safeHtml(cp.payment_instructions, "Transférez le montant exact sur l'un de nos numéros officiels ci-dessous, puis importez une capture claire de votre reçu affichant la date et le numéro de transaction.")}</textarea>
-              <div id="spinner-pro-payment-instructions" class="absolute right-3 top-3 flex items-center gap-1 text-xs pointer-events-none">
-                <span class="text-slate-500 group-hover:text-orange-400 transition text-xs">✏️</span>
-              </div>
-            </div>
-          </div>
-
           <!-- ==================================================================== -->
           <!-- ESPACE FORMULAIRES & CARTES DE PAIEMENT (STOCKAGE ET ASSISTANTE IA) -->
           <!-- ==================================================================== -->
@@ -8547,16 +7517,6 @@ function renderDashboardHtml(data) {
                 >
                   <span id="sub-refresh-spinner" class="inline-block transition-transform duration-500">🔄</span>
                   <span>Actualiser les cartes</span>
-                </button>
-
-                <button 
-                  type="button" 
-                  onclick="resetSubscriptionPlansTables()"
-                  title="Supprimer les tables actuelles de la base et les recréer à neuf"
-                  class="px-3 py-2 bg-red-950/40 hover:bg-red-900/60 text-red-300 border border-red-800/60 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer active:scale-95 shrink-0 shadow-xs"
-                >
-                  <span>🗑️</span>
-                  <span>Supprimer & Recréer les tables D1</span>
                 </button>
 
                 <button 
@@ -8667,7 +7627,7 @@ function renderDashboardHtml(data) {
                 <div>
                   <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Mode de renouvellement</label>
                   <select id="mc-billing-mode" onchange="updateMasterCardLivePreview()" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold focus:border-blue-500 outline-none">
-                    <option value="manual">Manuel (Mobile Money + Carte)</option>
+                    <option value="manual">Paiement ponctuel (Paystack Mobile Money &amp; Carte)</option>
                     <option value="auto">Automatique (Carte + Manuel)</option>
                   </select>
                 </div>
@@ -10178,327 +9138,6 @@ function renderDashboardHtml(data) {
 
     </div>
   </div>
-
-    <!-- ================================================================== -->
-    <!-- GRAND MENU : GESTION DES BOUTIQUES (VÉRIFICATIONS, DOSSIERS 360° & MESSAGES) -->
-    <!-- ================================================================== -->
-    <div id="view-gestion-boutiques" class="hidden flex-1 min-h-0 flex-col gap-3 overflow-hidden">
-      <!-- En-tête du grand menu Gestion des Boutiques -->
-      <div class="bg-[#0e1628] border border-slate-800 rounded-2xl p-3.5 shrink-0 flex flex-wrap items-center justify-between gap-3 shadow-lg">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-orange-500 to-amber-500 text-white flex items-center justify-center text-lg shadow-lg shadow-orange-500/20">
-            🏪
-          </div>
-          <div>
-            <h2 class="text-sm sm:text-base font-black text-white flex items-center gap-2">
-              <span>Gestion des Boutiques StudyMarket</span>
-              <span id="gb-pending-pill" class="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-300 border border-orange-500/35 text-[10px] font-black">0 en attente</span>
-            </h2>
-            <p class="text-[11px] text-slate-400">
-              Examinez chaque demande de vérification, consultez le dossier 360° (étoiles, cœurs, produits, stockage, abonnement) et envoyez vos décisions par email et/ou dans l’application.
-            </p>
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <button type="button" onclick="switchGbTab('requests')" id="gb-tab-requests" class="px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs font-black cursor-pointer transition">
-            📩 Demandes de vérification
-          </button>
-          <button type="button" onclick="switchGbTab('all_shops')" id="gb-tab-all_shops" class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition">
-            🏪 Toutes les boutiques
-          </button>
-          <button type="button" onclick="switchGbTab('categories')" id="gb-tab-categories" class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition">
-            📂 Catégories Produits
-          </button>
-          <button type="button" onclick="switchGbTab('ads')" id="gb-tab-ads" class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition inline-flex items-center gap-1.5">
-            <span>Publicités &amp; Cartes Pub</span>
-            <span id="gb-ads-pending-badge" class="hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9.5px] font-black">0</span>
-          </button>
-          <button type="button" onclick="gbState.tab === 'categories' ? loadGbCategories() : gbState.tab === 'ads' ? loadGbAds() : loadGestionBoutiques()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer">
-            🔄 Actualiser
-          </button>
-        </div>
-      </div>
-
-      <!-- Corps Split-View : Liste à gauche + Dossier Complet 360° & Décision à droite -->
-      <div id="gb-shops-split-body" class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
-        <!-- Colonne Gauche : Liste filtrable des demandes / boutiques -->
-        <div class="lg:col-span-4 xl:col-span-4 bg-[#0d1322] border border-slate-800 rounded-2xl flex flex-col min-h-0 overflow-hidden">
-          <div class="p-3 border-b border-slate-800 space-y-2 shrink-0">
-            <input
-              type="text"
-              id="gb-search-input"
-              data-no-autofill="1"
-              oninput="renderGbLeftList()"
-              placeholder="Rechercher une boutique, vendeur, spécialité..."
-              class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-orange-500"
-            />
-            <div id="gb-status-filters" class="flex flex-wrap gap-1.5 text-[10.5px] font-bold">
-              <button type="button" onclick="setGbStatusFilter('pending')" id="gb-flt-pending" class="px-2.5 py-1 rounded-lg bg-orange-500 text-white cursor-pointer">En attente</button>
-              <button type="button" onclick="setGbStatusFilter('verified')" id="gb-flt-verified" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 cursor-pointer">Vérifiées</button>
-              <button type="button" onclick="setGbStatusFilter('rejected')" id="gb-flt-rejected" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 cursor-pointer">Refusées</button>
-              <button type="button" onclick="setGbStatusFilter('all')" id="gb-flt-all" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 cursor-pointer">Toutes</button>
-            </div>
-          </div>
-          <div id="gb-left-list" class="flex-1 overflow-y-auto p-2.5 space-y-2">
-            <div class="py-10 text-center text-xs text-slate-400">Chargement des boutiques...</div>
-          </div>
-        </div>
-
-        <!-- Colonne Droite : Dossier 360° complet de la boutique sélectionnée -->
-        <div id="gb-right-detail" class="lg:col-span-8 xl:col-span-8 bg-[#0d1322] border border-slate-800 rounded-2xl overflow-y-auto p-4 space-y-4">
-          <div class="h-full flex flex-col items-center justify-center text-center p-8 text-slate-400 space-y-2">
-            <div class="text-4xl">🏪</div>
-            <div class="text-sm font-black text-white">Sélectionnez une boutique ou une demande à gauche</div>
-            <p class="text-xs max-w-md">
-              Vous verrez toutes ses informations (étoiles, cœurs, produits, avis, collaborateurs, stockage, abonnement) et pourrez accepter, refuser ou envoyer un message personnel.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <!-- Onglet 3 : Gestion des Catégories Officielles StudyMarket (obligatoires pour les vendeurs) -->
-      <div id="gb-categories-body" class="hidden flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
-        <!-- Formulaire Création / Modification Catégorie Officielle -->
-        <div class="lg:col-span-4 bg-[#0d1322] border border-slate-800 rounded-2xl p-4 overflow-y-auto space-y-3">
-          <div class="flex items-center justify-between gap-2">
-            <h3 id="gb-cat-form-title" class="text-sm font-black text-white">➕ Nouvelle catégorie officielle</h3>
-            <button type="button" onclick="resetGbCategoryForm()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-300 cursor-pointer">
-              Réinitialiser
-            </button>
-          </div>
-          <p class="text-[11px] text-slate-400">
-            Les catégories créées ici s’affichent immédiatement sur StudyMarket et sont <strong>obligatoires</strong> lors de la publication d’un produit par les vendeurs.
-          </p>
-          <input type="hidden" id="gb-cat-id" value="" />
-          <div class="space-y-2.5 text-xs">
-            <!-- Aperçu & Gestion du Logo 3D Plein Carré (R2 + D1) -->
-            <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">
-              <div class="flex items-center gap-3">
-                <div id="gb-cat-logo-preview" class="w-16 h-16 rounded-2xl overflow-hidden bg-slate-800 shrink-0 flex items-center justify-center text-2xl">
-                  📦
-                </div>
-                <div class="min-w-0 flex-1 space-y-1.5">
-                  <div class="text-[11px] font-black text-white">Logo 3D Plein Carré (R2)</div>
-                  <div class="text-[10px] text-slate-400">Remplit tout le carré sans bordure ni trait sur StudyMarket.</div>
-                  <div class="flex flex-wrap gap-1.5">
-                    <label class="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[10px] font-black cursor-pointer">
-                      📤 Téléverser
-                      <input type="file" id="gb-cat-logo-file" accept="image/png,image/jpeg,image/webp" class="hidden" onchange="uploadGbCategoryLogo(this)" />
-                    </label>
-                    <button type="button" id="gb-cat-gen3d-btn" onclick="generateGbCategory3dLogo()" class="px-2.5 py-1 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 text-[10px] font-black cursor-pointer">
-                      ✨ Générer 3D IA
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <input type="text" id="gb-cat-logo-url" data-no-autofill="1" oninput="updateGbCategoryLogoPreview(this.value)" placeholder="URL du logo 3D (auto-rempli après upload ou génération IA)" class="w-full rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-[10px] text-slate-300 font-mono outline-none focus:border-orange-500" />
-            </div>
-            <div>
-              <label class="block text-[11px] font-bold text-slate-300 mb-1">Nom de la catégorie *</label>
-              <input type="text" id="gb-cat-name" data-no-autofill="1" placeholder="Ex: Fournitures & Scolaire" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
-            </div>
-            <div class="grid grid-cols-3 gap-2">
-              <div class="col-span-2">
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Nom court (accueil)</label>
-                <input type="text" id="gb-cat-short" data-no-autofill="1" placeholder="Ex: Fournitures" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
-              </div>
-              <div>
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Ordre</label>
-                <input type="number" id="gb-cat-order" value="0" min="0" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
-              </div>
-            </div>
-            <input type="hidden" id="gb-cat-icon" value="📦" />
-            <div>
-              <label class="block text-[11px] font-bold text-slate-300 mb-1">Description courte (côté acheteur)</label>
-              <input type="text" id="gb-cat-desc" data-no-autofill="1" placeholder="Ex: Calculatrices, règles, cahiers, stylos" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
-            </div>
-            <div>
-              <label class="block text-[11px] font-bold text-slate-300 mb-1">Sous-catégories proposées (séparées par virgules, jusqu’à 200)</label>
-              <textarea id="gb-cat-subs" rows="3" placeholder="Ex: Calculatrices, Géométrie, Cahiers, Trousses" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500"></textarea>
-            </div>
-            <div>
-              <label class="block text-[11px] font-bold text-slate-300 mb-1">Profil de dimensions intelligent (formulaire vendeur)</label>
-              <select id="gb-cat-profile" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500">
-                <option value="Fournitures">Fournitures & Scolaire</option>
-                <option value="Livres">Livres & Documents PDF</option>
-                <option value="Électronique">Électronique & Informatique</option>
-                <option value="Vêtements">Mode & Vêtements</option>
-                <option value="Chaussures">Chaussures</option>
-                <option value="Cosmétiques">Cosmétiques & Beauté</option>
-                <option value="Sacs">Sacs & Bagages</option>
-                <option value="Bijoux">Montres, Bijoux & Lunettes</option>
-                <option value="Meubles">Maison & Mobilier</option>
-                <option value="Électroménager">Électroménager & Cuisine</option>
-                <option value="Enfants">Bébé, Enfants & Jouets</option>
-                <option value="Alimentation">Alimentation & Boissons</option>
-                <option value="Santé">Santé & Bien-être</option>
-                <option value="Sport">Sport & Fitness</option>
-                <option value="Loisirs">Loisirs & Musique</option>
-                <option value="Événements">Événements & Cadeaux</option>
-                <option value="Auto">Auto, Moto & Pièces</option>
-                <option value="Bricolage">Bricolage & BTP</option>
-                <option value="Agriculture">Agriculture & Jardin</option>
-                <option value="Animaux">Animaux & Animalerie</option>
-                <option value="Pro">Pro, Commerce & Gros</option>
-                <option value="Immobilier">Immobilier & Logement</option>
-                <option value="Services">Services & Formations</option>
-              </select>
-            </div>
-            <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer pt-1">
-              <input type="checkbox" id="gb-cat-featured" checked class="accent-orange-500" />
-              <span>Afficher dans le bandeau 3D d’accueil StudyMarket</span>
-            </label>
-            <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-              <input type="checkbox" id="gb-cat-active" checked class="accent-orange-500" />
-              <span>Catégorie active (visible aux vendeurs et acheteurs)</span>
-            </label>
-            <div id="gb-cat-feedback" class="hidden text-[11px] p-2.5 rounded-xl"></div>
-            <button type="button" onclick="saveGbCategory()" id="gb-cat-save-btn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:brightness-110 text-white text-xs font-black cursor-pointer shadow-lg shadow-orange-500/20">
-              💾 Enregistrer la catégorie officielle
-            </button>
-          </div>
-        </div>
-
-        <!-- Liste des catégories officielles existantes -->
-        <div class="lg:col-span-8 bg-[#0d1322] border border-slate-800 rounded-2xl flex flex-col min-h-0 overflow-hidden">
-          <div class="p-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div>
-              <h3 class="text-sm font-black text-white">Catégories officielles StudyMarket (<span id="gb-cat-count">0</span>)</h3>
-              <p class="text-[11px] text-slate-400">Chaque vendeur choisit obligatoirement l’une de ces catégories pour publier ses articles.</p>
-            </div>
-            <input type="text" id="gb-cat-search" data-no-autofill="1" oninput="renderGbCategories()" placeholder="Filtrer les catégories..." class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none focus:border-orange-500" />
-          </div>
-          <div id="gb-categories-list" class="flex-1 overflow-y-auto p-3.5 space-y-2.5">
-            <div class="py-10 text-center text-xs text-slate-400">Chargement des catégories...</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Onglet 4 : Publicités StudyMarket, Validation Campagnes & Crédit Cadeau Carte Pub -->
-      <div id="gb-ads-body" class="hidden flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 pb-8">
-        <!-- Ligne 1 : Paramètres Globaux Pub & Crédit Cadeau de Bienvenue -->
-        <div class="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
-          <div class="xl:col-span-7 bg-[#0d1322] border border-slate-800 rounded-2xl p-4 space-y-3.5">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 class="text-sm font-black text-white">Configuration Globale Publicités &amp; Crédit Cadeau</h3>
-                <p class="text-[11px] text-slate-400">Définissez le montant cadeau crédité automatiquement sur la Carte Pub Visa à chaque nouvelle boutique créée, ainsi que les tarifs CPC / CPM et le mode de validation.</p>
-              </div>
-              <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">Synchronisé D1</span>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-              <div>
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Crédit Cadeau Bienvenue (FCFA)</label>
-                <input type="number" id="gb-ads-cfg-welcome" min="0" step="100" value="2000" oninput="updateGbAdsWelcomePreview()" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-bold outline-none focus:border-orange-500" />
-                <div id="gb-ads-cfg-welcome-conv" class="text-[10px] text-emerald-400 mt-1 font-mono">≈ 3,05 € · 3,28 $</div>
-              </div>
-              <div>
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Tarif par Clic — CPC (FCFA)</label>
-                <input type="number" id="gb-ads-cfg-cpc" min="5" step="5" value="25" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-bold outline-none focus:border-orange-500" />
-              </div>
-              <div>
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Tarif / 1 000 vues — CPM (FCFA)</label>
-                <input type="number" id="gb-ads-cfg-cpm" min="50" step="50" value="500" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-bold outline-none focus:border-orange-500" />
-              </div>
-              <div>
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Budget journalier min (FCFA)</label>
-                <input type="number" id="gb-ads-cfg-min" min="100" step="100" value="500" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
-              </div>
-              <div>
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Budget journalier max (FCFA)</label>
-                <input type="number" id="gb-ads-cfg-max" min="1000" step="1000" value="500000" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
-              </div>
-              <div>
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Mode de validation des pubs</label>
-                <select id="gb-ads-cfg-mod" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500">
-                  <option value="manual">Validation manuelle Admin (Actif)</option>
-                  <option value="ai_assisted">Préparé pour future Modération IA (Admin requis)</option>
-                  <option value="auto_verified">Auto-approuver les boutiques vérifiées</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <button type="button" onclick="grantGbAdsWelcomeToExisting()" class="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold cursor-pointer transition">
-                Attribuer le cadeau aux boutiques déjà créées (sans cadeau)
-              </button>
-              <button type="button" onclick="saveGbAdsConfig()" id="gb-ads-cfg-save-btn" class="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-black cursor-pointer transition">
-                Enregistrer la configuration
-              </button>
-            </div>
-            <div id="gb-ads-cfg-feedback" class="hidden text-[11px] p-2.5 rounded-xl"></div>
-          </div>
-
-          <!-- Résumé KPI Publicitaire Global -->
-          <div class="xl:col-span-5 bg-[#0d1322] border border-slate-800 rounded-2xl p-4 space-y-3">
-            <h3 class="text-sm font-black text-white">Indicateurs Publicitaires StudyMarket</h3>
-            <div class="grid grid-cols-2 gap-2.5 text-xs">
-              <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
-                <div class="text-[10px] uppercase font-bold text-amber-400">En attente validation</div>
-                <div id="gb-ads-kpi-pending" class="text-xl font-black text-white mt-0.5">0</div>
-              </div>
-              <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
-                <div class="text-[10px] uppercase font-bold text-emerald-400">Campagnes actives</div>
-                <div id="gb-ads-kpi-active" class="text-xl font-black text-white mt-0.5">0</div>
-              </div>
-              <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
-                <div class="text-[10px] uppercase font-bold text-sky-400">Total rechargé Paystack</div>
-                <div id="gb-ads-kpi-recharged" class="text-base font-black text-white mt-0.5">0 FCFA</div>
-              </div>
-              <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
-                <div class="text-[10px] uppercase font-bold text-orange-400">Total crédits cadeaux</div>
-                <div id="gb-ads-kpi-gifted" class="text-base font-black text-white mt-0.5">0 FCFA</div>
-              </div>
-            </div>
-            <p class="text-[11px] text-slate-400">
-              Pour modifier les prix ou créer de nouveaux packs publicitaires affichés dans StudyMarket et « Mes abonnements → Applications », utilisez aussi l’onglet <strong>Applications Monétisées → StudyMarket</strong>.
-            </p>
-          </div>
-        </div>
-
-        <!-- Ligne 2 : File de Validation des Campagnes Publicitaires -->
-        <div class="bg-[#0d1322] border border-slate-800 rounded-2xl p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2.5">
-            <div>
-              <h3 class="text-sm font-black text-white">File de vérification &amp; validation des campagnes</h3>
-              <p class="text-[11px] text-slate-400">Inspectez chaque campagne (format, produits/catégorie/boutique, visuel, budget) avant diffusion. Tout refus recrédite 100 % du solde non consommé sur la Carte Pub du vendeur.</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <select id="gb-ads-filter-status" onchange="renderGbAdsCampaigns()" class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none">
-                <option value="pending_review">En attente de validation</option>
-                <option value="approved">Approuvées / Actives</option>
-                <option value="rejected">Refusées</option>
-                <option value="suspended">Suspendues</option>
-                <option value="all">Toutes les campagnes</option>
-              </select>
-              <input type="text" id="gb-ads-search" data-no-autofill="1" oninput="renderGbAdsCampaigns()" placeholder="Filtrer par boutique, nom, format..." class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none focus:border-orange-500" />
-            </div>
-          </div>
-          <div id="gb-ads-campaigns-list" class="space-y-2.5">
-            <div class="py-8 text-center text-xs text-slate-400">Chargement des campagnes publicitaires...</div>
-          </div>
-        </div>
-
-        <!-- Ligne 3 : Cartes Pub Visa des Boutiques, Privilège Pubs Gratuites & Crédits Cadeaux -->
-        <div class="bg-[#0d1322] border border-slate-800 rounded-2xl p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 class="text-sm font-black text-white">Cartes Pub Visa par boutique · Privilège Pubs Gratuites &amp; Crédits Cadeaux</h3>
-              <p class="text-[11px] text-slate-400">Cochez un compte vendeur pour l’autoriser à lancer toutes les publicités gratuitement (priorité basse derrière les campagnes payantes), ou créditez sa Carte Pub.</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <select id="gb-ads-wallet-filter" onchange="renderGbAdsWallets()" class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none">
-                <option value="all">Toutes les boutiques</option>
-                <option value="free_ads">Pubs gratuites cochées uniquement</option>
-              </select>
-              <input type="text" id="gb-ads-wallet-search" data-no-autofill="1" oninput="renderGbAdsWallets()" placeholder="Rechercher une boutique ou un vendeur..." class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none focus:border-orange-500" />
-            </div>
-          </div>
-          <div id="gb-ads-wallets-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
-        </div>
-      </div>
-    </div>
 
     <!-- ================================================================== -->
     <!-- VUE DKD STORE : GESTION DES SITES, PÉPITES, LOGOS & CATÉGORIES     -->
@@ -12254,13 +10893,13 @@ function formatBytes(bytes, decimals = 2) {
 
     function switchView(viewName) {
       currentView = viewName;
-      ['users-split-grid', 'demandes-split-grid', 'demandes-ia-split-grid', 'distribution-split-grid'].forEach(function(gid) {
+      ['users-split-grid'].forEach(function(gid) {
         const elG = document.getElementById(gid);
         if (elG) elG.classList.remove('mobile-show-detail');
       });
-      const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store', 'gestion-boutiques'];
-      const activeNavKey = (viewName === 'obs-links') ? 'obs-resources' : viewName;
-      ['global', 'users', 'demandes', 'demandes-ia', 'ai-apps', 'robot-rouge', 'openrouter', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store', 'gestion-boutiques'].forEach(v => {
+      const flexViews = ['users', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'active-subs', 'abonnements', 'apps-monetization', 'dkd-store', 'apps-monitor'];
+      const allViews = ['global', 'apps-monitor', 'users', 'ai-apps', 'robot-rouge', 'openrouter', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'active-subs', 'abonnements', 'apps-monetization', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store'];
+      allViews.forEach(v => {
         const el = document.getElementById('view-' + v);
         const navBtn = document.getElementById('nav-btn-' + v);
         if (el) {
@@ -12273,38 +10912,29 @@ function formatBytes(bytes, decimals = 2) {
           }
         }
         if (navBtn) {
-          if (v === activeNavKey) {
-            navBtn.classList.add('is-active');
-          } else {
-            navBtn.classList.remove('is-active');
-          }
+          if (v === viewName) navBtn.classList.add('is-active');
+          else navBtn.classList.remove('is-active');
         }
       });
 
       const titles = {
         global: "Vue d'ensemble",
-        users: 'Utilisateurs & Stockage',
-        demandes: 'Demandes de stockage',
-        'demandes-ia': 'Demandes de crédits IA',
+        'apps-monitor': 'Veille des Applications',
+        users: 'Utilisateurs & Quotas',
         'ai-apps': 'Applications IA',
         'robot-rouge': 'Robot Rouge & Fournisseurs IA',
         'openrouter': 'OpenRouter & Mode Puissant',
-        distribution: 'Distribution de stockage',
         messages: 'Messages des utilisateurs',
         'personal-issues': 'Problèmes personnels',
         signalements: 'Signalements & Retours',
         'obs-resources': 'Publications (Ressources & Liens)',
-        'obs-shops': 'Observation Boutiques',
-        'obs-links': 'Publications (Ressources & Liens)',
         'active-subs': 'Abonnements en cours',
-        abonnements: 'Transactions & Paiements',
+        abonnements: 'Transactions Paystack',
         'apps-monetization': 'Applications & Tarifs',
-        statistiques: 'Statistiques & Métriques',
         'profil-pro': 'Forfaits & Infos Pro',
         'alertes-stockage': 'Alertes Stockage',
         'facturation-ia': 'Facturation & Quotas IA',
-        'dkd-store': 'DKD store',
-        'gestion-boutiques': 'Gestion des Boutiques'
+        'dkd-store': 'DKD store'
       };
       const label = titles[viewName] || viewName;
       const badge = document.getElementById('current-view-badge');
@@ -12312,7 +10942,6 @@ function formatBytes(bytes, decimals = 2) {
       const titleEl = document.getElementById('current-view-title');
       if (titleEl) titleEl.textContent = label;
 
-      // Ferme systématiquement le tiroir mobile lors du changement de vue
       toggleSidebar(false);
 
       try {
@@ -12321,28 +10950,11 @@ function formatBytes(bytes, decimals = 2) {
         }
       } catch(e) {}
 
-      if (viewName === 'users') {
-        renderUsersLeftList();
-        renderUserRightDetails(selectedUserId);
-      } else if (viewName === 'demandes') {
-        updateDemandesTabCounts();
-        renderDemandesLeftList();
-        if (selectedDemandeId) {
-          renderDemandeDetail(selectedDemandeId, selectedDemandeType);
-        } else {
-          autoSelectFirstDemande();
-        }
-      } else if (viewName === 'demandes-ia') {
-        updateDemandesIaTabCounts();
-        renderDemandesIaLeftList();
-        if (selectedDemandeIaId) {
-          renderDemandeIaDetail(selectedDemandeIaId, selectedDemandeIaType);
-        } else {
-          autoSelectFirstDemandeIa();
-        }
-      } else if (viewName === 'distribution') {
-        renderDistributionUsersList();
-        renderDistributionRightDetails(selectedDistributionUserId || (allUsers[0] ? allUsers[0].user.id : null));
+      if (viewName === 'apps-monitor') {
+        if (typeof loadAppsMonitor === 'function') loadAppsMonitor();
+      } else if (viewName === 'users') {
+        renderUsersLeftList(document.getElementById('users-search-left')?.value || '');
+        if (selectedUserId) renderUserRightDetails(selectedUserId);
       } else if (viewName === 'messages') {
         if (typeof loadAdminSupportConversations === 'function') loadAdminSupportConversations();
       } else if (viewName === 'personal-issues') {
@@ -12351,69 +10963,31 @@ function formatBytes(bytes, decimals = 2) {
         if (typeof loadAdminModerationReports === 'function') loadAdminModerationReports();
       } else if (viewName === 'obs-resources') {
         if (typeof loadUnifiedPublications === 'function') loadUnifiedPublications(1);
-      } else if (viewName === 'obs-shops') {
-        if (typeof loadObsShops === 'function') loadObsShops(1);
-      } else if (viewName === 'obs-links') {
-        if (typeof switchPubHubTab === 'function') {
-          var vRes = document.getElementById('view-obs-resources');
-          var vLnk = document.getElementById('view-obs-links');
-          if (vLnk) vLnk.classList.add('hidden');
-          if (vRes) vRes.classList.remove('hidden');
-          switchPubHubTab('links');
-        }
       } else if (viewName === 'profil-pro') {
-        try {
-          loadCompanyProfileClient();
-        } catch(e) {
-          console.warn('Erreur chargement profil pro:', e);
-        }
+        try { loadCompanyProfileClient(); } catch(e) {}
       } else if (viewName === 'alertes-stockage') {
         renderAlertRules();
         renderAlertLogs();
       } else if (viewName === 'facturation-ia') {
         renderFacturationIaView();
       } else if (viewName === 'ai-apps') {
-        if (typeof loadAiAppsOverview === 'function') {
-          loadAiAppsOverview(false);
-        }
+        if (typeof loadAiAppsOverview === 'function') loadAiAppsOverview(false);
       } else if (viewName === 'robot-rouge') {
         try {
-          if (typeof loadRobotRougeConfig === 'function') {
-            loadRobotRougeConfig();
-          }
-          if (typeof loadRobotRougeModels === 'function') {
-            loadRobotRougeModels();
-          }
-          if (typeof loadAiCreationHealth === 'function') {
-            loadAiCreationHealth();
-          }
-        } catch(e) {
-          console.warn('Erreur chargement Robot Rouge:', e);
-        }
+          if (typeof loadRobotRougeConfig === 'function') loadRobotRougeConfig();
+          if (typeof loadRobotRougeModels === 'function') loadRobotRougeModels();
+          if (typeof loadAiCreationHealth === 'function') loadAiCreationHealth();
+        } catch(e) {}
       } else if (viewName === 'openrouter') {
-        if (typeof loadOpenRouterDashboard === 'function') {
-          loadOpenRouterDashboard(false);
-        }
+        if (typeof loadOpenRouterDashboard === 'function') loadOpenRouterDashboard(false);
       } else if (viewName === 'active-subs') {
-        if (typeof loadAdminActiveSubscriptions === 'function') {
-          loadAdminActiveSubscriptions();
-        }
+        if (typeof loadAdminActiveSubscriptions === 'function') loadAdminActiveSubscriptions();
       } else if (viewName === 'abonnements') {
-        if (typeof loadAdminPaymentsOverview === 'function') {
-          loadAdminPaymentsOverview();
-        }
+        if (typeof loadAdminPaymentsOverview === 'function') loadAdminPaymentsOverview();
       } else if (viewName === 'apps-monetization') {
-        if (typeof loadMonetizedAppsAdmin === 'function') {
-          loadMonetizedAppsAdmin();
-        }
+        if (typeof loadMonetizedAppsAdmin === 'function') loadMonetizedAppsAdmin();
       } else if (viewName === 'dkd-store') {
-        if (typeof renderDkdStoreView === 'function') {
-          renderDkdStoreView();
-        }
-      } else if (viewName === 'gestion-boutiques') {
-        if (typeof loadGestionBoutiques === 'function') {
-          loadGestionBoutiques();
-        }
+        if (typeof renderDkdStoreView === 'function') renderDkdStoreView();
       }
     }
     window.switchView = switchView;
@@ -12591,57 +11165,137 @@ function formatBytes(bytes, decimals = 2) {
     // ========================================================================
     // VUE 2 : TOUT LES UTILISATEURS (DIVISÉE EN 2)
     // ========================================================================
+    let usersGroupFilter = 'all';
+
+    function updateUsersGroupCounts() {
+      const nowMs = Date.now();
+      const counts = { all: 0, online: 0, today: 0, blocked: 0, passkey: 0, paid: 0, pending: 0 };
+      (allUsers || []).forEach(function(item) {
+        const u = item && item.user ? item.user : {};
+        counts.all++;
+        if (u.isOnline) counts.online++;
+        const lm = Number(u.last_login_ms || 0);
+        if (u.isOnline || (lm > 0 && (nowMs - lm) <= 24 * 3600 * 1000)) counts.today++;
+        if (u.isBlocked || (u.loginLockout && u.loginLockout.isLocked)) counts.blocked++;
+        if (Number(u.passkeysCount || 0) > 0) counts.passkey++;
+        if (u.hasPaidPlan) counts.paid++;
+        if (u.isPendingCompletion) counts.pending++;
+      });
+      Object.keys(counts).forEach(function(k) {
+        const el = document.getElementById('ugf-cnt-' + k);
+        if (el) el.textContent = String(counts[k]);
+      });
+      const sbTot = document.getElementById('sidebar-users-total-count');
+      if (sbTot) sbTot.textContent = String(counts.all);
+      const sbOn = document.getElementById('sidebar-apps-online-badge');
+      if (sbOn) sbOn.textContent = String(counts.online);
+      const kpiOn = document.getElementById('stat-online-users');
+      if (kpiOn) kpiOn.textContent = String(counts.online);
+    }
+
+    function setUsersGroupFilter(groupKey) {
+      usersGroupFilter = groupKey || 'all';
+      ['all', 'online', 'today', 'blocked', 'passkey', 'paid', 'pending'].forEach(function(k) {
+        const btn = document.getElementById('ugf-' + k);
+        if (!btn) return;
+        if (k === usersGroupFilter) {
+          btn.className = 'px-2.5 py-1 rounded-lg bg-[#16242E] dark:bg-[#C89B54] text-white dark:text-slate-950 cursor-pointer transition';
+        } else {
+          btn.className = 'px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition';
+        }
+      });
+      renderUsersLeftList(document.getElementById('users-search-left')?.value || '');
+    }
+    window.setUsersGroupFilter = setUsersGroupFilter;
+
+    function openUsersWithFilter(groupKey, focusUserId) {
+      switchView('users');
+      setUsersGroupFilter(groupKey || 'all');
+      if (focusUserId) {
+        selectUser(focusUserId);
+      }
+    }
+    window.openUsersWithFilter = openUsersWithFilter;
+
     function renderUsersLeftList(filterText = '') {
       const container = document.getElementById('users-left-list');
+      if (!container) return;
+      updateUsersGroupCounts();
       const q = (filterText || '').toLowerCase().trim();
+      const nowMs = Date.now();
+      const sortMode = (document.getElementById('users-sort-select')?.value || 'last_login');
 
-      const filtered = allUsers.filter(item => {
+      const filtered = (allUsers || []).filter(function(item) {
+        const u = item.user || {};
+        if (usersGroupFilter === 'online' && !u.isOnline) return false;
+        if (usersGroupFilter === 'today') {
+          const lm = Number(u.last_login_ms || 0);
+          if (!u.isOnline && !(lm > 0 && (nowMs - lm) <= 24 * 3600 * 1000)) return false;
+        }
+        if (usersGroupFilter === 'blocked' && !u.isBlocked && !(u.loginLockout && u.loginLockout.isLocked)) return false;
+        if (usersGroupFilter === 'passkey' && Number(u.passkeysCount || 0) <= 0) return false;
+        if (usersGroupFilter === 'paid' && !u.hasPaidPlan) return false;
+        if (usersGroupFilter === 'pending' && !u.isPendingCompletion) return false;
+
         if (!q) return true;
-        const u = item.user;
         return (u.name && u.name.toLowerCase().includes(q)) ||
                (u.email && u.email.toLowerCase().includes(q)) ||
                (u.phone && u.phone.toLowerCase().includes(q)) ||
                (u.school && u.school.toLowerCase().includes(q)) ||
                (u.level && u.level.toLowerCase().includes(q));
+      }).slice();
+
+      filtered.sort(function(a, b) {
+        if (sortMode === 'name') return String(a.user?.name || '').localeCompare(String(b.user?.name || ''), 'fr');
+        if (sortMode === 'storage') return Number(b.storage?.totalBytes || 0) - Number(a.storage?.totalBytes || 0);
+        if (sortMode === 'created') return String(b.user?.created_at || '').localeCompare(String(a.user?.created_at || ''));
+        // default: last_login (en ligne d'abord, puis timestamp décroissant)
+        if (Boolean(b.user?.isOnline) !== Boolean(a.user?.isOnline)) return b.user?.isOnline ? 1 : -1;
+        return Number(b.user?.last_login_ms || 0) - Number(a.user?.last_login_ms || 0);
       });
 
       if (filtered.length === 0) {
-        container.innerHTML = '<div class="p-4 text-center text-slate-500">Aucun utilisateur.</div>';
+        container.innerHTML = '<div class="p-6 text-center text-[var(--sc-ink-muted)] text-xs">Aucun utilisateur dans ce filtre.</div>';
         return;
       }
 
-      container.innerHTML = filtered.map(item => {
+      container.innerHTML = filtered.map(function(item) {
         const u = item.user;
         const s = item.storage;
-        const q = item.quotaConfig;
+        const qc = item.quotaConfig;
         const isSelected = u.id === selectedUserId;
+        const usedBytes = (Number(s.r2 ? s.r2.totalBytes : 0) + Number(s.d1 ? s.d1.totalBytes : 0)) || s.totalBytes || 0;
+        const lastLoginShort = u.last_login_at ? formatShortDateFrench(u.last_login_at) : 'Jamais connecté';
+        const isLocked = Boolean(u.loginLockout && u.loginLockout.isLocked);
+        const safeId = escapeHtml(u.id).replace(/'/g, '&#39;');
 
         return \`
-          <div 
-            onclick="selectUser('\${u.id}')"
+          <div
+            onclick="selectUser('\${safeId}')"
             class="px-3 py-2.5 cursor-pointer transition-colors flex items-center justify-between gap-2 \${isSelected ? 'bg-[var(--sc-surface-3)] dark:bg-[#1E2D3D] ring-1 ring-inset ring-[var(--sc-border-strong)]' : 'hover:bg-[var(--sc-surface-hover)]'}"
           >
-            <div class="flex items-center gap-2.5 overflow-hidden">
+            <div class="flex items-center gap-2.5 overflow-hidden min-w-0">
               <div class="relative w-9 h-9 rounded-full bg-white text-[var(--sc-ink)] font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
                 \${renderDashboardUserAvatar(u, 'rounded-full')}
                 <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
               </div>
-              <div class="truncate">
-                <div class="font-bold text-white truncate text-xs flex items-center gap-1 flex-wrap">
-                  <span>\${u.name}</span>
-                  \${u.isBlocked ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 border border-red-500/50 font-bold" title="Compte et e-mail bloqués">🚫 Bloqué</span>' : ''}
-                  \${u.isPendingCompletion ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold" title="Compte en attente de finition (suppression auto après 30 min)">⏳ En attente de finition</span>' : ''}
-                  \${u.hasShop ? '<span class="text-[9px] px-1 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30" title="Boutique active">🏪</span>' : ''}
+              <div class="truncate min-w-0">
+                <div class="font-bold text-[var(--sc-ink)] truncate text-xs flex items-center gap-1 flex-wrap">
+                  <span class="truncate">\${escapeHtml(u.name)}</span>
+                  \${u.isBlocked ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-500 border border-rose-500/40 font-bold">Bloqué</span>' : ''}
+                  \${isLocked ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-500 border border-amber-500/40 font-bold">Verrouillé</span>' : ''}
+                  \${Number(u.passkeysCount || 0) > 0 ? '<span class="text-[9px] px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold" title="Passkey biométrique active">🔐</span>' : ''}
+                  \${u.hasPaidPlan ? '<span class="text-[9px] px-1 py-0.5 rounded bg-indigo-500/15 text-indigo-500 border border-indigo-500/30 font-bold" title="Forfait payant actif">PRO</span>' : ''}
+                  \${u.isPendingCompletion ? '<span class="text-[9px] px-1 py-0.5 rounded bg-amber-500/20 text-amber-500 font-bold">⏳</span>' : ''}
                 </div>
-                <div class="text-[10px] text-slate-400 truncate">📞 \${u.phone || 'Sans numéro'} • \${u.level}</div>
+                <div class="text-[10.5px] text-[var(--sc-ink-muted)] truncate mt-0.5">
+                  \${u.isOnline ? '<span class="text-emerald-600 dark:text-emerald-400 font-semibold">● En ligne</span>' : '<span>Dern. co : ' + escapeHtml(lastLoginShort) + '</span>'}
+                </div>
               </div>
             </div>
             <div class="text-right shrink-0 font-mono text-[11px]">
-              <div class="font-bold text-orange-400 text-xs">\${formatBytes((Number(s.r2 ? s.r2.totalBytes : 0) + Number(s.d1 ? s.d1.totalBytes : 0)) || s.totalBytes || 0, 2)}</div>
-              <div class="text-[9px] text-slate-400 flex items-center justify-end gap-1">
-                <span>Quota: \${q.totalAllowedFormatted}</span>
-                \${s.compression && s.compression.ratio > 0 ? \`<span class="px-1 rounded bg-emerald-500/20 text-emerald-400 font-mono text-[8px]" title="Gain compression R2">-\${s.compression.ratio}%</span>\` : ''}
-              </div>
+              <div class="font-bold text-[#C89B54] text-xs">\${formatBytes(usedBytes, 2)}</div>
+              <div class="text-[9.5px] text-[var(--sc-ink-muted)]">/ \${escapeHtml(qc.totalAllowedFormatted)}</div>
             </div>
           </div>
         \`;
@@ -12649,8 +11303,62 @@ function formatBytes(bytes, decimals = 2) {
     }
 
     function filterUsersLeft() {
-      renderUsersLeftList(document.getElementById('users-search-left').value);
+      renderUsersLeftList(document.getElementById('users-search-left')?.value || '');
     }
+
+    async function unlockUserLogin(userId, email) {
+      if (!confirm("Débloquer immédiatement le verrouillage anti-brute-force pour " + (email || userId) + " ?")) return;
+      try {
+        const res = await fetch('/api/users/unlock-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: userId, email: email })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data && data.success) {
+          const item = allUsers.find(x => x.user.id === userId);
+          if (item && item.user) {
+            item.user.loginLockout = { isLocked: false, lockedUntilMs: 0, remainingMinutes: 0, failStreak: 0, lockStage: 0 };
+          }
+          renderUsersLeftList(document.getElementById('users-search-left')?.value || '');
+          if (selectedUserId === userId) renderUserRightDetails(userId);
+          showToast('✓ Verrouillage de connexion levé !');
+        } else {
+          showToast('⚠️ ' + (data?.error || 'Impossible de débloquer'));
+        }
+      } catch (e) {
+        showToast('⚠️ Erreur réseau');
+      }
+    }
+    window.unlockUserLogin = unlockUserLogin;
+
+    async function revokeUserSessions(userId) {
+      if (!confirm("Déconnecter immédiatement cet utilisateur de TOUS ses appareils (téléphone & ordinateur) ?")) return;
+      try {
+        const res = await fetch('/api/users/revoke-sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: userId })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data && data.success) {
+          const item = allUsers.find(x => x.user.id === userId);
+          if (item && item.user) {
+            item.user.isOnline = false;
+            item.user.activeSessionsCount = 0;
+            item.user.lastSeenText = 'Déconnecté par admin';
+          }
+          renderUsersLeftList(document.getElementById('users-search-left')?.value || '');
+          if (selectedUserId === userId) renderUserRightDetails(userId);
+          showToast('✓ Toutes les sessions actives ont été révoquées.');
+        } else {
+          showToast('⚠️ ' + (data?.error || 'Erreur révocation'));
+        }
+      } catch (e) {
+        showToast('⚠️ Erreur réseau');
+      }
+    }
+    window.revokeUserSessions = revokeUserSessions;
 
     async function recalculateUserStorage(userId) {
       if (!userId) return;
@@ -12839,7 +11547,6 @@ function formatBytes(bytes, decimals = 2) {
           allUsers = allUsers.filter(x => x.user.id !== userId);
           selectedUserId = allUsers.length > 0 ? allUsers[0].user.id : null;
           renderUsersLeftList(document.getElementById('users-search-left')?.value || '');
-          renderDistributionUsersList();
           if (selectedUserId) {
             renderUserRightDetails(selectedUserId);
           } else {
@@ -12891,8 +11598,7 @@ function formatBytes(bytes, decimals = 2) {
           }
           renderUsersLeftList(document.getElementById('users-search-left')?.value || '');
           if (selectedUserId === userId) renderUserRightDetails(userId);
-          renderDistributionUsersList();
-          if (selectedDistributionUserId === userId) renderDistributionRightDetails(userId);
+
           showToast(data.isBlocked ? '🚫 Compte et adresse e-mail bloqués avec succès' : '✓ Compte débloqué avec succès');
         } else {
           showToast('⚠️ Erreur: ' + (data?.error || 'Action impossible'));
@@ -12912,3549 +11618,514 @@ function formatBytes(bytes, decimals = 2) {
 
     function renderUserRightDetails(userId) {
       const panel = document.getElementById('user-details-right-panel');
-      const item = allUsers.find(x => x.user.id === userId);
-      if (!item) return;
+      if (!panel) return;
+      const item = (allUsers || []).find(x => x.user.id === userId);
+      if (!item) {
+        panel.innerHTML = '<div class="py-16 text-center text-xs text-[var(--sc-ink-muted)]">Sélectionnez un utilisateur dans la liste à gauche pour voir sa fiche complète.</div>';
+        return;
+      }
 
       const u = item.user;
       const s = item.storage;
       const q = item.quotaConfig;
-      const r2 = s.r2;
-      const d1 = s.d1;
+      const ai = item.aiCredits || {};
+      const r2 = s.r2 || { totalBytes: 0, folders: {} };
+      const d1 = s.d1 || { totalBytes: 0, totalRows: 0, tables: {} };
 
       const isNet = userStorageViewMode === 'net';
       const displayR2Bytes = isNet ? (s.net ? s.net.r2Bytes : r2.totalBytes) : (s.gross ? s.gross.r2Bytes : r2.totalBytes);
       const displayD1Bytes = isNet ? (s.net ? s.net.d1Bytes : d1.totalBytes) : (s.gross ? s.gross.d1Bytes : d1.totalBytes);
       const displayD1Rows = isNet ? (s.net ? s.net.d1Rows : d1.totalRows) : (s.gross ? s.gross.d1Rows : d1.totalRows);
-
-      // Calcul explicite et garanti de la somme R2 (Fichiers) + D1 (Données SQLite)
       const totalFactureBytes = (Number(displayR2Bytes) || 0) + (Number(displayD1Bytes) || 0);
       const displayTotalFormatted = formatBytes(totalFactureBytes, 2);
       const displayR2Formatted = formatBytes(displayR2Bytes, 2);
       const displayD1Formatted = formatBytes(displayD1Bytes, 1);
 
-      const totalAllowedBytes = (q.totalAllowedMb || 100) * 1024 * 1024;
-      const displayUsagePercentage = totalAllowedBytes > 0 
-        ? Math.min(100, parseFloat(((totalFactureBytes / totalAllowedBytes) * 100).toFixed(1)))
-        : 0;
+      const totalAllowedBytes = (q.totalAllowedMb || 30) * 1024 * 1024;
+      const displayUsagePercentage = q.totalAllowedFormatted === 'Illimité'
+        ? 0
+        : (totalAllowedBytes > 0 ? Math.min(100, parseFloat(((totalFactureBytes / totalAllowedBytes) * 100).toFixed(1))) : 0);
 
-      const exempted = s.exempted || { totalFormatted: '0 Octets', totalBytes: 0, r2Formatted: '0 Octets', d1Formatted: '0 Octets', exemptD1Rows: 0 };
-      const totalUserR2Files = r2 && r2.folders ? Object.values(r2.folders).reduce((acc, f) => acc + (f?.count || 0), 0) : 0;
-      const totalUserD1RowsCalculated = d1 && d1.tables ? Object.values(d1.tables).reduce((acc, t) => acc + (t?.count || 0), 0) : 0;
-      const finalD1Rows = Math.max(displayD1Rows, totalUserD1RowsCalculated);
+      const safeId = escapeHtml(u.id).replace(/'/g, '&#39;');
+      const safeEmailJs = escapeHtml(u.email || '').replace(/'/g, '&#39;');
+      const lastLoginFull = u.last_login_at ? formatFullDateFrench(u.last_login_at) : 'Jamais connecté';
+      const createdFull = u.created_at ? formatFullDateFrench(u.created_at) : 'Date inconnue';
+      const isLocked = Boolean(u.loginLockout && u.loginLockout.isLocked);
+      const lockRem = Number(u.loginLockout?.remainingMinutes || 0);
+      const lockFails = Number(u.loginLockout?.failStreak || 0);
+      const activePlansHtml = (Array.isArray(u.activePlans) && u.activePlans.length > 0)
+        ? u.activePlans.map(p => '<span class="px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-500 border border-indigo-500/30 text-[10px] font-bold">' + escapeHtml(p) + '</span>').join(' ')
+        : '<span class="text-[11px] text-[var(--sc-ink-muted)]">Plan ' + escapeHtml(String(q.planName || 'gratuit').toUpperCase()) + '</span>';
 
       panel.innerHTML = buildMobileBackBarHtml('users-split-grid', u.name) + \`
-        <!-- En-tête profil complet listé verticalement ligne par ligne -->
-        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
-          <div class="flex items-start gap-3.5">
+        <!-- En-tête Profil Utilisateur (100% échappé XSS) -->
+        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-[var(--sc-border)]">
+          <div class="flex items-start gap-3.5 min-w-0">
             <div class="relative w-12 h-12 rounded-xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
               \${renderDashboardUserAvatar(u, 'rounded-xl')}
-              <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
+              <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}"></span>
             </div>
-            <div class="space-y-1.5 text-xs">
-              <!-- Ligne 1 : Nom et ID -->
+            <div class="space-y-1.5 text-xs min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-base font-extrabold text-white">\${u.name}</span>
-                <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono">ID: \${u.id}</span>
+                <span class="text-base font-extrabold text-[var(--sc-ink)]">\${escapeHtml(u.name)}</span>
+                <span class="text-[10px] px-2 py-0.5 rounded-md bg-[var(--sc-surface-2)] text-[var(--sc-ink-muted)] border border-[var(--sc-border)] font-mono">ID: \${escapeHtml(u.id)}</span>
+                \${activePlansHtml}
               </div>
-              
-              <!-- Ligne 2 : Statut de connexion / En ligne & Bouton d'action -->
-              <div class="flex items-center gap-2.5 flex-wrap">
-                <span class="text-slate-400 font-medium">Statut :</span>
-                \${u.isPendingCompletion ? \`
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                    ⏳ En attente de finition \${u.remainingMinutes > 0 ? '(' + u.remainingMinutes + ' min avant suppression auto)' : '(Suppression auto imminente)'}
-                  </span>
-                \` : ''}
+
+              <!-- Actions rapides Statut / Blocage / Sessions / Suppression -->
+              <div class="flex items-center gap-2 flex-wrap pt-0.5">
                 \${u.isOnline ? \`
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> En ligne (\${u.lastSeenText})
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                    <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> En ligne
                   </span>
                 \` : \`
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/60">
-                    <span class="w-2 h-2 rounded-full bg-slate-500"></span> Hors ligne (\${u.lastSeenText})
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--sc-surface-2)] text-[var(--sc-ink-muted)] border border-[var(--sc-border)]">
+                    <span class="w-2 h-2 rounded-full bg-slate-400"></span> Hors ligne · \${escapeHtml(u.lastSeenText)}
                   </span>
                 \`}
-                <button 
-                  onclick="toggleUserOnlineStatus('\${u.id}', \${u.isOnline})" 
-                  class="px-2.5 py-1 text-[10px] font-bold rounded-md cursor-pointer transition flex items-center gap-1 shadow-sm \${u.isOnline ? 'bg-red-500/20 text-red-300 hover:bg-red-500/30 border border-red-500/40' : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/40'}"
-                  title="Changer manuellement le statut de présence"
-                >
-                  <span>\${u.isOnline ? '🔴' : '🟢'}</span>
-                  <span>Basculer en \${u.isOnline ? 'Hors ligne' : 'En ligne'}</span>
+                <button type="button" onclick="toggleBlockUserAccount('\${safeId}')" class="inline-flex items-center gap-2 px-2.5 py-1 rounded-md cursor-pointer transition select-none border text-[11px] font-bold \${u.isBlocked ? 'bg-rose-600 border-rose-500 text-white' : 'bg-[var(--sc-surface-2)] border-[var(--sc-border-strong)] text-[var(--sc-ink)] hover:border-rose-500'}">
+                  <span>\${u.isBlocked ? '🚫 Compte bloqué (Débloquer)' : '🚫 Bloquer le compte'}</span>
                 </button>
-                <button
-                  type="button"
-                  onclick="toggleBlockUserAccount('\${u.id}')"
-                  class="inline-flex items-center gap-2 px-2.5 py-1 rounded-md cursor-pointer transition select-none border shadow-sm \${u.isBlocked ? 'bg-red-950/80 border-red-500 text-red-200 hover:bg-red-900' : 'bg-slate-800 border-slate-600 text-slate-200 hover:border-slate-400'}"
-                  title="\${u.isBlocked ? 'Compte actuellement BLOQUÉ — Cliquez pour débloquer' : 'Glisser pour bloquer cet utilisateur et son e-mail'}"
-                >
-                  <span class="text-[10px] font-bold tracking-wide">\${u.isBlocked ? '🚫 Bloqué' : 'Bloquer'}</span>
-                  <div class="relative w-8 h-4 rounded-full transition-colors duration-200 \${u.isBlocked ? 'bg-red-600' : 'bg-slate-600'}">
-                    <span class="absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white shadow transition-transform duration-200 \${u.isBlocked ? 'translate-x-4' : 'translate-x-0'}"></span>
-                  </div>
+                <button type="button" onclick="revokeUserSessions('\${safeId}')" class="px-2.5 py-1 rounded-md bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] border border-[var(--sc-border)] text-[var(--sc-ink-2)] text-[11px] font-bold cursor-pointer transition" title="Déconnecter immédiatement tous les appareils">
+                  🚪 Révoquer sessions (\${Number(u.activeSessionsCount || 0)})
                 </button>
-                <button 
-                  onclick="deleteUserAccount('\${u.id}', '\${(u.name || '').replace(/'/g, '')}')" 
-                  class="px-2.5 py-1 text-[10px] font-bold rounded-md cursor-pointer transition flex items-center gap-1 shadow-sm bg-rose-950/40 text-rose-300 hover:bg-rose-900/60 border border-rose-800/50"
-                  title="Supprimer définitivement cet utilisateur de la base D1"
-                >
-                  <span>🗑️</span>
-                  <span>Supprimer le compte</span>
+                <button type="button" onclick="toggleUserOnlineStatus('\${safeId}', \${Boolean(u.isOnline)})" class="px-2 py-1 rounded-md bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] border border-[var(--sc-border)] text-[var(--sc-ink-muted)] text-[10.5px] font-semibold cursor-pointer">
+                  \${u.isOnline ? 'Mettre hors ligne' : 'Simuler en ligne'}
+                </button>
+                <button type="button" onclick="deleteUserAccount('\${safeId}')" class="px-2.5 py-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/30 text-[11px] font-bold cursor-pointer transition">
+                  🗑️ Supprimer
                 </button>
               </div>
 
-              <!-- Ligne 3 : Numéro de téléphone -->
-
-              <div class="flex items-center gap-2">
-                <span class="text-slate-400 font-medium">📞 Téléphone :</span>
-                <span class="text-white font-semibold font-mono">\${u.phone || 'Non renseigné'}</span>
-              </div>
-
-              <!-- Ligne 4 : E-mail -->
-              <div class="flex items-center gap-2">
-                <span class="text-slate-400 font-medium">✉️ E-mail :</span>
-                <span class="text-slate-200 font-mono">\${u.email || 'Non renseigné'}</span>
-              </div>
-
-              <!-- Ligne 5 : Niveau d'études -->
-              <div class="flex items-center gap-2">
-                <span class="text-slate-400 font-medium">🎓 Niveau :</span>
-                <span class="text-orange-400 font-bold">\${u.level || 'Non spécifié'}</span>
-              </div>
-
-              <!-- Ligne 6 : École / Filière -->
-              <div class="flex items-center gap-2">
-                <span class="text-slate-400 font-medium">🏛️ Filière / École :</span>
-                <span class="text-slate-200">\${u.school || 'Non renseigné'} \${u.filiere ? '(' + u.filiere + ')' : (u.country ? '(' + u.country + ')' : '')}</span>
-              </div>
-
-              <!-- Ligne 7 : Boutique de services & Détails complets -->
-              <div class="space-y-2 pt-1">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-slate-400 font-medium">🛍️ Boutique de services :</span>
-                  \${u.hasShop ? \`
-                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                      <span>🏪</span> Active — \${u.shopName || 'Boutique'} (\${u.shopProductsCount} article\${u.shopProductsCount > 1 ? 's' : ''})
-                    </span>
-                  \` : \`
-                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/60">
-                      <span>⚪</span> Non • Aucune boutique créée
-                    </span>
-                  \`}
-                </div>
-
-                \${u.hasShop ? \`
-                  <!-- Carte complète détails boutique -->
-                  <div class="bg-amber-500/5 border border-amber-500/20 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
-                    <div class="bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-                      <span class="text-[10px] text-amber-300/70 uppercase font-bold block mb-0.5">Nom de la boutique</span>
-                      <span class="text-white font-bold text-xs truncate block">\${u.shopName || 'Boutique active'}</span>
-                    </div>
-                    <div class="bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-                      <span class="text-[10px] text-amber-300/70 uppercase font-bold block mb-0.5">📞 Téléphone Boutique</span>
-                      <span class="text-slate-200 font-mono font-semibold text-xs block">\${u.shopPhone || u.phone || 'Non renseigné'}</span>
-                    </div>
-                    <div class="bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-                      <span class="text-[10px] text-amber-300/70 uppercase font-bold block mb-0.5">💬 WhatsApp Boutique</span>
-                      <span class="text-emerald-400 font-mono font-semibold text-xs block">\${u.shopWhatsapp || 'Non renseigné'}</span>
-                    </div>
-                    <div class="bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-                      <span class="text-[10px] text-amber-300/70 uppercase font-bold block mb-0.5">🏷️ Catégorie</span>
-                      <span class="text-orange-300 font-medium text-xs block truncate">\${u.shopCategory || 'Vente digital (PDF)'}</span>
-                    </div>
-                    \${u.shopUpdatedAt ? \`
-                      <div class="sm:col-span-2 md:col-span-4 text-[10px] text-amber-300/80 border-t border-amber-500/20 pt-1.5 flex items-center gap-1.5 font-mono">
-                        <span>🕐 Dernière mise à jour boutique :</span> <strong>\${u.shopUpdatedAt}</strong>
-                      </div>
-                    \` : ''}
-                  </div>
-                \` : ''}
+              <!-- Coordonnées -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 pt-1 text-[11.5px]">
+                <div><span class="text-[var(--sc-ink-muted)]">E-mail :</span> <span class="font-mono font-semibold text-[var(--sc-ink)]">\${escapeHtml(u.email || 'Non renseigné')}</span></div>
+                <div><span class="text-[var(--sc-ink-muted)]">Téléphone :</span> <span class="font-mono font-semibold text-[var(--sc-ink)]">\${escapeHtml(u.phone || 'Non renseigné')}</span></div>
+                <div><span class="text-[var(--sc-ink-muted)]">Profil / Niveau :</span> <span class="font-bold text-[#C89B54]">\${escapeHtml(u.level || 'Utilisateur')}</span></div>
+                <div><span class="text-[var(--sc-ink-muted)]">Établissement / Pays :</span> <span class="text-[var(--sc-ink)]">\${escapeHtml(u.school || u.country || 'Non renseigné')}\${u.filiere ? ' (' + escapeHtml(u.filiere) + ')' : ''}</span></div>
               </div>
             </div>
           </div>
 
-          <!-- Encadré Quota Utilisateur (Haut Droit) -->
-
-          <div class="text-right self-start bg-slate-900/90 px-3.5 py-2.5 rounded-xl border border-slate-800 shadow-md shrink-0">
-            <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Stockage Consommé</span>
-            <div class="text-sm font-mono font-bold text-orange-400">\${displayTotalFormatted} / \${q.totalAllowedFormatted}</div>
-            <div class="text-[11px] text-slate-400 mt-0.5">Consommation : <strong class="text-white">\${displayUsagePercentage}%</strong></div>
+          <div class="text-right self-start bg-[var(--sc-surface-2)] px-3.5 py-2.5 rounded-xl border border-[var(--sc-border)] shrink-0">
+            <span class="text-[10px] uppercase font-bold text-[var(--sc-ink-muted)] block mb-0.5">Stockage Consommé</span>
+            <div class="text-sm font-mono font-extrabold text-[#C89B54]">\${displayTotalFormatted} / \${escapeHtml(q.totalAllowedFormatted)}</div>
+            <div class="text-[11px] text-[var(--sc-ink-muted)] mt-0.5">Taux : <strong class="text-[var(--sc-ink)]">\${displayUsagePercentage}%</strong></div>
           </div>
         </div>
 
-        <!-- BARRE DE RECALCUL ET AUDIT DIRECT DES 36 TABLES -->
-        <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 flex-wrap">
-          <div class="flex items-center gap-2">
-            <span class="text-xs font-bold text-slate-200">📊 Audit D1 / R2 (\${tablesMeta.length} Tables) :</span>
-            <span class="text-[11px] px-2 py-0.5 rounded-md bg-orange-500/20 text-orange-400 font-mono font-bold">\${displayTotalFormatted} facturés</span>
+        <!-- CARTE CONNEXIONS EXACTES, SÉCURITÉ & PASSKEYS -->
+        <div class="rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)] p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <h4 class="text-xs font-extrabold text-[var(--sc-ink)] uppercase tracking-wider">Activité de connexion &amp; Sécurité</h4>
+            \${isLocked ? \`
+              <button type="button" onclick="unlockUserLogin('\${safeId}', '\${safeEmailJs}')" class="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px] cursor-pointer transition shadow-sm">
+                🔓 Débloquer la connexion (Verrouillé \${lockRem} min)
+              </button>
+            \` : '<span class="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">✓ Aucun verrouillage de connexion</span>'}
           </div>
-          <button 
-            onclick="recalculateUserStorage('\${u.id}')" 
-            id="btn-recalc-storage-\${u.id}"
-            class="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs transition flex items-center gap-1.5 shadow-md shadow-orange-600/30 cursor-pointer"
-            title="Recalculer les \${tablesMeta.length} tables D1 et les dossiers R2 de cet utilisateur en temps réel"
-          >
-            <span>🔄</span> <span>Recalculer le stockage en direct</span>
-          </button>
-        </div>
-
-        <!-- 4 CARRÉS PERSONNELS : FACTURATION VS INFRASTRUCTURE RÉELLE CLOUDFLARE -->
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800 border-l-4 border-l-amber-500 shadow-sm">
-            <div class="flex items-center justify-between">
-              <span class="text-[10px] uppercase font-bold text-slate-400">Stockage Facturé</span>
-              <span class="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-bold">R2 + D1</span>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            <div class="p-2.5 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)]">
+              <div class="text-[10px] uppercase font-bold text-[var(--sc-ink-muted)]">Dernière connexion</div>
+              <div class="font-bold text-[var(--sc-ink)] mt-1 leading-snug">\${escapeHtml(lastLoginFull)}</div>
+              <div class="text-[10.5px] text-[var(--sc-ink-muted)] mt-0.5">\${escapeHtml(u.lastSeenText)}</div>
             </div>
-            <div class="text-lg font-black text-amber-400 mt-1">\${displayTotalFormatted}</div>
-            <div class="text-[10px] text-slate-400 font-medium truncate" title="Somme R2 (\${displayR2Formatted}) + D1 (\${displayD1Formatted})">Somme R2 + D1</div>
-          </div>
-
-          <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800 border-l-4 border-l-blue-500 shadow-sm">
-            <div class="flex items-center justify-between">
-              <span class="text-[10px] uppercase font-bold text-slate-400">Fichiers Physiques R2</span>
-              <span class="text-[9px] px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 font-bold">R2 Réel</span>
+            <div class="p-2.5 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)]">
+              <div class="text-[10px] uppercase font-bold text-[var(--sc-ink-muted)]">Date d'inscription</div>
+              <div class="font-bold text-[var(--sc-ink)] mt-1 leading-snug">\${escapeHtml(createdFull)}</div>
+              <div class="text-[10.5px] text-[var(--sc-ink-muted)] mt-0.5">\${u.isPendingCompletion ? '⏳ Inscription incomplète' : '✓ Compte validé'}</div>
             </div>
-            <div class="text-lg font-black text-blue-400 mt-1">\${displayR2Formatted}</div>
-            <div class="text-[10px] text-slate-400 font-medium truncate">\${(r2.folders['user-files/']?.count || 0) + (r2.folders['ai-studies/']?.count || 0) + (r2.folders['products/images/']?.count || 0) + (r2.folders['marketplace/seller/']?.count || 0) + (r2.folders['cliptok-media/']?.count || 0)} fichiers hébergés</div>
-          </div>
-
-          <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800 border-l-4 border-l-emerald-500 shadow-sm">
-            <div class="flex items-center justify-between">
-              <span class="text-[10px] uppercase font-bold text-slate-400">Base SQLite D1</span>
-              <span class="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold">D1 Données</span>
+            <div class="p-2.5 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)]">
+              <div class="text-[10px] uppercase font-bold text-[var(--sc-ink-muted)]">Passkeys biométriques</div>
+              <div class="font-bold text-[var(--sc-ink)] mt-1">\${Number(u.passkeysCount || 0) > 0 ? ('🔐 ' + Number(u.passkeysCount) + ' appareil(s)') : 'Non configurée'}</div>
+              <div class="text-[10.5px] text-[var(--sc-ink-muted)] mt-0.5">\${u.lastPasskeyUsedAt ? ('Utilisée : ' + escapeHtml(formatShortDateFrench(u.lastPasskeyUsedAt))) : 'Connexion mot de passe / Google'}</div>
             </div>
-            <div class="text-lg font-black text-emerald-400 mt-1">\${displayD1Formatted}</div>
-            <div class="text-[10px] text-slate-400 font-medium truncate">\${finalD1Rows} lignes SQL enregistrées</div>
-          </div>
-
-          <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800 border-l-4 border-l-purple-500 shadow-sm">
-            <div class="flex items-center justify-between">
-              <span class="text-[10px] uppercase font-bold text-slate-400">Économie Serveur</span>
-              <span class="text-[9px] px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 font-bold">\${s.compression ? s.compression.ratio : 0}%</span>
+            <div class="p-2.5 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)]">
+              <div class="text-[10px] uppercase font-bold text-[var(--sc-ink-muted)]">Sécurité &amp; Tentatives</div>
+              <div class="font-bold \${isLocked ? 'text-rose-500' : 'text-[var(--sc-ink)]'} mt-1">\${isLocked ? ('🔒 Verrouillé (' + lockFails + ' échecs)') : (Number(u.activeSessionsCount || 0) + ' session(s) active(s)')}</div>
+              <div class="text-[10.5px] text-[var(--sc-ink-muted)] mt-0.5">\${u.isBlocked ? '🚫 Compte suspendu' : 'Accès autorisé'}</div>
             </div>
-            <div class="text-lg font-black text-purple-400 mt-1">\${s.compression ? s.compression.savedFormatted : '0 o'}</div>
-            <div class="text-[10px] text-purple-300 font-medium truncate">Consommation : \${displayUsagePercentage}%</div>
           </div>
         </div>
 
-        <!-- BARRE DE PROGRESSION UNIQUE SUR LE QUOTA TOTAL (SANS LIMITEUR SÉPARÉ D1/R2) -->
-        <div class="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-3 text-xs">
-          <div class="space-y-1">
+        <!-- CONSOMMATION IA & CRÉDITS DE L'UTILISATEUR -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+          <div class="p-3 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)]">
+            <div class="text-[10px] uppercase font-bold text-[var(--sc-ink-muted)]">Solde Crédits IA</div>
+            <div class="text-base font-extrabold text-indigo-500 mt-0.5 font-mono">\${Number(ai.credits_balance || 0).toFixed(2)}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)]">
+            <div class="text-[10px] uppercase font-bold text-[var(--sc-ink-muted)]">Crédits Consommés</div>
+            <div class="text-base font-extrabold text-[var(--sc-ink)] mt-0.5 font-mono">\${Number(ai.total_credits_consumed || 0).toFixed(2)}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)]">
+            <div class="text-[10px] uppercase font-bold text-[var(--sc-ink-muted)]">Tokens IA Totaux</div>
+            <div class="text-base font-extrabold text-[#C89B54] mt-0.5 font-mono">\${formatCompactTokens(Number(u.aiTokensTotal || ai.total_tokens_consumed || 0))}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)]">
+            <div class="text-[10px] uppercase font-bold text-[var(--sc-ink-muted)]">Appels IA</div>
+            <div class="text-base font-extrabold text-[var(--sc-ink)] mt-0.5 font-mono">\${Number(u.aiCallsCount || 0)}</div>
+          </div>
+        </div>
+
+        <!-- ÉDITION DIRECTE DES QUOTAS DE STOCKAGE (FUSIONNÉ DEPUIS DISTRIBUTION) -->
+        <div class="rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)] p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <h4 class="text-xs font-extrabold text-[var(--sc-ink)]">Ajuster le quota de stockage (D1)</h4>
+            <button type="button" onclick="recalculateUserStorage('\${safeId}')" id="btn-recalc-storage-\${safeId}" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface)] hover:bg-[var(--sc-surface-hover)] border border-[var(--sc-border)] text-[11px] font-bold text-[var(--sc-ink)] cursor-pointer transition">
+              🔄 Recalculer R2 + D1
+            </button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end text-xs">
+            <div>
+              <label class="block text-[10.5px] font-bold text-[var(--sc-ink-muted)] mb-1">Quota Bienvenue (Mo)</label>
+              <input type="number" id="user-edit-w-total" value="\${Number(q.welcomeTotalMb || 30)}" class="w-full px-3 py-1.5 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-mono font-bold text-xs outline-none focus:border-[var(--sc-ink)]" />
+            </div>
+            <div>
+              <label class="block text-[10.5px] font-bold text-[var(--sc-ink-muted)] mb-1">Quota Payant / Bonus (Mo)</label>
+              <input type="number" id="user-edit-p-total" value="\${Number(q.paidTotalMb || 0)}" class="w-full px-3 py-1.5 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)] text-[var(--sc-ink)] font-mono font-bold text-xs outline-none focus:border-[var(--sc-ink)]" />
+            </div>
+            <button type="button" onclick="saveUserQuota('\${safeId}')" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer transition">
+              💾 Enregistrer le quota
+            </button>
+          </div>
+
+          <!-- Barre de progression stockage -->
+          <div class="space-y-1 pt-1">
             <div class="flex justify-between text-[11px]">
-              <span class="text-slate-300 font-bold">Stockage Global Utilisé (Fichiers + Données)</span>
-              <span class="font-mono text-orange-400 font-bold">\${displayTotalFormatted} / \${q.totalAllowedFormatted} (\${displayUsagePercentage}%)</span>
+              <span class="font-semibold text-[var(--sc-ink-2)]">Documents R2 (\${displayR2Formatted}) + Base D1 (\${displayD1Formatted} · \${displayD1Rows} lig.)</span>
+              <span class="font-mono font-bold text-[#C89B54]">\${displayTotalFormatted} / \${escapeHtml(q.totalAllowedFormatted)} (\${displayUsagePercentage}%)</span>
             </div>
-            <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden p-0.5 border border-slate-700">
-              <div class="h-full bg-gradient-to-r from-emerald-500 via-amber-500 to-orange-500 rounded-full transition-all duration-500" style="width: \${Math.max(1, Math.min(100, displayUsagePercentage))}%"></div>
-            </div>
-            <div class="text-[10px] text-slate-400 flex items-center justify-between pt-0.5">
-              <span>0 Mo</span>
-              <span class="text-emerald-400 font-medium">Partage libre • Documents (\${displayR2Formatted}) + Base (\${displayD1Formatted}) = \${displayTotalFormatted}</span>
-              <span>\${q.totalAllowedFormatted}</span>
-            </div>
-          </div>
-
-          <!-- Détails de consommation réelle par stockage -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
-            <div class="bg-slate-950/70 p-2.5 rounded-lg border border-slate-800 flex items-center justify-between">
-              <div>
-                <span class="text-[10px] text-slate-400 uppercase font-bold block">Documents & Fichiers</span>
-                <span class="font-mono font-bold text-blue-400 text-xs">\${displayR2Formatted}</span>
-              </div>
-              <span class="text-[10px] text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                Sur quota global
-              </span>
-            </div>
-
-            <div class="bg-slate-950/70 p-2.5 rounded-lg border border-slate-800 flex items-center justify-between">
-              <div>
-                <span class="text-[10px] text-slate-400 uppercase font-bold block">Données & Base</span>
-                <span class="font-mono font-bold text-emerald-400 text-xs">\${displayD1Formatted} (\${displayD1Rows} lignes)</span>
-              </div>
-              <span class="text-[10px] text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                Sur quota global
-              </span>
+            <div class="w-full h-2.5 bg-[var(--sc-surface-3)] rounded-full overflow-hidden">
+              <div class="h-full bg-gradient-to-r from-emerald-500 via-amber-500 to-orange-500 rounded-full transition-all duration-300" style="width: \${Math.max(1, Math.min(100, displayUsagePercentage))}%"></div>
             </div>
           </div>
         </div>
 
-        <!-- ACCORDÉONS TABLES D1 DE L'UTILISATEUR -->
-        <div class="space-y-1.5">
-          <h4 class="text-[11px] font-extrabold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
-            <span>🗄️</span> Tables D1 de \${u.name}
-          </h4>
-          <div class="bg-slate-900 rounded-xl border border-slate-800 divide-y divide-slate-800/80">
-            \${tablesMeta.map((t, idx) => {
-              const stats = d1.tables[t.table] || { count: 0, bytes: 0, formatted: '0 Octets', isExempted: false };
-              const isExempt = t.isExempted || stats.isExempted;
-              const accId = 'acc-user-d1-' + idx;
-              return \`
-                <div>
-                  <div onclick="toggleAccordion('\${accId}')" class="px-2.5 py-1.5 flex items-center justify-between cursor-pointer hover:bg-slate-800/40 select-none gap-2">
-                    <div class="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-                      <span class="font-mono font-bold text-white bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700 text-[10px] shrink-0">\${t.table}</span>
-                      <span class="text-slate-400 text-[10px] truncate max-w-[130px] sm:max-w-[200px] md:max-w-[280px]">\${t.label}</span>
-                      \${t.isAutoDetected ? '<span class="px-1.5 py-0.5 rounded text-[8px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">⚡ Auto</span>' : ''}
-                      \${isExempt ? \`
-                        <span class="px-1.5 py-0.5 rounded text-[8px] font-medium bg-slate-800 text-slate-400 border border-slate-700 shrink-0">🌐 Public</span>
-                      \` : \`
-                        <span class="hidden md:inline-flex px-1.5 py-0.5 rounded text-[8px] font-medium bg-slate-800 text-slate-400 border border-slate-700 shrink-0">📌 Perso</span>
-                      \`}
-                    </div>
-                    <div class="flex items-center gap-1.5 font-mono text-[10px] shrink-0 whitespace-nowrap">
-                      <span class="font-bold text-emerald-400 text-[10px]">\${stats.formatted}</span>
-                      <span class="text-slate-500 text-[9px]">(\${stats.count} lig.)</span>
-                      <svg id="\${accId}-icon" class="w-3 h-3 text-slate-400 transition-transform duration-200 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"></path>
-                      </svg>
-                    </div>
-                  </div>
-                  <div id="\${accId}" class="accordion-content bg-[#070b14] border-t border-slate-800/60 px-3 text-[10px] text-slate-300">
-                    <div class="py-2 space-y-1">
-                      \${isExempt ? \`
-                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-400 text-[10px] font-medium flex items-center gap-1.5">
-                          <span>🌐</span> <span>Table partagée/publique. Non décomptée du quota personnel.</span>
-                        </div>
-                      \` : ''}
-                      <div><strong class="text-emerald-400">📍 Connexion UI :</strong> \${t.uiConnection}</div>
-                      <div><strong class="text-blue-400">🎯 Rôle :</strong> \${t.role}</div>
-                    </div>
-                  </div>
-                </div>
-              \`;
-            }).join('')}
+        <!-- ACCORDÉONS SYNTHÈSE TABLES D1 & R2 DE L'UTILISATEUR -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div class="rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)] overflow-hidden">
+            <div class="px-3 py-2 border-b border-[var(--sc-border)] text-[11px] font-extrabold text-[var(--sc-ink)]">Tables D1 actives de l'utilisateur</div>
+            <div class="divide-y divide-[var(--sc-border)] max-h-64 overflow-y-auto text-[11px]">
+              \${Object.keys(d1.tables || {}).filter(k => (d1.tables[k]?.count || 0) > 0).map(k => {
+                const st = d1.tables[k];
+                return '<div class="px-3 py-1.5 flex items-center justify-between gap-2"><span class="font-mono font-semibold text-[var(--sc-ink)] truncate">' + escapeHtml(k) + '</span><span class="font-mono text-[var(--sc-ink-muted)] shrink-0">' + escapeHtml(st.formatted) + ' (' + Number(st.count) + ')</span></div>';
+              }).join('') || '<div class="p-3 text-center text-[var(--sc-ink-muted)]">Aucune donnée D1 enregistrée (cliquez Recalculer si nécessaire).</div>'}
+            </div>
           </div>
-        </div>
-
-        <!-- ACCORDÉONS DOSSIERS R2 DE L'UTILISATEUR -->
-        <div class="space-y-1.5">
-          <h4 class="text-[11px] font-extrabold text-orange-400 uppercase tracking-wider flex items-center gap-1.5">
-            <span>📦</span> Fichiers R2 de \${u.name}
-          </h4>
-          <div class="bg-slate-900 rounded-xl border border-slate-800 divide-y divide-slate-800/80">
-            \${r2Meta.map((r, idx) => {
-              const stats = r2.folders[r.folder] || { count: 0, bytes: 0, formatted: '0 Octets', isExempted: false };
-              const isExempt = r.isExempted || stats.isExempted;
-              const accId = 'acc-user-r2-' + idx;
-              return \`
-                <div>
-                  <div onclick="toggleAccordion('\${accId}')" class="px-2.5 py-1.5 flex items-center justify-between cursor-pointer hover:bg-slate-800/40 select-none gap-2">
-                    <div class="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-                      <span class="font-mono font-bold text-orange-400 bg-orange-500/10 px-1.5 py-0.5 rounded border border-orange-500/20 text-[10px] shrink-0">\${r.folder}</span>
-                      <span class="text-slate-400 text-[10px] truncate max-w-[130px] sm:max-w-[200px] md:max-w-[280px]">\${r.name}</span>
-                      \${r.isAutoDetected ? '<span class="px-1.5 py-0.5 rounded text-[8px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">⚡ Auto</span>' : ''}
-                      \${isExempt ? \`
-                        <span class="px-1.5 py-0.5 rounded text-[8px] font-medium bg-slate-800 text-slate-400 border border-slate-700 shrink-0">🌐 Public</span>
-                      \` : \`
-                        <span class="hidden md:inline-flex px-1.5 py-0.5 rounded text-[8px] font-medium bg-slate-800 text-slate-400 border border-slate-700 shrink-0">📌 Perso</span>
-                      \`}
-                    </div>
-                    <div class="flex items-center gap-1.5 font-mono text-[10px] shrink-0 whitespace-nowrap">
-                      <span class="font-bold text-orange-400 text-[10px]">\${stats.formatted}</span>
-                      <span class="text-slate-500 text-[9px]">(\${stats.count} fich.)</span>
-                      <svg id="\${accId}-icon" class="w-3 h-3 text-slate-400 transition-transform duration-200 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"></path>
-                      </svg>
-                    </div>
-                  </div>
-                  <div id="\${accId}" class="accordion-content bg-[#070b14] border-t border-slate-800/60 px-3 text-[10px] text-slate-300">
-                    <div class="py-2 space-y-1">
-                      \${isExempt ? \`
-                        <div class="p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-400 text-[10px] font-medium flex items-center gap-1.5">
-                          <span>🌐</span> <span>Fichiers publiés dans Ressources. Non décomptés du quota personnel.</span>
-                        </div>
-                      \` : ''}
-                      <div><strong class="text-emerald-400">📍 Connexion UI :</strong> \${r.uiConnection}</div>
-                      <div><strong class="text-blue-400">🎯 Rôle :</strong> \${r.role}</div>
-                    </div>
-                  </div>
-                </div>
-              \`;
-            }).join('')}
+          <div class="rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)] overflow-hidden">
+            <div class="px-3 py-2 border-b border-[var(--sc-border)] text-[11px] font-extrabold text-[var(--sc-ink)]">Dossiers R2 de l'utilisateur</div>
+            <div class="divide-y divide-[var(--sc-border)] max-h-64 overflow-y-auto text-[11px]">
+              \${Object.keys(r2.folders || {}).map(k => {
+                const st = r2.folders[k];
+                return '<div class="px-3 py-1.5 flex items-center justify-between gap-2"><span class="font-mono font-semibold text-[#C89B54] truncate">' + escapeHtml(k) + '</span><span class="font-mono text-[var(--sc-ink-muted)] shrink-0">' + escapeHtml(st.formatted) + ' (' + Number(st.count) + ' fich.)</span></div>';
+              }).join('')}
+            </div>
           </div>
         </div>
       \`;
     }
 
     // ========================================================================
-    // VUE 3 : DEMANDES DE STOCKAGE & AJUSTEMENT DES QUOTAS INDIVIDUELS
+    // TOP STOCKAGE VUE D'ENSEMBLE + VEILLE DES APPLICATIONS (CLIENT JS)
     // ========================================================================
-    function renderDistributionUsersList() {
-      const container = document.getElementById('distribution-users-left-list');
-      container.innerHTML = allUsers.map(item => {
-        const u = item.user;
-        const q = item.quotaConfig;
-        const s = item.storage;
-        const isSelected = u.id === selectedDistributionUserId;
+    function formatCompactTokens(n) {
+      const num = Number(n || 0);
+      if (num >= 1000000) return (num / 1000000).toFixed(2).replace(/\\.00$/, '') + ' M';
+      if (num >= 1000) return (num / 1000).toFixed(1).replace(/\\.0$/, '') + ' k';
+      return String(Math.round(num));
+    }
 
-        return \`
-          <div 
-            onclick="selectDemandeUser('\${u.id}')"
-            class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
-          >
-            <div class="flex items-center gap-2 overflow-hidden">
-              <div class="relative w-8 h-8 rounded-lg bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
-                \${renderDashboardUserAvatar(u, 'rounded-lg')}
-                <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-              </div>
-              <div class="truncate">
-                <div class="font-bold text-white truncate text-xs flex items-center gap-1 flex-wrap">
-                  <span>\${u.name}</span>
-                  \${u.isBlocked ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 border border-red-500/50 font-bold" title="Compte et e-mail bloqués">🚫 Bloqué</span>' : ''}
-                  \${u.isPendingCompletion ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold" title="Compte en attente de finition (suppression auto après 30 min)">⏳ En attente de finition</span>' : ''}
-                  \${u.hasShop ? '<span class="text-[9px] px-1 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30" title="Boutique active">🏪</span>' : ''}
-                </div>
-                <div class="text-[10px] text-slate-400 truncate">📞 \${u.phone || 'Sans numéro'} • \${u.level}</div>
-              </div>
-            </div>
-            <div class="text-right shrink-0 font-mono text-[11px]">
-              <span class="font-bold text-emerald-400">\${q.totalAllowedFormatted}</span>
-              <div class="text-[9px] text-orange-400">Net : \${s.net ? s.net.totalFormatted : s.totalFormatted}</div>
-            </div>
-          </div>
-        \`;
+    function renderGlobalTopStorageUsers() {
+      const box = document.getElementById('global-top-storage-users');
+      if (!box) return;
+      const top = (allUsers || [])
+        .slice()
+        .sort((a, b) => Number(b.storage?.totalBytes || 0) - Number(a.storage?.totalBytes || 0))
+        .slice(0, 12);
+      if (top.length === 0) {
+        box.innerHTML = '<div class="py-4 text-center text-[var(--sc-ink-muted)]">Aucun utilisateur enregistré.</div>';
+        return;
+      }
+      box.innerHTML = top.map(function(item) {
+        const u = item.user || {};
+        const s = item.storage || {};
+        const pct = Number(s.net ? s.net.usagePercentage : s.usagePercentage) || 0;
+        const fmt = s.net ? s.net.totalFormatted : (s.totalFormatted || '0 Octets');
+        const safeId = escapeHtml(u.id).replace(/'/g, '&#39;');
+        return '<div onclick="openUsersWithFilter(\\'all\\', \\'' + safeId + '\\')" class="py-2 flex items-center gap-3 cursor-pointer hover:bg-[var(--sc-surface-hover)] px-2 rounded-lg transition">' +
+          '<div class="w-36 sm:w-44 truncate font-bold text-[var(--sc-ink)] flex items-center gap-1.5">' +
+            '<span class="w-2 h-2 rounded-full shrink-0 ' + (u.isOnline ? 'bg-emerald-500' : 'bg-slate-400') + '"></span>' +
+            '<span class="truncate">' + escapeHtml(u.name || 'Utilisateur') + '</span>' +
+          '</div>' +
+          '<div class="flex-1 min-w-0"><div class="w-full h-2 bg-[var(--sc-surface-3)] rounded-full overflow-hidden"><div class="h-full bg-[#C89B54] rounded-full" style="width:' + Math.max(1.5, Math.min(100, pct)) + '%"></div></div></div>' +
+          '<div class="text-[11px] font-mono font-bold text-[var(--sc-ink)] shrink-0 w-20 text-right">' + escapeHtml(fmt) + '</div>' +
+          '<div class="text-[10.5px] font-mono text-[var(--sc-ink-muted)] shrink-0 w-11 text-right">' + pct + '%</div>' +
+        '</div>';
+      }).join('');
+    }
+    window.renderGlobalTopStorageUsers = renderGlobalTopStorageUsers;
+
+    let appsMonitorPeriod = 'all';
+    let appsMonitorData = null;
+    let selectedMonitorAppId = '';
+
+    function setAppsMonitorPeriod(p) {
+      appsMonitorPeriod = p || 'all';
+      ['all', 'today', '7d', '30d'].forEach(function(k) {
+        const btn = document.getElementById('apps-period-' + k);
+        if (!btn) return;
+        btn.className = (k === appsMonitorPeriod)
+          ? 'px-2.5 py-1 rounded-lg bg-[#16242E] dark:bg-[#C89B54] text-white dark:text-slate-950 cursor-pointer transition'
+          : 'px-2.5 py-1 rounded-lg text-[var(--sc-ink-2)] hover:text-[var(--sc-ink)] cursor-pointer transition';
+      });
+      loadAppsMonitor(false);
+    }
+    window.setAppsMonitorPeriod = setAppsMonitorPeriod;
+
+    async function loadAppsMonitor(showSuccessToast) {
+      const spin = document.getElementById('apps-monitor-spinner');
+      const tbody = document.getElementById('apps-monitor-tbody');
+      if (spin) spin.classList.add('animate-spin', 'inline-block');
+      try {
+        const res = await fetch('/api/admin/apps-monitor?period=' + encodeURIComponent(appsMonitorPeriod) + '&_t=' + Date.now(), { cache: 'no-store' });
+        const data = await res.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur chargement veille');
+        appsMonitorData = data;
+        const t = data.totals || {};
+
+        const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val); };
+        setTxt('apps-kpi-online', t.onlineUsersGlobal || 0);
+        setTxt('apps-kpi-active24', (t.active24hUsersGlobal || 0) + ' actif(s) sur 24h · ' + (t.totalUsersGlobal || 0) + ' comptes');
+        setTxt('apps-kpi-ai-calls', Number(t.aiCalls || 0).toLocaleString('fr-FR'));
+        setTxt('apps-kpi-ai-tokens', formatCompactTokens(t.aiTotalTokens || 0));
+        setTxt('apps-kpi-ai-tokens-exact', Number(t.aiTotalTokens || 0).toLocaleString('fr-FR') + ' tokens');
+        setTxt('apps-kpi-ai-credits', Number(t.aiCredits || 0).toLocaleString('fr-FR', { maximumFractionDigits: 2 }));
+        setTxt('apps-monitor-updated-at', 'Mis à jour ' + new Date().toLocaleTimeString('fr-FR'));
+        setTxt('sidebar-apps-online-badge', t.onlineUsersGlobal || 0);
+
+        renderAppsMonitorTable();
+        renderAppsMonitorOnlineUsers();
+        if (selectedMonitorAppId) inspectMonitorApp(selectedMonitorAppId);
+        if (showSuccessToast) showToast('✓ Veille des applications actualisée en direct');
+      } catch (err) {
+        if (tbody) {
+          tbody.innerHTML = '<tr><td colspan="9" class="px-4 py-8 text-center text-rose-500 font-semibold">Erreur : ' + escapeHtml(err.message || String(err)) + '</td></tr>';
+        }
+      } finally {
+        if (spin) spin.classList.remove('animate-spin');
+      }
+    }
+    window.loadAppsMonitor = loadAppsMonitor;
+
+    function renderAppsMonitorTable() {
+      const tbody = document.getElementById('apps-monitor-tbody');
+      if (!tbody || !appsMonitorData) return;
+      const q = String(document.getElementById('apps-monitor-search')?.value || '').trim().toLowerCase();
+      const list = (appsMonitorData.apps || []).filter(function(a) {
+        if (!q) return true;
+        return String(a.name || '').toLowerCase().includes(q) || String(a.category || '').toLowerCase().includes(q);
+      });
+      const cntLbl = document.getElementById('apps-monitor-count-label');
+      if (cntLbl) cntLbl.textContent = list.length + ' application(s) affichée(s)';
+
+      if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="9" class="px-4 py-8 text-center text-[var(--sc-ink-muted)]">Aucune application ne correspond au filtre.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = list.map(function(app) {
+        const isSel = selectedMonitorAppId === app.id;
+        const safeAppId = escapeHtml(app.id).replace(/'/g, '&#39;');
+        const statusBadge = app.isPaid
+          ? '<span class="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px] font-bold">Payant</span>'
+          : '<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] font-bold">Gratuit</span>';
+        const onlineHtml = app.onlineUsers > 0
+          ? '<span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-extrabold"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>' + app.onlineUsers + ' en ligne</span>'
+          : '<span class="text-[var(--sc-ink-muted)]">0 en ligne</span>';
+        const tokenTitle = 'Prompt: ' + Number(app.aiPromptTokens || 0).toLocaleString('fr-FR') + ' · Réponse: ' + Number(app.aiCompletionTokens || 0).toLocaleString('fr-FR');
+        return '<tr class="transition-colors ' + (isSel ? 'bg-[var(--sc-surface-3)]/70' : 'hover:bg-[var(--sc-surface-hover)]') + '">' +
+          '<td class="px-4 py-3" data-label="Application">' +
+            '<div class="flex items-center gap-2.5">' +
+              '<span class="w-8 h-8 rounded-lg flex items-center justify-center text-base shrink-0 border border-[var(--sc-border)] bg-[var(--sc-surface-2)]">' + escapeHtml(app.icon || '📱') + '</span>' +
+              '<div class="min-w-0">' +
+                '<div class="font-bold text-[var(--sc-ink)] truncate">' + escapeHtml(app.name) + '</div>' +
+                '<div class="text-[10.5px] text-[var(--sc-ink-muted)] truncate">' + escapeHtml(app.category) + '</div>' +
+              '</div>' +
+            '</div>' +
+          '</td>' +
+          '<td class="px-3 py-3" data-label="Statut">' + statusBadge + '</td>' +
+          '<td class="px-3 py-3 text-right font-mono tabular-nums" data-label="Connectés">' +
+            '<div>' + onlineHtml + '</div>' +
+            '<div class="text-[10.5px] text-[var(--sc-ink-muted)]">' + Number(app.totalUsers || 0) + ' utilisateur(s)</div>' +
+          '</td>' +
+          '<td class="px-3 py-3" data-label="Données">' +
+            '<div class="font-semibold text-[var(--sc-ink)]">' + escapeHtml(app.recordsLabel || '0') + '</div>' +
+            (app.storageBytes > 0 ? '<div class="text-[10.5px] font-mono text-[var(--sc-ink-muted)]">' + escapeHtml(app.storageFormatted) + '</div>' : '') +
+          '</td>' +
+          '<td class="px-3 py-3 text-right font-mono font-bold text-[var(--sc-ink)] tabular-nums" data-label="Appels IA">' + Number(app.aiCalls || 0).toLocaleString('fr-FR') + '</td>' +
+          '<td class="px-3 py-3 text-right font-mono font-bold text-[#C89B54] tabular-nums" data-label="Tokens IA" title="' + escapeHtml(tokenTitle) + '">' +
+            '<div>' + formatCompactTokens(app.aiTotalTokens || 0) + '</div>' +
+            '<div class="text-[10px] text-[var(--sc-ink-muted)] font-normal">' + Number(app.aiTotalTokens || 0).toLocaleString('fr-FR') + '</div>' +
+          '</td>' +
+          '<td class="px-3 py-3 text-right font-mono font-bold text-indigo-500 tabular-nums" data-label="Crédits IA">' + Number(app.aiCredits || 0).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + '</td>' +
+          '<td class="px-3 py-3 text-[11px] text-[var(--sc-ink-muted)] whitespace-nowrap" data-label="Dernière activité">' + (app.lastActivity ? escapeHtml(formatShortDateFrench(app.lastActivity)) : '—') + '</td>' +
+          '<td class="px-4 py-3 text-right" data-label="Détails">' +
+            '<button type="button" onclick="inspectMonitorApp(\\'' + safeAppId + '\\')" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] border border-[var(--sc-border)] text-[11px] font-bold text-[var(--sc-ink)] cursor-pointer transition">' + (isSel ? 'Fermer' : 'Inspecter') + '</button>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
+    }
+    window.renderAppsMonitorTable = renderAppsMonitorTable;
+
+    function inspectMonitorApp(appId) {
+      const panel = document.getElementById('apps-monitor-detail-panel');
+      if (!panel || !appsMonitorData) return;
+      if (selectedMonitorAppId === appId && !panel.classList.contains('hidden')) {
+        selectedMonitorAppId = '';
+        panel.classList.add('hidden');
+        renderAppsMonitorTable();
+        return;
+      }
+      const app = (appsMonitorData.apps || []).find(a => a.id === appId);
+      if (!app) return;
+      selectedMonitorAppId = appId;
+      renderAppsMonitorTable();
+
+      const modelsHtml = (app.modelsBreakdown && app.modelsBreakdown.length > 0)
+        ? app.modelsBreakdown.map(m => '<div class="flex items-center justify-between gap-2 py-1.5 text-xs"><span class="font-mono font-bold text-[var(--sc-ink)] truncate">' + escapeHtml(m.model) + '</span><span class="font-mono text-[var(--sc-ink-muted)] shrink-0">' + m.calls + ' appel(s) · <strong class="text-[#C89B54]">' + formatCompactTokens(m.tokens) + ' tok</strong> · ' + m.credits + ' crd</span></div>').join('')
+        : '<div class="py-3 text-xs text-[var(--sc-ink-muted)]">Aucun appel IA enregistré sur cette application pour cette période.</div>';
+
+      const topUsersHtml = (app.topUsers && app.topUsers.length > 0)
+        ? app.topUsers.map(u => {
+            const suid = escapeHtml(u.userId).replace(/'/g, '&#39;');
+            return '<div class="flex items-center justify-between gap-2 py-1.5 text-xs">' +
+              '<div class="flex items-center gap-2 min-w-0">' +
+                '<span class="w-2 h-2 rounded-full shrink-0 ' + (u.isOnline ? 'bg-emerald-500' : 'bg-slate-400') + '"></span>' +
+                '<button type="button" onclick="openUsersWithFilter(\\'all\\', \\'' + suid + '\\')" class="font-bold text-[var(--sc-ink)] hover:underline truncate cursor-pointer text-left">' + escapeHtml(u.name) + '</button>' +
+              '</div>' +
+              '<span class="font-mono text-[var(--sc-ink-muted)] shrink-0">' + u.calls + ' appel(s) · <strong class="text-[#C89B54]">' + formatCompactTokens(u.tokens) + ' tok</strong></span>' +
+            '</div>';
+          }).join('')
+        : '<div class="py-3 text-xs text-[var(--sc-ink-muted)]">Aucun utilisateur IA sur cette période.</div>';
+
+      panel.classList.remove('hidden');
+      panel.innerHTML =
+        '<div class="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--sc-border)]">' +
+          '<div class="flex items-center gap-2.5">' +
+            '<span class="text-xl">' + escapeHtml(app.icon || '📱') + '</span>' +
+            '<div>' +
+              '<h3 class="text-sm font-extrabold text-[var(--sc-ink)]">Détail : ' + escapeHtml(app.name) + '</h3>' +
+              '<p class="text-[11px] text-[var(--sc-ink-muted)]">' + escapeHtml(app.recordsLabel) + ' · ' + app.totalUsers + ' utilisateur(s) · ' + app.onlineUsers + ' en ligne</p>' +
+            '</div>' +
+          '</div>' +
+          '<button type="button" onclick="inspectMonitorApp(\\'' + escapeHtml(app.id).replace(/'/g, '&#39;') + '\\')" class="px-2.5 py-1 rounded-lg bg-[var(--sc-surface-2)] text-xs font-bold text-[var(--sc-ink)] cursor-pointer">✕ Fermer</button>' +
+        '</div>' +
+        '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">' +
+          '<div class="p-3 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)]">' +
+            '<div class="text-[11px] font-extrabold uppercase text-[var(--sc-ink-muted)] mb-1.5">Modèles IA utilisés dans ' + escapeHtml(app.name) + '</div>' +
+            '<div class="divide-y divide-[var(--sc-border)]">' + modelsHtml + '</div>' +
+          '</div>' +
+          '<div class="p-3 rounded-xl bg-[var(--sc-surface-2)] border border-[var(--sc-border)]">' +
+            '<div class="text-[11px] font-extrabold uppercase text-[var(--sc-ink-muted)] mb-1.5">Top utilisateurs IA (' + escapeHtml(app.name) + ')</div>' +
+            '<div class="divide-y divide-[var(--sc-border)]">' + topUsersHtml + '</div>' +
+          '</div>' +
+        '</div>';
+    }
+    window.inspectMonitorApp = inspectMonitorApp;
+
+    function renderAppsMonitorOnlineUsers() {
+      const box = document.getElementById('apps-monitor-online-list');
+      if (!box || !appsMonitorData) return;
+      const list = appsMonitorData.onlineUsersList || [];
+      if (list.length === 0) {
+        box.innerHTML = '<span class="text-xs text-[var(--sc-ink-muted)]">Aucun utilisateur détecté en ligne dans les 20 dernières minutes.</span>';
+        return;
+      }
+      box.innerHTML = list.map(function(u) {
+        const suid = escapeHtml(u.id).replace(/'/g, '&#39;');
+        return '<button type="button" onclick="openUsersWithFilter(\\'online\\', \\'' + suid + '\\')" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--sc-surface-2)] hover:bg-[var(--sc-surface-3)] border border-[var(--sc-border)] text-xs font-semibold text-[var(--sc-ink)] cursor-pointer transition">' +
+          '<span class="w-2 h-2 rounded-full bg-emerald-500"></span>' +
+          '<span>' + escapeHtml(u.name) + '</span>' +
+          '<span class="text-[10.5px] font-mono text-[var(--sc-ink-muted)]">' + escapeHtml(formatShortDateFrench(u.last_active_at)) + '</span>' +
+        '</button>';
       }).join('');
     }
 
-    function selectDistributionUser(userId) {
-      selectedDistributionUserId = userId;
-      selectedDemandeUserId = userId;
-      renderDistributionUsersList();
-      renderDistributionRightDetails(userId);
-      showMobileSplitDetail('distribution-split-grid');
-    }
-    const selectDemandeUser = selectDistributionUser;
-    const renderDemandesUsersList = renderDistributionUsersList;
-    const renderDemandeRightDetails = renderDistributionRightDetails;
-
-    function renderDistributionRightDetails(userId) {
-      const panel = document.getElementById('distribution-right-panel');
-      const item = allUsers.find(x => x.user.id === userId);
-      if (!item) return;
-
-      const u = item.user;
-      const q = item.quotaConfig;
-      const s = item.storage;
-
-      panel.innerHTML = buildMobileBackBarHtml('distribution-split-grid', u.name) + \`
-        <!-- En-tête profil complet listé verticalement ligne par ligne -->
-        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
-          <div class="flex items-start gap-3.5">
-            <div class="relative w-12 h-12 rounded-xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
-              \${renderDashboardUserAvatar(u, 'rounded-xl')}
-              <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-            </div>
-            <div class="space-y-1.5 text-xs">
-              <!-- Ligne 1 : Nom et ID -->
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-base font-extrabold text-white">\${u.name}</span>
-                <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono">ID: \${u.id}</span>
-              </div>
-              
-              <!-- Ligne 2 : Statut de connexion / En ligne & Bouton d'action -->
-              <div class="flex items-center gap-2.5 flex-wrap">
-                <span class="text-slate-400 font-medium">Statut :</span>
-                \${u.isPendingCompletion ? \`
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                    ⏳ En attente de finition \${u.remainingMinutes > 0 ? '(' + u.remainingMinutes + ' min avant suppression auto)' : '(Suppression auto imminente)'}
-                  </span>
-                \` : ''}
-                \${u.isOnline ? \`
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> En ligne (\${u.lastSeenText})
-                  </span>
-                \` : \`
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/60">
-                    <span class="w-2 h-2 rounded-full bg-slate-500"></span> Hors ligne (\${u.lastSeenText})
-                  </span>
-                \`}
-                <button 
-                  onclick="toggleUserOnlineStatus('\${u.id}', \${u.isOnline})" 
-                  class="px-2.5 py-1 text-[10px] font-bold rounded-md cursor-pointer transition flex items-center gap-1 shadow-sm \${u.isOnline ? 'bg-red-500/20 text-red-300 hover:bg-red-500/30 border border-red-500/40' : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/40'}"
-                  title="Changer manuellement le statut de présence"
-                >
-                  <span>\${u.isOnline ? '🔴' : '🟢'}</span>
-                  <span>Basculer en \${u.isOnline ? 'Hors ligne' : 'En ligne'}</span>
-                </button>
-                <button
-                  type="button"
-                  onclick="toggleBlockUserAccount('\${u.id}')"
-                  class="inline-flex items-center gap-2 px-2.5 py-1 rounded-md cursor-pointer transition select-none border shadow-sm \${u.isBlocked ? 'bg-red-950/80 border-red-500 text-red-200 hover:bg-red-900' : 'bg-slate-800 border-slate-600 text-slate-200 hover:border-slate-400'}"
-                  title="\${u.isBlocked ? 'Compte actuellement BLOQUÉ — Cliquez pour débloquer' : 'Glisser pour bloquer cet utilisateur et son e-mail'}"
-                >
-                  <span class="text-[10px] font-bold tracking-wide">\${u.isBlocked ? '🚫 Bloqué' : 'Bloquer'}</span>
-                  <div class="relative w-8 h-4 rounded-full transition-colors duration-200 \${u.isBlocked ? 'bg-red-600' : 'bg-slate-600'}">
-                    <span class="absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white shadow transition-transform duration-200 \${u.isBlocked ? 'translate-x-4' : 'translate-x-0'}"></span>
-                  </div>
-                </button>
-              </div>
-
-              <!-- Ligne 3 : Numéro de téléphone -->
-
-              <div class="flex items-center gap-2">
-                <span class="text-slate-400 font-medium">📞 Téléphone :</span>
-                <span class="text-white font-semibold font-mono">\${u.phone || 'Non renseigné'}</span>
-              </div>
-
-              <!-- Ligne 4 : E-mail -->
-              <div class="flex items-center gap-2">
-                <span class="text-slate-400 font-medium">✉️ E-mail :</span>
-                <span class="text-slate-200 font-mono">\${u.email || 'Non renseigné'}</span>
-              </div>
-
-              <!-- Ligne 5 : Niveau d'études -->
-              <div class="flex items-center gap-2">
-                <span class="text-slate-400 font-medium">🎓 Niveau :</span>
-                <span class="text-orange-400 font-bold">\${u.level || 'Non spécifié'}</span>
-              </div>
-
-              <!-- Ligne 6 : École / Filière -->
-              <div class="flex items-center gap-2">
-                <span class="text-slate-400 font-medium">🏛️ Filière / École :</span>
-                <span class="text-slate-200">\${u.school || 'Non renseigné'} \${u.filiere ? '(' + u.filiere + ')' : (u.country ? '(' + u.country + ')' : '')}</span>
-              </div>
-
-              <!-- Ligne 7 : Boutique de services & Détails complets -->
-              <div class="space-y-2 pt-1">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-slate-400 font-medium">🛍️ Boutique de services :</span>
-                  \${u.hasShop ? \`
-                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                      <span>🏪</span> Active — \${u.shopName || 'Boutique'} (\${u.shopProductsCount} article\${u.shopProductsCount > 1 ? 's' : ''})
-                    </span>
-                  \` : \`
-                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/60">
-                      <span>⚪</span> Non • Aucune boutique créée
-                    </span>
-                  \`}
-                </div>
-
-                \${u.hasShop ? \`
-                  <!-- Carte complète détails boutique -->
-                  <div class="bg-amber-500/5 border border-amber-500/20 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
-                    <div class="bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-                      <span class="text-[10px] text-amber-300/70 uppercase font-bold block mb-0.5">Nom de la boutique</span>
-                      <span class="text-white font-bold text-xs truncate block">\${u.shopName || 'Boutique active'}</span>
-                    </div>
-                    <div class="bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-                      <span class="text-[10px] text-amber-300/70 uppercase font-bold block mb-0.5">📞 Téléphone Boutique</span>
-                      <span class="text-slate-200 font-mono font-semibold text-xs block">\${u.shopPhone || u.phone || 'Non renseigné'}</span>
-                    </div>
-                    <div class="bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-                      <span class="text-[10px] text-amber-300/70 uppercase font-bold block mb-0.5">💬 WhatsApp Boutique</span>
-                      <span class="text-emerald-400 font-mono font-semibold text-xs block">\${u.shopWhatsapp || 'Non renseigné'}</span>
-                    </div>
-                    <div class="bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-                      <span class="text-[10px] text-amber-300/70 uppercase font-bold block mb-0.5">🏷️ Catégorie</span>
-                      <span class="text-orange-300 font-medium text-xs block truncate">\${u.shopCategory || 'Vente digital (PDF)'}</span>
-                    </div>
-                    \${u.shopUpdatedAt ? \`
-                      <div class="sm:col-span-2 md:col-span-4 text-[10px] text-amber-300/80 border-t border-amber-500/20 pt-1.5 flex items-center gap-1.5 font-mono">
-                        <span>🕐 Dernière mise à jour boutique :</span> <strong>\${u.shopUpdatedAt}</strong>
-                      </div>
-                    \` : ''}
-                  </div>
-                \` : ''}
-              </div>
-            </div>
-          </div>
-
-          <!-- Encadré Quota Utilisateur (Haut Droit) -->
-
-          <div class="text-right self-start bg-slate-900/90 px-3.5 py-2.5 rounded-xl border border-slate-800 shadow-md shrink-0">
-            <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Stockage Consommé</span>
-            <div class="text-sm font-mono font-bold text-orange-400">\${s.net ? s.net.totalFormatted : s.totalFormatted} / \${q.totalAllowedFormatted}</div>
-            <div class="text-[11px] text-slate-400 mt-0.5">Consommation : <strong class="text-white">\${s.net ? s.net.usagePercentage : s.usagePercentage}%</strong></div>
-          </div>
-        </div>
-
-        <!-- 3 CARTES DÉTAILLÉES : BIENVENUE, PAYANT, TOTAL -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800 border-l-4 border-l-blue-500">
-            <div class="flex items-center justify-between">
-              <span class="text-[10px] uppercase font-bold text-slate-400">🎁 Bienvenue</span>
-              <span class="text-xs font-mono font-bold text-blue-400">\${q.welcomeTotalMb >= 1024 ? (q.welcomeTotalMb / 1024).toFixed(2) + ' Go' : q.welcomeTotalMb + ' Mo'}</span>
-            </div>
-            <div class="text-[11px] text-slate-300 mt-2 space-y-0.5 font-mono">
-              <div class="text-blue-300 font-sans text-[11px]">Quota gratuit à l'inscription</div>
-              <div class="text-[10px] text-slate-400">Partage libre fichiers & données</div>
-            </div>
-          </div>
-
-          <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800 border-l-4 border-l-emerald-500">
-            <div class="flex items-center justify-between">
-              <span class="text-[10px] uppercase font-bold text-slate-400">💳 Payant / Acheté</span>
-              <span class="text-xs font-mono font-bold text-emerald-400">\${q.paidTotalMb >= 1024 ? (q.paidTotalMb / 1024).toFixed(2) + ' Go' : q.paidTotalMb + ' Mo'}</span>
-            </div>
-            <div class="text-[11px] text-slate-300 mt-2 space-y-0.5 font-mono">
-              <div class="text-emerald-300 font-sans text-[11px]">Stockage additionnel payé</div>
-              <div class="text-[10px] text-slate-400">Partage libre fichiers & données</div>
-            </div>
-          </div>
-
-          <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800 border-l-4 border-l-orange-500">
-            <div class="flex items-center justify-between">
-              <span class="text-[10px] uppercase font-bold text-slate-400">📈 Quota Total</span>
-              <span class="text-xs font-mono font-bold text-orange-400">\${q.totalAllowedFormatted}</span>
-            </div>
-            <div class="text-[11px] text-slate-300 mt-2 space-y-0.5 font-mono">
-              <div>Bienvenue + Payant</div>
-              <div class="text-orange-300">Plan : <strong>\${q.planName.toUpperCase()}</strong></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- DÉTAILS DU STOCKAGE ACTUEL -->
-        <div class="p-3 bg-slate-900/90 rounded-xl border border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-          <div class="flex items-center gap-2">
-            <span class="text-base">⚡</span>
-            <div>
-              <div class="font-bold text-white flex items-center gap-2">
-                <span>Stockage Réel Consommé :</span>
-                <span class="text-orange-400 font-black font-mono">\${s.net ? s.net.totalFormatted : s.totalFormatted}</span>
-                <span class="text-slate-400 text-[11px]">(\${s.net ? s.net.usagePercentage : s.usagePercentage}% du quota)</span>
-              </div>
-              <div class="text-[11px] text-slate-400 mt-0.5">
-                Ressources publiques communautaires et statistiques d'accès non décomptées du quota de l'étudiant.
-              </div>
-            </div>
-          </div>
-          <div class="text-right shrink-0 font-mono text-[11px] bg-slate-950 px-2.5 py-1 rounded border border-slate-800 text-slate-400">
-            Quota total : <strong class="text-emerald-400">\${q.totalAllowedFormatted}</strong>
-          </div>
-        </div>
-
-        <!-- FORMULAIRE DE MODIFICATION DES QUOTAS DE L'UTILISATEUR -->
-        <div class="bg-slate-900/90 p-4 rounded-xl border border-slate-800 space-y-4">
-          <h4 class="text-xs font-bold text-white flex items-center gap-2">
-            <span>⚙️</span> Modifier le Stockage de cet Utilisateur (Sauvegarde dans D1)
-          </h4>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-            <!-- Modification Stockage Bienvenue -->
-            <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2">
-              <span class="text-blue-400 font-bold block text-xs">1. Stockage de Bienvenue Global (Mo) :</span>
-              <div class="flex items-center justify-between gap-2">
-                <label class="text-slate-400">Quota Bienvenue :</label>
-                <div class="flex items-center gap-1.5">
-                  <input type="number" id="user-edit-w-total" class="w-24 bg-slate-900 text-white font-mono text-xs px-2 py-1 rounded border border-slate-700 text-center" value="\${q.welcomeTotalMb}">
-                  <span class="text-[10px] text-slate-400 font-mono">\${q.welcomeTotalMb >= 1024 ? '(' + (q.welcomeTotalMb/1024).toFixed(1) + ' Go)' : 'Mo'}</span>
-                </div>
-              </div>
-              <p class="text-[10px] text-slate-500">Partage libre entre documents (R2) et base (D1)</p>
-            </div>
-
-            <!-- Modification Stockage Payant -->
-            <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2">
-              <span class="text-emerald-400 font-bold block text-xs">2. Stockage Payant Additionnel (Mo) :</span>
-              <div class="flex items-center justify-between gap-2">
-                <label class="text-slate-400">Quota Acheté :</label>
-                <div class="flex items-center gap-1.5">
-                  <input type="number" id="user-edit-p-total" class="w-24 bg-slate-900 text-white font-mono text-xs px-2 py-1 rounded border border-slate-700 text-center" value="\${q.paidTotalMb}">
-                  <span class="text-[10px] text-slate-400 font-mono">\${q.paidTotalMb >= 1024 ? '(' + (q.paidTotalMb/1024).toFixed(1) + ' Go)' : 'Mo'}</span>
-                </div>
-              </div>
-              <p class="text-[10px] text-slate-500">Ajouté au stockage total de l'utilisateur</p>
-            </div>
-          </div>
-
-          <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-2">
-            <div class="text-[11px] text-slate-400">
-              * D1 et R2 ne sont pas limités séparément : seul le <strong>total des deux</strong> est décompté du quota.
-            </div>
-
-            <button 
-              onclick="saveUserQuota('\${u.id}')"
-              class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-emerald-600/30 flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shrink-0"
-            >
-              <span>💾</span> Enregistrer le Stockage de cet Utilisateur
-            </button>
-          </div>
-        </div>
-      \`;
+    // ========================================================================
+    // FORMATAGE DATE & HEURE EN FRANÇAIS COMPLET
+    // ========================================================================
+    function parseClientDateSafe(dateStr) {
+      if (!dateStr) return null;
+      let s = String(dateStr).trim();
+      if (!s) return null;
+      if (/^\d{10,13}$/.test(s)) {
+        const n = Number(s);
+        return new Date(n < 1e12 ? n * 1000 : n);
+      }
+      if (!s.endsWith('Z') && !s.includes('+')) {
+        s = s.includes('T') ? (s + 'Z') : (s.replace(' ', 'T') + 'Z');
+      }
+      const d = new Date(s);
+      return isNaN(d.getTime()) ? null : d;
     }
 
-    // ========================================================================
-    // FORMATAGE DATE & HEURE EN FRANÇAIS COMPLET (HEURE, MINUTE, JOUR, MOIS, ANNÉE)
-    // ========================================================================
     function formatFullDateFrench(dateStr) {
-      if (!dateStr) return 'Date non renseignée';
+      if (!dateStr) return 'Jamais enregistré';
       try {
-        const d = new Date(dateStr);
-        if (isNaN(d.getTime())) return dateStr;
+        const d = parseClientDateSafe(dateStr);
+        if (!d) return String(dateStr);
         const days = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
         const months = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
-        const dayName = days[d.getDay()];
-        const day = String(d.getDate()).padStart(2, '0');
-        const monthName = months[d.getMonth()];
-        const year = d.getFullYear();
-        const hours = String(d.getHours()).padStart(2, '0');
-        const minutes = String(d.getMinutes()).padStart(2, '0');
-        const seconds = String(d.getSeconds()).padStart(2, '0');
-        return dayName + ' ' + day + ' ' + monthName + ' ' + year + ' à ' + hours + 'h' + minutes + ':' + seconds;
+        return days[d.getDay()] + ' ' + String(d.getDate()).padStart(2, '0') + ' ' + months[d.getMonth()] + ' ' + d.getFullYear()
+          + ' à ' + String(d.getHours()).padStart(2, '0') + 'h' + String(d.getMinutes()).padStart(2, '0');
       } catch (e) {
-        return dateStr;
+        return String(dateStr);
       }
     }
 
     function formatShortDateFrench(dateStr) {
-      if (!dateStr) return '';
+      if (!dateStr) return '—';
       try {
-        const d = new Date(dateStr);
-        if (isNaN(d.getTime())) return dateStr;
-        const day = String(d.getDate()).padStart(2, '0');
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const year = d.getFullYear();
-        const hours = String(d.getHours()).padStart(2, '0');
-        const minutes = String(d.getMinutes()).padStart(2, '0');
-        return day + '/' + month + '/' + year + ' ' + hours + ':' + minutes;
-      } catch (e) {
-        return dateStr;
-      }
-    }
-
-    // ========================================================================
-    // HELPER : DÉTECTION DEMANDES & ABONNEMENTS IA VS STOCKAGE
-    // ========================================================================
-    function isAiRequest(r) {
-      if (!r) return false;
-      const reqType = String(r.request_type || '').toLowerCase();
-      if (reqType === 'ai' || reqType === 'credits' || reqType === 'ia' || reqType === 'ai_subscription') return true;
-      const packId = String(r.pack_id || '').toLowerCase();
-      if (packId.includes('ai') || packId.includes('ia') || packId.includes('credit')) return true;
-      const packName = String(r.pack_name || '').toLowerCase();
-      if (packName.includes('ia') || packName.includes('delmas') || packName.includes('mots') || packName.includes('assistante') || packName.includes('credit')) return true;
-      const storageDisplay = String(r.storage_display || '').toLowerCase();
-      if (storageDisplay.includes('mots') || storageDisplay.includes('ia') || storageDisplay.includes('credit') || storageDisplay.includes('token')) return true;
-      if (Number(r.additional_words || 0) > 0 && Number(r.additional_mb || 0) <= 0) return true;
-      return false;
-    }
-
-    function isAiSubscription(s) {
-      if (!s) return false;
-      const planName = String(s.plan_name || '').toLowerCase();
-      if (planName.includes('ia') || planName.includes('delmas') || planName.includes('mots') || planName.includes('credit') || planName.includes('assistante')) return true;
-      const id = String(s.id || '').toLowerCase();
-      if (id.includes('ai') || id.includes('ia')) return true;
-      return false;
-    }
-
-    // ========================================================================
-    // NOUVELLE VUE : GESTION DES DEMANDES DE STOCKAGE & ABONNEMENTS (V2)
-    // ========================================================================
-    function setDemandesTab(tab) {
-      currentDemandeTab = tab;
-      ['pending', 'active', 'cancelled', 'all'].forEach(t => {
-        const btn = document.getElementById('demande-tab-' + t);
-        if (!btn) return;
-        if (t === tab) {
-          btn.className = "px-2 py-1.5 rounded-lg bg-orange-600 text-white flex items-center justify-between transition-all cursor-pointer shadow-sm";
-        } else {
-          btn.className = "px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700/80 flex items-center justify-between transition-all cursor-pointer";
-        }
-      });
-
-      const label = document.getElementById('demandes-filter-label');
-      if (label) {
-        const labels = {
-          pending: "Demandes d'augmentation en attente de validation",
-          active: "Abonnements de stockage en cours",
-          cancelled: "Abonnements résiliés / annulés",
-          all: "Tous les utilisateurs inscrits & Bilans abonnements"
-        };
-        label.textContent = labels[tab] || '';
-      }
-
-      updateDemandesTabCounts();
-      renderDemandesLeftList();
-      autoSelectFirstDemande();
-    }
-
-    function updateDemandesTabCounts() {
-      const pendingCount = allRequests.filter(r => r.status === 'pending' && !isAiRequest(r)).length;
-      const activeCount = allSubscriptions.filter(s => s.status === 'active' && !isAiSubscription(s)).length;
-      const cancelledCount = allSubscriptions.filter(s => s.status === 'cancelled' && !isAiSubscription(s)).length;
-      const allUsersCount = allUsers.length;
-
-      const pEl = document.getElementById('tab-count-pending');
-      const aEl = document.getElementById('tab-count-active');
-      const cEl = document.getElementById('tab-count-cancelled');
-      const allEl = document.getElementById('tab-count-all');
-
-      if (pEl) pEl.textContent = pendingCount;
-      if (aEl) aEl.textContent = activeCount;
-      if (cEl) cEl.textContent = cancelledCount;
-      if (allEl) allEl.textContent = allUsersCount;
-    }
-
-    function filterDemandesLeft() {
-      renderDemandesLeftList();
-    }
-
-    function autoSelectFirstDemande() {
-      const q = (document.getElementById('demandes-search-input')?.value || '').toLowerCase().trim();
-      let list = getFilteredDemandesList(q);
-      if (list.length > 0) {
-        const first = list[0];
-        selectedDemandeId = first.id;
-        selectedDemandeType = first.itemType;
-        renderDemandeDetail(first.id, first.itemType);
-        renderDemandesLeftList();
-      } else {
-        selectedDemandeId = null;
-        const panel = document.getElementById('demandes-right-detail-panel');
-        if (panel) {
-          panel.innerHTML = '<div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-20">' +
-            '<div class="w-16 h-16 rounded-2xl bg-slate-800/60 text-3xl flex items-center justify-center mb-3">📥</div>' +
-            '<h3 class="text-sm font-bold text-slate-300">Aucun élément dans cette section</h3>' +
-            '<p class="text-xs text-slate-500 mt-1 max-w-sm">Aucune demande ou utilisateur ne correspond au filtre sélectionné.</p>' +
-          '</div>';
-        }
-      }
-    }
-
-    function getFilteredDemandesList(q = '') {
-      let combined = [];
-
-      // 1. ONGLET 'pending' : UNIQUEMENT les demandes d'augmentation en attente réelles (hors IA)
-      if (currentDemandeTab === 'pending') {
-        allRequests.filter(r => r.status === 'pending' && !isAiRequest(r)).forEach(req => {
-          const user = allUsers.find(u => u.user.id === req.user_id);
-          const isRenewal = req.request_type === 'renewal' ||
-            (req.pack_name && req.pack_name.toLowerCase().includes('renouvellement')) ||
-            (req.notes && req.notes.toLowerCase().includes('renouvellement'));
-          combined.push({
-            id: req.id,
-            itemType: 'request',
-            raw: req,
-            isRenewal: Boolean(isRenewal),
-            requestType: isRenewal ? 'renewal' : (req.request_type || 'upgrade'),
-            userId: req.user_id,
-            userName: req.user_name || (user ? user.user.name : 'Utilisateur'),
-            userPhone: req.contact_phone || req.user_phone || (user ? user.user.phone : ''),
-            contactPhone: req.contact_phone || req.user_phone || (user ? user.user.phone : ''),
-            userWhatsapp: req.user_whatsapp || '',
-            storageDisplay: req.storage_display || '',
-            priceDisplay: req.price_display || '',
-            billingCycle: req.billing_cycle || 'annual',
-            notes: req.notes || '',
-            userAvatar: user ? user.user.avatar_url : '',
-            isOnline: user ? user.user.isOnline : false,
-            packName: req.pack_name || 'Pack Stockage',
-            amountMb: req.additional_mb || 0,
-            pricePaid: req.price_paid || 0,
-            currency: req.currency || 'FCFA',
-            status: 'pending',
-            date: req.created_at,
-            receiptUrl: req.receipt_image_url || '',
-            receiptR2Key: req.receipt_r2_key || ''
-          });
-        });
-      }
-
-      // 2. ONGLET 'active' : Abonnements actifs (hors IA)
-      else if (currentDemandeTab === 'active') {
-        allSubscriptions.filter(s => s.status === 'active' && !isAiSubscription(s)).forEach(sub => {
-          const user = allUsers.find(u => u.user.id === sub.user_id);
-          combined.push({
-            id: sub.id,
-            itemType: 'subscription',
-            raw: sub,
-            userId: sub.user_id,
-            userName: sub.user_name || (user ? user.user.name : 'Abonné'),
-            userPhone: sub.user_phone || (user ? user.user.phone : ''),
-            userAvatar: user ? user.user.avatar_url : '',
-            isOnline: user ? user.user.isOnline : false,
-            packName: sub.plan_name || 'Abonnement Stockage',
-            amountMb: sub.total_storage_mb || 0,
-            pricePaid: sub.monthly_price || 0,
-            currency: sub.currency || 'FCFA',
-            status: 'active',
-            date: sub.start_date || sub.created_at,
-            endDate: sub.end_date || '',
-            gracePeriodDays: sub.grace_period_days || 5,
-            receiptUrl: '',
-            receiptR2Key: ''
-          });
-        });
-      }
-
-      // 3. ONGLET 'cancelled' : Abonnements annulés / résiliés (hors IA)
-      else if (currentDemandeTab === 'cancelled') {
-        allSubscriptions.filter(s => s.status === 'cancelled' && !isAiSubscription(s)).forEach(sub => {
-          const user = allUsers.find(u => u.user.id === sub.user_id);
-          combined.push({
-            id: sub.id,
-            itemType: 'subscription',
-            raw: sub,
-            userId: sub.user_id,
-            userName: sub.user_name || (user ? user.user.name : 'Abonné'),
-            userPhone: sub.user_phone || (user ? user.user.phone : ''),
-            userAvatar: user ? user.user.avatar_url : '',
-            isOnline: user ? user.user.isOnline : false,
-            packName: sub.plan_name || 'Abonnement Stockage',
-            amountMb: sub.total_storage_mb || 0,
-            pricePaid: sub.monthly_price || 0,
-            currency: sub.currency || 'FCFA',
-            status: 'cancelled',
-            date: sub.created_at || sub.start_date,
-            cancelledAt: sub.cancelled_at || '',
-            previousStorageMb: sub.previous_storage_mb || 0,
-            cancelReason: sub.cancel_reason || '',
-            receiptUrl: '',
-            receiptR2Key: ''
-          });
-        });
-      }
-
-      // 4. ONGLET 'all' : TOUS LES UTILISATEURS INSCRITS (DONNÉES RÉELLES DE LA BASE)
-      else if (currentDemandeTab === 'all') {
-        allUsers.forEach(u => {
-          const activeSub = allSubscriptions.find(s => s.user_id === u.user.id && s.status === 'active' && !isAiSubscription(s));
-          const cancelledSubs = allSubscriptions.filter(s => s.user_id === u.user.id && s.status === 'cancelled' && !isAiSubscription(s));
-          const totalSubsCount = allSubscriptions.filter(s => s.user_id === u.user.id && !isAiSubscription(s)).length;
-          const pendingReqsCount = allRequests.filter(r => r.user_id === u.user.id && r.status === 'pending' && !isAiRequest(r)).length;
-
-          const totalAllowedBytes = u.quotaConfig.totalAllowedBytes || (30 * 1024 * 1024);
-          const usedBytes = u.storage.net ? (u.storage.net.totalBytes || 0) : (u.storage.totalBytes || 0);
-          const remainingBytes = Math.max(0, totalAllowedBytes - usedBytes);
-          const remainingFormatted = formatBytes(remainingBytes);
-
-          combined.push({
-            id: 'user_' + u.user.id,
-            itemType: 'user',
-            raw: u,
-            userId: u.user.id,
-            userName: u.user.name,
-            userPhone: u.user.phone,
-            userAvatar: u.user.avatar_url,
-            isOnline: u.user.isOnline,
-            registeredAt: u.user.created_at,
-            activeSub: activeSub || null,
-            cancelledSubsCount: cancelledSubs.length,
-            cancelledSubs: cancelledSubs,
-            totalSubsCount: totalSubsCount,
-            pendingReqsCount: pendingReqsCount,
-            remainingFormatted: remainingFormatted,
-            remainingBytes: remainingBytes,
-            totalAllowedFormatted: u.quotaConfig.totalAllowedFormatted,
-            isPaid: Boolean(activeSub || (u.quotaConfig.paidTotalMb > 0)),
-            date: u.user.created_at
-          });
-        });
-      }
-
-      // Tri antéchronologique
-      combined.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
-
-      if (!q) return combined;
-
-      return combined.filter(item => {
-        const text = (item.userName + ' ' + (item.userPhone || '') + ' ' + (item.packName || '') + ' ' + (item.status || '') + ' ' + item.userId).toLowerCase();
-        return text.includes(q);
-      });
-    }
-
-    function renderDemandesLeftList() {
-      const container = document.getElementById('demandes-left-items-list');
-      if (!container) return;
-
-      const q = (document.getElementById('demandes-search-input')?.value || '').toLowerCase().trim();
-      const list = getFilteredDemandesList(q);
-
-      if (list.length === 0) {
-        let emptyMsg = "Aucun élément trouvé.";
-        if (currentDemandeTab === 'pending') emptyMsg = "Aucune demande d'augmentation en attente.";
-        else if (currentDemandeTab === 'active') emptyMsg = "Aucun abonnement en cours.";
-        else if (currentDemandeTab === 'cancelled') emptyMsg = "Aucun abonnement annulé.";
-        else if (currentDemandeTab === 'all') emptyMsg = "Aucun utilisateur trouvé.";
-
-        container.innerHTML = \`
-          <div class="p-6 text-center text-slate-500 text-xs">
-            \${emptyMsg}
-          </div>
-        \`;
-        return;
-      }
-
-      container.innerHTML = list.map(item => {
-        const isSelected = item.id === selectedDemandeId;
-
-        // CAS A : ÉLÉMENT UTILISATEUR (ONGLET TOUS)
-        if (item.itemType === 'user') {
-          let userBadge = '';
-          if (item.activeSub) {
-            userBadge = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">🟢 Abonné</span>';
-          } else if (item.cancelledSubsCount > 0) {
-            userBadge = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-red-500/20 text-red-400 border border-red-500/30">🔴 Ex-abonné</span>';
-          } else {
-            userBadge = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-800 text-slate-400 border border-slate-700">Mode Gratuit</span>';
-          }
-
-          return \`
-            <div 
-              onclick="selectDemandeItem('\${item.id}', 'user')"
-              class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
-            >
-              <div class="flex items-center gap-2.5 overflow-hidden">
-                <div class="relative w-9 h-9 rounded-xl bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
-                  \${renderDashboardUserAvatar({ name: item.userName, avatar_url: item.userAvatar, level: item.userLevel }, 'rounded-xl')}
-                  <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-                </div>
-                <div class="truncate">
-                  <div class="font-bold text-white truncate text-xs flex items-center gap-1.5">
-                    <span class="truncate">\${item.userName}</span>
-                  </div>
-                  <div class="text-[10px] text-slate-400 truncate">
-                    📞 \${item.userPhone || 'Sans numéro'}
-                  </div>
-                  <div class="text-[9px] text-slate-500 font-mono mt-0.5">
-                    Inscrit le \${formatShortDateFrench(item.registeredAt)}
-                  </div>
-                </div>
-              </div>
-
-              <div class="text-right shrink-0 space-y-1">
-                \${userBadge}
-                <div class="text-[11px] font-mono font-bold text-emerald-400">Reste : \${item.remainingFormatted}</div>
-                <div class="text-[9px] text-slate-500 font-mono">Quota : \${item.totalAllowedFormatted}</div>
-              </div>
-            </div>
-          \`;
-        }
-
-        // CAS B : DEMANDE OU ABONNEMENT (ONGLETS EN ATTENTE, ABONNÉS, ANNULÉS)
-        const formattedAmount = item.amountMb >= 1024 
-          ? (item.amountMb / 1024).toFixed(item.amountMb % 1024 === 0 ? 0 : 1) + ' Go' 
-          : item.amountMb + ' Mo';
-
-        let badgeHtml = '';
-        if (item.status === 'pending') {
-          badgeHtml = item.isRenewal
-            ? '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-orange-500/20 text-orange-400 border border-orange-500/30">🔄 Renouvellement</span>'
-            : '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">🟡 En attente</span>';
-        } else if (item.status === 'active' || item.status === 'approved') {
-          badgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">🟢 Abonné</span>';
-        } else if (item.status === 'cancelled') {
-          badgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-red-500/20 text-red-400 border border-red-500/30">🔴 Annulé</span>';
-        } else {
-          badgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-800 text-slate-400 border border-slate-700">⚪ Rejeté</span>';
-        }
-
-        return \`
-          <div 
-            onclick="selectDemandeItem('\${item.id}', '\${item.itemType}')"
-            class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
-          >
-            <div class="flex items-center gap-2.5 overflow-hidden">
-              <div class="relative w-9 h-9 rounded-xl bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
-                \${renderDashboardUserAvatar({ name: item.userName, avatar_url: item.userAvatar, level: item.userLevel }, 'rounded-xl')}
-                <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-              </div>
-              <div class="truncate">
-                <div class="font-bold text-white truncate text-xs flex items-center gap-1.5">
-                  <span class="truncate">\${item.userName}</span>
-                </div>
-                <div class="text-[10px] text-slate-400 truncate flex items-center gap-1">
-                  <span>📞 \${item.userPhone || 'Sans numéro'}</span>
-                  <span>•</span>
-                  <span class="text-orange-400 font-medium truncate">\${item.isRenewal ? '🔄 Renouvellement : ' + item.packName.replace(/^Renouvellement des abonnements\\s*[-–:]\\s*/i, '') : item.packName}</span>
-                </div>
-                <div class="text-[9px] text-slate-500 font-mono mt-0.5">
-                  \${formatShortDateFrench(item.date)}
-                </div>
-              </div>
-            </div>
-
-            <div class="text-right shrink-0 space-y-1">
-              \${badgeHtml}
-              <div class="text-xs font-mono font-bold text-white">+\${formattedAmount}</div>
-              \${item.pricePaid > 0 ? \`<div class="text-[10px] font-mono text-emerald-400 font-semibold">\${Number(item.pricePaid).toLocaleString('fr-FR')} \${item.currency}</div>\` : ''}
-            </div>
-          </div>
-        \`;
-      }).join('');
-    }
-
-    function selectDemandeItem(id, itemType) {
-      selectedDemandeId = id;
-      selectedDemandeType = itemType;
-      renderDemandesLeftList();
-      renderDemandeDetail(id, itemType);
-      const dPanel = document.getElementById('demandes-right-detail-panel');
-      if (dPanel && !dPanel.querySelector('.mobile-back-bar')) {
-        dPanel.insertAdjacentHTML('afterbegin', buildMobileBackBarHtml('demandes-split-grid', 'Détail demande'));
-      }
-      showMobileSplitDetail('demandes-split-grid');
-    }
-
-    // ========================================================================
-    // HELPER : CALCUL DES JOURS RESTANTS AVANT EXPIRATION D'ABONNEMENT
-    // ========================================================================
-    function calculateDaysRemaining(dateStr) {
-      if (!dateStr) return null;
-      try {
-        const target = new Date(dateStr);
-        if (isNaN(target.getTime())) return null;
+        const d = parseClientDateSafe(dateStr);
+        if (!d) return String(dateStr);
         const now = new Date();
-        const diffMs = target.getTime() - now.getTime();
-        return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+        const isToday = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+        const yest = new Date(now.getTime() - 86400000);
+        const isYest = d.getFullYear() === yest.getFullYear() && d.getMonth() === yest.getMonth() && d.getDate() === yest.getDate();
+        const hhmm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+        if (isToday) return "Aujourd'hui " + hhmm;
+        if (isYest) return 'Hier ' + hhmm;
+        return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear() + ' ' + hhmm;
       } catch (e) {
-        return null;
+        return String(dateStr);
       }
     }
 
-    // ========================================================================
-    // HELPER : ZOOM SÉCURISÉ DU REÇU DE PAIEMENT SÉLECTIONNÉ SANS RISQUE D'INJECTION
-    // ========================================================================
-    function openCurrentReceiptZoom() {
-      if (window.currentViewedReceiptUrl) {
-        openReceiptZoomModal(window.currentViewedReceiptUrl, window.currentViewedReceiptCaption || "Reçu de paiement");
-      } else {
-        alert("Aucun fichier reçu n'est disponible pour cette demande.");
-      }
-    }
-
-    // ========================================================================
-    // PANNEAU DROIT : DÉTAILS DEMANDE, BILAN UTILISATEUR OU ABONNEMENT
-    // ========================================================================
-    function renderDemandeDetail(id, itemType) {
-      const panel = document.getElementById('demandes-right-detail-panel');
-      if (!panel) return;
-
-      try {
-        const q = (document.getElementById('demandes-search-input')?.value || '').toLowerCase().trim();
-        const list = getFilteredDemandesList(q);
-        const item = list.find(x => String(x.id) === String(id)) || list.find(x => x.id == id) || list[0];
-
-        if (!item) {
-          panel.innerHTML = '<div class="p-8 text-center text-slate-500 text-xs">Élément introuvable.</div>';
-          return;
-        }
-
-        // Récupérer l'utilisateur correspondant dans allUsers
-        const userDetail = allUsers.find(u => u.user.id === item.userId);
-        const u = userDetail ? userDetail.user : {
-          id: item.userId,
-          name: item.userName || 'Étudiant',
-          phone: item.userPhone || '',
-          email: 'Non renseigné',
-          level: 'Étudiant',
-          school: 'Non renseignée',
-          filiere: '',
-          isOnline: item.isOnline || false,
-          created_at: item.date || new Date().toISOString()
-        };
-        const quota = userDetail ? userDetail.quotaConfig : {
-          totalAllowedFormatted: '30 Mo',
-          totalAllowedBytes: 30 * 1024 * 1024,
-          welcomeTotalMb: 30,
-          paidTotalMb: 0
-        };
-        const storage = userDetail ? userDetail.storage : {
-          totalFormatted: '0 Octets',
-          totalBytes: 0,
-          usagePercentage: 0
-        };
-
-        const usedBytes = storage.net ? (storage.net.totalBytes || 0) : (storage.totalBytes || 0);
-        const totalBytes = quota.totalAllowedBytes || (30 * 1024 * 1024);
-        const remainingBytes = Math.max(0, totalBytes - usedBytes);
-        const remainingFormatted = formatBytes(remainingBytes);
-        const usedFormatted = storage.net ? storage.net.totalFormatted : storage.totalFormatted;
-        const usagePct = Math.max(0, Math.min(100, storage.net ? storage.net.usagePercentage : (storage.usagePercentage || 0)));
-
-        // Statistiques et souscriptions pour cet utilisateur
-        const userActiveSub = allSubscriptions.find(s => s.user_id === u.id && s.status === 'active');
-        const userCancelledSubs = allSubscriptions.filter(s => s.user_id === u.id && s.status === 'cancelled');
-        const userTotalSubsCount = allSubscriptions.filter(s => s.user_id === u.id).length;
-        const userPendingReqs = allRequests.filter(r => r.user_id === u.id && r.status === 'pending');
-
-        // ----------------------------------------------------------------------
-        // CAS 1 : CONSULTATION D'UN UTILISATEUR DEPUIS L'ONGLET 'TOUS'
-        // ----------------------------------------------------------------------
-        if (item.itemType === 'user') {
-          const isSubscribed = Boolean(userActiveSub);
-          const daysLeft = isSubscribed ? calculateDaysRemaining(userActiveSub.end_date) : null;
-
-          let expirationBadgeHtml = '';
-          if (daysLeft !== null) {
-            if (daysLeft > 1) {
-              expirationBadgeHtml = '<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">⏳ Expire dans ' + daysLeft + ' jours</span>';
-            } else if (daysLeft === 1) {
-              expirationBadgeHtml = '<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40">⚠️ Expire demain</span>';
-            } else if (daysLeft === 0) {
-              expirationBadgeHtml = '<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40">⚠️ Expire aujourd\\'hui</span>';
-            } else {
-              expirationBadgeHtml = '<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-bold bg-red-500/20 text-red-400 border border-red-500/40">🔴 Expiré depuis ' + Math.abs(daysLeft) + ' jour(s)</span>';
-            }
-          }
-
-          panel.innerHTML = \`
-            <!-- EN-TÊTE PROFIL ÉTUDIANT & BOUTON 3 TRAITS OPTIONS -->
-            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
-              <div class="flex items-start gap-3.5">
-                <div class="relative w-12 h-12 rounded-2xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
-                  \${renderDashboardUserAvatar(u, 'rounded-2xl')}
-                  <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-                </div>
-                <div class="space-y-1 text-xs">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span class="text-base font-extrabold text-white">\${u.name}</span>
-                    <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono">ID: \${u.id}</span>
-                    \${u.isOnline ? \`
-                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> En ligne
-                      </span>
-                    \` : \`
-                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-800 text-slate-400 border border-slate-700/60">
-                        <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> Hors ligne
-                      </span>
-                    \`}
-                  </div>
-                  <div class="flex items-center gap-3 text-slate-300 flex-wrap">
-                    <span class="font-mono">📞 <strong>\${u.phone || 'Non renseigné'}</strong></span>
-                    \${u.phone ? \`
-                      <span>•</span>
-                      <a href="https://wa.me/\${u.phone.replace(/[^0-9]/g, '')}" target="_blank" class="inline-flex items-center gap-1 font-mono text-emerald-400 hover:text-emerald-300 underline font-bold bg-emerald-950/40 px-2 py-0.5 rounded-lg border border-emerald-500/30">
-                        <span>💬 WhatsApp</span>
-                      </a>
-                    \` : ''}
-                    <span>•</span>
-                    <span class="font-mono text-slate-400">✉️ \${u.email || 'Non renseigné'}</span>
-                  </div>
-                  <div class="text-slate-400">
-                    🏛️ <strong>\${u.school || 'École non renseignée'}</strong> \${u.filiere ? '(' + u.filiere + ')' : ''} • 🎓 \${u.level || 'Étudiant'}
-                  </div>
-                </div>
-              </div>
-
-              <!-- BOUTON 3 TRAITS OPTIONS -->
-              <div class="relative inline-block text-left shrink-0">
-                <button 
-                  onclick="toggleDemandeOptionsMenu()" 
-                  id="demande-options-btn"
-                  class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-2 text-xs font-bold transition-all cursor-pointer shadow-md"
-                >
-                  <span>☰</span>
-                  <span>Options du compte</span>
-                </button>
-
-                <div id="demande-options-dropdown" class="hidden absolute right-0 mt-2 w-64 rounded-2xl bg-[#0f172a] border border-slate-700 shadow-2xl z-50 p-2 space-y-1 backdrop-blur-xl">
-                  <div class="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800">
-                    Dossier étudiant
-                  </div>
-                  <button onclick="openUserHistoryModal('\${u.id}', 'requests')" class="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-slate-800 text-slate-200 flex items-center gap-2.5 transition font-medium cursor-pointer">
-                    <span>📜</span>
-                    <div>
-                      <div class="font-bold">Historique des demandes (\${userPendingReqs.length + allRequests.filter(r => r.user_id === u.id && r.status !== 'pending').length})</div>
-                      <div class="text-[10px] text-slate-400">Voir toutes les demandes passées</div>
-                    </div>
-                  </button>
-                  <button onclick="openUserHistoryModal('\${u.id}', 'active')" class="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-slate-800 text-emerald-300 flex items-center gap-2.5 transition font-medium cursor-pointer">
-                    <span>💳</span>
-                    <div>
-                      <div class="font-bold">Abonnements en cours (\${userActiveSub ? '1' : '0'})</div>
-                      <div class="text-[10px] text-slate-400">Souscription actuelle</div>
-                    </div>
-                  </button>
-                  <button onclick="openUserHistoryModal('\${u.id}', 'cancelled')" class="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-slate-800 text-red-300 flex items-center gap-2.5 transition font-medium cursor-pointer">
-                    <span>🚫</span>
-                    <div>
-                      <div class="font-bold">Abonnements annulés (\${userCancelledSubs.length})</div>
-                      <div class="text-[10px] text-slate-400">Motifs et historique de résiliation</div>
-                    </div>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- BANNIÈRE DU STATUT : ABONNÉ VS MODE GRATUIT -->
-            \${isSubscribed ? \`
-              <div class="bg-gradient-to-r from-emerald-950/60 via-slate-900 to-slate-900 p-3.5 rounded-2xl border border-emerald-500/40 flex items-center justify-between flex-wrap gap-3">
-                <div class="flex items-center gap-3">
-                  <div class="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-xl shrink-0 border border-emerald-500/40">
-                    🟢
-                  </div>
-                  <div>
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span class="text-xs uppercase font-extrabold text-emerald-400 tracking-wider">Abonné Actif</span>
-                      <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono">\${userActiveSub.plan_name}</span>
-                      \${expirationBadgeHtml}
-                    </div>
-                    <div class="text-[11px] text-slate-300 mt-0.5">
-                      📅 Abonné depuis le : <strong class="text-white font-mono">\${formatFullDateFrench(userActiveSub.start_date || userActiveSub.created_at)}</strong>
-                    </div>
-                  </div>
-                </div>
-                <div class="text-right text-[11px] text-slate-400 font-mono">
-                  Inscrit le : \${formatShortDateFrench(u.created_at)}
-                </div>
-              </div>
-            \` : \`
-              <div class="bg-gradient-to-r from-slate-900 via-[#131b2e] to-slate-900 p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between flex-wrap gap-3">
-                <div class="flex items-center gap-3">
-                  <div class="w-10 h-10 rounded-xl bg-slate-800 text-slate-400 flex items-center justify-center text-xl shrink-0 border border-slate-700">
-                    ⚪
-                  </div>
-                  <div>
-                    <div class="flex items-center gap-2">
-                      <span class="text-xs uppercase font-extrabold text-slate-300 tracking-wider">Mode Gratuit (Non Abonné)</span>
-                      <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700">Bienvenue \${quota.totalAllowedFormatted}</span>
-                    </div>
-                    <div class="text-[11px] text-slate-300 mt-0.5">
-                      📅 <strong>En mode gratuit depuis le :</strong> <strong class="text-white font-mono">\${formatFullDateFrench(u.created_at)}</strong>
-                    </div>
-                  </div>
-                </div>
-                <div class="text-right text-[11px] text-slate-400">
-                  Compte gratuit de base
-                </div>
-              </div>
-            \`}
-
-            <!-- SECTION PRINCIPALE : LES INFORMATIONS ESSENTIELLES DEMANDÉES -->
-            \${isSubscribed ? \`
-              <!-- 4 GRANDES CARTES D'ABONNEMENT POUR LES UTILISATEURS ABONNÉS -->
-              <div class="space-y-2">
-                <h4 class="text-xs font-extrabold text-white flex items-center gap-2">
-                  <span>💳</span> Détails de l'Abonnement en Cours
-                </h4>
-
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <!-- 1. QUEL JOUR ÇA VA FINIR (DATE EXPIRATION) -->
-                  <div class="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 border-l-4 border-l-amber-500 bg-gradient-to-br from-amber-950/15 to-slate-950">
-                    <span class="text-[10px] uppercase font-bold text-amber-400 block mb-0.5">⏳ Quel jour ça va finir</span>
-                    <div class="text-xs font-bold text-white font-mono mt-1">
-                      \${userActiveSub.end_date ? formatShortDateFrench(userActiveSub.end_date) : 'Non définie'}
-                    </div>
-                    <div class="text-[10px] text-slate-400 mt-1">
-                      Heure : \${userActiveSub.end_date ? new Date(userActiveSub.end_date).toLocaleTimeString('fr-FR', {hour: '2-digit', minute:'2-digit'}) : '--:--'}
-                    </div>
-                    <div class="text-[9px] text-amber-300/80 font-mono mt-1.5 pt-1 border-t border-slate-800">
-                      Tolérance : \${userActiveSub.grace_period_days || 5} j avant suspension
-                    </div>
-                  </div>
-
-                  <!-- 2. COMBIEN IL PAYE -->
-                  <div class="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 border-l-4 border-l-emerald-500 bg-gradient-to-br from-emerald-950/15 to-slate-950">
-                    <span class="text-[10px] uppercase font-bold text-emerald-400 block mb-0.5">💰 Combien il paye</span>
-                    <div class="text-base sm:text-lg font-black text-emerald-400 font-mono mt-0.5">
-                      \${Number(userActiveSub.monthly_price || 0).toLocaleString('fr-FR')} \${userActiveSub.currency || 'FCFA'}
-                    </div>
-                    <div class="text-[10px] text-slate-400 mt-1">Par mois d'abonnement</div>
-                    <div class="text-[9px] text-slate-500 font-mono mt-1.5 pt-1 border-t border-slate-800 truncate">
-                      Formule : \${userActiveSub.plan_name}
-                    </div>
-                  </div>
-
-                  <!-- 3. COMBIEN DE MO OU GO IL A -->
-                  <div class="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 border-l-4 border-l-blue-500 bg-gradient-to-br from-blue-950/15 to-slate-950">
-                    <span class="text-[10px] uppercase font-bold text-blue-400 block mb-0.5">📦 Combien de Mo/Go il a</span>
-                    <div class="text-base sm:text-lg font-black text-blue-400 font-mono mt-0.5">
-                      \${quota.totalAllowedFormatted}
-                    </div>
-                    <div class="text-[10px] text-slate-400 mt-1">Stockage Total Alloué</div>
-                    <div class="text-[9px] text-slate-500 font-mono mt-1.5 pt-1 border-t border-slate-800">
-                      Bienvenue (\${quota.welcomeTotalMb} Mo) + Payant (\${quota.paidTotalMb} Mo)
-                    </div>
-                  </div>
-
-                  <!-- 4. COMBIEN LUI RESTE -->
-                  <div class="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 border-l-4 border-l-emerald-400 bg-gradient-to-br from-emerald-950/25 to-slate-950">
-                    <span class="text-[10px] uppercase font-bold text-emerald-400 block mb-0.5">⚡ Combien lui reste</span>
-                    <div class="text-base sm:text-lg font-black text-emerald-400 font-mono mt-0.5">
-                      \${remainingFormatted}
-                    </div>
-                    <div class="text-[10px] text-emerald-300/80 mt-1">Espace libre disponible</div>
-                    <div class="text-[9px] text-slate-400 font-mono mt-1.5 pt-1 border-t border-slate-800">
-                      Consommé : \${usedFormatted} (\${usagePct}%)
-                    </div>
-                  </div>
-                </div>
-              </div>
-            \` : \`
-              <!-- 3 GRANDES CARTES DÉDIÉES AU MODE GRATUIT -->
-              <div class="space-y-2">
-                <h4 class="text-xs font-extrabold text-white flex items-center gap-2">
-                  <span>⚡</span> Bilan du Compte en Mode Gratuit
-                </h4>
-
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <!-- 1. DEPUIS QUAND IL EST EN MODE GRATUIT -->
-                  <div class="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 border-l-4 border-l-slate-400">
-                    <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">📅 En mode gratuit depuis le</span>
-                    <div class="text-xs sm:text-sm font-extrabold text-white font-mono mt-1">
-                      \${formatShortDateFrench(u.created_at)}
-                    </div>
-                    <div class="text-[10px] text-slate-400 mt-1">
-                      Heure : \${new Date(u.created_at).toLocaleTimeString('fr-FR', {hour: '2-digit', minute:'2-digit'})}
-                    </div>
-                    <div class="text-[9px] text-slate-500 font-mono mt-1.5 pt-1 border-t border-slate-800">
-                      Formule gratuite de base
-                    </div>
-                  </div>
-
-                  <!-- 2. COMBIEN DE MO OU GO IL A -->
-                  <div class="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 border-l-4 border-l-blue-500">
-                    <span class="text-[10px] uppercase font-bold text-blue-400 block mb-0.5">📦 Combien de Mo/Go il a</span>
-                    <div class="text-lg font-black text-blue-400 font-mono mt-0.5">
-                      \${quota.totalAllowedFormatted}
-                    </div>
-                    <div class="text-[10px] text-slate-400 mt-1">Stockage de bienvenue offert</div>
-                    <div class="text-[9px] text-slate-500 font-mono mt-1.5 pt-1 border-t border-slate-800">
-                      Partage libre documents & données
-                    </div>
-                  </div>
-
-                  <!-- 3. COMBIEN LUI RESTE -->
-                  <div class="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 border-l-4 border-l-emerald-500 bg-gradient-to-br from-emerald-950/20 to-slate-950">
-                    <span class="text-[10px] uppercase font-bold text-emerald-400 block mb-0.5">⚡ Combien lui reste</span>
-                    <div class="text-lg font-black text-emerald-400 font-mono mt-0.5">
-                      \${remainingFormatted}
-                    </div>
-                    <div class="text-[10px] text-emerald-300/80 mt-1">Espace restant disponible</div>
-                    <div class="text-[9px] text-slate-400 font-mono mt-1.5 pt-1 border-t border-slate-800">
-                      Consommé : \${usedFormatted} (\${usagePct}%)
-                    </div>
-                  </div>
-                </div>
-              </div>
-            \`}
-
-            <!-- BARRE VISUELLE DE PROGRESSION DE L'ESPACE DE STOCKAGE -->
-            <div class="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-1.5">
-              <div class="flex justify-between text-[11px] font-mono">
-                <span class="text-slate-300">Consommation du quota de stockage</span>
-                <span class="text-orange-400 font-bold">\${usedFormatted} / \${quota.totalAllowedFormatted} (\${usagePct}%)</span>
-              </div>
-              <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden border border-slate-700">
-                <div class="h-full bg-gradient-to-r from-emerald-500 via-amber-500 to-orange-500 rounded-full transition-all duration-500" style="width: \${Math.max(1, Math.min(100, usagePct))}%;"></div>
-              </div>
-              <div class="flex items-center justify-between text-[10px] text-slate-400 pt-0.5 font-mono">
-                <span>Reste disponible : <strong class="text-emerald-400 font-bold">\${remainingFormatted}</strong></span>
-                <span>Utilisé : <strong class="text-orange-400 font-bold">\${usedFormatted}</strong></span>
-              </div>
-            </div>
-
-            <!-- ENCADRÉ D'ACTION SI DEMANDE EN ATTENTE -->
-            \${userPendingReqs.length > 0 ? \`
-              <div class="bg-gradient-to-r from-amber-950/50 via-slate-900 to-slate-900 border-2 border-amber-500/50 rounded-2xl p-4 flex items-center justify-between flex-wrap gap-3 shadow-lg shadow-amber-950/20">
-                <div class="flex items-center gap-3">
-                  <div class="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center text-xl shrink-0 border border-amber-500/40 animate-pulse">
-                    🟡
-                  </div>
-                  <div>
-                    <h5 class="text-xs font-extrabold text-amber-300">
-                      Cet utilisateur a \${userPendingReqs.length} demande(s) d'abonnement en attente !
-                    </h5>
-                    <p class="text-[11px] text-slate-300 mt-0.5">
-                      Pack demandé : <strong>\${userPendingReqs[0].pack_name || 'Stockage'}</strong> (+\${userPendingReqs[0].additional_mb || 0} Mo) • Prix : <strong>\${userPendingReqs[0].price_paid || 0} \${userPendingReqs[0].currency || 'FCFA'}</strong>
-                    </p>
-                  </div>
-                </div>
-                <button 
-                  onclick="setDemandesTab('pending'); selectDemandeItem('\${userPendingReqs[0].id}', 'request');" 
-                  class="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl shadow-md transition cursor-pointer flex items-center gap-1.5 active:scale-95 shrink-0"
-                >
-                  <span>🔍</span> Examiner & Valider sa demande →
-                </button>
-              </div>
-            \` : ''}
-
-            <!-- SYNTHÈSE DES ABONNEMENTS ET HISTORIQUE -->
-            <div class="bg-gradient-to-br from-slate-900 via-[#11192e] to-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-              <h4 class="text-xs font-extrabold text-white flex items-center gap-2 border-b border-slate-800 pb-2">
-                <span>📜</span> Synthèse & Historique des Abonnements
-              </h4>
-
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <!-- 1. Total souscriptions -->
-                <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800">
-                  <span class="text-[10px] text-slate-400 uppercase font-bold block mb-1">Nombre total de souscriptions :</span>
-                  <div class="text-base font-extrabold text-white font-mono">
-                    \${userTotalSubsCount > 0 ? userTotalSubsCount + ' souscription(s)' : '0 fois (Aucun abonnement payant)'}
-                  </div>
-                  <p class="text-[10px] text-slate-500 mt-1">Comptabilise tous les forfaits passés et actuels.</p>
-                </div>
-
-                <!-- 2. A-t-il déjà annulé un abonnement ? -->
-                <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 \${userCancelledSubs.length > 0 ? 'border-red-500/40 bg-red-950/10' : ''}">
-                  <span class="text-[10px] text-slate-400 uppercase font-bold block mb-1">Annulations d'abonnement :</span>
-                  \${userCancelledSubs.length > 0 ? \`
-                    <div class="text-xs font-bold text-red-300">
-                      🔴 Oui • \${userCancelledSubs.length} abonnement(s) annulé(s)
-                    </div>
-                    <div class="text-[10px] text-slate-300 mt-1">
-                      Dernier motif : "\${userCancelledSubs[0].cancel_reason || 'Résiliation'}"
-                    </div>
-                  \` : \`
-                    <div class="text-xs font-bold text-emerald-400">
-                      ✓ Jamais d'annulation
-                    </div>
-                    <div class="text-[10px] text-slate-500 mt-1">Aucune interruption enregistrée.</div>
-                  \`}
-                </div>
-
-                <!-- 3. Demandes passées -->
-                <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800">
-                  <span class="text-[10px] text-slate-400 uppercase font-bold block mb-1">Dossier des demandes :</span>
-                  <div class="text-xs font-bold text-slate-200 font-mono">
-                    \${allRequests.filter(r => r.user_id === u.id).length} demande(s) en tout
-                  </div>
-                  <div class="text-[10px] text-slate-400 mt-1">
-                    \${userPendingReqs.length > 0 ? ('🟡 ' + userPendingReqs.length + ' en attente') : '✓ Toutes traitées'}
-                  </div>
-                </div>
-              </div>
-
-              <!-- ACCÈS RAPIDE VERS DISTRIBUTION DE STOCKAGE -->
-              <div class="pt-2 border-t border-slate-800 flex items-center justify-between flex-wrap gap-2 text-xs">
-                <span class="text-slate-400 text-[11px]">Besoin de modifier manuellement son stockage de bienvenue ou son quota payant ?</span>
-                <button 
-                  onclick="switchView('distribution'); selectDistributionUser('\${u.id}');" 
-                  class="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs rounded-xl shadow transition cursor-pointer flex items-center gap-1.5"
-                >
-                  <span>🎁</span> Ouvrir dans Distribution de stockage
-                </button>
-              </div>
-            </div>
-          \`;
-          return;
-        }
-
-        // ----------------------------------------------------------------------
-        // CAS 2 : DEMANDE D'AUGMENTATION EN ATTENTE (AVEC REÇU & VALIDATION ADMIN)
-        // ----------------------------------------------------------------------
-        if (item.itemType === 'request') {
-          const req = item.raw || {};
-          const formattedAmount = item.amountMb >= 1024 
-            ? (item.amountMb / 1024).toFixed(item.amountMb % 1024 === 0 ? 0 : 1) + ' Go (' + item.amountMb + ' Mo)'
-            : item.amountMb + ' Mo';
-
-          const receiptUrl = item.receiptUrl || req.receipt_image_url || '';
-          const receiptR2Key = item.receiptR2Key || req.receipt_r2_key || ('storage-receipts/' + u.id + '/recu_demande_' + item.id + '.jpg');
-          const paymentMethod = req.payment_method || item.paymentMethod || 'Wave / Mobile Money';
-          const paymentRef = (req && req.payment_reference) ? req.payment_reference : ('TXN_' + String(item.id || '').slice(0, 8).toUpperCase());
-
-          // Stocker pour le zoom sécurisé
-          window.currentViewedReceiptUrl = receiptUrl;
-          window.currentViewedReceiptCaption = 'Reçu de paiement - ' + (u.name || 'Étudiant');
-
-          // Calcul dates par défaut pour les champs éditables
-          const now = new Date();
-          const defaultStartISO = formatDatetimeLocal(now);
-          const defaultEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
-          const defaultEndISO = formatDatetimeLocal(defaultEnd);
-          const currentTotalMb = quota.totalAllowedMb || (quota.welcomeTotalMb + quota.paidTotalMb);
-          const futureTotalMb = currentTotalMb + item.amountMb;
-          const futureTotalFormatted = futureTotalMb >= 1024 
-            ? (futureTotalMb / 1024).toFixed(1) + ' Go' 
-            : futureTotalMb + ' Mo';
-          const subDaysLeft = (userActiveSub && userActiveSub.end_date) ? calculateDaysRemaining(userActiveSub.end_date) : null;
-
-          panel.innerHTML = \`
-            <!-- EN-TÊTE PROFIL ÉTUDIANT & BOUTON 3 TRAITS OPTIONS -->
-            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
-              <div class="flex items-start gap-3.5">
-                <div class="relative w-12 h-12 rounded-2xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
-                  \${renderDashboardUserAvatar(u, 'rounded-2xl')}
-                  <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-                </div>
-                <div class="space-y-1 text-xs">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span class="text-base font-extrabold text-white">\${u.name}</span>
-                    <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono">ID: \${u.id}</span>
-                    \${u.isOnline ? \`
-                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> En ligne
-                      </span>
-                    \` : \`
-                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-800 text-slate-400 border border-slate-700/60">
-                        <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> Hors ligne
-                      </span>
-                    \`}
-                  </div>
-                  <div class="flex items-center gap-3 text-slate-300 flex-wrap">
-                    <span class="font-mono">📞 Appel/SMS : <strong>\${item.contactPhone || req.contact_phone || u.phone || 'Non renseigné'}</strong></span>
-                    \${(item.userWhatsapp || req.user_whatsapp) ? \`
-                      <span>•</span>
-                      <a href="https://wa.me/\${(item.userWhatsapp || req.user_whatsapp).replace(/[^0-9]/g, '')}" target="_blank" class="inline-flex items-center gap-1 font-mono text-emerald-400 hover:text-emerald-300 underline font-bold bg-emerald-950/40 px-2 py-0.5 rounded-lg border border-emerald-500/30">
-                        <span>💬 WhatsApp : \${item.userWhatsapp || req.user_whatsapp}</span>
-                      </a>
-                    \` : ''}
-                    <span>•</span>
-                    <span class="font-mono text-slate-400">✉️ \${u.email || 'Non renseigné'}</span>
-                  </div>
-                  <div class="text-slate-400">
-                    🏛️ <strong>\${u.school || 'École non renseignée'}</strong> \${u.filiere ? '(' + u.filiere + ')' : ''}
-                  </div>
-                </div>
-              </div>
-
-              <!-- BOUTON 3 TRAITS OPTIONS -->
-              <div class="relative inline-block text-left shrink-0">
-                <button 
-                  onclick="toggleDemandeOptionsMenu()" 
-                  id="demande-options-btn"
-                  class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-2 text-xs font-bold transition-all cursor-pointer shadow-md"
-                >
-                  <span>☰</span>
-                  <span>Historique</span>
-                </button>
-
-                <div id="demande-options-dropdown" class="hidden absolute right-0 mt-2 w-64 rounded-2xl bg-[#0f172a] border border-slate-700 shadow-2xl z-50 p-2 space-y-1 backdrop-blur-xl">
-                  <button onclick="openUserHistoryModal('\${u.id}', 'requests')" class="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-slate-800 text-slate-200 flex items-center gap-2.5 transition font-medium cursor-pointer">
-                    <span>📜</span> Historique de ses demandes
-                  </button>
-                  <button onclick="openUserHistoryModal('\${u.id}', 'active')" class="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-slate-800 text-emerald-300 flex items-center gap-2.5 transition font-medium cursor-pointer">
-                    <span>💳</span> Abonnements en cours
-                  </button>
-                  <button onclick="openUserHistoryModal('\${u.id}', 'cancelled')" class="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-slate-800 text-red-300 flex items-center gap-2.5 transition font-medium cursor-pointer">
-                    <span>🚫</span> Abonnements annulés
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- DÉTAILS DE LA DEMANDE SOUMISE -->
-            <div class="bg-gradient-to-br from-slate-900 via-[#11192e] to-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
-              <div class="flex items-center justify-between border-b border-slate-800/80 pb-3 flex-wrap gap-2">
-                <h4 class="text-xs sm:text-sm font-extrabold text-white flex items-center gap-2">
-                  <span class="\${item.isRenewal ? 'text-orange-400 text-base' : ''}">\${item.isRenewal ? '🔄' : '📦'}</span>
-                  <span>\${item.isRenewal ? 'Renouvellement des abonnements' : 'Formule Sélectionnée'} : <span class="text-orange-400">\${item.packName.replace(/^Renouvellement des abonnements\\s*[-–:]\\s*/i, '')}</span></span>
-                </h4>
-                <div class="flex items-center gap-2">
-                  \${item.isRenewal ? \`
-                    <span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-orange-500/20 text-orange-300 border border-orange-500/40 flex items-center gap-1.5">
-                      <span>🔄</span> Renouvellement des abonnements
-                    </span>
-                  \` : \`
-                    <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                      \${(req.billing_cycle === 'monthly' ? 'Facturation mensuelle' : 'Facturation annuelle (-10%)')}
-                    </span>
-                  \`}
-                  <span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1.5">
-                    <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span> En attente de validation
-                  </span>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <!-- Carte 1 : Espace / Capacité choisie -->
-                <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 border-l-4 border-l-blue-500">
-                  <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Capacité / Stockage</span>
-                  <div class="text-sm sm:text-base font-black text-blue-400 font-mono">
-                    \${item.storageDisplay || req.storage_display || ('+' + formattedAmount)}
-                  </div>
-                  <div class="text-[10px] text-slate-400 mt-1">+\${item.amountMb} Mo à allouer</div>
-                </div>
-
-                <!-- Carte 2 : Somme à payer selon la formule -->
-                <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 border-l-4 border-l-emerald-500">
-                  <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Somme à payer (Transmise)</span>
-                  <div class="text-sm sm:text-base font-black text-emerald-400 font-mono">
-                    \${item.priceDisplay || req.price_display || (Number(item.pricePaid).toLocaleString('fr-FR') + ' ' + item.currency)}
-                  </div>
-                  <div class="text-[10px] text-slate-400 mt-1">Montant forfaitaire</div>
-                </div>
-
-                <!-- Carte 3 : Moyen de transfert & Référence -->
-                <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 border-l-4 border-l-purple-500">
-                  <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Moyen & Référence</span>
-                  <div class="text-xs font-bold text-purple-300 truncate mt-0.5">\${paymentMethod}</div>
-                  <div class="text-[10px] font-mono text-slate-400 mt-1 truncate">Réf: \${paymentRef}</div>
-                </div>
-
-                <!-- Carte 4 : Contact Appel & WhatsApp -->
-                <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 border-l-4 border-l-orange-500">
-                  <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Numéro Client Confirmé</span>
-                  <div class="text-xs font-bold font-mono text-white truncate mt-0.5">
-                    📞 \${item.contactPhone || req.contact_phone || u.phone || 'Non renseigné'}
-                  </div>
-                  <div class="text-[10px] font-mono text-emerald-400 mt-1 truncate">
-                    💬 WA: \${item.userWhatsapp || req.user_whatsapp || 'Non renseigné'}
-                  </div>
-                </div>
-              </div>
-
-              \${(req.notes || item.notes) ? \`
-                <div class="bg-slate-950/60 p-2.5 rounded-xl border border-slate-800/80 text-xs text-slate-300 flex items-start gap-2">
-                  <span class="text-sm">📝</span>
-                  <div>
-                    <span class="text-[10px] font-bold text-slate-400 uppercase block">Précisions du formulaire client :</span>
-                    <span>\${req.notes || item.notes}</span>
-                  </div>
-                </div>
-              \` : ''}
-
-              <!-- ESPACE REÇU DE PAIEMENT SÉCURISÉ -->
-              <div class="bg-slate-950/90 rounded-2xl border-2 border-slate-800 p-4 space-y-3">
-                <div class="flex items-center justify-between flex-wrap gap-2">
-                  <div class="flex items-center gap-2">
-                    <span class="text-base">🧾</span>
-                    <span class="text-xs font-extrabold text-white">Espace Preuve de Paiement • Capture d'Écran ou Reçu</span>
-                  </div>
-                  \${receiptUrl ? \`
-                    <button 
-                      onclick="openCurrentReceiptZoom()" 
-                      class="px-3 py-1.5 bg-orange-600/20 hover:bg-orange-600/30 text-orange-400 border border-orange-500/40 rounded-xl text-xs font-bold flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
-                    >
-                      <span>🔍</span> Agrandir le reçu
-                    </button>
-                  \` : ''}
-                </div>
-
-                \${receiptUrl ? \`
-                  <div 
-                    onclick="openCurrentReceiptZoom()"
-                    class="relative group rounded-xl overflow-hidden border border-slate-800 bg-slate-900/80 p-2 cursor-pointer flex items-center justify-center max-h-[300px]"
-                  >
-                    <img src="\${receiptUrl}" class="max-h-[280px] w-auto max-w-full rounded-lg object-contain transition duration-300 group-hover:scale-[1.02] shadow-xl" alt="Reçu de paiement" onerror="this.src='data:image/svg+xml;utf8,<svg xmlns=\\'http://www.w3.org/2000/svg\\' width=\\'200\\' height=\\'100\\'><text x=\\'20\\' y=\\'50\\' fill=\\'%2394a3b8\\'>Image du reçu non disponible</text></svg>'" />
-                    <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center rounded-xl backdrop-blur-xs">
-                      <div class="px-3 py-2 rounded-xl bg-orange-600 text-white font-bold text-xs flex items-center gap-2 shadow-xl">
-                        <span>🔍</span> Cliquez pour agrandir le reçu
-                      </div>
-                    </div>
-                  </div>
-                  <div class="flex items-center justify-between text-[11px] text-slate-400 font-mono pt-1 flex-wrap gap-1">
-                    <span class="truncate">📁 Emplacement : <strong class="text-slate-300">\${receiptR2Key}</strong></span>
-                    <span class="text-emerald-400 shrink-0 font-sans">✓ Preuve liée au dossier \${u.name}</span>
-                  </div>
-                \` : \`
-                  <div class="p-6 text-center rounded-xl border-2 border-dashed border-slate-800 bg-slate-900/40 text-slate-400 text-xs">
-                    Aucun fichier reçu joint lors de la demande. Vous pouvez contacter l'étudiant directement par WhatsApp ou téléphone.
-                  </div>
-                \`}
-              </div>
-
-              <!-- DATE ET HEURE DE LA DEMANDE -->
-              <div class="bg-slate-950/60 p-3 rounded-xl border border-slate-800 flex items-center gap-2 text-xs">
-                <span class="text-base">🕒</span>
-                <div>
-                  <span class="text-slate-400 block text-[10px] uppercase font-bold">Date & Heure de Soumission de la Demande :</span>
-                  <strong class="text-white font-mono text-xs">\${formatFullDateFrench(item.date)}</strong>
-                </div>
-              </div>
-
-              <!-- FORMULAIRE ADMINISTRATEUR DE CONFIRMATION ET PLANIFICATION -->
-              <div class="bg-slate-950 p-4 sm:p-5 rounded-2xl border-2 border-emerald-500/40 space-y-4 shadow-2xl">
-                <div class="flex items-center justify-between border-b border-slate-800 pb-3 flex-wrap gap-2">
-                  <div class="flex items-center gap-2">
-                    <span class="text-base sm:text-lg">⚙️</span>
-                    <h4 class="text-xs sm:text-sm font-extrabold text-emerald-400">
-                      Paramétrage et Confirmation de l'Abonnement
-                    </h4>
-                  </div>
-                  <span class="text-[11px] text-slate-400 font-medium">Ajustez les dates, vérifiez l'état du compte puis validez</span>
-                </div>
-
-                <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                  <!-- COLONNE GAUCHE (PARAMÈTRES D'ACTIVATION & STOCKAGE) -->
-                  <div class="lg:col-span-7 space-y-3.5">
-                    
-                    <!-- 1. DATE & HEURE DE DÉBUT -->
-                    <div class="bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-2">
-                      <div class="flex items-center justify-between">
-                        <label class="text-slate-200 font-bold text-xs flex items-center gap-1.5">
-                          <span>1.</span> Date & Heure de début :
-                        </label>
-                        <span class="text-[10px] text-emerald-400 font-mono">Activation immédiate</span>
-                      </div>
-                      
-                      <div class="relative flex items-center">
-                        <input 
-                          type="datetime-local" 
-                          id="admin-confirm-start-date" 
-                          value="\${defaultStartISO}"
-                          class="w-full bg-slate-950 text-white font-mono text-xs px-3 py-2.5 rounded-xl border border-slate-700 focus:border-emerald-500 focus:outline-none pr-10 shadow-inner"
-                        >
-                        <button 
-                          type="button" 
-                          onclick="openAdminDatePicker('admin-confirm-start-date')" 
-                          title="Ouvrir le calendrier pour choisir"
-                          class="absolute right-2 px-2 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-400 text-xs rounded-lg border border-slate-600 cursor-pointer transition shadow-sm"
-                        >
-                          📅
-                        </button>
-                      </div>
-
-                      <!-- BOUTONS DE MODIFICATION DATE DE DÉBUT -->
-                      <div class="flex items-center flex-wrap gap-1.5 pt-0.5">
-                        <span class="text-[10px] text-slate-400 font-medium">Ajuster :</span>
-                        <button 
-                          type="button" 
-                          onclick="setAdminStartDateNow()" 
-                          class="text-[10px] px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 font-bold transition flex items-center gap-1 cursor-pointer active:scale-95"
-                        >
-                          <span>⚡</span> Maintenant
-                        </button>
-                        <button 
-                          type="button" 
-                          onclick="openAdminDatePicker('admin-confirm-start-date')" 
-                          class="text-[10px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold transition cursor-pointer flex items-center gap-1 active:scale-95"
-                        >
-                          <span>📅</span> Choisir
-                        </button>
-                        <button 
-                          type="button" 
-                          onclick="adjustAdminStartDateDays(1)" 
-                          class="text-[10px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono transition cursor-pointer active:scale-95"
-                          title="Décaler de +1 jour"
-                        >
-                          +1j
-                        </button>
-                        <button 
-                          type="button" 
-                          onclick="adjustAdminStartDateDays(-1)" 
-                          class="text-[10px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono transition cursor-pointer active:scale-95"
-                          title="Décaler de -1 jour"
-                        >
-                          -1j
-                        </button>
-                      </div>
-                    </div>
-
-                    <!-- 2. DATE DE FIN D'ABONNEMENT -->
-                    <div class="bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-2">
-                      <div class="flex items-center justify-between">
-                        <label class="text-slate-200 font-bold text-xs flex items-center gap-1.5">
-                          <span>2.</span> Date de fin d'abonnement :
-                        </label>
-                        <span class="text-[10px] text-amber-400 font-mono">Date d'échéance</span>
-                      </div>
-
-                      <div class="relative flex items-center">
-                        <input 
-                          type="datetime-local" 
-                          id="admin-confirm-end-date" 
-                          value="\${defaultEndISO}"
-                          class="w-full bg-slate-950 text-white font-mono text-xs px-3 py-2.5 rounded-xl border border-slate-700 focus:border-emerald-500 focus:outline-none pr-10 shadow-inner"
-                        >
-                        <button 
-                          type="button" 
-                          onclick="openAdminDatePicker('admin-confirm-end-date')" 
-                          title="Ouvrir le calendrier pour choisir"
-                          class="absolute right-2 px-2 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-400 text-xs rounded-lg border border-slate-600 cursor-pointer transition shadow-sm"
-                        >
-                          📅
-                        </button>
-                      </div>
-
-                      <!-- BOUTONS DE MODIFICATION DATE DE FIN -->
-                      <div class="space-y-1.5 pt-0.5">
-                        <div class="flex items-center flex-wrap gap-1.5">
-                          <span class="text-[10px] text-slate-400 font-medium">Durée :</span>
-                          <button 
-                            type="button" 
-                            onclick="openAdminDatePicker('admin-confirm-end-date')" 
-                            class="text-[10px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold transition cursor-pointer active:scale-95"
-                          >
-                            📅 Choisir
-                          </button>
-                          <button 
-                            type="button" 
-                            onclick="setAdminEndDateDays(15)" 
-                            class="text-[10px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono transition cursor-pointer active:scale-95"
-                          >
-                            +15j
-                          </button>
-                          <button 
-                            type="button" 
-                            onclick="setAdminEndDateDays(30)" 
-                            class="text-[10px] px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 font-mono font-bold transition cursor-pointer active:scale-95"
-                          >
-                            +1 Mois (30j)
-                          </button>
-                          <button 
-                            type="button" 
-                            onclick="setAdminEndDateDays(90)" 
-                            class="text-[10px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono transition cursor-pointer active:scale-95"
-                          >
-                            +3 Mois
-                          </button>
-                          <button 
-                            type="button" 
-                            onclick="setAdminEndDateDays(180)" 
-                            class="text-[10px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono transition cursor-pointer active:scale-95"
-                          >
-                            +6 Mois
-                          </button>
-                          <button 
-                            type="button" 
-                            onclick="setAdminEndDateDays(365)" 
-                            class="text-[10px] px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 font-mono font-bold transition cursor-pointer active:scale-95"
-                          >
-                            +1 An
-                          </button>
-                        </div>
-
-                        \${(userActiveSub && userActiveSub.end_date) ? ('<div class="pt-1"><button type="button" onclick="extendAdminEndDateFromCurrentSub(\\'' + userActiveSub.end_date + '\\', 30)" class="w-full text-[11px] px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600/30 via-teal-600/20 to-emerald-600/30 hover:from-emerald-600/40 hover:to-teal-600/40 text-emerald-300 border border-emerald-500/40 font-bold transition flex items-center justify-center gap-2 shadow-sm cursor-pointer active:scale-95"><span>🔄</span><span>Prolonger après la fin actuelle (+30j après le ' + formatShortDateFrench(userActiveSub.end_date) + ')</span></button></div>') : ''}
-                      </div>
-                    </div>
-
-                    <!-- 3. DÉLAI DE GRÂCE AVANT BLOCAGE -->
-                    <div class="bg-slate-900/70 p-3 rounded-xl border border-slate-800 flex items-center justify-between flex-wrap gap-2 text-xs">
-                      <div>
-                        <label class="text-slate-200 font-bold text-xs block">3. Délai de grâce avant blocage :</label>
-                        <span class="text-[10px] text-slate-400">Tolérance après échéance avant suspension</span>
-                      </div>
-                      <div class="flex items-center gap-2">
-                        <div class="flex items-center gap-1.5">
-                          <input 
-                            type="number" 
-                            id="admin-confirm-grace-days" 
-                            value="5" 
-                            min="0" 
-                            max="60"
-                            class="w-16 bg-slate-950 text-emerald-400 font-bold font-mono text-xs px-2.5 py-1.5 rounded-lg border border-slate-700 text-center focus:border-emerald-500 focus:outline-none"
-                          >
-                          <span class="text-slate-300 font-bold text-xs">Jours</span>
-                        </div>
-                        <div class="flex items-center gap-1">
-                          <button type="button" onclick="setAdminGraceDays(3)" class="text-[10px] px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono cursor-pointer">3j</button>
-                          <button type="button" onclick="setAdminGraceDays(5)" class="text-[10px] px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-400 font-mono font-bold cursor-pointer">5j</button>
-                          <button type="button" onclick="setAdminGraceDays(10)" class="text-[10px] px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono cursor-pointer">10j</button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <!-- 4. STOCKAGE À ALLOUER & PRIX -->
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-xs">
-                      <!-- Stockage à allouer -->
-                      <div class="bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-1.5">
-                        <div class="flex items-center justify-between">
-                          <span class="text-slate-300 font-bold text-xs">Stockage à allouer :</span>
-                          <span class="text-[10px] text-blue-400 font-mono">\${item.isRenewal ? 'Renouvellement (quota conservé)' : ('+' + item.amountMb + ' Mo demandé')}</span>
-                        </div>
-                        <div class="flex items-center gap-2">
-                          <input 
-                            type="number" 
-                            id="admin-confirm-allocated-mb" 
-                            value="\${(item.isRenewal && currentTotalMb > 30) ? 0 : item.amountMb}" 
-                            oninput="updateAdminLiveStoragePreview(\${currentTotalMb})"
-                            class="w-full bg-slate-950 text-blue-400 font-black font-mono text-sm px-3 py-1.5 rounded-lg border border-slate-700 text-center focus:border-blue-500 focus:outline-none"
-                          >
-                          <span class="font-bold text-blue-400 font-mono text-xs">Mo</span>
-                        </div>
-                        <div class="flex items-center justify-between gap-1 pt-0.5">
-                          <button 
-                            type="button" 
-                            onclick="setAdminAllocatedMb(\${item.amountMb}, \${currentTotalMb})" 
-                            class="text-[10px] px-2 py-0.5 rounded bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 font-mono cursor-pointer"
-                            title="Remettre la valeur du forfait demandé"
-                          >
-                            +\${item.amountMb} Mo (Pack)
-                          </button>
-                          <button 
-                            type="button" 
-                            onclick="setAdminAllocatedMb(0, \${currentTotalMb})" 
-                            class="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono cursor-pointer"
-                            title="Ne pas ajouter de stockage en plus (renouvellement de durée simple)"
-                          >
-                            0 Mo (Renouvellement pur)
-                          </button>
-                        </div>
-                      </div>
-
-                      <!-- Prix mensuel confirmé -->
-                      <div class="bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-1.5">
-                        <div class="flex items-center justify-between">
-                          <span class="text-slate-300 font-bold text-xs">Prix mensuel confirmé :</span>
-                          <span class="text-[10px] text-emerald-400 font-mono">Mensuel</span>
-                        </div>
-                        <div class="flex items-center gap-2">
-                          <input 
-                            type="number" 
-                            id="admin-confirm-price" 
-                            value="\${item.pricePaid}" 
-                            class="w-full bg-slate-950 text-emerald-400 font-black font-mono text-sm px-3 py-1.5 rounded-lg border border-slate-700 text-center focus:border-emerald-500 focus:outline-none"
-                          >
-                          <span class="font-bold text-emerald-400 font-mono text-xs">\${item.currency}</span>
-                        </div>
-                        <div class="text-[10px] text-slate-500 text-right">
-                          Montant encaissé pour la période
-                        </div>
-                      </div>
-                    </div>
-
-                  </div>
-
-                  <!-- COLONNE DROITE (ÉTAT DU COMPTE & PRÉVISUALISATION DU TOTAL FINAL) -->
-                  <div class="lg:col-span-5 bg-gradient-to-b from-slate-900/90 to-slate-950 p-4 rounded-2xl border border-slate-800 space-y-3 flex flex-col justify-between shadow-xl">
-                    <div class="space-y-3">
-                      <!-- En-tête panneau récapitulatif -->
-                      <div class="flex items-center justify-between border-b border-slate-800 pb-2">
-                        <span class="text-xs font-black text-white flex items-center gap-1.5">
-                          <span>📊</span> Situation & Impact Client
-                        </span>
-                        <span class="text-[10px] text-slate-400 font-mono">ID: \${u.id}</span>
-                      </div>
-
-                      <!-- 1. NOMBRE DE STOCKAGE QU'IL A DÉJÀ -->
-                      <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-1">
-                        <span class="text-[10px] uppercase font-bold text-slate-400 block">
-                          📦 Stockage qu'il a déjà :
-                        </span>
-                        <div class="flex items-baseline justify-between">
-                          <span class="text-lg font-black text-blue-400 font-mono">
-                            \${quota.totalAllowedFormatted}
-                          </span>
-                          <span class="text-xs text-slate-400 font-mono font-bold">
-                            \${currentTotalMb} Mo
-                          </span>
-                        </div>
-                        <div class="text-[10px] text-slate-500 pt-1 border-t border-slate-800/80 flex items-center justify-between font-mono">
-                          <span>Bienvenue : \${quota.welcomeTotalMb} Mo</span>
-                          <span>•</span>
-                          <span>Payant : \${quota.paidTotalMb} Mo</span>
-                        </div>
-                      </div>
-
-                      <!-- 2. A-T-IL DÉJÀ UN ABONNEMENT EN COURS ? (DÉBUT, FIN, ÉTAT) -->
-                      <div class="bg-slate-950/80 p-3 rounded-xl border \${userActiveSub ? 'border-emerald-500/40 bg-gradient-to-br from-emerald-950/20 to-slate-950' : 'border-slate-800'} space-y-1.5">
-                        <span class="text-[10px] uppercase font-bold \${userActiveSub ? 'text-emerald-400' : 'text-slate-400'} block">
-                          💳 Abonnement en cours :
-                        </span>
-                        \${userActiveSub ? ('<div class="space-y-1.5"><div class="flex items-center justify-between flex-wrap gap-1"><span class="text-xs font-extrabold text-white">' + (userActiveSub.plan_name || 'Formule active') + '</span><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-mono">🟢 Actif ' + (subDaysLeft !== null ? ('(' + (subDaysLeft > 0 ? subDaysLeft + 'j restants' : 'Expire auj.') + ')') : '') + '</span></div><div class="text-[11px] text-slate-300 font-mono flex items-start gap-1"><span class="text-slate-500 shrink-0">▶ Début :</span><strong class="text-white">' + formatFullDateFrench(userActiveSub.start_date || userActiveSub.created_at) + '</strong></div><div class="text-[11px] text-emerald-300 font-mono flex items-start gap-1"><span class="text-emerald-500 shrink-0">⏹ Fin :</span><strong class="text-emerald-400">' + formatFullDateFrench(userActiveSub.end_date) + '</strong></div></div>') : ('<div class="space-y-1"><div class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-slate-500"></span><span class="text-xs font-bold text-slate-300">Mode Gratuit</span></div><p class="text-[10px] text-slate-400">Aucun abonnement payant actif actuellement.</p><div class="text-[10px] text-slate-500 font-mono pt-1">En mode gratuit depuis le : ' + formatShortDateFrench(u.created_at) + '</div></div>')}
-                      </div>
-
-                      <!-- 3. SI J'AJOUTE CETTE NOUVELLE DEMANDE : COMBIEN IL AURA EN TOUT -->
-                      <div class="bg-gradient-to-br from-emerald-950/40 via-slate-950 to-blue-950/40 p-3.5 rounded-xl border-2 border-emerald-500/60 shadow-lg space-y-2.5">
-                        <div class="flex items-center justify-between">
-                          <span class="text-[10px] uppercase font-black text-emerald-400 tracking-wider">
-                            🔮 Calcul & Total Final
-                          </span>
-                          <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold border border-emerald-500/30">
-                            Après Validation
-                          </span>
-                        </div>
-
-                        <div class="grid grid-cols-3 gap-2 text-center py-1 font-mono">
-                          <div class="bg-slate-900/80 p-2 rounded-lg border border-slate-800">
-                            <div class="text-[9px] text-slate-400 uppercase font-bold">Actuel</div>
-                            <div class="text-xs font-bold text-slate-200 mt-0.5">\${currentTotalMb} Mo</div>
-                          </div>
-                          <div class="bg-slate-900/80 p-2 rounded-lg border border-slate-800">
-                            <div class="text-[9px] text-blue-400 uppercase font-bold">+ Ajouté</div>
-                            <div id="admin-preview-added-mb" class="text-xs font-black text-blue-400 mt-0.5">+\${item.amountMb} Mo</div>
-                          </div>
-                          <div class="bg-emerald-950/70 p-2 rounded-lg border border-emerald-500/50">
-                            <div class="text-[9px] text-emerald-400 uppercase font-bold">= Total</div>
-                            <div id="admin-preview-total-mb" class="text-xs font-black text-emerald-300 mt-0.5">\${futureTotalMb} Mo</div>
-                          </div>
-                        </div>
-
-                        <div class="bg-slate-950/90 p-2.5 rounded-xl border border-slate-800 flex items-center justify-between">
-                          <span class="text-xs font-bold text-white">Stockage Total Futur :</span>
-                          <span id="admin-preview-future-formatted" class="text-base font-black text-emerald-400 font-mono">
-                            \${futureTotalFormatted}
-                          </span>
-                        </div>
-                        <p class="text-[10px] text-slate-400 leading-tight">
-                          Ce quota sera alloué sans délai dès votre confirmation.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div class="pt-2 text-[10px] text-slate-500 text-center font-mono">
-                      ✓ Validation administrative sécurisée
-                    </div>
-                  </div>
-                </div>
-
-                <!-- BOUTONS D'ACTION FINALE (LE BOUTON SUPPRIMER EST ENLEVÉ) -->
-                <div class="pt-3 border-t border-slate-800 flex items-center justify-between flex-wrap gap-3">
-                  <button 
-                    type="button"
-                    onclick="rejectStorageRequest('\${item.id}')" 
-                    class="px-4 py-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold text-xs rounded-xl transition cursor-pointer flex items-center gap-1.5 active:scale-95"
-                  >
-                    <span>❌</span> Rejeter la demande
-                  </button>
-
-                  <button 
-                    type="button"
-                    onclick="confirmAndApproveStorageRequest('\${item.id}')" 
-                    class="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs sm:text-sm rounded-xl shadow-xl shadow-emerald-600/30 transition cursor-pointer flex items-center gap-2 active:scale-95"
-                  >
-                    <span>✅</span> <span id="admin-confirm-submit-btn-text">Confirmer & Valider comme Abonné (+ \${formattedAmount})</span>
-                  </button>
-                </div>
-
-              </div>
-
-            </div>
-          \`;
-          return;
-        }
-
-        // ----------------------------------------------------------------------
-        // CAS 3 : SOUSCRIPTION OU ABONNEMENT EN COURS OU ANNULÉ
-        // ----------------------------------------------------------------------
-        const sub = item.raw || {};
-        const formattedAmount = item.amountMb >= 1024 
-          ? (item.amountMb / 1024).toFixed(item.amountMb % 1024 === 0 ? 0 : 1) + ' Go' 
-          : item.amountMb + ' Mo';
-        const subDaysLeft = sub.end_date ? calculateDaysRemaining(sub.end_date) : null;
-
-        panel.innerHTML = \`
-          <!-- EN-TÊTE PROFIL ÉTUDIANT & BOUTON 3 TRAITS OPTIONS -->
-          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
-            <div class="flex items-start gap-3.5">
-              <div class="relative w-12 h-12 rounded-2xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
-                \${renderDashboardUserAvatar(u, 'rounded-2xl')}
-                <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-              </div>
-              <div class="space-y-1 text-xs">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-base font-extrabold text-white">\${u.name}</span>
-                  <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono">ID: \${u.id}</span>
-                  \${u.isOnline ? \`
-                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                      <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> En ligne
-                    </span>
-                  \` : \`
-                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-800 text-slate-400 border border-slate-700/60">
-                      <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> Hors ligne
-                    </span>
-                  \`}
-                </div>
-                <div class="flex items-center gap-3 text-slate-300 flex-wrap">
-                  <span class="font-mono">📞 <strong>\${u.phone || 'Non renseigné'}</strong></span>
-                  <span>•</span>
-                  <span class="font-mono text-slate-400">✉️ \${u.email || 'Non renseigné'}</span>
-                </div>
-                <div class="text-slate-400">
-                  🏛️ <strong>\${u.school || 'École non renseignée'}</strong> \${u.filiere ? '(' + u.filiere + ')' : ''}
-                </div>
-              </div>
-            </div>
-
-            <div class="relative inline-block text-left shrink-0">
-              <button 
-                onclick="toggleDemandeOptionsMenu()" 
-                id="demande-options-btn"
-                class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-2 text-xs font-bold transition-all cursor-pointer shadow-md"
-              >
-                <span>☰</span>
-                <span>Historique</span>
-              </button>
-              <div id="demande-options-dropdown" class="hidden absolute right-0 mt-2 w-64 rounded-2xl bg-[#0f172a] border border-slate-700 shadow-2xl z-50 p-2 space-y-1 backdrop-blur-xl">
-                <button onclick="openUserHistoryModal('\${u.id}', 'requests')" class="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-slate-800 text-slate-200 flex items-center gap-2.5 transition font-medium cursor-pointer">
-                  <span>📜</span> Historique de ses demandes
-                </button>
-                <button onclick="openUserHistoryModal('\${u.id}', 'active')" class="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-slate-800 text-emerald-300 flex items-center gap-2.5 transition font-medium cursor-pointer">
-                  <span>💳</span> Abonnements en cours
-                </button>
-                <button onclick="openUserHistoryModal('\${u.id}', 'cancelled')" class="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-slate-800 text-red-300 flex items-center gap-2.5 transition font-medium cursor-pointer">
-                  <span>🚫</span> Abonnements annulés
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- CARTE DÉTAIL ABONNEMENT -->
-          <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-4">
-            <div class="flex items-center justify-between border-b border-slate-800/80 pb-3 flex-wrap gap-2">
-              <h4 class="text-xs sm:text-sm font-extrabold text-white flex items-center gap-2">
-                <span>💳</span>
-                <span>Formule : <span class="text-orange-400">\${sub.plan_name || 'Standard'}</span></span>
-              </h4>
-              \${sub.status === 'active' ? \`
-                <div class="flex items-center gap-2">
-                  <span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                    🟢 Abonnement Actif
-                  </span>
-                  \${subDaysLeft !== null ? (subDaysLeft > 0 ? '<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/10 text-emerald-400">Expire dans ' + subDaysLeft + ' jours</span>' : '<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-red-500/20 text-red-300">Échéance dépassée</span>') : ''}
-                </div>
-              \` : \`
-                <span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-red-500/20 text-red-300 border border-red-500/40">
-                  🔴 Abonnement Annulé
-                </span>
-              \`}
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 border-l-4 border-l-blue-500">
-                <span class="text-[10px] text-slate-400 uppercase font-bold block mb-0.5">Combien de Mo/Go il a</span>
-                <div class="text-lg font-black text-blue-400 font-mono">\${formattedAmount}</div>
-              </div>
-
-              <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 border-l-4 border-l-emerald-500">
-                <span class="text-[10px] text-slate-400 uppercase font-bold block mb-0.5">Combien il paye</span>
-                <div class="text-lg font-black text-emerald-400 font-mono">\${Number(sub.monthly_price || 0).toLocaleString('fr-FR')} \${sub.currency || 'FCFA'}</div>
-              </div>
-
-              <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 border-l-4 border-l-emerald-400">
-                <span class="text-[10px] text-slate-400 uppercase font-bold block mb-0.5">Combien lui reste</span>
-                <div class="text-lg font-black text-emerald-400 font-mono">\${remainingFormatted}</div>
-              </div>
-
-              <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 border-l-4 border-l-purple-500">
-                <span class="text-[10px] text-slate-400 uppercase font-bold block mb-0.5">Délai avant blocage</span>
-                <div class="text-lg font-black text-purple-400 font-mono">\${sub.grace_period_days || 5} jours</div>
-              </div>
-            </div>
-
-            <!-- DATES DÉBUT ET EXPIRATION (QUEL JOUR ÇA VA FINIR) -->
-            <div class="bg-slate-950/70 p-3.5 rounded-xl border border-slate-800 space-y-2 text-xs">
-              <div class="flex items-center justify-between text-slate-300">
-                <span>📅 Date d'activation :</span>
-                <strong class="font-mono text-white">\${formatFullDateFrench(sub.start_date || sub.created_at)}</strong>
-              </div>
-              <div class="flex items-center justify-between text-slate-300 border-t border-slate-800/80 pt-2">
-                <span>⏳ <strong>Quel jour ça va finir (Date d'expiration) :</strong></span>
-                <strong class="font-mono text-emerald-400 text-xs sm:text-sm">\${sub.end_date ? formatFullDateFrench(sub.end_date) : 'Non définie (30 jours)'}</strong>
-              </div>
-            </div>
-
-            \${sub.status === 'cancelled' ? \`
-              <div class="p-3 bg-red-500/10 border border-red-500/30 rounded-xl space-y-1 text-xs text-red-300">
-                <div class="font-bold flex items-center gap-1.5">
-                  <span>🚫</span> Informations d'annulation
-                </div>
-                <div>Stockage dont il disposait avant annulation : <strong>\${sub.previous_storage_mb || 0} Mo</strong></div>
-                <div>Date d'annulation : <strong>\${formatFullDateFrench(sub.cancelled_at)}</strong></div>
-                <div>Motif renseigné : "<em>\${sub.cancel_reason || 'Résiliation'}</em>"</div>
-              </div>
-            \` : \`
-              <div class="pt-2 border-t border-slate-800 flex items-center justify-between">
-                <span class="text-slate-400 text-xs">Résiliation manuelle :</span>
-                <button 
-                  onclick="cancelSubscription('\${sub.id}', '\${u.id}')" 
-                  class="px-4 py-2 bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/40 rounded-xl font-bold text-xs transition cursor-pointer"
-                >
-                  🚫 Annuler l'abonnement
-                </button>
-              </div>
-            \`}
-          </div>
-        \`;
-      } catch (err) {
-        console.error("Erreur lors de l'affichage des détails:", err);
-        panel.innerHTML = '<div class="p-8 text-center text-red-400 text-xs font-mono">Erreur lors de l\\'affichage des détails : ' + (err.message || err) + '</div>';
-      }
-    }
-
-    function formatDatetimeLocal(d) {
-      if (!d || !(d instanceof Date) || isNaN(d.getTime())) d = new Date();
-      const pad = (n) => String(n).padStart(2, '0');
-      const year = d.getFullYear();
-      const month = pad(d.getMonth() + 1);
-      const day = pad(d.getDate());
-      const hours = pad(d.getHours());
-      const mins = pad(d.getMinutes());
-      return year + '-' + month + '-' + day + 'T' + hours + ':' + mins;
-    }
-
-    function openAdminDatePicker(inputId) {
-      const el = document.getElementById(inputId);
-      if (!el) return;
-      try {
-        if (el.showPicker) {
-          el.showPicker();
-        } else {
-          el.focus();
-        }
-      } catch (e) {
-        el.focus();
-      }
-    }
-
-    function setAdminStartDateNow() {
-      const startInput = document.getElementById('admin-confirm-start-date');
-      if (!startInput) return;
-      startInput.value = formatDatetimeLocal(new Date());
-    }
-
-    function adjustAdminStartDateDays(days) {
-      const startInput = document.getElementById('admin-confirm-start-date');
-      if (!startInput) return;
-      const current = startInput.value ? new Date(startInput.value) : new Date();
-      const adjusted = new Date(current.getTime() + days * 24 * 60 * 60 * 1000);
-      startInput.value = formatDatetimeLocal(adjusted);
-    }
-
-    function setAdminEndDateDays(days) {
-      const startInput = document.getElementById('admin-confirm-start-date');
-      const endInput = document.getElementById('admin-confirm-end-date');
-      if (!endInput) return;
-      const start = startInput && startInput.value ? new Date(startInput.value) : new Date();
-      const end = new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
-      endInput.value = formatDatetimeLocal(end);
-    }
-
-    function extendAdminEndDateFromCurrentSub(existingEndDateStr, daysToAdd = 30) {
-      const endInput = document.getElementById('admin-confirm-end-date');
-      if (!endInput || !existingEndDateStr) return;
-      const existingDate = new Date(existingEndDateStr);
-      const base = isNaN(existingDate.getTime()) ? new Date() : existingDate;
-      const startTime = base.getTime() < Date.now() ? Date.now() : base.getTime();
-      const newEnd = new Date(startTime + daysToAdd * 24 * 60 * 60 * 1000);
-      endInput.value = formatDatetimeLocal(newEnd);
-      showToast("Date de fin prolongée jusqu'au " + newEnd.toLocaleDateString('fr-FR') + " (+" + daysToAdd + " jours) !");
-    }
-
-    function setAdminGraceDays(days) {
-      const el = document.getElementById('admin-confirm-grace-days');
-      if (el) el.value = days;
-    }
-
-    function updateAdminLiveStoragePreview(currentTotalMb) {
-      const input = document.getElementById('admin-confirm-allocated-mb');
-      if (!input) return;
-      const addedMb = parseFloat(input.value) || 0;
-      const finalMb = currentTotalMb + addedMb;
-      const addedFormatted = addedMb >= 1024 ? (addedMb / 1024).toFixed(1) + ' Go' : addedMb + ' Mo';
-      const finalFormatted = finalMb >= 1024 ? (finalMb / 1024).toFixed(1) + ' Go' : finalMb + ' Mo';
-
-      const addedEl = document.getElementById('admin-preview-added-mb');
-      if (addedEl) addedEl.textContent = (addedMb >= 0 ? '+' : '') + addedMb + ' Mo';
-
-      const totalEl = document.getElementById('admin-preview-total-mb');
-      if (totalEl) totalEl.textContent = finalMb + ' Mo';
-
-      const finalFormattedEl = document.getElementById('admin-preview-future-formatted');
-      if (finalFormattedEl) finalFormattedEl.textContent = finalFormatted;
-
-      const btnText = document.getElementById('admin-confirm-submit-btn-text');
-      if (btnText) btnText.textContent = 'Confirmer & Valider comme Abonné (+ ' + addedFormatted + ')';
-    }
-
-    function setAdminAllocatedMb(mb, currentTotalMb) {
-      const input = document.getElementById('admin-confirm-allocated-mb');
-      if (!input) return;
-      input.value = mb;
-      updateAdminLiveStoragePreview(currentTotalMb);
-    }
-
-    function toggleDemandeOptionsMenu() {
-      const drop = document.getElementById('demande-options-dropdown');
-      if (!drop) return;
-      drop.classList.toggle('hidden');
-    }
-
-    document.addEventListener('click', (e) => {
-      const drop = document.getElementById('demande-options-dropdown');
-      const btn = document.getElementById('demande-options-btn');
-      if (drop && !drop.classList.contains('hidden')) {
-        if (btn && !btn.contains(e.target) && !drop.contains(e.target)) {
-          drop.classList.add('hidden');
-        }
-      }
-    });
-
-    // ========================================================================
-    // MODALE HISTORIQUE UTILISATEUR
-    // ========================================================================
-    function openUserHistoryModal(userId, tab = 'requests') {
-      activeHistoryUserId = userId;
-      activeHistoryTab = tab;
-      const modal = document.getElementById('user-history-modal');
-      const user = allUsers.find(u => u.user.id === userId);
-      const title = document.getElementById('user-history-modal-title');
-      if (title) {
-        title.textContent = "Dossier & Historique de " + (user ? user.user.name : "l'Utilisateur");
-      }
-      switchUserHistoryTab(tab);
-      if (modal) modal.classList.remove('hidden');
-      const drop = document.getElementById('demande-options-dropdown');
-      if (drop) drop.classList.add('hidden');
-    }
-
-    function closeUserHistoryModal(e) {
-      if (e && e.target && e.target.id !== 'user-history-modal' && e.type === 'click' && !e.target.closest('button')) return;
-      const modal = document.getElementById('user-history-modal');
-      if (modal) modal.classList.add('hidden');
-    }
-
-    function switchUserHistoryTab(tab) {
-      activeHistoryTab = tab;
-      ['requests', 'active', 'cancelled'].forEach(t => {
-        const btn = document.getElementById('hist-tab-' + t);
-        if (!btn) return;
-        if (t === tab) {
-          btn.className = "px-3 py-1.5 rounded-lg bg-orange-600 text-white transition";
-        } else {
-          btn.className = "px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 transition";
-        }
-      });
-
-      const container = document.getElementById('user-history-modal-content');
-      if (!container || !activeHistoryUserId) return;
-
-      if (tab === 'requests') {
-        const reqs = allRequests.filter(r => r.user_id === activeHistoryUserId);
-        if (reqs.length === 0) {
-          container.innerHTML = '<div class="p-6 text-center text-slate-500 text-xs">Aucune demande de stockage enregistrée pour cet utilisateur.</div>';
-          return;
-        }
-        container.innerHTML = reqs.map(r => \`
-          <div class="bg-slate-950 p-3 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
-            <div class="space-y-1">
-              <div class="font-bold text-white flex items-center gap-2">
-                <span>\${r.pack_name || 'Pack Stockage'}</span>
-                <span class="text-blue-400 font-mono">+\${r.additional_mb >= 1024 ? (r.additional_mb/1024).toFixed(1) + ' Go' : r.additional_mb + ' Mo'}</span>
-              </div>
-              <div class="text-[10px] text-slate-400 font-mono">
-                📅 \${formatFullDateFrench(r.created_at)}
-              </div>
-              <div class="text-[10px] text-emerald-400">
-                Prix : \${Number(r.price_paid || 0).toLocaleString('fr-FR')} \${r.currency || 'FCFA'}
-              </div>
-            </div>
-            <div class="text-right">
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold \${r.status === 'approved' ? 'bg-emerald-500/20 text-emerald-400' : r.status === 'pending' ? 'bg-amber-500/20 text-amber-400' : 'bg-red-500/20 text-red-400'}">
-                \${(r.status || 'pending').toUpperCase()}
-              </span>
-              \${r.receipt_image_url ? \`
-                <button onclick="openReceiptZoomModal(this.getAttribute('data-img'), 'Reçu de paiement')" data-img="\${r.receipt_image_url}" class="block mt-2 text-[10px] text-orange-400 underline cursor-pointer">
-                  Voir le reçu
-                </button>
-              \` : ''}
-            </div>
-          </div>
-        \`).join('');
-      } else if (tab === 'active') {
-        const subs = allSubscriptions.filter(s => s.user_id === activeHistoryUserId && s.status === 'active');
-        if (subs.length === 0) {
-          container.innerHTML = '<div class="p-6 text-center text-slate-500 text-xs">Aucun abonnement en cours pour cet utilisateur.</div>';
-          return;
-        }
-        container.innerHTML = subs.map(s => \`
-          <div class="bg-slate-950 p-3 rounded-xl border border-slate-800 flex items-center justify-between gap-3 border-l-4 border-l-emerald-500">
-            <div class="space-y-1">
-              <div class="font-bold text-white flex items-center gap-2">
-                <span>\${s.plan_name || 'Abonnement'}</span>
-                <span class="text-emerald-400 font-mono">\${s.total_storage_mb >= 1024 ? (s.total_storage_mb/1024).toFixed(1) + ' Go' : s.total_storage_mb + ' Mo'} Total</span>
-              </div>
-              <div class="text-[10px] text-slate-400 font-mono">
-                Début : \${formatFullDateFrench(s.start_date || s.created_at)}
-              </div>
-              <div class="text-[10px] text-emerald-300">
-                Prix mensuel : \${Number(s.monthly_price || 0).toLocaleString('fr-FR')} \${s.currency || 'FCFA'}
-              </div>
-            </div>
-            <div class="text-right">
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400">ACTIF</span>
-              <button onclick="cancelSubscription('\${s.id}', '\${s.user_id}')" class="block mt-2 px-2.5 py-1 bg-red-500/20 text-red-300 rounded text-[10px] font-bold hover:bg-red-500/30 transition cursor-pointer">
-                Annuler
-              </button>
-            </div>
-          </div>
-        \`).join('');
-      } else if (tab === 'cancelled') {
-        const subs = allSubscriptions.filter(s => s.user_id === activeHistoryUserId && s.status === 'cancelled');
-        if (subs.length === 0) {
-          container.innerHTML = '<div class="p-6 text-center text-slate-500 text-xs">Aucun abonnement annulé pour cet utilisateur.</div>';
-          return;
-        }
-        container.innerHTML = subs.map(s => \`
-          <div class="bg-slate-950 p-3 rounded-xl border border-slate-800 flex items-center justify-between gap-3 border-l-4 border-l-red-500">
-            <div class="space-y-1">
-              <div class="font-bold text-white flex items-center gap-2">
-                <span>\${s.plan_name || 'Abonnement'}</span>
-                <span class="text-slate-400 font-mono">Était à : \${s.previous_storage_mb || s.total_storage_mb || 0} Mo</span>
-              </div>
-              <div class="text-[10px] text-red-300">
-                Motif d'annulation : \${s.cancel_reason || 'Résiliation client ou admin'}
-              </div>
-              <div class="text-[10px] text-slate-400 font-mono">
-                Annulé le : \${formatFullDateFrench(s.cancelled_at || s.updated_at)}
-              </div>
-            </div>
-            <div class="text-right">
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-400">ANNULÉ</span>
-            </div>
-          </div>
-        \`).join('');
-      }
-    }
-
-    // ========================================================================
-    // MODALE ZOOM REÇU DE PAIEMENT
-    // ========================================================================
     function openReceiptZoomModal(imageUrl, caption = '') {
-      if (!imageUrl) return;
       const modal = document.getElementById('receipt-zoom-modal');
       const img = document.getElementById('receipt-zoom-img');
       const cap = document.getElementById('receipt-zoom-caption');
       const dl = document.getElementById('receipt-zoom-download');
       if (img) img.src = imageUrl;
-      if (cap) cap.textContent = caption || "Reçu de paiement hébergé dans Cloudflare R2";
+      if (cap) cap.textContent = caption || 'Aperçu image';
       if (dl) dl.href = imageUrl;
-      if (modal) modal.classList.remove('hidden');
+      if (modal) {
+        modal.classList.remove('hidden');
+        modal.style.display = 'flex';
+      }
     }
+    window.openReceiptZoomModal = openReceiptZoomModal;
 
     function closeReceiptZoomModal(e) {
-      if (e && e.target && e.target.id !== 'receipt-zoom-modal' && e.type === 'click' && !e.target.closest('button')) return;
+      if (e && e.target && e.target.id !== 'receipt-zoom-modal') return;
       const modal = document.getElementById('receipt-zoom-modal');
-      if (modal) modal.classList.add('hidden');
-    }
-
-    // ========================================================================
-    // ACTIONS ADMIN : CONFIRMATION COMPLÈTE, REJET ET ANNULATION D'ABONNEMENT
-    // ========================================================================
-    async function confirmAndApproveStorageRequest(requestId) {
-      const startDateInput = document.getElementById('admin-confirm-start-date');
-      const endDateInput = document.getElementById('admin-confirm-end-date');
-      const graceDaysInput = document.getElementById('admin-confirm-grace-days');
-      const allocatedMbInput = document.getElementById('admin-confirm-allocated-mb');
-      const priceInput = document.getElementById('admin-confirm-price');
-
-      const startDate = startDateInput ? startDateInput.value : new Date().toISOString();
-      const endDate = endDateInput ? endDateInput.value : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-      const gracePeriodDays = graceDaysInput ? parseInt(graceDaysInput.value) || 5 : 5;
-      const allocatedMb = (allocatedMbInput && !isNaN(parseFloat(allocatedMbInput.value))) ? parseFloat(allocatedMbInput.value) : 1024;
-      const pricePaid = priceInput ? parseFloat(priceInput.value) || 0 : 0;
-
-      const confirmMsg = allocatedMb > 0 
-        ? ("Voulez-vous valider cet abonnement et allouer immédiatement +" + allocatedMb + " Mo à cet utilisateur ?")
-        : "Voulez-vous valider le renouvellement de cette période d'abonnement pour cet utilisateur ?";
-      if (!confirm(confirmMsg)) return;
-
-      try {
-        const resp = await fetch('/api/storage-requests/approve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            requestId,
-            startDate,
-            endDate,
-            gracePeriodDays,
-            allocatedMb,
-            pricePaid
-          })
-        });
-
-        const res = await resp.json();
-        if (res.success) {
-          // Mettre à jour la demande locale
-          const req = allRequests.find(r => String(r.id) === String(requestId));
-          if (req) {
-            req.status = 'approved';
-            req.confirmed_start_date = startDate;
-            req.confirmed_end_date = endDate;
-            req.grace_period_days = gracePeriodDays;
-          }
-
-          // Passer les anciens abonnements actifs de cet utilisateur à 'renewed'
-          allSubscriptions.forEach(s => {
-            if (s.user_id === res.userId && s.status === 'active') {
-              s.status = 'renewed';
-            }
-          });
-
-          // Ajouter ou activer la souscription locale
-          if (res.subscription) {
-            allSubscriptions.unshift(res.subscription);
-          }
-
-          // Mettre à jour le quota de l'utilisateur dans allUsers
-          const userItem = allUsers.find(u => u.user.id === res.userId);
-          if (userItem) {
-            userItem.quotaConfig.paidTotalMb = res.newPaidTotalMb;
-            const newTotal = userItem.quotaConfig.welcomeTotalMb + userItem.quotaConfig.paidTotalMb;
-            userItem.quotaConfig.totalAllowedMb = newTotal;
-            userItem.quotaConfig.totalAllowedFormatted = newTotal >= 1024 ? (newTotal/1024).toFixed(1) + ' Go' : newTotal + ' Mo';
-            userItem.quotaConfig.totalAllowedBytes = newTotal * 1024 * 1024;
-            userItem.quotaConfig.planName = 'payant';
-          }
-
-          showToast(allocatedMb > 0 ? ("Abonnement confirmé avec succès ! +" + allocatedMb + " Mo alloués.") : "Abonnement et période renouvelés avec succès !");
-          updateDemandesTabCounts();
-          renderDemandesLeftList();
-          
-          // Basculer sur l'onglet 'active' ou réafficher l'élément
-          if (res.subscription) {
-            setDemandesTab('active');
-            selectDemandeItem(res.subscription.id, 'subscription');
-          } else {
-            renderDemandeDetail(requestId, 'request');
-          }
-        } else {
-          alert("Erreur: " + (res.error || "Impossible de confirmer l'abonnement"));
-        }
-      } catch (err) {
-        alert("Erreur réseau lors de la confirmation");
+      if (modal) {
+        modal.classList.add('hidden');
+        modal.style.display = 'none';
       }
     }
-
-    async function rejectStorageRequest(requestId) {
-      const reason = prompt("Motif du rejet (ex: Reçu illisible, montant erroné ou virement non reçu) :", "Paiement non confirmé");
-      if (reason === null) return;
-
-      try {
-        const resp = await fetch('/api/storage-requests/reject', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ requestId, reason })
-        });
-        const res = await resp.json();
-        if (res.success) {
-          const req = allRequests.find(r => String(r.id) === String(requestId));
-          if (req) {
-            req.status = 'rejected';
-            req.admin_notes = reason;
-          }
-          showToast("Demande rejetée.");
-          updateDemandesTabCounts();
-          renderDemandesLeftList();
-          autoSelectFirstDemande();
-        } else {
-          alert("Erreur: " + (res.error || "Échec"));
-        }
-      } catch (err) {
-        alert("Erreur réseau lors du rejet");
-      }
-    }
-
-    async function cancelSubscription(subscriptionId, userId) {
-      const reason = prompt("Motif de l'annulation de l'abonnement :", "Demande de résiliation par l'étudiant");
-      if (reason === null) return;
-
-      try {
-        const resp = await fetch('/api/storage-requests/cancel-subscription', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ subscriptionId, userId, reason })
-        });
-        const res = await resp.json();
-        if (res.success) {
-          const sub = allSubscriptions.find(s => String(s.id) === String(subscriptionId));
-          if (sub) {
-            sub.status = 'cancelled';
-            sub.cancelled_at = new Date().toISOString();
-            sub.cancel_reason = reason;
-            sub.previous_storage_mb = res.previousStorageMb;
-          }
-          const userItem = allUsers.find(u => u.user.id === userId);
-          if (userItem) {
-            userItem.quotaConfig.paidTotalMb = res.newPaidTotalMb;
-            const newTotal = userItem.quotaConfig.welcomeTotalMb + userItem.quotaConfig.paidTotalMb;
-            userItem.quotaConfig.totalAllowedMb = newTotal;
-            userItem.quotaConfig.totalAllowedFormatted = newTotal >= 1024 ? (newTotal/1024).toFixed(1) + ' Go' : newTotal + ' Mo';
-            userItem.quotaConfig.totalAllowedBytes = newTotal * 1024 * 1024;
-          }
-
-          showToast("Abonnement annulé avec succès.");
-          updateDemandesTabCounts();
-          renderDemandesLeftList();
-          renderDemandeDetail(subscriptionId, 'subscription');
-        } else {
-          alert("Erreur: " + (res.error || "Échec d'annulation"));
-        }
-      } catch (err) {
-        alert("Erreur réseau lors de l'annulation");
-      }
-    }
-
-    async function deleteStorageRequest(requestId) {
-      if (!confirm("Voulez-vous supprimer définitivement cette demande de la base de données ?")) return;
-      try {
-        const resp = await fetch('/api/storage-requests/delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ requestId })
-        });
-        const res = await resp.json();
-        if (res.success) {
-          allRequests = allRequests.filter(r => String(r.id) !== String(requestId));
-          showToast("Demande supprimée définitivement.");
-          updateDemandesTabCounts();
-          renderDemandesLeftList();
-          autoSelectFirstDemande();
-        } else {
-          alert("Erreur: " + (res.error || "Impossible de supprimer la demande"));
-        }
-      } catch (err) {
-        alert("Erreur réseau lors de la suppression");
-      }
-    }
-
-    // ========================================================================
-    // NOUVELLE VUE : GESTION DES DEMANDES DE CRÉDITS IA (V1)
-    // ========================================================================
-    function formatAiWords(words) {
-      const n = Number(words || 0);
-      if (n <= 0) return '0 mot';
-      return n.toLocaleString('fr-FR') + ' mots IA';
-    }
-
-    function setDemandesIaTab(tab) {
-      currentDemandeIaTab = tab;
-      ['pending', 'active', 'cancelled', 'all'].forEach(t => {
-        const btn = document.getElementById('demande-ia-tab-' + t);
-        if (!btn) return;
-        if (t === tab) {
-          btn.className = "px-2 py-1.5 rounded-lg bg-orange-600 text-white flex items-center justify-between transition-all cursor-pointer shadow-sm";
-        } else {
-          btn.className = "px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700/80 flex items-center justify-between transition-all cursor-pointer";
-        }
-      });
-
-      const label = document.getElementById('demandes-ia-filter-label');
-      if (label) {
-        const labels = {
-          pending: "Demandes de crédits IA en attente de validation",
-          active: "Abonnements et packs IA validés / actifs",
-          cancelled: "Demandes IA refusées ou abonnements résiliés",
-          all: "Tous les utilisateurs inscrits & Bilans crédits IA"
-        };
-        label.textContent = labels[tab] || '';
-      }
-
-      updateDemandesIaTabCounts();
-      renderDemandesIaLeftList();
-      autoSelectFirstDemandeIa();
-    }
-
-    function updateDemandesIaTabCounts() {
-      const pendingCount = allRequests.filter(r => r.status === 'pending' && isAiRequest(r)).length;
-      const activeCount = allSubscriptions.filter(s => s.status === 'active' && isAiSubscription(s)).length + allRequests.filter(r => (r.status === 'approved' || r.status === 'active') && isAiRequest(r)).length;
-      const cancelledCount = allSubscriptions.filter(s => s.status === 'cancelled' && isAiSubscription(s)).length + allRequests.filter(r => r.status === 'rejected' && isAiRequest(r)).length;
-      const allUsersCount = allUsers.length;
-
-      const pEl = document.getElementById('tab-ia-count-pending');
-      const aEl = document.getElementById('tab-ia-count-active');
-      const cEl = document.getElementById('tab-ia-count-cancelled');
-      const allEl = document.getElementById('tab-ia-count-all');
-
-      if (pEl) pEl.textContent = pendingCount;
-      if (aEl) aEl.textContent = activeCount;
-      if (cEl) cEl.textContent = cancelledCount;
-      if (allEl) allEl.textContent = allUsersCount;
-    }
-
-    function filterDemandesIaLeft() {
-      renderDemandesIaLeftList();
-    }
-
-    function autoSelectFirstDemandeIa() {
-      const q = (document.getElementById('demandes-ia-search-input')?.value || '').toLowerCase().trim();
-      let list = getFilteredDemandesIaList(q);
-      if (list.length > 0) {
-        const first = list[0];
-        selectedDemandeIaId = first.id;
-        selectedDemandeIaType = first.itemType;
-        renderDemandeIaDetail(first.id, first.itemType);
-        renderDemandesIaLeftList();
-      } else {
-        selectedDemandeIaId = null;
-        const panel = document.getElementById('demandes-ia-right-detail-panel');
-        if (panel) {
-          panel.innerHTML = '<div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-20">' +
-            '<div class="w-16 h-16 rounded-2xl bg-slate-800/60 text-3xl flex items-center justify-center mb-3">🤖</div>' +
-            '<h3 class="text-sm font-bold text-slate-300">Aucun élément dans cette section</h3>' +
-            '<p class="text-xs text-slate-500 mt-1 max-w-sm">Aucune demande de crédits IA ne correspond au filtre sélectionné.</p>' +
-          '</div>';
-        }
-      }
-    }
-
-    function getFilteredDemandesIaList(q = '') {
-      let combined = [];
-
-      // 1. ONGLET 'pending' : Demandes IA en attente
-      if (currentDemandeIaTab === 'pending') {
-        allRequests.filter(r => r.status === 'pending' && isAiRequest(r)).forEach(req => {
-          const user = allUsers.find(u => u.user.id === req.user_id);
-          const isRenewal = req.request_type === 'renewal' ||
-            (req.pack_name && req.pack_name.toLowerCase().includes('renouvellement')) ||
-            (req.notes && req.notes.toLowerCase().includes('renouvellement'));
-          combined.push({
-            id: req.id,
-            itemType: 'request',
-            raw: req,
-            isRenewal: Boolean(isRenewal),
-            requestType: isRenewal ? 'renewal' : (req.request_type || 'upgrade'),
-            userId: req.user_id,
-            userName: req.user_name || (user ? user.user.name : 'Utilisateur'),
-            userPhone: req.contact_phone || req.user_phone || (user ? user.user.phone : ''),
-            contactPhone: req.contact_phone || req.user_phone || (user ? user.user.phone : ''),
-            userWhatsapp: req.user_whatsapp || '',
-            storageDisplay: req.storage_display || '',
-            priceDisplay: req.price_display || '',
-            billingCycle: req.billing_cycle || 'annual',
-            notes: req.notes || '',
-            userAvatar: user ? user.user.avatar_url : '',
-            isOnline: user ? user.user.isOnline : false,
-            packName: req.pack_name || 'Pack IA',
-            amountWords: req.additional_words || (req.additional_mb ? req.additional_mb * 1000 : 100000),
-            pricePaid: req.price_paid || 0,
-            currency: req.currency || 'FCFA',
-            status: 'pending',
-            date: req.created_at,
-            receiptUrl: req.receipt_image_url || '',
-            receiptR2Key: req.receipt_r2_key || '',
-            paymentMethod: req.payment_method || 'Mobile Money',
-            paymentReference: req.payment_reference || ''
-          });
-        });
-      }
-
-      // 2. ONGLET 'active' : Abonnements et demandes validées IA
-      else if (currentDemandeIaTab === 'active') {
-        const addedIds = new Set();
-        allSubscriptions.filter(s => s.status === 'active' && isAiSubscription(s)).forEach(sub => {
-          const user = allUsers.find(u => u.user.id === sub.user_id);
-          addedIds.add(sub.request_id || sub.id);
-          combined.push({
-            id: sub.id,
-            itemType: 'subscription',
-            raw: sub,
-            userId: sub.user_id,
-            userName: sub.user_name || (user ? user.user.name : 'Abonné IA'),
-            userPhone: sub.user_phone || (user ? user.user.phone : ''),
-            contactPhone: sub.user_phone || (user ? user.user.phone : ''),
-            userWhatsapp: '',
-            userAvatar: user ? user.user.avatar_url : '',
-            isOnline: user ? user.user.isOnline : false,
-            packName: sub.plan_name || 'Abonnement IA',
-            amountWords: sub.additional_words || 100000,
-            storageDisplay: sub.additional_words ? (Number(sub.additional_words).toLocaleString('fr-FR') + ' crédits IA') : '100 000 crédits IA',
-            pricePaid: sub.monthly_price || 0,
-            currency: sub.currency || 'FCFA',
-            status: 'active',
-            date: sub.start_date || sub.created_at,
-            endDate: sub.end_date || '',
-            gracePeriodDays: sub.grace_period_days || 5,
-            receiptUrl: '',
-            receiptR2Key: '',
-            paymentMethod: 'Mobile Money',
-            paymentReference: ''
-          });
-        });
-
-        allRequests.filter(r => (r.status === 'approved' || r.status === 'active') && isAiRequest(r)).forEach(req => {
-          if (!addedIds.has(req.id)) {
-            const user = allUsers.find(u => u.user.id === req.user_id);
-            combined.push({
-              id: req.id,
-              itemType: 'request',
-              raw: req,
-              userId: req.user_id,
-              userName: req.user_name || (user ? user.user.name : 'Utilisateur'),
-              userPhone: req.contact_phone || req.user_phone || (user ? user.user.phone : ''),
-              contactPhone: req.contact_phone || req.user_phone || (user ? user.user.phone : ''),
-              userWhatsapp: req.user_whatsapp || '',
-              storageDisplay: req.storage_display || '',
-              priceDisplay: req.price_display || '',
-              userAvatar: user ? user.user.avatar_url : '',
-              isOnline: user ? user.user.isOnline : false,
-              packName: req.pack_name || 'Pack IA',
-              amountWords: req.additional_words || 100000,
-              pricePaid: req.price_paid || 0,
-              currency: req.currency || 'FCFA',
-              status: 'approved',
-              date: req.updated_at || req.created_at,
-              endDate: req.confirmed_end_date || '',
-              receiptUrl: req.receipt_image_url || '',
-              receiptR2Key: req.receipt_r2_key || '',
-              paymentMethod: req.payment_method || 'Mobile Money',
-              paymentReference: req.payment_reference || ''
-            });
-          }
-        });
-      }
-
-      // 3. ONGLET 'cancelled' : Demandes IA rejetées ou abonnements annulés
-      else if (currentDemandeIaTab === 'cancelled') {
-        allSubscriptions.filter(s => s.status === 'cancelled' && isAiSubscription(s)).forEach(sub => {
-          const user = allUsers.find(u => u.user.id === sub.user_id);
-          combined.push({
-            id: sub.id,
-            itemType: 'subscription',
-            raw: sub,
-            userId: sub.user_id,
-            userName: sub.user_name || (user ? user.user.name : 'Abonné IA'),
-            userPhone: sub.user_phone || (user ? user.user.phone : ''),
-            contactPhone: sub.user_phone || (user ? user.user.phone : ''),
-            userWhatsapp: '',
-            userAvatar: user ? user.user.avatar_url : '',
-            isOnline: user ? user.user.isOnline : false,
-            packName: sub.plan_name || 'Abonnement IA',
-            amountWords: sub.additional_words || 0,
-            storageDisplay: '',
-            pricePaid: sub.monthly_price || 0,
-            currency: sub.currency || 'FCFA',
-            status: 'cancelled',
-            date: sub.created_at || sub.start_date,
-            cancelledAt: sub.cancelled_at || '',
-            cancelReason: sub.cancel_reason || '',
-            receiptUrl: '',
-            receiptR2Key: '',
-            paymentMethod: 'Mobile Money',
-            paymentReference: ''
-          });
-        });
-
-        allRequests.filter(r => r.status === 'rejected' && isAiRequest(r)).forEach(req => {
-          const user = allUsers.find(u => u.user.id === req.user_id);
-          combined.push({
-            id: req.id,
-            itemType: 'request',
-            raw: req,
-            userId: req.user_id,
-            userName: req.user_name || (user ? user.user.name : 'Utilisateur'),
-            userPhone: req.contact_phone || req.user_phone || (user ? user.user.phone : ''),
-            contactPhone: req.contact_phone || req.user_phone || (user ? user.user.phone : ''),
-            userWhatsapp: req.user_whatsapp || '',
-            storageDisplay: req.storage_display || '',
-            priceDisplay: req.price_display || '',
-            userAvatar: user ? user.user.avatar_url : '',
-            isOnline: user ? user.user.isOnline : false,
-            packName: req.pack_name || 'Pack IA',
-            amountWords: req.additional_words || 0,
-            pricePaid: req.price_paid || 0,
-            currency: req.currency || 'FCFA',
-            status: 'rejected',
-            date: req.updated_at || req.created_at,
-            receiptUrl: req.receipt_image_url || '',
-            receiptR2Key: req.receipt_r2_key || '',
-            paymentMethod: req.payment_method || 'Mobile Money',
-            paymentReference: req.payment_reference || '',
-            adminNotes: req.admin_notes || ''
-          });
-        });
-      }
-
-      // 4. ONGLET 'all' : TOUS LES UTILISATEURS (Vue Crédits IA)
-      else if (currentDemandeIaTab === 'all') {
-        allUsers.forEach(u => {
-          const activeSub = allSubscriptions.find(s => s.user_id === u.user.id && s.status === 'active' && isAiSubscription(s));
-          const pendingReqsCount = allRequests.filter(r => r.user_id === u.user.id && r.status === 'pending' && isAiRequest(r)).length;
-          const totalAiReqsCount = allRequests.filter(r => r.user_id === u.user.id && isAiRequest(r)).length;
-
-          combined.push({
-            id: 'user_ia_' + u.user.id,
-            itemType: 'user_ia',
-            raw: u,
-            userId: u.user.id,
-            userName: u.user.name,
-            userPhone: u.user.phone,
-            userAvatar: u.user.avatar_url,
-            isOnline: u.user.isOnline,
-            registeredAt: u.user.created_at,
-            activeSub: activeSub || null,
-            pendingReqsCount: pendingReqsCount,
-            totalAiReqsCount: totalAiReqsCount,
-            date: u.user.created_at
-          });
-        });
-      }
-
-      // Tri antéchronologique
-      combined.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
-
-      if (!q) return combined;
-
-      return combined.filter(item => {
-        const text = (item.userName + ' ' + (item.userPhone || '') + ' ' + (item.packName || '') + ' ' + (item.status || '') + ' ' + item.userId).toLowerCase();
-        return text.includes(q);
-      });
-    }
-
-    function renderDemandesIaLeftList() {
-      const container = document.getElementById('demandes-ia-left-items-list');
-      if (!container) return;
-
-      const q = (document.getElementById('demandes-ia-search-input')?.value || '').toLowerCase().trim();
-      const list = getFilteredDemandesIaList(q);
-
-      if (list.length === 0) {
-        let emptyMsg = "Aucune demande de crédits IA trouvée.";
-        if (currentDemandeIaTab === 'pending') emptyMsg = "Aucune demande de crédits IA en attente.";
-        else if (currentDemandeIaTab === 'active') emptyMsg = "Aucun pack ou abonnement IA validé.";
-        else if (currentDemandeIaTab === 'cancelled') emptyMsg = "Aucune demande IA refusée.";
-        else if (currentDemandeIaTab === 'all') emptyMsg = "Aucun utilisateur trouvé.";
-
-        container.innerHTML = \`
-          <div class="p-6 text-center text-slate-500 text-xs">
-            \${emptyMsg}
-          </div>
-        \`;
-        return;
-      }
-
-      container.innerHTML = list.map(item => {
-        const isSelected = item.id === selectedDemandeIaId;
-
-        // CAS A : UTILISATEUR DANS ONGLET TOUS
-        if (item.itemType === 'user_ia') {
-          let userBadge = item.activeSub 
-            ? '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">🟢 Abonné IA</span>'
-            : (item.totalAiReqsCount > 0 
-                ? '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">🤖 Client IA</span>'
-                : '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-800 text-slate-400 border border-slate-700">Mode Gratuit</span>');
-
-          return \`
-            <div 
-              onclick="selectDemandeIaItem('\${item.id}', 'user_ia')"
-              class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
-            >
-              <div class="flex items-center gap-2.5 overflow-hidden">
-                <div class="relative w-9 h-9 rounded-xl bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
-                  \${renderDashboardUserAvatar({ name: item.userName, avatar_url: item.userAvatar, level: item.userLevel }, 'rounded-xl')}
-                  <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-                </div>
-                <div class="truncate">
-                  <div class="font-bold text-white truncate text-xs flex items-center gap-1.5">
-                    <span class="truncate">\${item.userName}</span>
-                  </div>
-                  <div class="text-[10px] text-slate-400 truncate">
-                    📞 \${item.userPhone || 'Sans numéro'}
-                  </div>
-                  <div class="text-[9px] text-slate-500 font-mono mt-0.5">
-                    Inscrit le \${formatShortDateFrench(item.registeredAt)}
-                  </div>
-                </div>
-              </div>
-
-              <div class="text-right shrink-0 space-y-1">
-                \${userBadge}
-                \${item.pendingReqsCount > 0 ? \`<div class="text-[9px] font-mono font-bold text-amber-400">\${item.pendingReqsCount} en attente</div>\` : ''}
-              </div>
-            </div>
-          \`;
-        }
-
-        // CAS B : DEMANDE OU ABONNEMENT IA
-        let badgeHtml = '';
-        if (item.status === 'pending') {
-          badgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">🟡 En attente</span>';
-        } else if (item.status === 'active' || item.status === 'approved') {
-          badgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">🟢 Validé</span>';
-        } else if (item.status === 'rejected') {
-          badgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-red-500/20 text-red-400 border border-red-500/30">🔴 Refusé</span>';
-        } else {
-          badgeHtml = '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-800 text-slate-400 border border-slate-700">⚪ Annulé</span>';
-        }
-
-        const wordsLabel = item.storageDisplay || formatAiWords(item.amountWords);
-
-        return \`
-          <div 
-            onclick="selectDemandeIaItem('\${item.id}', '\${item.itemType}')"
-            class="p-2.5 cursor-pointer transition-all flex items-center justify-between \${isSelected ? 'bg-orange-600/15 border-l-4 border-l-orange-500' : 'hover:bg-slate-800/40'}"
-          >
-            <div class="flex items-center gap-2.5 overflow-hidden">
-              <div class="relative w-9 h-9 rounded-xl bg-white font-bold flex items-center justify-center text-xs shrink-0 border border-[var(--sc-border)]">
-                \${renderDashboardUserAvatar({ name: item.userName, avatar_url: item.userAvatar, level: item.userLevel }, 'rounded-xl')}
-                <span class="absolute -bottom-0.5 -right-0.5 z-[2] w-2.5 h-2.5 rounded-full border-2 border-[var(--sc-surface)] \${item.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${item.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-              </div>
-              <div class="truncate">
-                <div class="font-bold text-white truncate text-xs flex items-center gap-1.5">
-                  <span class="truncate">\${item.userName}</span>
-                </div>
-                <div class="text-[10px] text-slate-400 truncate flex items-center gap-1">
-                  <span>📞 \${item.userPhone || 'Sans numéro'}</span>
-                  <span>•</span>
-                  <span class="text-orange-400 font-medium truncate">\${item.packName}</span>
-                </div>
-                <div class="text-[9px] text-slate-500 font-mono mt-0.5">
-                  \${formatShortDateFrench(item.date)}
-                </div>
-              </div>
-            </div>
-
-            <div class="text-right shrink-0 space-y-1">
-              \${badgeHtml}
-              <div class="text-xs font-mono font-bold text-white">\${wordsLabel}</div>
-              \${item.pricePaid > 0 ? \`<div class="text-[10px] font-mono text-emerald-400 font-semibold">\${Number(item.pricePaid).toLocaleString('fr-FR')} \${item.currency}</div>\` : ''}
-            </div>
-          </div>
-        \`;
-      }).join('');
-    }
-
-    function selectDemandeIaItem(id, itemType) {
-      selectedDemandeIaId = id;
-      selectedDemandeIaType = itemType;
-      renderDemandesIaLeftList();
-      renderDemandeIaDetail(id, itemType);
-      showMobileSplitDetail('demandes-ia-split-grid');
-    }
-
-    function updateAdminLiveIaPreview(currentTotalWords) {
-      const input = document.getElementById('admin-confirm-allocated-ia-words');
-      if (!input) return;
-      const addedWords = parseInt(input.value, 10) || 0;
-      const finalWords = currentTotalWords + addedWords;
-
-      const addedEl = document.getElementById('admin-preview-ia-added-words');
-      if (addedEl) addedEl.textContent = (addedWords >= 0 ? '+' : '') + addedWords.toLocaleString('fr-FR') + ' crédits';
-
-      const totalEl = document.getElementById('admin-preview-ia-total-words');
-      if (totalEl) totalEl.textContent = finalWords.toLocaleString('fr-FR') + ' crédits';
-
-      const futureFormattedEl = document.getElementById('admin-preview-ia-future-formatted');
-      if (futureFormattedEl) futureFormattedEl.textContent = finalWords.toLocaleString('fr-FR') + ' crédits IA';
-
-      const btnText = document.getElementById('admin-confirm-ia-submit-btn-text');
-      if (btnText) btnText.textContent = 'Confirmer & Valider la demande IA (+ ' + addedWords.toLocaleString('fr-FR') + ' crédits)';
-    }
-
-    function setAdminIaWords(words, currentTotalWords) {
-      const input = document.getElementById('admin-confirm-allocated-ia-words');
-      if (!input) return;
-      input.value = words;
-      updateAdminLiveIaPreview(currentTotalWords);
-    }
-
-    function renderDemandeIaDetail(id, itemType) {
-      const panel = document.getElementById('demandes-ia-right-detail-panel');
-      if (!panel) return;
-
-      try {
-        const q = (document.getElementById('demandes-ia-search-input')?.value || '').toLowerCase().trim();
-        const list = getFilteredDemandesIaList(q);
-        const item = list.find(x => String(x.id) === String(id)) || list.find(x => x.id == id) || list[0];
-
-        if (!item) {
-          panel.innerHTML = '<div class="p-8 text-center text-slate-500 text-xs">Élément introuvable.</div>';
-          return;
-        }
-
-        const userDetail = allUsers.find(u => u.user.id === item.userId);
-        const u = userDetail ? userDetail.user : {
-          id: item.userId,
-          name: item.userName || 'Étudiant',
-          phone: item.userPhone || '',
-          email: '',
-          school: '',
-          filiere: '',
-          avatar_url: item.userAvatar || '',
-          isOnline: item.isOnline || false,
-          created_at: item.date || ''
-        };
-
-        const req = item.raw || {};
-        const receiptUrl = item.receiptUrl || req.receipt_image_url || '';
-        const paymentMethod = req.payment_method || item.paymentMethod || 'Wave / Mobile Money';
-        const paymentRef = (req && req.payment_reference) ? req.payment_reference : ('TXN_' + String(item.id || '').slice(0, 8).toUpperCase());
-
-        window.currentViewedReceiptUrl = receiptUrl;
-        window.currentViewedReceiptCaption = 'Reçu de paiement IA - ' + (u.name || 'Étudiant');
-
-        const now = new Date();
-        const defaultStartISO = formatDatetimeLocal(now);
-        const defaultEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
-        const defaultEndISO = formatDatetimeLocal(defaultEnd);
-
-        const currentTotalWords = Number(req.additional_words || 0);
-        const futureTotalWords = currentTotalWords + (item.amountWords || 100000);
-
-        panel.innerHTML = buildMobileBackBarHtml('demandes-ia-split-grid', u.name) + \`
-          <!-- EN-TÊTE PROFIL ÉTUDIANT & HISTORIQUE -->
-          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
-            <div class="flex items-start gap-3.5">
-              <div class="relative w-12 h-12 rounded-2xl bg-white font-black flex items-center justify-center border border-[var(--sc-border)] text-lg shrink-0 mt-0.5">
-                \${renderDashboardUserAvatar(u, 'rounded-2xl')}
-                <span class="absolute -bottom-1 -right-1 z-[2] w-3.5 h-3.5 rounded-full border-2 border-[var(--sc-surface)] \${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-400 dark:bg-slate-600'}" title="\${u.isOnline ? 'En ligne' : 'Hors ligne'}"></span>
-              </div>
-              <div class="space-y-1 text-xs">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-base font-extrabold text-white">\${u.name}</span>
-                  <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono">ID: \${u.id}</span>
-                  \${u.isOnline ? \`
-                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                      <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> En ligne
-                    </span>
-                  \` : \`
-                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-800 text-slate-400 border border-slate-700/60">
-                      <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> Hors ligne
-                    </span>
-                  \`}
-                </div>
-                <div class="flex items-center gap-3 text-slate-300 flex-wrap">
-                  <span class="font-mono">📞 Appel/SMS : <strong>\${item.contactPhone || req.contact_phone || u.phone || 'Non renseigné'}</strong></span>
-                  \${(item.userWhatsapp || req.user_whatsapp) ? \`
-                    <span>•</span>
-                    <a href="https://wa.me/\${(item.userWhatsapp || req.user_whatsapp).replace(/[^0-9]/g, '')}" target="_blank" class="inline-flex items-center gap-1 font-mono text-emerald-400 hover:text-emerald-300 underline font-bold bg-emerald-950/40 px-2 py-0.5 rounded-lg border border-emerald-500/30">
-                      <span>💬 WhatsApp : \${item.userWhatsapp || req.user_whatsapp}</span>
-                    </a>
-                  \` : ''}
-                  <span>•</span>
-                  <span class="font-mono text-slate-400">✉️ \${u.email || 'Non renseigné'}</span>
-                </div>
-                <div class="text-slate-400">
-                  🏛️ <strong>\${u.school || 'École non renseignée'}</strong> \${u.filiere ? '(' + u.filiere + ')' : ''}
-                </div>
-              </div>
-            </div>
-
-            <!-- BOUTONS HISTORIQUE & SUPPRIMER -->
-            <div class="relative inline-flex items-center gap-2 shrink-0 flex-wrap">
-              <button 
-                onclick="openUserHistoryModal('\${u.id}', 'requests')"
-                class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-2 text-xs font-bold transition-all cursor-pointer shadow-md"
-              >
-                <span>📜</span>
-                <span>Historique</span>
-              </button>
-              <button 
-                type="button"
-                onclick="deleteAiRequest('\${item.id}')"
-                class="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer"
-                title="Supprimer définitivement cette demande IA"
-              >
-                <span>🗑️</span>
-                <span>Supprimer</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- DÉTAILS DU PACK IA SOUMIS -->
-          <div class="bg-gradient-to-br from-slate-900 via-[#11192e] to-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
-            <div class="flex items-center justify-between border-b border-slate-800/80 pb-3 flex-wrap gap-2">
-              <h4 class="text-xs sm:text-sm font-extrabold text-white flex items-center gap-2">
-                <span>🤖</span>
-                <span>Pack IA Souscrit : <span class="text-orange-400">\${item.packName}</span></span>
-              </h4>
-              <div class="flex items-center gap-2">
-                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                  \${(req.billing_cycle === 'monthly' ? 'Facturation mensuelle' : 'Facturation annuelle')}
-                </span>
-                <span class="px-2.5 py-1 rounded-lg text-xs font-bold \${item.status === 'pending' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : (item.status === 'approved' || item.status === 'active' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-red-500/20 text-red-300 border border-red-500/40')} flex items-center gap-1.5">
-                  <span>\${item.status === 'pending' ? '🟡 En attente de validation' : (item.status === 'approved' || item.status === 'active' ? '🟢 Validé / Actif' : '🔴 Refusé')}</span>
-                </span>
-              </div>
-            </div>
-
-            <!-- GRILLE RÉCAPITULATIF PACK IA -->
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800">
-                <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Crédits IA Inclus</span>
-                <div class="text-base font-black text-orange-400 font-mono">\${item.storageDisplay || formatAiWords(item.amountWords)}</div>
-              </div>
-              <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800">
-                <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Montant Payé</span>
-                <div class="text-base font-black text-emerald-400 font-mono">\${Number(item.pricePaid || 0).toLocaleString('fr-FR')} \${item.currency || 'FCFA'}</div>
-              </div>
-              <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800">
-                <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Mode de paiement</span>
-                <div class="text-xs font-bold text-slate-200 truncate">\${paymentMethod}</div>
-              </div>
-              <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800">
-                <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Référence / Date</span>
-                <div class="text-[11px] font-mono text-slate-300 truncate">\${paymentRef}</div>
-                <div class="text-[9px] text-slate-500 font-mono">\${formatShortDateFrench(item.date)}</div>
-              </div>
-            </div>
-
-            <!-- REÇU DE PAIEMENT JOINT (PREVIEW AVEC ZOOM IDENTIQUE AU MENU STOCKAGE) -->
-            <div class="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-3">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-white flex items-center gap-1.5">
-                  <span>🧾</span> Reçu de paiement joint par l'étudiant
-                </span>
-                \${receiptUrl ? \`
-                  <button 
-                    onclick="openCurrentReceiptZoom()" 
-                    class="text-xs text-orange-400 hover:text-orange-300 font-bold flex items-center gap-1 cursor-pointer bg-orange-500/10 px-2.5 py-1 rounded-lg border border-orange-500/30 transition"
-                  >
-                    <span>🔍</span> Agrandir / Zoomer le reçu
-                  </button>
-                \` : ''}
-              </div>
-
-              \${receiptUrl ? \`
-                <div class="flex flex-col sm:flex-row items-center gap-4">
-                  <div class="relative group cursor-pointer w-44 h-44 rounded-xl overflow-hidden border-2 border-slate-700 bg-black/60 shrink-0" onclick="openCurrentReceiptZoom()">
-                    <img src="\${receiptUrl}" class="w-full h-full object-contain transition-transform duration-300 group-hover:scale-105" alt="Reçu de paiement" />
-                    <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white font-bold text-xs gap-1.5">
-                      <span>🔍 Cliquer pour zoomer</span>
-                    </div>
-                  </div>
-                  <div class="space-y-2 text-xs text-slate-300">
-                    <div class="text-emerald-400 font-bold flex items-center gap-1">
-                      <span>✓</span> Fichier reçu accessible et vérifiable
-                    </div>
-                    <div class="text-slate-400 text-[11px]">
-                      Vérifiez soigneusement la conformité du montant (\${Number(item.pricePaid || 0).toLocaleString('fr-FR')} \${item.currency || 'FCFA'}), la date de transaction et le numéro de compte avant toute attribution.
-                    </div>
-                    <div>
-                      <button 
-                        type="button"
-                        onclick="openCurrentReceiptZoom()"
-                        class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
-                      >
-                        <span>👁️</span> Ouvrir en plein écran
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              \` : \`
-                <div class="p-4 bg-slate-900/60 rounded-xl border border-dashed border-slate-800 text-center text-slate-500 text-xs">
-                  <span>⚠️ Aucun fichier de reçu téléversé pour cette demande.</span>
-                </div>
-              \`}
-            </div>
-
-            \${item.status === 'pending' ? \`
-              <!-- FORMULAIRE DE VALIDATION ADMINISTRATIVE & ATTRIBUTION DES MOTS IA -->
-              <div class="space-y-4 pt-2">
-                <div class="border-b border-slate-800 pb-2">
-                  <h4 class="text-xs font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
-                    <span>⚡</span> Validation Administrative & Attribution des Crédits IA
-                  </h4>
-                  <p class="text-[11px] text-slate-400 mt-0.5">Définissez la durée d'activation et le quota de crédits IA à allouer au compte de l'étudiant.</p>
-                </div>
-
-                <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                  <!-- COLONNE GAUCHE (7/12) : DATES & ALLOCATION -->
-                  <div class="lg:col-span-7 space-y-3">
-                    
-                    <!-- 1. DATE D'ACTIVATION -->
-                    <div class="bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-2">
-                      <div class="flex items-center justify-between">
-                        <label class="text-slate-200 font-bold text-xs">1. Date d'activation :</label>
-                        <span class="text-[10px] text-emerald-400 font-mono">Date de départ</span>
-                      </div>
-                      <input 
-                        type="datetime-local" 
-                        id="admin-confirm-ia-start-date" 
-                        value="\${defaultStartISO}"
-                        class="w-full bg-slate-950 text-white font-mono text-xs px-3 py-2 rounded-xl border border-slate-700 focus:border-emerald-500 focus:outline-none"
-                      >
-                    </div>
-
-                    <!-- 2. DATE DE FIN / VALIDITÉ -->
-                    <div class="bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-2">
-                      <div class="flex items-center justify-between">
-                        <label class="text-slate-200 font-bold text-xs">2. Date d'échéance :</label>
-                        <span class="text-[10px] text-amber-400 font-mono">Expiration</span>
-                      </div>
-                      <input 
-                        type="datetime-local" 
-                        id="admin-confirm-ia-end-date" 
-                        value="\${defaultEndISO}"
-                        class="w-full bg-slate-950 text-white font-mono text-xs px-3 py-2 rounded-xl border border-slate-700 focus:border-emerald-500 focus:outline-none"
-                      >
-                      <div class="flex items-center gap-1.5 flex-wrap pt-1 text-[10px]">
-                        <button type="button" onclick="setAdminEndDateDaysCustom('admin-confirm-ia-start-date', 'admin-confirm-ia-end-date', 30)" class="px-2 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-mono rounded cursor-pointer">+1 Mois (30j)</button>
-                        <button type="button" onclick="setAdminEndDateDaysCustom('admin-confirm-ia-start-date', 'admin-confirm-ia-end-date', 90)" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono rounded cursor-pointer">+3 Mois</button>
-                        <button type="button" onclick="setAdminEndDateDaysCustom('admin-confirm-ia-start-date', 'admin-confirm-ia-end-date', 365)" class="px-2 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-mono rounded cursor-pointer">+1 An</button>
-                      </div>
-                    </div>
-
-                    <!-- 3. MOTS IA À ALLOUER & PRIX -->
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      <div class="bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-1.5">
-                        <div class="flex items-center justify-between">
-                          <span class="text-slate-300 font-bold text-xs">Crédits IA à allouer :</span>
-                          <span class="text-[10px] text-orange-400 font-mono">Crédits</span>
-                        </div>
-                        <input 
-                          type="number" 
-                          id="admin-confirm-allocated-ia-words" 
-                          value="\${item.amountWords || 100000}" 
-                          oninput="updateAdminLiveIaPreview(0)"
-                          class="w-full bg-slate-950 text-orange-400 font-black font-mono text-sm px-3 py-1.5 rounded-lg border border-slate-700 text-center focus:border-orange-500 focus:outline-none"
-                        >
-                        <div class="flex items-center justify-between gap-1 pt-1 flex-wrap text-[10px]">
-                          <button type="button" onclick="setAdminIaWords(50000, 0)" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono cursor-pointer">50k</button>
-                          <button type="button" onclick="setAdminIaWords(100000, 0)" class="px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 font-mono font-bold cursor-pointer">100k</button>
-                          <button type="button" onclick="setAdminIaWords(250000, 0)" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono cursor-pointer">250k</button>
-                          <button type="button" onclick="setAdminIaWords(500000, 0)" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono cursor-pointer">500k</button>
-                        </div>
-                      </div>
-
-                      <div class="bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-1.5">
-                        <div class="flex items-center justify-between">
-                          <span class="text-slate-300 font-bold text-xs">Prix confirmé :</span>
-                          <span class="text-[10px] text-emerald-400 font-mono">Encaissé</span>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                          <input 
-                            type="number" 
-                            id="admin-confirm-ia-price" 
-                            value="\${item.pricePaid || 0}" 
-                            class="w-full bg-slate-950 text-emerald-400 font-black font-mono text-sm px-3 py-1.5 rounded-lg border border-slate-700 text-center focus:border-emerald-500 focus:outline-none"
-                          >
-                          <span class="font-bold text-emerald-400 font-mono text-xs">\${item.currency || 'FCFA'}</span>
-                        </div>
-                        <div class="text-[10px] text-slate-500 text-right">
-                          Montant encaissé
-                        </div>
-                      </div>
-                    </div>
-
-                  </div>
-
-                  <!-- COLONNE DROITE (5/12) : SITUATION & TOTAL FINAL -->
-                  <div class="lg:col-span-5 bg-gradient-to-b from-slate-900/90 to-slate-950 p-4 rounded-2xl border border-slate-800 space-y-3 flex flex-col justify-between shadow-xl">
-                    <div class="space-y-3">
-                      <div class="flex items-center justify-between border-b border-slate-800 pb-2">
-                        <span class="text-xs font-black text-white flex items-center gap-1.5">
-                          <span>📊</span> Situation & Impact Client
-                        </span>
-                        <span class="text-[10px] text-slate-400 font-mono">ID: \${u.id}</span>
-                      </div>
-
-                      <div class="bg-gradient-to-br from-orange-950/30 via-slate-950 to-emerald-950/30 p-3.5 rounded-xl border-2 border-orange-500/50 shadow-lg space-y-2">
-                        <div class="flex items-center justify-between">
-                          <span class="text-[10px] uppercase font-black text-orange-400 tracking-wider">
-                            🤖 Crédits IA Alloués
-                          </span>
-                          <span class="text-[10px] px-2 py-0.5 rounded bg-orange-500/20 text-orange-300 font-mono font-bold border border-orange-500/30">
-                            Après Validation
-                          </span>
-                        </div>
-
-                        <div class="bg-slate-950/90 p-2.5 rounded-xl border border-slate-800 flex items-center justify-between">
-                          <span class="text-xs font-bold text-white">Total Crédits IA Alloués :</span>
-                          <span id="admin-preview-ia-future-formatted" class="text-base font-black text-orange-400 font-mono">
-                            \${formatAiWords(item.amountWords || 100000)}
-                          </span>
-                        </div>
-
-                        <p class="text-[10px] text-slate-400 leading-tight">
-                          Les crédits IA seront immédiatement débloqués pour l'étudiant dans l'application StudyCloud.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div class="pt-2 text-[10px] text-slate-500 text-center font-mono">
-                      ✓ Attribution sécurisée D1
-                    </div>
-                  </div>
-                </div>
-
-                <!-- BOUTONS D'ACTION FINALE -->
-                <div class="pt-3 border-t border-slate-800 flex items-center justify-between flex-wrap gap-3">
-                  <button 
-                    type="button"
-                    onclick="rejectAiRequest('\${item.id}')" 
-                    class="px-4 py-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold text-xs rounded-xl transition cursor-pointer flex items-center gap-1.5 active:scale-95"
-                  >
-                    <span>❌</span> Rejeter la demande
-                  </button>
-
-                  <button 
-                    type="button"
-                    onclick="confirmAndApproveAiRequest('\${item.id}')" 
-                    class="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs sm:text-sm rounded-xl shadow-xl shadow-emerald-600/30 transition cursor-pointer flex items-center gap-2 active:scale-95"
-                  >
-                    <span>✅</span> <span id="admin-confirm-ia-submit-btn-text">Confirmer & Valider la demande IA (+ \${formatAiWords(item.amountWords || 100000)})</span>
-                  </button>
-                </div>
-
-              </div>
-            \` : \`
-              <div class="p-3 bg-slate-950/60 rounded-xl border border-slate-800 text-xs text-slate-400 flex items-center justify-between">
-                <span>Statut de la demande : <strong class="text-white">\${item.status === 'approved' || item.status === 'active' ? 'Validé' : 'Non modifiable'}</strong></span>
-                <span class="text-[11px] font-mono text-slate-500">\${formatFullDateFrench(item.date)}</span>
-              </div>
-            \`}
-
-          </div>
-        \`;
-      } catch (err) {
-        console.error("Erreur lors de l'affichage des détails IA:", err);
-        panel.innerHTML = '<div class="p-8 text-center text-red-400 text-xs font-mono">Erreur lors de l\\\'affichage des détails IA : ' + (err.message || err) + '</div>';
-      }
-    }
-
-    function setAdminEndDateDaysCustom(startInputId, endInputId, days) {
-      const startInput = document.getElementById(startInputId);
-      const endInput = document.getElementById(endInputId);
-      if (!endInput) return;
-      const start = startInput && startInput.value ? new Date(startInput.value) : new Date();
-      const end = new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
-      endInput.value = formatDatetimeLocal(end);
-    }
-
-    async function confirmAndApproveAiRequest(requestId) {
-      const startInput = document.getElementById('admin-confirm-ia-start-date');
-      const endInput = document.getElementById('admin-confirm-ia-end-date');
-      const wordsInput = document.getElementById('admin-confirm-allocated-ia-words');
-      const priceInput = document.getElementById('admin-confirm-ia-price');
-
-      const startDate = startInput ? startInput.value : new Date().toISOString();
-      const endDate = endInput ? endInput.value : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-      const allocatedWords = wordsInput ? (parseInt(wordsInput.value, 10) || 100000) : 100000;
-      const pricePaid = priceInput ? (parseFloat(priceInput.value) || 0) : 0;
-
-      if (!confirm("Confirmer la validation de cette demande de crédits IA (" + allocatedWords.toLocaleString('fr-FR') + " crédits alloués) ?")) return;
-
-      try {
-        const resp = await fetch('/api/ai-requests/approve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            requestId,
-            startDate,
-            endDate,
-            gracePeriodDays: 5,
-            allocatedWords,
-            pricePaid
-          })
-        });
-
-        const res = await resp.json();
-        if (res.success) {
-          const req = allRequests.find(r => String(r.id) === String(requestId));
-          if (req) {
-            req.status = 'approved';
-            req.additional_words = allocatedWords;
-            req.price_paid = pricePaid;
-            req.confirmed_start_date = startDate;
-            req.confirmed_end_date = endDate;
-          }
-
-          if (res.subscription) {
-            allSubscriptions.unshift(res.subscription);
-          }
-
-          showToast("Demande IA validée avec succès ! +" + allocatedWords.toLocaleString('fr-FR') + " crédits IA alloués.");
-          updateDemandesIaTabCounts();
-          renderDemandesIaLeftList();
-
-          if (res.subscription) {
-            setDemandesIaTab('active');
-            selectDemandeIaItem(res.subscription.id, 'subscription');
-          } else {
-            renderDemandeIaDetail(requestId, 'request');
-          }
-        } else {
-          alert("Erreur: " + (res.error || "Impossible de valider la demande IA"));
-        }
-      } catch (err) {
-        alert("Erreur réseau lors de la confirmation IA");
-      }
-    }
-
-    async function rejectAiRequest(requestId) {
-      const reason = prompt("Motif du refus de la demande de crédits IA :", "Paiement non confirmé ou reçu non valide");
-      if (reason === null) return;
-
-      try {
-        const resp = await fetch('/api/ai-requests/reject', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ requestId, reason })
-        });
-        const res = await resp.json();
-        if (res.success) {
-          const req = allRequests.find(r => String(r.id) === String(requestId));
-          if (req) {
-            req.status = 'rejected';
-            req.admin_notes = reason;
-          }
-          showToast("Demande IA rejetée.");
-          updateDemandesIaTabCounts();
-          renderDemandesIaLeftList();
-          autoSelectFirstDemandeIa();
-        } else {
-          alert("Erreur: " + (res.error || "Échec"));
-        }
-      } catch (err) {
-        alert("Erreur réseau lors du rejet IA");
-      }
-    }
+    window.closeReceiptZoomModal = closeReceiptZoomModal;
 
     async function saveUserQuota(userId) {
       const wTotalInput = document.getElementById('user-edit-w-total');
@@ -16814,204 +12485,6 @@ function formatBytes(bytes, decimals = 2) {
     }
     window.saveFieldEditModal = saveFieldEditModal;
 
-    async function togglePaymentSetting(field, isChecked, elementId) {
-      const val = isChecked ? 1 : 0;
-      const spinner = document.getElementById('spinner-' + elementId);
-      const label = document.getElementById('status-label-' + elementId);
-
-      if (spinner) {
-        spinner.innerHTML = '<span class="inline-block animate-spin text-orange-400 text-xs">⏳</span>';
-      }
-
-      try {
-        let resp;
-        try {
-          resp = await fetch('/api/company-profile/update', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ field, value: val })
-          });
-        } catch(e) {}
-        if (!resp || !resp.ok) {
-          try {
-            resp = await fetch('https://api-worker.dkd-technologies.com/api/company-profile/update', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ field, value: val })
-            });
-          } catch(e) {}
-        }
-        if (!resp || !resp.ok) {
-          throw new Error('Erreur de communication avec le serveur');
-        }
-        const res = await resp.json();
-        if (res && res.success) {
-          if (typeof companyProfileGlobal === 'object' && companyProfileGlobal) {
-            companyProfileGlobal[field] = val;
-          }
-          if (label) {
-            label.textContent = isChecked ? 'Actif' : 'Inactif';
-            const colorCls = elementId.includes('wave') ? 'text-blue-400' : elementId.includes('orange') ? 'text-orange-400' : elementId.includes('mtn') ? 'text-yellow-400' : 'text-emerald-400';
-            label.className = 'ml-1.5 text-[10px] font-bold ' + (isChecked ? colorCls : 'text-slate-500');
-          }
-          if (spinner) {
-            spinner.innerHTML = '<span class="text-emerald-400 font-bold text-xs">✓</span>';
-            setTimeout(() => { if (spinner) spinner.innerHTML = ''; }, 2000);
-          }
-          showToast('✓ Paramètre mis à jour dans la base de données !');
-        } else {
-          throw new Error(res?.error || 'Échec de la mise à jour');
-        }
-      } catch (err) {
-        console.error('Erreur toggle:', err);
-        const input = document.getElementById(elementId);
-        if (input) input.checked = !isChecked;
-        if (spinner) {
-          spinner.innerHTML = '<span class="text-rose-400 font-bold text-xs">⚠️</span>';
-          setTimeout(() => { if (spinner) spinner.innerHTML = ''; }, 3000);
-        }
-        showToast('⚠️ Erreur: ' + err.message);
-      }
-    }
-    window.togglePaymentSetting = togglePaymentSetting;
-
-    async function uploadPaymentImage(network, event) {
-      const file = event.target.files && event.target.files[0];
-      if (!file) return;
-      
-      const spinner = document.getElementById('spinner-pro-' + network + '-image');
-      if (spinner) {
-        spinner.innerHTML = '<span class="inline-block animate-spin text-orange-400 text-xs">⏳ Envoi R2...</span>';
-      }
-
-      const reader = new FileReader();
-      reader.onload = async function(e) {
-        const dataUrl = e.target.result;
-        const ext = file.name.split('.').pop() || 'png';
-        try {
-          const resp = await fetch('/api/company-profile/upload-payment-image', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ network, image: dataUrl, ext })
-          });
-          const res = await resp.json();
-          if (res && res.success) {
-            if (typeof companyProfileGlobal === 'object' && companyProfileGlobal) {
-              companyProfileGlobal[network + '_image_url'] = res.url;
-            }
-            renderPaymentImageContainer(network, res.url);
-            if (spinner) {
-              spinner.innerHTML = '<span class="text-emerald-400 font-bold text-xs">✓ Enregistré R2</span>';
-              setTimeout(() => { if (spinner) spinner.innerHTML = ''; }, 2500);
-            }
-            showToast('✓ Carte / QR ' + network.toUpperCase() + ' sauvegardé avec succès dans Cloudflare R2 !');
-          } else {
-            throw new Error(res?.error || "Échec de l'upload");
-          }
-        } catch (err) {
-          console.error('Erreur upload:', err);
-          if (spinner) {
-            spinner.innerHTML = '<span class="text-rose-400 font-bold text-xs">⚠️ Erreur</span>';
-            setTimeout(() => { if (spinner) spinner.innerHTML = ''; }, 3500);
-          }
-          showToast('⚠️ Erreur upload : ' + err.message);
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-    window.uploadPaymentImage = uploadPaymentImage;
-
-    async function deletePaymentImage(network) {
-      if (!confirm("Voulez-vous supprimer cette carte commerçant / QR code pour " + network.toUpperCase() + " ?")) return;
-
-      const spinner = document.getElementById('spinner-pro-' + network + '-image');
-      if (spinner) {
-        spinner.innerHTML = '<span class="inline-block animate-spin text-rose-400 text-xs">⏳ Suppression...</span>';
-      }
-
-      try {
-        const resp = await fetch('/api/company-profile/update', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ field: network + '_image_url', value: '' })
-        });
-        const res = await resp.json();
-        if (res && res.success) {
-          if (typeof companyProfileGlobal === 'object' && companyProfileGlobal) {
-            companyProfileGlobal[network + '_image_url'] = '';
-          }
-          renderPaymentImageContainer(network, '');
-          if (spinner) {
-            spinner.innerHTML = '<span class="text-emerald-400 font-bold text-xs">✓ Supprimé</span>';
-            setTimeout(() => { if (spinner) spinner.innerHTML = ''; }, 2000);
-          }
-          showToast('✓ Carte supprimée avec succès.');
-        } else {
-          throw new Error(res?.error || 'Échec suppression');
-        }
-      } catch (err) {
-        console.error('Erreur suppression:', err);
-        if (spinner) {
-          spinner.innerHTML = '<span class="text-rose-400 font-bold text-xs">⚠️ Erreur</span>';
-          setTimeout(() => { if (spinner) spinner.innerHTML = ''; }, 3000);
-        }
-        showToast('⚠️ Erreur: ' + err.message);
-      }
-    }
-    window.deletePaymentImage = deletePaymentImage;
-
-    function renderPaymentImageContainer(network, imageUrl) {
-      const container = document.getElementById("container-img-" + network);
-      if (!container) return;
-      const netColor = network === "wave" ? "blue" : network === "orange" ? "orange" : network === "mtn" ? "yellow" : "emerald";
-      container.innerHTML = "";
-      if (imageUrl) {
-        const wrap = document.createElement("div");
-        wrap.className = "relative group rounded-xl overflow-hidden border border-slate-700 bg-slate-900";
-        
-        const img = document.createElement("img");
-        img.src = imageUrl;
-        img.alt = "Carte " + network;
-        img.className = "w-full h-24 object-contain bg-slate-950 p-1 cursor-pointer";
-        img.onclick = function() { openImageZoomModal(imageUrl, "Carte Commerçant / QR " + network.toUpperCase()); };
-        
-        const overlay = document.createElement("div");
-        overlay.className = "absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2";
-        
-        const btnChange = document.createElement("button");
-        btnChange.type = "button";
-        btnChange.className = "px-2 py-1 bg-" + netColor + "-600 hover:bg-" + netColor + "-500 text-white rounded text-[10px] font-bold shadow cursor-pointer";
-        btnChange.textContent = "Changer";
-        btnChange.onclick = function() {
-          const fi = document.getElementById("file-pro-" + network);
-          if (fi) fi.click();
-        };
-        
-        const btnDelete = document.createElement("button");
-        btnDelete.type = "button";
-        btnDelete.className = "px-2 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded text-[10px] font-bold shadow cursor-pointer";
-        btnDelete.textContent = "Supprimer";
-        btnDelete.onclick = function() { deletePaymentImage(network); };
-        
-        overlay.appendChild(btnChange);
-        overlay.appendChild(btnDelete);
-        wrap.appendChild(img);
-        wrap.appendChild(overlay);
-        container.appendChild(wrap);
-      } else {
-        const btnAdd = document.createElement("button");
-        btnAdd.type = "button";
-        btnAdd.className = "w-full py-2.5 px-2 border-2 border-dashed border-slate-700 hover:border-" + netColor + "-500/60 rounded-xl bg-slate-900/60 hover:bg-slate-900 text-slate-400 hover:text-" + netColor + "-300 flex flex-col items-center justify-center gap-1 transition cursor-pointer text-center";
-        btnAdd.innerHTML = '<span class="text-base">📷</span><span class="text-[10px] font-bold">+ Ajouter Carte / QR</span><span class="text-[8px] text-slate-500">PNG, JPG, WEBP (R2)</span>';
-        btnAdd.onclick = function() {
-          const fi = document.getElementById("file-pro-" + network);
-          if (fi) fi.click();
-        };
-        container.appendChild(btnAdd);
-      }
-    }
-    window.renderPaymentImageContainer = renderPaymentImageContainer;
-
     function openImageZoomModal(url, caption) {
       const modal = document.getElementById('receipt-zoom-modal');
       const img = document.getElementById('receipt-zoom-img');
@@ -17035,20 +12508,6 @@ function formatBytes(bytes, decimals = 2) {
           el.value = v;
         }
       };
-      const isFieldChecked = (val) => val === 1 || val === '1' || val === true;
-      const setCheck = (id, val) => {
-        const el = document.getElementById(id);
-        if (el) el.checked = isFieldChecked(val);
-      };
-      const setLabel = (id, val, activeColor) => {
-        const el = document.getElementById(id);
-        if (el) {
-          const isAct = isFieldChecked(val);
-          el.textContent = isAct ? 'Actif' : 'Inactif';
-          el.className = 'ml-1.5 text-[10px] font-bold ' + (isAct ? (activeColor || 'text-blue-400') : 'text-slate-500');
-        }
-      };
-
       const syncProfileData = (p) => {
         setField("pro-company-name", p.company_name, "DKD Technologies");
         setField("pro-location", p.location, "Abidjan, Côte d'Ivoire");
@@ -17060,51 +12519,12 @@ function formatBytes(bytes, decimals = 2) {
         setField('pro-phone-whatsapp', p.phone_whatsapp, '+225 0101007978');
         setField('pro-phone-secondary', p.phone_contact_secondary, '');
         setField("pro-about-text", p.about_text, "Plateforme d'apprentissage et de gestion documentaire intelligente pour étudiants et professionnels.");
-        
-        setField('pro-wave-number', p.wave_number, '+225 07 00 00 00 00');
-        setField('pro-wave-name', p.wave_name, 'StudyCloud CI');
-        setCheck('pro-wave-enabled', p.wave_enabled);
-        setLabel('status-label-pro-wave-enabled', p.wave_enabled, 'text-blue-400');
-        setCheck('pro-wave-show-number', p.wave_show_number);
-        setCheck('pro-wave-show-image', p.wave_show_image);
-        renderPaymentImageContainer('wave', p.wave_image_url);
-
-        setField('pro-orange-number', p.orange_number, '+225 07 00 00 00 00');
-        setField("pro-orange-name", p.orange_name, "Orange Money Côte d'Ivoire");
-        setCheck('pro-orange-enabled', p.orange_enabled);
-        setLabel('status-label-pro-orange-enabled', p.orange_enabled, 'text-orange-400');
-        setCheck('pro-orange-show-number', p.orange_show_number);
-        setCheck('pro-orange-show-image', p.orange_show_image);
-        renderPaymentImageContainer('orange', p.orange_image_url);
-
-        setField('pro-mtn-number', p.mtn_number, '+225 05 00 00 00 00');
-        setField('pro-mtn-name', p.mtn_name, 'MTN Mobile Money CI');
-        setCheck('pro-mtn-enabled', p.mtn_enabled);
-        setLabel('status-label-pro-mtn-enabled', p.mtn_enabled, 'text-yellow-400');
-        setCheck('pro-mtn-show-number', p.mtn_show_number);
-        setCheck('pro-mtn-show-image', p.mtn_show_image);
-        renderPaymentImageContainer('mtn', p.mtn_image_url);
-
-        setField('pro-moov-number', p.moov_number, '+225 01 00 00 00 00');
-        setField('pro-moov-name', p.moov_name, "Moov Money Côte d'Ivoire");
-        setCheck('pro-moov-enabled', p.moov_enabled);
-        setLabel('status-label-pro-moov-enabled', p.moov_enabled, 'text-emerald-400');
-        setCheck('pro-moov-show-number', p.moov_show_number);
-        setCheck('pro-moov-show-image', p.moov_show_image);
-        renderPaymentImageContainer('moov', p.moov_image_url);
-
-        setField("pro-payment-instructions", p.payment_instructions, "Transférez le montant exact sur l'un de nos numéros officiels ci-dessous, puis importez une capture claire de votre reçu affichant la date et le numéro de transaction.");
       };
-
       if (typeof companyProfileGlobal === 'object' && companyProfileGlobal) {
         syncProfileData(companyProfileGlobal);
       }
-
       try {
         let resp = await fetch('/api/company-profile?_t=' + Date.now()).catch(() => null);
-        if (!resp || !resp.ok) {
-          resp = await fetch('https://api-worker.dkd-technologies.com/api/company-profile?_t=' + Date.now()).catch(() => null);
-        }
         if (!resp || !resp.ok) return;
         const res = await resp.json();
         if (res && res.profile) {
@@ -17378,39 +12798,6 @@ function formatBytes(bytes, decimals = 2) {
     window.refreshSubscriptionPlansFromD1 = refreshSubscriptionPlansFromD1;
 
     // Supprimer et recréer à neuf les tables de forfaits dans Cloudflare D1
-    async function resetSubscriptionPlansTables() {
-      if (!confirm("⚠️ ATTENTION : Voulez-vous vraiment SUPPRIMER les tables 'storage_subscription_plans' et 'ai_subscription_plans' dans la base de données D1 pour les recréer complètement à neuf ?")) {
-        return;
-      }
-
-      showToast("⏳ Suppression et recréation à neuf des tables dans D1...");
-      const endpoints = [
-        '/api/subscription-plans/reset-tables',
-        'https://api-worker.dkd-technologies.com/api/subscription-plans/reset-tables'
-      ];
-
-      for (const ep of endpoints) {
-        try {
-          const resp = await fetch(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-          const text = await resp.text();
-          if (text && !text.trim().startsWith('<')) {
-            const data = JSON.parse(text);
-            if (data && data.success) {
-              allStoragePlans = [];
-              allAiPlans = [];
-              renderSubscriptionPlansCards(currentSubPlanTab);
-              alert("✅ Les tables de cartes ont été supprimées et recréées à neuf avec succès dans Cloudflare D1 ! Vous pouvez maintenant créer vos nouvelles cartes.");
-              return;
-            }
-          }
-        } catch (err) {
-          console.warn('[SubPlans Reset] Essai reset échoué sur ' + ep, err);
-        }
-      }
-      alert("Erreur lors de la suppression des tables D1.");
-    }
-    window.resetSubscriptionPlansTables = resetSubscriptionPlansTables;
-
     function renderSubscriptionPlansCards(category) {
       const targetCat = category === 'ai' ? 'ai' : 'storage';
       const plans = targetCat === 'ai' ? (allAiPlans || []) : (allStoragePlans || []);
@@ -18329,12 +13716,12 @@ function formatBytes(bytes, decimals = 2) {
     }
     window.toggleSubscriptionPlanAutoBilling = toggleSubscriptionPlanAutoBilling;
 
-    async function pollLiveStorageStats(isManual = false) {
+    async function pollLiveStorageStats(isManual = false, deepScan = false) {
       const spinner = document.getElementById('refresh-spinner');
       if (spinner) spinner.classList.add('animate-spin');
 
       try {
-        const resp = await fetch('/api/overview');
+        const resp = await fetch(deepScan ? '/api/overview?deep=1' : '/api/overview');
         if (!resp.ok) return;
         const data = await resp.json();
         if (!data || !data.summary) return;
@@ -18348,6 +13735,10 @@ function formatBytes(bytes, decimals = 2) {
 
         const usersEl = document.getElementById('stat-total-users');
         if (usersEl) usersEl.textContent = data.summary.totalUsers;
+        const onEl = document.getElementById('stat-online-users');
+        if (onEl && data.summary.onlineUsersCount !== undefined) onEl.textContent = data.summary.onlineUsersCount;
+        const sbOn = document.getElementById('sidebar-apps-online-badge');
+        if (sbOn && data.summary.onlineUsersCount !== undefined) sbOn.textContent = data.summary.onlineUsersCount;
 
         // Mise à jour des barres de progression
         const totalStorageBytes = data.summary.totalStorageBytes || 0;
@@ -18396,9 +13787,14 @@ function formatBytes(bytes, decimals = 2) {
             const uData = await uResp.json();
             if (uData && Array.isArray(uData.users)) {
               allUsers = uData.users;
+              updateUsersGroupCounts();
+              renderGlobalTopStorageUsers();
               if (currentView === 'users') {
                 renderUsersLeftList(document.getElementById('users-search-left')?.value || '');
                 if (selectedUserId) renderUserRightDetails(selectedUserId);
+              }
+              if (currentView === 'apps-monitor' && typeof loadAppsMonitor === 'function') {
+                loadAppsMonitor(false);
               }
             }
           }
@@ -19123,9 +14519,12 @@ function formatBytes(bytes, decimals = 2) {
       }
     }
 
-    // Initialisation
+    // Initialisation instantanée (< 500ms) + scan D1/R2 complet en arrière-plan
     renderGlobalD1Tables();
     renderGlobalR2Folders();
+    updateUsersGroupCounts();
+    renderGlobalTopStorageUsers();
+    setTimeout(function() { pollLiveStorageStats(false, true); }, 1200);
     loadCompanyProfileClient();
     renderSubscriptionPlansCards(currentSubPlanTab);
     renderAlertRules();
@@ -19133,7 +14532,7 @@ function formatBytes(bytes, decimals = 2) {
 
     // Prise en charge du lien direct ou du rechargement de page via le hash URL (#profil-pro, #alertes-stockage, etc.)
     const initialHash = (window.location.hash || '').replace('#', '').trim();
-    const validNavViews = ['global', 'users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'signalements', 'abonnements', 'statistiques', 'profil-pro', 'alertes-stockage'];
+    const validNavViews = ['global', 'apps-monitor', 'users', 'alertes-stockage', 'active-subs', 'abonnements', 'apps-monetization', 'profil-pro', 'dkd-store', 'ai-apps', 'robot-rouge', 'openrouter', 'facturation-ia', 'obs-resources', 'messages', 'personal-issues', 'signalements'];
     if (initialHash && validNavViews.includes(initialHash)) {
       switchView(initialHash);
     }
@@ -24063,17 +19462,9 @@ function formatBytes(bytes, decimals = 2) {
 
         // Ne pas écraser les cases à cocher pendant un enregistrement en cours (évite tout va-et-vient visuel)
         if (!isSavingPaymentGatewayConfig && data.config) {
-          adminPaymentConfig = data.config;
+          adminPaymentConfig = Object.assign({}, data.config, { manual_receipt_enabled: 0 });
           const paystackCb = document.getElementById('toggle-paystack-enabled');
-          const manualCb = document.getElementById('toggle-manual-receipt-enabled');
-          const manualHint = document.getElementById('manual-receipt-status-hint');
           if (paystackCb) paystackCb.checked = Number(adminPaymentConfig.paystack_enabled) !== 0;
-          const manualOn = Number(adminPaymentConfig.manual_receipt_enabled) !== 0;
-          if (manualCb) manualCb.checked = manualOn;
-          if (manualHint) {
-            manualHint.textContent = manualOn ? 'Visible dans StudyCloud' : 'Masqué dans StudyCloud';
-            manualHint.className = 'text-[9.5px] font-bold ' + (manualOn ? 'text-emerald-400' : 'text-rose-400');
-          }
         }
 
         // KPIs
@@ -24125,63 +19516,35 @@ function formatBytes(bytes, decimals = 2) {
 
     async function savePaymentGatewayConfigAdmin() {
       const paystackCb = document.getElementById('toggle-paystack-enabled');
-      const manualCb = document.getElementById('toggle-manual-receipt-enabled');
-      const manualHint = document.getElementById('manual-receipt-status-hint');
       const paystackOn = paystackCb?.checked ? 1 : 0;
-      const manualOn = manualCb?.checked ? 1 : 0;
       const prevCfg = Object.assign({}, adminPaymentConfig);
-
       isSavingPaymentGatewayConfig = true;
       const mySeq = ++paymentConfigSaveSeq;
       if (paystackCb) paystackCb.disabled = true;
-      if (manualCb) manualCb.disabled = true;
-      if (manualHint) {
-        manualHint.textContent = 'Enregistrement...';
-        manualHint.className = 'text-[9.5px] font-bold text-amber-300';
-      }
       try {
         const resp = await fetch('/api/admin/payments/config', {
           method: 'POST',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            paystack_enabled: paystackOn,
-            manual_receipt_enabled: manualOn
-          })
+          body: JSON.stringify({ paystack_enabled: paystackOn, manual_receipt_enabled: 0 })
         });
         const data = await resp.json();
         if (!data || !data.success) throw new Error((data && data.error) || 'Échec enregistrement');
         if (mySeq === paymentConfigSaveSeq) {
-          adminPaymentConfig = data.config || { paystack_enabled: paystackOn, manual_receipt_enabled: manualOn, default_currency: 'XOF' };
-          const confirmedPaystack = Number(adminPaymentConfig.paystack_enabled) !== 0;
-          const confirmedManual = Number(adminPaymentConfig.manual_receipt_enabled) !== 0;
-          if (paystackCb) paystackCb.checked = confirmedPaystack;
-          if (manualCb) manualCb.checked = confirmedManual;
-          if (manualHint) {
-            manualHint.textContent = confirmedManual ? 'Visible dans StudyCloud' : 'Masqué dans StudyCloud';
-            manualHint.className = 'text-[9.5px] font-bold ' + (confirmedManual ? 'text-emerald-400' : 'text-rose-400');
-          }
-          showToast(confirmedManual
-            ? '✓ Bouton « Payer manuellement » ACTIVÉ dans StudyCloud'
-            : '✓ Bouton « Payer manuellement » DÉSACTIVÉ dans StudyCloud (Paystack seul)');
+          adminPaymentConfig = data.config || { paystack_enabled: paystackOn, manual_receipt_enabled: 0, default_currency: 'XOF' };
+          if (paystackCb) paystackCb.checked = Number(adminPaymentConfig.paystack_enabled) !== 0;
+          showToast(Number(adminPaymentConfig.paystack_enabled) !== 0 ? '✓ Passerelle Paystack ACTIVÉE' : '⚠️ Passerelle Paystack mise en pause');
         }
       } catch (err) {
         if (mySeq === paymentConfigSaveSeq) {
           adminPaymentConfig = prevCfg;
-          const prevManual = Number(prevCfg.manual_receipt_enabled) !== 0;
           if (paystackCb) paystackCb.checked = Number(prevCfg.paystack_enabled) !== 0;
-          if (manualCb) manualCb.checked = prevManual;
-          if (manualHint) {
-            manualHint.textContent = prevManual ? 'Visible dans StudyCloud' : 'Masqué dans StudyCloud';
-            manualHint.className = 'text-[9.5px] font-bold ' + (prevManual ? 'text-emerald-400' : 'text-rose-400');
-          }
         }
         showToast('⚠️ Erreur config passerelle : ' + (err.message || err));
       } finally {
         if (mySeq === paymentConfigSaveSeq) {
           isSavingPaymentGatewayConfig = false;
           if (paystackCb) paystackCb.disabled = false;
-          if (manualCb) manualCb.disabled = false;
         }
       }
     }
@@ -26236,59 +21599,6 @@ function formatBytes(bytes, decimals = 2) {
       });
     }
     window.clearAdminEmailLogs = clearAdminEmailLogs;
-
-    // --- SUPPRESSION DEMANDES IA & NETTOYAGE REFUSÉES ---
-    function deleteAiRequest(requestId) {
-      openAdminConfirmModal({
-        title: '🗑️ Supprimer cette demande IA',
-        message: 'Supprimer définitivement cette demande de crédits IA de la base D1 ?',
-        confirmText: '🗑️ Supprimer',
-        onConfirm: async function() {
-          try {
-            const resp = await fetch('/api/storage-requests/delete', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ requestId: requestId })
-            });
-            const res = await resp.json();
-            if (!res || !res.success) throw new Error((res && res.error) || 'Erreur suppression');
-            allRequests = allRequests.filter(function(r) { return String(r.id) !== String(requestId); });
-            showToast('🗑️ Demande IA supprimée.');
-            updateDemandesIaTabCounts();
-            renderDemandesIaLeftList();
-            closeMobileSplitDetail('demandes-ia-split-grid');
-            if (typeof autoSelectFirstDemandeIa === 'function') autoSelectFirstDemandeIa();
-          } catch (err) {
-            showToast('⚠️ ' + (err.message || err));
-          }
-        }
-      });
-    }
-    window.deleteAiRequest = deleteAiRequest;
-
-    function bulkDeleteRejectedRequests(scope) {
-      openAdminConfirmModal({
-        title: '🧹 Nettoyer les demandes refusées / annulées',
-        message: 'Supprimer définitivement toutes les demandes ' + (scope === 'ai' ? 'de crédits IA ' : 'de stockage ') + 'refusées ou annulées ?',
-        confirmText: '🧹 Nettoyer',
-        onConfirm: async function() {
-          try {
-            const resp = await fetch('/api/storage-requests/bulk-delete', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ scope: scope })
-            });
-            const res = await resp.json();
-            if (!res || !res.success) throw new Error((res && res.error) || 'Erreur');
-            showToast('🧹 ' + (res.deletedCount || 0) + ' demande(s) nettoyée(s).');
-            if (typeof manualRefreshLiveStats === 'function') manualRefreshLiveStats();
-          } catch (err) {
-            showToast('⚠️ ' + (err.message || err));
-          }
-        }
-      });
-    }
-    window.bulkDeleteRejectedRequests = bulkDeleteRejectedRequests;
 
     // --- MODALE ANNULATION ABONNEMENT + ANALYSE DONNÉES PAYANTES ---
     async function openAdminSubCancelModal(subId) {
@@ -29093,261 +24403,7 @@ function formatBytes(bytes, decimals = 2) {
     window.obsResourceAction = obsResourceAction;
 
     // -------------------------------------------------------------------------
-    // VUE 5C : OBSERVATION BOUTIQUES & MARKETPLACE (#view-obs-shops)
-    // -------------------------------------------------------------------------
-    function switchObsShopsMode(mode) {
-      obsShopsMode = mode === 'shops' ? 'shops' : 'products';
-      obsSelectedShopUserId = '';
-      var tabP = document.getElementById('obs-shops-tab-products');
-      var tabS = document.getElementById('obs-shops-tab-shops');
-      if (tabP && tabS) {
-        if (obsShopsMode === 'products') {
-          tabP.className = 'px-3 py-2 rounded-xl bg-orange-600 text-white text-xs font-extrabold cursor-pointer';
-          tabS.className = 'px-3 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-extrabold cursor-pointer';
-        } else {
-          tabS.className = 'px-3 py-2 rounded-xl bg-orange-600 text-white text-xs font-extrabold cursor-pointer';
-          tabP.className = 'px-3 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-extrabold cursor-pointer';
-        }
-      }
-      loadObsShops(1);
-    }
-    window.switchObsShopsMode = switchObsShopsMode;
-
-    function openObsSingleShop(userId) {
-      obsShopsMode = 'products';
-      obsSelectedShopUserId = String(userId || '');
-      loadObsShops(1);
-    }
-    window.openObsSingleShop = openObsSingleShop;
-
-    function exitObsSingleShop() {
-      obsSelectedShopUserId = '';
-      obsShopsMode = 'shops';
-      switchObsShopsMode('shops');
-    }
-    window.exitObsSingleShop = exitObsSingleShop;
-
-    async function loadObsShops(page) {
-      obsShopsCurrentPage = page || 1;
-      var grid = document.getElementById('obs-shops-grid');
-      var headerEl = document.getElementById('obs-shop-selected-header');
-      if (!grid) return;
-      var q = String((document.getElementById('obs-shops-search') || {}).value || '').trim();
-      var st = String((document.getElementById('obs-shops-status') || {}).value || 'all');
-      var apiStatus = (obsShopsMode === 'products' && st === 'blocked') ? 'blocked_shop' : st;
-
-      grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-500 text-xs">Chargement du Marketplace...</div>';
-      try {
-        var url = '/api/admin/moderation/observe/shops?view=' + encodeURIComponent(obsShopsMode)
-          + '&search=' + encodeURIComponent(q)
-          + '&status=' + encodeURIComponent(apiStatus)
-          + '&page=' + obsShopsCurrentPage
-          + (obsSelectedShopUserId ? '&shopUserId=' + encodeURIComponent(obsSelectedShopUserId) : '');
-        var res = await modApiFetch(url);
-        var stats = res.stats || {};
-        obsShopsItemsCache = res.data || [];
-
-        var pTot = document.getElementById('obs-shop-prods-total');
-        var sTot = document.getElementById('obs-shop-shops-total');
-        var bTot = document.getElementById('obs-shop-blocked-total');
-        if (pTot) pTot.textContent = String(stats.total_products || 0);
-        if (sTot) sTot.textContent = String(stats.total_shops || 0);
-        if (bTot) bTot.textContent = String(stats.blocked_shops || 0);
-
-        if (headerEl) {
-          if (obsSelectedShopUserId && res.shopHeader) {
-            var sh = res.shopHeader;
-            var shBlocked = Number(sh.effective_blocked || 0) === 1;
-            headerEl.className = 'neo-card p-3.5 border-l-4 ' + (shBlocked ? 'border-l-rose-500' : 'border-l-emerald-500') + ' flex flex-wrap items-center justify-between gap-3';
-            headerEl.innerHTML = '<div class="flex items-center gap-3">'
-              + '<button type="button" onclick="exitObsSingleShop()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold cursor-pointer">← Toutes les boutiques</button>'
-              + '<div>'
-              + '<div class="text-sm font-black text-white">🏪 ' + escapeHtml(sh.shop_name || sh.user_name || 'Boutique') + ' ' + (shBlocked ? '<span class="ml-1 px-2 py-0.5 rounded bg-rose-600/30 text-rose-200 text-[10px]">🚫 BLOQUÉE (ventes en pause)</span>' : '<span class="ml-1 px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 text-[10px]">✅ Active</span>') + '</div>'
-              + '<div class="text-[11px] text-slate-400">' + escapeHtml((sh.user_name || '') + (sh.user_email ? ' · ' + sh.user_email : '') + (sh.shop_phone ? ' · ' + sh.shop_phone : '')) + '</div>'
-              + '</div></div>'
-              + '<div class="flex items-center gap-2 text-xs">'
-              + '<button type="button" onclick="obsShopDirectAction(\\'message_seller\\', \\'' + modSafeArg(sh.user_id) + '\\', \\'' + modSafeArg(sh.shop_name || sh.user_name || 'Vendeur') + '\\')" class="px-3 py-1.5 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message vendeur</button>'
-              + (shBlocked
-                  ? '<button type="button" onclick="obsShopDirectAction(\\'unblock_shop\\', \\'' + modSafeArg(sh.user_id) + '\\', \\'' + modSafeArg(sh.shop_name || 'Boutique') + '\\')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer">🔓 Débloquer la boutique</button>'
-                  : '<button type="button" onclick="obsShopDirectAction(\\'block_shop\\', \\'' + modSafeArg(sh.user_id) + '\\', \\'' + modSafeArg(sh.shop_name || 'Boutique') + '\\')" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black cursor-pointer">🚫 Bloquer la boutique</button>')
-              + '</div>';
-          } else {
-            headerEl.className = 'hidden';
-            headerEl.innerHTML = '';
-          }
-        }
-
-        if (obsShopsItemsCache.length === 0) {
-          grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-400 text-xs">Aucun élément trouvé.</div>';
-          renderModPagination('obs-shops-pagination', null, 'loadObsShops');
-          return;
-        }
-
-        var html = '';
-        if (obsShopsMode === 'shops') {
-          for (var i = 0; i < obsShopsItemsCache.length; i++) {
-            var s = obsShopsItemsCache[i];
-            html += '<div class="neo-card p-4 flex flex-col justify-between gap-3 border ' + (s.is_blocked ? 'border-rose-500/50 bg-rose-950/10' : 'border-slate-800') + '">'
-              + '<div class="space-y-2">'
-              + '<div class="flex items-start justify-between gap-2">'
-              + '<div class="flex items-center gap-2.5 min-w-0">'
-              + (s.shop_avatar_url
-                  ? '<div class="relative w-11 h-11 rounded-xl bg-orange-500/20 border border-orange-500/35 flex items-center justify-center text-lg shrink-0 overflow-hidden"><span>🏪</span><img src="' + escapeHtml(modResolveFileUrl('', s.shop_avatar_url)) + '" class="absolute inset-0 w-full h-full object-cover bg-white" onerror="this.hidden=true" /></div>'
-                  : '<div class="w-11 h-11 rounded-xl bg-orange-500/20 border border-orange-500/35 flex items-center justify-center text-lg shrink-0">🏪</div>')
-              + '<div class="min-w-0">'
-              + '<div class="font-black text-white text-sm truncate">' + escapeHtml(s.shop_name || 'Boutique') + '</div>'
-              + '<div class="text-[11px] text-slate-400 truncate">' + escapeHtml(s.user_name || '') + '</div>'
-              + '</div></div>'
-              + (s.is_blocked
-                  ? '<span class="px-2 py-0.5 rounded bg-rose-600/30 text-rose-200 text-[10px] font-black shrink-0">🚫 Bloquée</span>'
-                  : '<span class="px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 text-[10px] font-black shrink-0">✅ Active</span>')
-              + '</div>'
-              + '<div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] space-y-0.5">'
-              + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(s.user_email || '—') + '</div>'
-              + '<div class="text-slate-400">📞 ' + escapeHtml(s.shop_whatsapp || s.shop_phone || '—') + ' · 🛍️ <strong class="text-white">' + Number(s.products_count || 0) + ' produit(s)</strong></div>'
-              + (Number(s.reports_count || 0) > 0 ? '<div class="text-rose-300 font-bold">🚩 ' + Number(s.reports_count) + ' signalement(s)</div>' : '')
-              + '</div></div>'
-              + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800 text-[11px]">'
-              + '<button type="button" onclick="openObsSingleShop(\\'' + escapeHtml(s.user_id) + '\\')" class="px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-extrabold cursor-pointer">🚪 Entrer (' + Number(s.products_count || 0) + ')</button>'
-              + '<button type="button" onclick="obsShopDirectAction(\\'message_seller\\', \\'' + modSafeArg(s.user_id) + '\\', \\'' + modSafeArg(s.shop_name || 'Boutique') + '\\')" class="px-2.5 py-1.5 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message</button>'
-              + (s.is_blocked
-                  ? '<button type="button" onclick="obsShopDirectAction(\\'unblock_shop\\', \\'' + modSafeArg(s.user_id) + '\\', \\'' + modSafeArg(s.shop_name || 'Boutique') + '\\')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">🔓 Débloquer</button>'
-                  : '<button type="button" onclick="obsShopDirectAction(\\'block_shop\\', \\'' + modSafeArg(s.user_id) + '\\', \\'' + modSafeArg(s.shop_name || 'Boutique') + '\\')" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🚫 Bloquer</button>')
-              + '</div></div>';
-          }
-        } else {
-          for (var j = 0; j < obsShopsItemsCache.length; j++) {
-            var p = obsShopsItemsCache[j];
-            var pStatus = p.moderation_status || 'active';
-            var pHidden = pStatus !== 'active';
-            var thumb = (Array.isArray(p.images) && p.images[0]) ? modResolveFileUrl('', p.images[0]) : (MOD_API_WORKER_BASE + '/api/products/' + encodeURIComponent(p.id) + '/image');
-            html += '<div class="neo-card p-3.5 flex flex-col justify-between gap-3 border ' + (p.shop_is_blocked ? 'border-rose-500/50' : (pHidden ? 'border-amber-500/40' : 'border-slate-800')) + '">'
-              + '<div class="space-y-2">'
-              + '<div class="flex gap-2.5">'
-              + '<img src="' + escapeHtml(thumb) + '" onclick="previewObsProduct(' + j + ')" class="w-16 h-16 rounded-xl object-cover bg-black border border-slate-700 cursor-pointer shrink-0" onerror="this.style.visibility=\\'hidden\\'" />'
-              + '<div class="min-w-0 flex-1 space-y-1">'
-              + '<div class="flex items-center gap-1 flex-wrap">'
-              + modStatusBadge(pStatus)
-              + (p.shop_is_blocked ? '<span class="px-1.5 py-0.5 rounded bg-rose-600/30 text-rose-200 text-[9.5px] font-black">🚫 Boutique bloquée</span>' : '')
-              + (Number(p.reports_count || 0) > 0 ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9.5px] font-black">🚩 ' + Number(p.reports_count) + '</span>' : '')
-              + '</div>'
-              + '<h3 class="text-xs font-black text-white line-clamp-2">' + escapeHtml(p.title || 'Produit') + '</h3>'
-              + '<div class="text-xs font-black text-orange-400">' + escapeHtml(String(p.price || '—') + ' ' + String(p.currency || 'FCFA')) + '</div>'
-              + '</div></div>'
-              + '<div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-[10.5px] space-y-0.5">'
-              + '<div class="text-slate-200 font-bold truncate">🏪 ' + escapeHtml(p.shop_name || p.seller_name || p.user_real_name || 'Vendeur') + '</div>'
-              + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(p.user_email || '—') + '</div>'
-              + '</div></div>'
-              + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800 text-[11px]">'
-              + '<button type="button" onclick="previewObsProduct(' + j + ')" class="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer">👁️ Voir</button>'
-              + (!obsSelectedShopUserId && p.seller_id
-                  ? '<button type="button" onclick="openObsSingleShop(\\'' + escapeHtml(p.seller_id) + '\\')" class="px-2 py-1 rounded-lg bg-orange-600/25 hover:bg-orange-600/40 border border-orange-500/40 text-orange-200 font-bold cursor-pointer">🏪 Boutique</button>'
-                  : '')
-              + (pHidden
-                  ? '<button type="button" onclick="obsProductAction(' + j + ', \\'show_product\\')" class="px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">✅ Activer</button>'
-                  : '<button type="button" onclick="obsProductAction(' + j + ', \\'hide_product\\')" class="px-2 py-1 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">⏸️ Masquer</button>')
-              + '<button type="button" onclick="obsProductAction(' + j + ', \\'delete_product\\')" class="px-2 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
-              + (p.seller_id
-                  ? '<button type="button" onclick="obsShopDirectAction(\\'message_seller\\', \\'' + modSafeArg(p.seller_id) + '\\', \\'' + modSafeArg(p.shop_name || p.seller_name || 'Vendeur') + '\\')" class="px-2 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩</button>'
-                  : '')
-              + '</div></div>';
-          }
-        }
-        grid.innerHTML = html;
-        renderModPagination('obs-shops-pagination', res.pagination, 'loadObsShops');
-      } catch (err) {
-        grid.innerHTML = '<div class="col-span-full neo-card p-6 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
-      }
-    }
-    window.loadObsShops = loadObsShops;
-
-    function previewObsProduct(idx) {
-      var p = obsShopsItemsCache[idx];
-      if (!p) return;
-      openModPreviewModal('product', p, { ownerName: p.shop_name || p.seller_name || p.user_real_name, ownerEmail: p.user_email });
-    }
-    window.previewObsProduct = previewObsProduct;
-
-    async function obsProductAction(idx, action) {
-      var p = obsShopsItemsCache[idx];
-      if (!p) return;
-      if (action === 'show_product') {
-        try {
-          var r = await modApiFetch('/api/admin/moderation/observe/shops/action', {
-            method: 'POST',
-            body: JSON.stringify({ action: 'show_product', productId: p.id })
-          });
-          showToast('✅ ' + (r.message || 'Produit réactivé.'));
-          loadObsShops(obsShopsCurrentPage);
-        } catch (err) { showToast('❌ ' + err.message); }
-        return;
-      }
-      openModReasonModal({
-        title: action === 'delete_product' ? '🗑️ Supprimer ce produit de la boutique' : '⏸️ Masquer ce produit du Marketplace',
-        subtitle: (p.title || '') + ' · ' + (p.shop_name || p.seller_name || ''),
-        confirmText: action === 'delete_product' ? 'Supprimer et notifier le vendeur' : 'Masquer le produit',
-        confirmClass: action === 'delete_product' ? 'bg-rose-600 hover:bg-rose-500' : 'bg-amber-600 hover:bg-amber-500',
-        presets: action === 'delete_product'
-          ? ['Produit interdit ou non conforme aux conditions du Marketplace StudyCloud.', 'Annonce trompeuse ou prix / visuel incohérent.', 'Produit signalé par la communauté.']
-          : ['Annonce mise en pause temporairement pour vérification.'],
-        onConfirm: async function(reason, sendEmail) {
-          var res = await modApiFetch('/api/admin/moderation/observe/shops/action', {
-            method: 'POST',
-            body: JSON.stringify({ action: action, productId: p.id, sellerId: p.seller_id, reason: reason, sendEmail: sendEmail })
-          });
-          showToast('✅ ' + (res.message || 'Action exécutée.'));
-          loadObsShops(obsShopsCurrentPage);
-        }
-      });
-    }
-    window.obsProductAction = obsProductAction;
-
-    function obsShopDirectAction(action, sellerId, shopLabel) {
-      var cfg = {
-        block_shop: {
-          title: '🚫 Bloquer la boutique (ventes en pause immédiate)',
-          confirmText: 'Bloquer la boutique',
-          confirmClass: 'bg-rose-600 hover:bg-rose-500',
-          presets: [
-            'Manquement aux conditions d utilisation du Marketplace StudyCloud.',
-            'Signalements répétés de produits non conformes ou suspects.',
-            'Compte vendeur suspendu en attente de vérification.'
-          ]
-        },
-        unblock_shop: {
-          title: '🔓 Débloquer cette boutique',
-          confirmText: 'Débloquer maintenant',
-          confirmClass: 'bg-emerald-600 hover:bg-emerald-500',
-          presets: ['Votre boutique a été débloquée et vos produits actifs sont remis en ligne.']
-        },
-        message_seller: {
-          title: '📩 Envoyer un message au vendeur',
-          confirmText: 'Envoyer le message',
-          confirmClass: 'bg-blue-600 hover:bg-blue-500',
-          presets: ['Bonjour, notre équipe souhaite attirer votre attention sur un élément de votre boutique StudyCloud.']
-        }
-      }[action] || { title: 'Action boutique', confirmText: 'Confirmer', presets: [] };
-
-      openModReasonModal({
-        title: cfg.title,
-        subtitle: 'Boutique : ' + (shopLabel || sellerId),
-        confirmText: cfg.confirmText,
-        confirmClass: cfg.confirmClass,
-        presets: cfg.presets,
-        onConfirm: async function(reason, sendEmail) {
-          var res = await modApiFetch('/api/admin/moderation/observe/shops/action', {
-            method: 'POST',
-            body: JSON.stringify({ action: action, sellerId: sellerId, reason: reason, sendEmail: sendEmail })
-          });
-          showToast('✅ ' + (res.message || 'Boutique mise à jour.'));
-          loadObsShops(obsShopsCurrentPage);
-        }
-      });
-    }
-    window.obsShopDirectAction = obsShopDirectAction;
-
-    // -------------------------------------------------------------------------
-    // VUE 5D : OBSERVATION LIENS PUBLICS (#view-obs-links)
+    // ACTIONS LIENS PUBLICS (HUB UNIFIÉ PUBLICATIONS & LIENS)
     // -------------------------------------------------------------------------
     async function loadObsLinks(page) {
       pubHubActiveTab = 'links';
@@ -29636,1188 +24692,6 @@ function formatBytes(bytes, decimals = 2) {
     scrubAutofilledSearchInputs();
     setTimeout(scrubAutofilledSearchInputs, 150);
     setTimeout(scrubAutofilledSearchInputs, 650);
-
-    // =========================================================================
-    // GRAND MENU : GESTION DES BOUTIQUES (CLIENT JS)
-    // =========================================================================
-    let gbState = {
-      tab: 'requests',
-      statusFilter: 'pending',
-      requests: [],
-      shops: [],
-      categories: [],
-      selectedSellerId: null,
-      selectedRequestId: null,
-      detail: null,
-    };
-
-    function safeGbImg(u) {
-      const s = String(u || '').trim();
-      if (!s || /[<>"'\\s]/.test(s)) return '';
-      const lower = s.toLowerCase();
-      if (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('/api/')) return escapeHtml(s);
-      return '';
-    }
-
-    function updateGbSidebarBadge(pendingCount) {
-      const badge = document.getElementById('sidebar-gestion-boutiques-badge');
-      const pill = document.getElementById('gb-pending-pill');
-      if (badge) {
-        if (pendingCount > 0) {
-          badge.textContent = String(pendingCount);
-          badge.classList.remove('hidden');
-        } else {
-          badge.classList.add('hidden');
-        }
-      }
-      if (pill) {
-        pill.textContent = pendingCount + ' en attente';
-      }
-    }
-
-    async function loadGestionBoutiques(silent) {
-      const listEl = document.getElementById('gb-left-list');
-      if (!silent && listEl) {
-        listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Chargement en cours...</div>';
-      }
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/list?_t=' + Date.now());
-        const data = await res.json();
-        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur chargement');
-        gbState.requests = Array.isArray(data.requests) ? data.requests : [];
-        gbState.shops = Array.isArray(data.shops) ? data.shops : [];
-        updateGbSidebarBadge(Number(data.pendingCount || 0));
-        renderGbLeftList();
-        if (gbState.selectedSellerId) {
-          await openGbShopDetail(gbState.selectedSellerId, gbState.selectedRequestId);
-        } else if (gbState.requests.length > 0 && gbState.tab === 'requests') {
-          const firstPending = gbState.requests.find(function(r) { return r.status === 'pending'; }) || gbState.requests[0];
-          if (firstPending) await openGbShopDetail(firstPending.seller_id, firstPending.id);
-        } else if (gbState.shops.length > 0) {
-          await openGbShopDetail(gbState.shops[0].user_id, null);
-        }
-      } catch (err) {
-        if (listEl) {
-          listEl.innerHTML = '<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
-        }
-      }
-    }
-    window.loadGestionBoutiques = loadGestionBoutiques;
-
-    function switchGbTab(tab) {
-      gbState.tab = tab;
-      ['requests', 'all_shops', 'categories', 'ads'].forEach(function(t) {
-        const btn = document.getElementById('gb-tab-' + t);
-        if (!btn) return;
-        btn.className = t === tab
-          ? 'px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs font-black cursor-pointer transition inline-flex items-center gap-1.5'
-          : 'px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition inline-flex items-center gap-1.5';
-      });
-      const splitBody = document.getElementById('gb-shops-split-body');
-      const catBody = document.getElementById('gb-categories-body');
-      const adsBody = document.getElementById('gb-ads-body');
-      if (tab === 'categories') {
-        if (splitBody) splitBody.classList.add('hidden');
-        if (adsBody) adsBody.classList.add('hidden');
-        if (catBody) catBody.classList.remove('hidden');
-        loadGbCategories();
-        return;
-      }
-      if (tab === 'ads') {
-        if (splitBody) splitBody.classList.add('hidden');
-        if (catBody) catBody.classList.add('hidden');
-        if (adsBody) adsBody.classList.remove('hidden');
-        loadGbAds();
-        return;
-      }
-      if (catBody) catBody.classList.add('hidden');
-      if (adsBody) adsBody.classList.add('hidden');
-      if (splitBody) splitBody.classList.remove('hidden');
-      if (tab === 'all_shops' && gbState.statusFilter === 'pending') {
-        gbState.statusFilter = 'all';
-      }
-      renderGbFilterButtons();
-      renderGbLeftList();
-    }
-    window.switchGbTab = switchGbTab;
-
-    var gbAdsState = { config: null, campaigns: [], wallets: [], pendingCount: 0 };
-
-    function updateGbAdsWelcomePreview() {
-      var val = Math.max(0, Number((document.getElementById('gb-ads-cfg-welcome') || {}).value || 0));
-      var el = document.getElementById('gb-ads-cfg-welcome-conv');
-      if (el) {
-        var eur = (val / 655.957).toFixed(2);
-        var usd = (val / 610).toFixed(2);
-        el.textContent = '≈ ' + eur + ' € · ' + usd + ' $';
-      }
-    }
-    window.updateGbAdsWelcomePreview = updateGbAdsWelcomePreview;
-
-    async function loadGbAds() {
-      var listEl = document.getElementById('gb-ads-campaigns-list');
-      if (listEl) listEl.innerHTML = '<div class="py-8 text-center text-xs text-slate-400">Chargement des campagnes &amp; cartes pub...</div>';
-      try {
-        var res = await fetch('/api/admin/gestion-boutiques/ads/overview?_t=' + Date.now());
-        var data = await res.json();
-        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur chargement publicités');
-        gbAdsState.config = data.config || {};
-        gbAdsState.campaigns = Array.isArray(data.campaigns) ? data.campaigns : [];
-        gbAdsState.wallets = Array.isArray(data.wallets) ? data.wallets : [];
-        gbAdsState.pendingCount = Number(data.pendingCount || 0);
-
-        var badge = document.getElementById('gb-ads-pending-badge');
-        if (badge) {
-          badge.textContent = String(gbAdsState.pendingCount);
-          if (gbAdsState.pendingCount > 0) badge.classList.remove('hidden');
-          else badge.classList.add('hidden');
-        }
-
-        if (document.getElementById('gb-ads-cfg-welcome')) document.getElementById('gb-ads-cfg-welcome').value = Number(gbAdsState.config.welcome_ad_credit_fcfa || 0);
-        if (document.getElementById('gb-ads-cfg-cpc')) document.getElementById('gb-ads-cfg-cpc').value = Number(gbAdsState.config.default_cpc_fcfa || 25);
-        if (document.getElementById('gb-ads-cfg-cpm')) document.getElementById('gb-ads-cfg-cpm').value = Number(gbAdsState.config.default_cpm_fcfa || 500);
-        if (document.getElementById('gb-ads-cfg-min')) document.getElementById('gb-ads-cfg-min').value = Number(gbAdsState.config.min_daily_budget_fcfa || 500);
-        if (document.getElementById('gb-ads-cfg-max')) document.getElementById('gb-ads-cfg-max').value = Number(gbAdsState.config.max_daily_budget_fcfa || 500000);
-        if (document.getElementById('gb-ads-cfg-mod')) document.getElementById('gb-ads-cfg-mod').value = String(gbAdsState.config.moderation_mode || 'manual');
-        updateGbAdsWelcomePreview();
-
-        var kpiP = document.getElementById('gb-ads-kpi-pending');
-        var kpiA = document.getElementById('gb-ads-kpi-active');
-        var kpiR = document.getElementById('gb-ads-kpi-recharged');
-        var kpiG = document.getElementById('gb-ads-kpi-gifted');
-        if (kpiP) kpiP.textContent = String(gbAdsState.pendingCount);
-        if (kpiA) kpiA.textContent = String(Number(data.activeCount || 0));
-        if (kpiR) kpiR.textContent = Math.round(Number(data.totalRechargedFcfa || 0)).toLocaleString('fr-FR') + ' FCFA';
-        if (kpiG) kpiG.textContent = Math.round(Number(data.totalGiftedFcfa || 0)).toLocaleString('fr-FR') + ' FCFA';
-
-        renderGbAdsCampaigns();
-        renderGbAdsWallets();
-      } catch (err) {
-        if (listEl) {
-          listEl.innerHTML = '<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
-        }
-      }
-    }
-    window.loadGbAds = loadGbAds;
-
-    async function saveGbAdsConfig() {
-      var fb = document.getElementById('gb-ads-cfg-feedback');
-      var payload = {
-        welcome_ad_credit_fcfa: Math.max(0, Number((document.getElementById('gb-ads-cfg-welcome') || {}).value || 0)),
-        default_cpc_fcfa: Math.max(5, Number((document.getElementById('gb-ads-cfg-cpc') || {}).value || 25)),
-        default_cpm_fcfa: Math.max(50, Number((document.getElementById('gb-ads-cfg-cpm') || {}).value || 500)),
-        min_daily_budget_fcfa: Math.max(100, Number((document.getElementById('gb-ads-cfg-min') || {}).value || 500)),
-        max_daily_budget_fcfa: Math.max(1000, Number((document.getElementById('gb-ads-cfg-max') || {}).value || 500000)),
-        moderation_mode: String((document.getElementById('gb-ads-cfg-mod') || {}).value || 'manual'),
-      };
-      try {
-        var res = await fetch('/api/admin/gestion-boutiques/ads/config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        var json = await res.json();
-        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur sauvegarde');
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold';
-          fb.textContent = 'Configuration publicitaire enregistrée en base D1 avec succès.';
-        }
-        loadGbAds();
-      } catch (err) {
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 font-bold';
-          fb.textContent = 'Erreur : ' + (err.message || String(err));
-        }
-      }
-    }
-    window.saveGbAdsConfig = saveGbAdsConfig;
-
-    async function grantGbAdsWelcomeToExisting() {
-      var amt = Math.max(0, Number((document.getElementById('gb-ads-cfg-welcome') || {}).value || 0));
-      if (amt <= 0) { alert('Définissez d’abord un montant cadeau supérieur à 0 FCFA.'); return; }
-      if (!confirm('Attribuer ' + amt.toLocaleString('fr-FR') + ' FCFA de crédit cadeau aux boutiques déjà créées qui n’ont pas encore reçu le cadeau de bienvenue ?')) return;
-      try {
-        var res = await fetch('/api/admin/gestion-boutiques/ads/grant-welcome-all', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ amount_fcfa: amt }),
-        });
-        var json = await res.json();
-        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur attribution');
-        alert('Crédit cadeau attribué à ' + Number(json.grantedCount || 0) + ' boutique(s) éligible(s).');
-        loadGbAds();
-      } catch (err) {
-        alert('Erreur : ' + (err.message || String(err)));
-      }
-    }
-    window.grantGbAdsWelcomeToExisting = grantGbAdsWelcomeToExisting;
-
-    function renderGbAdsCampaigns() {
-      var listEl = document.getElementById('gb-ads-campaigns-list');
-      if (!listEl) return;
-      var st = String((document.getElementById('gb-ads-filter-status') || {}).value || 'pending_review');
-      var q = String((document.getElementById('gb-ads-search') || {}).value || '').trim().toLowerCase();
-      var rows = gbAdsState.campaigns.filter(function(c) {
-        if (st !== 'all' && String(c.approval_status || '') !== st) return false;
-        if (q) {
-          var hay = (String(c.name || '') + ' ' + String(c.shop_name || '') + ' ' + String(c.ad_format || '') + ' ' + String(c.owner_email || '')).toLowerCase();
-          if (hay.indexOf(q) === -1) return false;
-        }
-        return true;
-      });
-      if (rows.length === 0) {
-        listEl.innerHTML = '<div class="py-8 text-center text-xs text-slate-400 border border-dashed border-slate-800 rounded-xl">Aucune campagne dans ce filtre.</div>';
-        return;
-      }
-      var formatMap = { sponsored_product: 'Produit Sponsorisé', carousel_banner: 'Bannière Carrousel', featured_shop: 'Boutique à la Une', flash_deal: 'Vente Flash' };
-      var scopeMap = { selected_products: 'Produits choisis', all_shop_products: 'Toute la boutique', category: 'Catégorie', shop: 'La boutique' };
-      listEl.innerHTML = rows.map(function(c) {
-        var appr = String(c.approval_status || 'pending_review');
-        var pillCls = appr === 'approved' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' : appr === 'rejected' || appr === 'suspended' ? 'bg-rose-500/15 text-rose-300 border-rose-500/35' : 'bg-amber-500/15 text-amber-300 border-amber-500/35';
-        var imgHtml = safeGbImg(c.creative_image_url) ? '<img src="' + safeGbImg(c.creative_image_url) + '" class="w-16 h-16 rounded-xl object-cover border border-slate-700 shrink-0 bg-slate-900" />' : '';
-        var actionsHtml = '';
-        if (appr === 'pending_review' && c.payment_status === 'paid') {
-          actionsHtml += '<button type="button" onclick="decideGbAd(&quot;' + escapeHtml(c.id) + '&quot;, &quot;approve&quot;)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black cursor-pointer">Approuver &amp; Diffuser</button>';
-          actionsHtml += '<button type="button" onclick="decideGbAd(&quot;' + escapeHtml(c.id) + '&quot;, &quot;reject&quot;)" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer">Refuser (+ Rembourser)</button>';
-        } else if (appr === 'approved') {
-          actionsHtml += '<button type="button" onclick="decideGbAd(&quot;' + escapeHtml(c.id) + '&quot;, &quot;suspend&quot;)" class="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-[11px] font-bold cursor-pointer">Suspendre</button>';
-        } else if (appr === 'suspended') {
-          actionsHtml += '<button type="button" onclick="decideGbAd(&quot;' + escapeHtml(c.id) + '&quot;, &quot;resume&quot;)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer">Réactiver</button>';
-        }
-        return '<div class="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">'
-          + '<div class="flex flex-wrap items-start justify-between gap-3">'
-          + '<div class="flex items-start gap-3 min-w-0 flex-1">' + imgHtml
-          + '<div class="min-w-0 flex-1">'
-          + '<div class="flex flex-wrap items-center gap-2">'
-          + '<span class="text-xs font-black text-white">' + escapeHtml(c.name || 'Campagne') + '</span>'
-          + '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ' + pillCls + '">' + escapeHtml(appr) + '</span>'
-          + '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300">' + escapeHtml(formatMap[c.ad_format] || c.ad_format) + '</span>'
-          + '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300">' + escapeHtml(scopeMap[c.target_scope] || c.target_scope) + (c.target_category ? ' (' + escapeHtml(c.target_category) + ')' : '') + '</span>'
-          + (Number(c.is_free_privileged_ad || 0) === 1 ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-black border bg-amber-500/15 text-amber-300 border-amber-500/35">PRIVILÈGE GRATUIT · PRIORITÉ BASSE</span>' : '')
-          + '</div>'
-          + '<div class="text-[11px] text-slate-300 mt-1">Boutique : <strong>' + escapeHtml(c.shop_name || 'Boutique') + '</strong> · Vendeur : ' + escapeHtml(c.owner_email || c.seller_id) + '</div>'
-          + '<div class="text-[11px] text-slate-400 mt-0.5">Titre annonce : <span class="text-white">' + escapeHtml(c.creative_headline || c.name) + '</span>' + (c.creative_subtitle ? ' — ' + escapeHtml(c.creative_subtitle) : '') + '</div>'
-          + '<div class="text-[10.5px] text-slate-400 mt-1">Budget : <strong class="text-orange-400">' + Math.round(Number(c.total_budget || 0)).toLocaleString('fr-FR') + ' FCFA</strong> (Cadeau : ' + Math.round(Number(c.gift_used_fcfa || 0)).toLocaleString('fr-FR') + ' F · Payé : ' + Math.round(Number(c.paid_used_fcfa || 0)).toLocaleString('fr-FR') + ' F · Restant : ' + Math.round(Number(c.remaining_budget_fcfa || 0)).toLocaleString('fr-FR') + ' F) · Paiement : ' + escapeHtml(c.payment_status) + ' · ' + escapeHtml(c.start_date) + ' → ' + escapeHtml(c.end_date) + '</div>'
-          + '<div class="text-[10.5px] text-slate-500 mt-0.5">Stats : ' + Number(c.impressions || 0) + ' vues · ' + Number(c.clicks || 0) + ' clics · ' + Number(c.orders_generated || 0) + ' cmd (' + Math.round(Number(c.revenue_generated || 0)).toLocaleString('fr-FR') + ' FCFA)</div>'
-          + '</div></div>'
-          + '<div class="flex flex-wrap items-center gap-1.5 shrink-0">' + actionsHtml + '</div>'
-          + '</div></div>';
-      }).join('');
-    }
-    window.renderGbAdsCampaigns = renderGbAdsCampaigns;
-
-    async function decideGbAd(campaignId, decision) {
-      var reason = '';
-      if (decision === 'reject' || decision === 'suspend') {
-        reason = prompt(decision === 'reject' ? 'Motif du refus (le vendeur sera remboursé automatiquement sur sa Carte Pub) :' : 'Motif de la suspension :', '');
-        if (reason === null) return;
-      }
-      try {
-        var res = await fetch('/api/admin/gestion-boutiques/ads/decision', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ campaignId: campaignId, decision: decision, reason: reason }),
-        });
-        var json = await res.json();
-        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur action');
-        loadGbAds();
-      } catch (err) {
-        alert('Erreur : ' + (err.message || String(err)));
-      }
-    }
-    window.decideGbAd = decideGbAd;
-
-    function renderGbAdsWallets() {
-      var el = document.getElementById('gb-ads-wallets-list');
-      if (!el) return;
-      var q = String((document.getElementById('gb-ads-wallet-search') || {}).value || '').trim().toLowerCase();
-      var filt = String((document.getElementById('gb-ads-wallet-filter') || {}).value || 'all');
-      var rows = gbAdsState.wallets.filter(function(w) {
-        if (filt === 'free_ads' && Number(w.is_free_ads_enabled || 0) !== 1) return false;
-        if (!q) return true;
-        return (String(w.shop_name || '') + ' ' + String(w.owner_name || '') + ' ' + String(w.owner_email || '')).toLowerCase().indexOf(q) !== -1;
-      });
-      rows.sort(function(a, b) {
-        return Number(b.is_free_ads_enabled || 0) - Number(a.is_free_ads_enabled || 0);
-      });
-      if (rows.length === 0) {
-        el.innerHTML = '<div class="col-span-full py-6 text-center text-xs text-slate-400">Aucune boutique trouvée.</div>';
-        return;
-      }
-      el.innerHTML = rows.map(function(w) {
-        var freeOn = Number(w.is_free_ads_enabled || 0) === 1;
-        var safeShop = escapeHtml(w.shop_name || 'Boutique').replace(/'/g, '');
-        return '<div class="p-3 rounded-xl bg-slate-900 border ' + (freeOn ? 'border-emerald-500/45' : 'border-slate-800') + ' space-y-2.5 text-xs">'
-          + '<div class="flex items-center justify-between gap-2">'
-          + '<div class="min-w-0"><div class="font-black text-white truncate">' + escapeHtml(w.shop_name || 'Boutique') + '</div><div class="text-[10px] text-slate-400 truncate">' + escapeHtml(w.owner_email || w.user_id) + '</div></div>'
-          + '<span class="text-[10px] font-mono text-slate-400 shrink-0">•••• ' + escapeHtml(w.card_number_last4 || '0000') + '</span>'
-          + '</div>'
-          + '<div class="grid grid-cols-3 gap-1.5 text-[10.5px]">'
-          + '<div class="p-1.5 rounded-lg bg-slate-950 border border-slate-800"><div class="text-emerald-400 font-bold">Cadeau</div><div class="font-black text-white">' + Math.round(Number(w.gift_balance_fcfa || 0)).toLocaleString('fr-FR') + ' F</div></div>'
-          + '<div class="p-1.5 rounded-lg bg-slate-950 border border-slate-800"><div class="text-sky-400 font-bold">Payé</div><div class="font-black text-white">' + Math.round(Number(w.paid_balance_fcfa || 0)).toLocaleString('fr-FR') + ' F</div></div>'
-          + '<div class="p-1.5 rounded-lg bg-slate-950 border border-slate-800"><div class="text-orange-400 font-bold">Engagé</div><div class="font-black text-white">' + Math.round(Number(w.reserved_balance_fcfa || 0)).toLocaleString('fr-FR') + ' F</div></div>'
-          + '</div>'
-          + '<label class="flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition ' + (freeOn ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200' : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700') + '">'
-          + '<input type="checkbox" ' + (freeOn ? 'checked ' : '') + 'onchange="toggleGbShopFreeAds(&quot;' + escapeHtml(w.user_id) + '&quot;, this.checked, &quot;' + safeShop + '&quot;)" class="mt-0.5 accent-emerald-500 w-3.5 h-3.5 shrink-0 cursor-pointer" />'
-          + '<span class="min-w-0 leading-tight"><span class="block text-[11px] font-black ' + (freeOn ? 'text-emerald-300' : 'text-slate-200') + '">Autoriser publicités gratuites (priorité basse)</span><span class="block text-[10px] text-slate-400 mt-0.5">Toutes les pubs à 0 FCFA en diffusion directe, toujours classées après les campagnes payantes.</span></span>'
-          + '</label>'
-          + '<div class="flex items-center gap-1.5 pt-0.5">'
-          + '<button type="button" onclick="creditGbShopWallet(&quot;' + escapeHtml(w.user_id) + '&quot;, &quot;' + safeShop + '&quot;)" class="w-full py-1.5 px-2.5 rounded-lg bg-orange-600/20 hover:bg-orange-600/35 border border-orange-500/35 text-orange-300 text-[11px] font-bold cursor-pointer">Offrir crédit cadeau sur sa carte</button>'
-          + '</div></div>';
-      }).join('');
-    }
-    window.renderGbAdsWallets = renderGbAdsWallets;
-
-    async function toggleGbShopFreeAds(userId, enabled, shopName) {
-      try {
-        var res = await fetch('/api/admin/gestion-boutiques/ads/toggle-free-ads', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: userId, enabled: Boolean(enabled) }),
-        });
-        var json = await res.json();
-        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur mise à jour privilège');
-        loadGbAds();
-      } catch (err) {
-        alert('Erreur pour ' + (shopName || 'cette boutique') + ' : ' + (err.message || String(err)));
-        loadGbAds();
-      }
-    }
-    window.toggleGbShopFreeAds = toggleGbShopFreeAds;
-
-    async function creditGbShopWallet(userId, shopName) {
-      var rawAmt = prompt('Montant cadeau en FCFA à créditer sur la Carte Pub Visa de ' + shopName + ' :', '2000');
-      if (rawAmt === null) return;
-      var amt = Math.round(Number(rawAmt || 0));
-      if (!amt || amt <= 0) { alert('Montant invalide.'); return; }
-      var note = prompt('Motif / Message affiché au vendeur :', 'Crédit cadeau publicitaire offert par l’équipe StudyCloud') || '';
-      try {
-        var res = await fetch('/api/admin/gestion-boutiques/ads/wallet-credit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: userId, amount_fcfa: amt, note: note }),
-        });
-        var json = await res.json();
-        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur crédit');
-        alert('+' + amt.toLocaleString('fr-FR') + ' FCFA crédités sur la Carte Pub de ' + shopName + '.');
-        loadGbAds();
-      } catch (err) {
-        alert('Erreur : ' + (err.message || String(err)));
-      }
-    }
-    window.creditGbShopWallet = creditGbShopWallet;
-
-    async function loadGbCategories() {
-      const listEl = document.getElementById('gb-categories-list');
-      if (listEl) listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Chargement des catégories officielles...</div>';
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/categories?_t=' + Date.now());
-        const data = await res.json();
-        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur chargement catégories');
-        gbState.categories = Array.isArray(data.categories) ? data.categories : [];
-        renderGbCategories();
-      } catch (err) {
-        if (listEl) {
-          listEl.innerHTML = '<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
-        }
-      }
-    }
-    window.loadGbCategories = loadGbCategories;
-
-    function updateGbCategoryLogoPreview(url) {
-      const box = document.getElementById('gb-cat-logo-preview');
-      if (!box) return;
-      const clean = String(url || '').trim();
-      if (clean && (clean.indexOf('https://') === 0 || clean.indexOf('http://') === 0 || clean.indexOf('/') === 0 || clean.indexOf('data:image/') === 0)) {
-        box.innerHTML = '<img src="' + escapeHtml(clean) + '" alt="" class="w-full h-full object-cover" />';
-      } else {
-        const ic = (document.getElementById('gb-cat-icon') && document.getElementById('gb-cat-icon').value) || '📦';
-        box.innerHTML = '<span>' + escapeHtml(ic) + '</span>';
-      }
-    }
-    window.updateGbCategoryLogoPreview = updateGbCategoryLogoPreview;
-
-    async function uploadGbCategoryLogo(inputEl) {
-      const file = inputEl && inputEl.files && inputEl.files[0];
-      if (!file) return;
-      const fb = document.getElementById('gb-cat-feedback');
-      if (fb) {
-        fb.className = 'text-[11px] p-2.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-300';
-        fb.textContent = 'Téléversement du logo 3D vers R2 en cours...';
-      }
-      try {
-        const reader = new FileReader();
-        const dataUrl = await new Promise(function(resolve, reject) {
-          reader.onload = function() { resolve(String(reader.result || '')); };
-          reader.onerror = function() { reject(new Error('Lecture fichier impossible')); };
-          reader.readAsDataURL(file);
-        });
-        const catId = (document.getElementById('gb-cat-id') && document.getElementById('gb-cat-id').value || '').trim();
-        const catName = (document.getElementById('gb-cat-name') && document.getElementById('gb-cat-name').value || 'categorie').trim();
-        const res = await fetch('/api/admin/gestion-boutiques/categories/upload-logo', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ categoryId: catId, name: catName, dataUrl: dataUrl }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) throw new Error((data && data.error) || 'Échec upload R2');
-        const urlEl = document.getElementById('gb-cat-logo-url');
-        if (urlEl) urlEl.value = data.logo_url;
-        updateGbCategoryLogoPreview(data.logo_url);
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300';
-          fb.textContent = '✅ Logo 3D enregistré dans R2 ! Cliquez sur Enregistrer pour appliquer si nécessaire.';
-        }
-        if (catId) await loadGbCategories();
-      } catch (err) {
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
-          fb.textContent = 'Erreur upload logo : ' + (err.message || String(err));
-        }
-      } finally {
-        if (inputEl) inputEl.value = '';
-      }
-    }
-    window.uploadGbCategoryLogo = uploadGbCategoryLogo;
-
-    async function generateGbCategory3dLogo() {
-      const catId = (document.getElementById('gb-cat-id') && document.getElementById('gb-cat-id').value || '').trim();
-      const catName = (document.getElementById('gb-cat-name') && document.getElementById('gb-cat-name').value || '').trim();
-      const catDesc = (document.getElementById('gb-cat-desc') && document.getElementById('gb-cat-desc').value || '').trim();
-      const fb = document.getElementById('gb-cat-feedback');
-      const btn = document.getElementById('gb-cat-gen3d-btn');
-      if (!catName) {
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
-          fb.textContent = 'Saisissez d’abord le nom de la catégorie pour générer son logo 3D.';
-        }
-        return;
-      }
-      if (btn) btn.disabled = true;
-      if (fb) {
-        fb.className = 'text-[11px] p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300';
-        fb.textContent = 'Génération du logo 3D plein carré par IA en cours (3 à 6 secondes)...';
-      }
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/categories/generate-3d-logo', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ categoryId: catId, name: catName, description: catDesc }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) throw new Error((data && data.error) || 'Échec génération 3D');
-        const urlEl = document.getElementById('gb-cat-logo-url');
-        if (urlEl) urlEl.value = data.logo_url;
-        updateGbCategoryLogoPreview(data.logo_url);
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300';
-          fb.textContent = '✅ Logo 3D généré et sauvegardé sur R2 + D1 !';
-        }
-        if (catId) await loadGbCategories();
-      } catch (err) {
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
-          fb.textContent = 'Erreur IA 3D : ' + (err.message || String(err));
-        }
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    }
-    window.generateGbCategory3dLogo = generateGbCategory3dLogo;
-
-    function renderGbCategories() {
-      const listEl = document.getElementById('gb-categories-list');
-      const countEl = document.getElementById('gb-cat-count');
-      if (!listEl) return;
-      const q = String((document.getElementById('gb-cat-search') && document.getElementById('gb-cat-search').value) || '').trim().toLowerCase();
-      const allCats = gbState.categories || [];
-      const totalSubs = allCats.reduce(function(acc, c) { return acc + (Array.isArray(c.subcategories) ? c.subcategories.length : 0); }, 0);
-      const rows = allCats.filter(function(c) {
-        if (!q) return true;
-        const subsStr = Array.isArray(c.subcategories) ? c.subcategories.join(' ').toLowerCase() : '';
-        return String(c.name || '').toLowerCase().indexOf(q) !== -1
-          || String(c.short_label || '').toLowerCase().indexOf(q) !== -1
-          || String(c.description || '').toLowerCase().indexOf(q) !== -1
-          || subsStr.indexOf(q) !== -1;
-      });
-      if (countEl) countEl.textContent = String(allCats.length) + ' univers • ' + String(allCats.length + totalSubs) + ' catégories';
-      if (rows.length === 0) {
-        listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Aucune catégorie trouvée.</div>';
-        return;
-      }
-      listEl.innerHTML = rows.map(function(c) {
-        const isAct = Number(c.is_active) === 1;
-        const isFeat = Number(c.featured_home ?? 1) === 1;
-        const subs = Array.isArray(c.subcategories) ? c.subcategories : [];
-        const logoHtml = c.logo_url
-          ? '<div class="w-14 h-14 rounded-2xl overflow-hidden shrink-0 bg-slate-800"><img src="' + escapeHtml(c.logo_url) + '" alt="" class="w-full h-full object-cover" loading="lazy" /></div>'
-          : '<div class="w-14 h-14 rounded-2xl overflow-hidden shrink-0 bg-slate-800 flex items-center justify-center text-2xl">' + escapeHtml(c.icon || '📦') + '</div>';
-        const previewSubs = subs.slice(0, 8);
-        const extraSubs = subs.length - previewSubs.length;
-        return '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">'
-          + '<div class="flex items-start gap-3 min-w-0 flex-1">'
-          + logoHtml
-          + '<div class="min-w-0 space-y-1 flex-1">'
-          + '<div class="flex items-center gap-2 flex-wrap">'
-          + '<span class="text-xs font-black text-white">' + escapeHtml(c.name) + '</span>'
-          + (c.short_label ? '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">' + escapeHtml(c.short_label) + '</span>' : '')
-          + '<span class="px-2 py-0.5 rounded-full text-[10px] font-black ' + (isAct ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-slate-700 text-slate-400') + '">' + (isAct ? 'Active' : 'Masquée') + '</span>'
-          + (isFeat ? '<span class="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px] font-bold">Accueil 3D</span>' : '')
-          + '<span class="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-300 text-[10px] font-bold">' + Number(c.product_count || 0) + ' produit(s)</span>'
-          + '<span class="text-[10px] text-slate-500 font-mono">#' + Number(c.display_order || 0) + ' • ' + subs.length + ' sous-cat.</span>'
-          + '</div>'
-          + (c.description ? '<div class="text-[11px] text-slate-400">' + escapeHtml(c.description) + '</div>' : '')
-          + (previewSubs.length ? '<div class="flex flex-wrap gap-1 pt-0.5">' + previewSubs.map(function(s) { return '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">' + escapeHtml(s) + '</span>'; }).join('') + (extraSubs > 0 ? '<span class="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 text-[10px] font-bold">+' + extraSubs + ' autres</span>' : '') + '</div>' : '')
-          + '</div>'
-          + '</div>'
-          + '<div class="flex items-center gap-1.5 shrink-0">'
-          + '<button type="button" onclick="editGbCategory(&quot;' + escapeHtml(c.id) + '&quot;)" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[11px] font-bold cursor-pointer">✏️ Modifier</button>'
-          + '<button type="button" onclick="deleteGbCategory(&quot;' + escapeHtml(c.id) + '&quot;, &quot;' + escapeHtml(String(c.name || '').replace(/["']/g, '')) + '&quot;)" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] font-bold cursor-pointer">🗑️</button>'
-          + '</div>'
-          + '</div>';
-      }).join('');
-    }
-    window.renderGbCategories = renderGbCategories;
-
-    function resetGbCategoryForm() {
-      var el;
-      if ((el = document.getElementById('gb-cat-id'))) el.value = '';
-      if ((el = document.getElementById('gb-cat-name'))) el.value = '';
-      if ((el = document.getElementById('gb-cat-short'))) el.value = '';
-      if ((el = document.getElementById('gb-cat-logo-url'))) el.value = '';
-      if ((el = document.getElementById('gb-cat-icon'))) el.value = '📦';
-      if ((el = document.getElementById('gb-cat-order'))) el.value = String((gbState.categories || []).length + 1);
-      if ((el = document.getElementById('gb-cat-desc'))) el.value = '';
-      if ((el = document.getElementById('gb-cat-subs'))) el.value = '';
-      if ((el = document.getElementById('gb-cat-profile'))) el.value = 'Électronique';
-      if ((el = document.getElementById('gb-cat-featured'))) el.checked = true;
-      if ((el = document.getElementById('gb-cat-active'))) el.checked = true;
-      if ((el = document.getElementById('gb-cat-form-title'))) el.textContent = '➕ Nouvelle catégorie officielle';
-      if ((el = document.getElementById('gb-cat-feedback'))) { el.className = 'hidden'; el.textContent = ''; }
-      updateGbCategoryLogoPreview('');
-    }
-    window.resetGbCategoryForm = resetGbCategoryForm;
-
-    function editGbCategory(id) {
-      const cat = (gbState.categories || []).find(function(c) { return c.id === id; });
-      if (!cat) return;
-      document.getElementById('gb-cat-id').value = cat.id;
-      document.getElementById('gb-cat-name').value = cat.name || '';
-      if (document.getElementById('gb-cat-short')) document.getElementById('gb-cat-short').value = cat.short_label || '';
-      if (document.getElementById('gb-cat-logo-url')) document.getElementById('gb-cat-logo-url').value = cat.logo_url || '';
-      document.getElementById('gb-cat-icon').value = cat.icon || '📦';
-      document.getElementById('gb-cat-order').value = String(cat.display_order || 0);
-      document.getElementById('gb-cat-desc').value = cat.description || '';
-      document.getElementById('gb-cat-subs').value = Array.isArray(cat.subcategories) ? cat.subcategories.join(', ') : '';
-      document.getElementById('gb-cat-profile').value = cat.smart_profile || 'Électronique';
-      if (document.getElementById('gb-cat-featured')) document.getElementById('gb-cat-featured').checked = Number(cat.featured_home ?? 1) === 1;
-      document.getElementById('gb-cat-active').checked = Number(cat.is_active) === 1;
-      document.getElementById('gb-cat-form-title').textContent = '✏️ Modifier : ' + cat.name;
-      updateGbCategoryLogoPreview(cat.logo_url || '');
-    }
-    window.editGbCategory = editGbCategory;
-
-    async function saveGbCategory() {
-      const fb = document.getElementById('gb-cat-feedback');
-      const btn = document.getElementById('gb-cat-save-btn');
-      const payload = {
-        id: (document.getElementById('gb-cat-id').value || '').trim(),
-        name: (document.getElementById('gb-cat-name').value || '').trim(),
-        short_label: (document.getElementById('gb-cat-short') && document.getElementById('gb-cat-short').value || '').trim(),
-        logo_url: (document.getElementById('gb-cat-logo-url') && document.getElementById('gb-cat-logo-url').value || '').trim(),
-        icon: (document.getElementById('gb-cat-icon').value || '📦').trim(),
-        display_order: parseInt(document.getElementById('gb-cat-order').value || '0', 10) || 0,
-        description: (document.getElementById('gb-cat-desc').value || '').trim(),
-        subcategories: (document.getElementById('gb-cat-subs').value || '').split(',').map(function(s) { return s.trim(); }).filter(Boolean),
-        smart_profile: document.getElementById('gb-cat-profile').value || 'Électronique',
-        featured_home: (document.getElementById('gb-cat-featured') ? document.getElementById('gb-cat-featured').checked : true) ? 1 : 0,
-        is_active: document.getElementById('gb-cat-active').checked ? 1 : 0,
-      };
-      if (!payload.name || payload.name.length < 2) {
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
-          fb.textContent = 'Saisissez un nom de catégorie valide (minimum 2 caractères).';
-        }
-        return;
-      }
-      if (btn) btn.disabled = true;
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/categories', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) throw new Error(data.error || 'Échec sauvegarde');
-        resetGbCategoryForm();
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300';
-          fb.textContent = '✅ Catégorie officielle enregistrée et synchronisée en direct sur StudyMarket !';
-        }
-        await loadGbCategories();
-      } catch (err) {
-        if (fb) {
-          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
-          fb.textContent = 'Erreur : ' + (err.message || String(err));
-        }
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    }
-    window.saveGbCategory = saveGbCategory;
-
-    async function deleteGbCategory(id, name) {
-      if (!confirm('Supprimer définitivement la catégorie officielle « ' + name + ' » ?')) return;
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/categories', {
-          method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: id }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) throw new Error(data.error || 'Impossible de supprimer');
-        await loadGbCategories();
-      } catch (err) {
-        alert('Erreur : ' + (err.message || String(err)));
-      }
-    }
-    window.deleteGbCategory = deleteGbCategory;
-
-    function setGbStatusFilter(st) {
-      gbState.statusFilter = st;
-      renderGbFilterButtons();
-      renderGbLeftList();
-    }
-    window.setGbStatusFilter = setGbStatusFilter;
-
-    function renderGbFilterButtons() {
-      ['pending', 'verified', 'rejected', 'all'].forEach(function(st) {
-        const btn = document.getElementById('gb-flt-' + st);
-        if (!btn) return;
-        btn.className = gbState.statusFilter === st
-          ? 'px-2.5 py-1 rounded-lg bg-orange-500 text-white cursor-pointer'
-          : 'px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer';
-      });
-    }
-
-    function renderGbLeftList() {
-      const listEl = document.getElementById('gb-left-list');
-      if (!listEl) return;
-      const q = String((document.getElementById('gb-search-input') && document.getElementById('gb-search-input').value) || '').trim().toLowerCase();
-
-      if (gbState.tab === 'requests') {
-        let items = gbState.requests.slice();
-        if (gbState.statusFilter === 'pending') items = items.filter(function(r) { return r.status === 'pending'; });
-        else if (gbState.statusFilter === 'verified') items = items.filter(function(r) { return r.status === 'approved'; });
-        else if (gbState.statusFilter === 'rejected') items = items.filter(function(r) { return r.status === 'rejected'; });
-        if (q) {
-          items = items.filter(function(r) {
-            const hay = (String(r.shop_name || '') + ' ' + String(r.owner_name || '') + ' ' + String(r.owner_email || '') + ' ' + String(r.shop_category || '')).toLowerCase();
-            return hay.includes(q);
-          });
-        }
-        if (items.length === 0) {
-          listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Aucune demande dans ce filtre.</div>';
-          return;
-        }
-        listEl.innerHTML = items.map(function(r) {
-          const active = gbState.selectedSellerId === r.seller_id;
-          const badge = r.status === 'pending'
-            ? '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[9.5px] font-black">⏳ En attente</span>'
-            : (r.status === 'approved'
-              ? '<span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[9.5px] font-black">✓ Vérifiée</span>'
-              : '<span class="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[9.5px] font-black">✕ Refusée</span>');
-          return '<button type="button" onclick="openGbShopDetail(&quot;' + escapeHtml(r.seller_id) + '&quot;, &quot;' + escapeHtml(r.id) + '&quot;)" class="w-full p-3 rounded-xl border text-left transition cursor-pointer ' +
-            (active ? 'bg-orange-500/15 border-orange-500/60' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700') + '">' +
-            '<div class="flex items-center justify-between gap-2">' +
-              '<div class="flex items-center gap-2 min-w-0">' +
-                '<div class="relative w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
-                  '<span>' + escapeHtml(String(r.shop_name || 'BT').slice(0, 2).toUpperCase()) + '</span>' +
-                  (safeGbImg(r.shop_avatar_url) ? '<img src="' + safeGbImg(r.shop_avatar_url) + '" class="absolute inset-0 w-full h-full object-cover bg-white" onerror="this.hidden=true" />' : '') +
-                '</div>' +
-                '<div class="min-w-0">' +
-                  '<div class="text-xs font-black text-white truncate">' + escapeHtml(r.shop_name || 'Boutique') + '</div>' +
-                  '<div class="text-[10px] text-slate-400 truncate">' + escapeHtml(r.owner_name || r.owner_email || '') + '</div>' +
-                '</div>' +
-              '</div>' +
-              badge +
-            '</div>' +
-            '<div class="mt-2 flex items-center justify-between text-[10px] text-slate-400">' +
-              '<span>⭐ ' + Number(r.avg_rating || 0).toFixed(1) + ' • ❤️ ' + Number(r.hearts_count || 0) + ' • 📦 ' + Number(r.products_count || 0) + '</span>' +
-              '<span>' + escapeHtml(String(r.created_at || '').slice(0, 10)) + '</span>' +
-            '</div>' +
-          '</button>';
-        }).join('');
-        return;
-      }
-
-      let shops = gbState.shops.slice();
-      if (gbState.statusFilter === 'pending') shops = shops.filter(function(s) { return s.verification_status === 'pending'; });
-      else if (gbState.statusFilter === 'verified') shops = shops.filter(function(s) { return Number(s.is_verified || 0) === 1; });
-      else if (gbState.statusFilter === 'rejected') shops = shops.filter(function(s) { return s.verification_status === 'rejected'; });
-      if (q) {
-        shops = shops.filter(function(s) {
-          const hay = (String(s.shop_name || '') + ' ' + String(s.owner_name || '') + ' ' + String(s.owner_email || '') + ' ' + String(s.shop_category || '') + ' ' + String(s.city || '')).toLowerCase();
-          return hay.includes(q);
-        });
-      }
-      if (shops.length === 0) {
-        listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Aucune boutique trouvée.</div>';
-        return;
-      }
-      listEl.innerHTML = shops.map(function(s) {
-        const active = gbState.selectedSellerId === s.user_id;
-        const vBadge = Number(s.is_verified || 0) === 1
-          ? '<span class="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[9.5px] font-black">✓ Vérifiée</span>'
-          : (s.verification_status === 'pending'
-            ? '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[9.5px] font-black">⏳ En attente</span>'
-            : '<span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 text-[9.5px] font-bold">Standard</span>');
-        return '<button type="button" onclick="openGbShopDetail(&quot;' + escapeHtml(s.user_id) + '&quot;, null)" class="w-full p-3 rounded-xl border text-left transition cursor-pointer ' +
-          (active ? 'bg-orange-500/15 border-orange-500/60' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700') + '">' +
-          '<div class="flex items-center justify-between gap-2">' +
-            '<div class="flex items-center gap-2 min-w-0">' +
-              '<div class="relative w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
-                '<span>' + escapeHtml(String(s.shop_name || 'BT').slice(0, 2).toUpperCase()) + '</span>' +
-                (safeGbImg(s.shop_avatar_url) ? '<img src="' + safeGbImg(s.shop_avatar_url) + '" class="absolute inset-0 w-full h-full object-cover bg-white" onerror="this.hidden=true" />' : '') +
-              '</div>' +
-              '<div class="min-w-0">' +
-                '<div class="text-xs font-black text-white truncate">' + escapeHtml(s.shop_name || 'Boutique') + (Number(s.is_blocked || 0) === 1 ? ' 🚫' : '') + '</div>' +
-                '<div class="text-[10px] text-slate-400 truncate">' + escapeHtml(s.shop_category || 'Sans spécialité') + '</div>' +
-              '</div>' +
-            '</div>' +
-            vBadge +
-          '</div>' +
-          '<div class="mt-2 flex items-center justify-between text-[10px] text-slate-400">' +
-            '<span>⭐ ' + Number(s.avg_rating || 0).toFixed(1) + ' (' + Number(s.reviews_count || 0) + ') • ❤️ ' + Number(s.hearts_count || 0) + ' • 👥 ' + Number(s.followers_count || 0) + '</span>' +
-            '<span>📦 ' + Number(s.products_count || 0) + '</span>' +
-          '</div>' +
-        '</button>';
-      }).join('');
-    }
-    window.renderGbLeftList = renderGbLeftList;
-
-    async function openGbShopDetail(sellerId, requestId) {
-      gbState.selectedSellerId = sellerId;
-      gbState.selectedRequestId = requestId || null;
-      renderGbLeftList();
-      const pane = document.getElementById('gb-right-detail');
-      if (!pane) return;
-      pane.innerHTML = '<div class="py-16 text-center text-xs text-slate-400">Chargement du dossier complet 360° de la boutique...</div>';
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/detail?sellerId=' + encodeURIComponent(sellerId) + '&_t=' + Date.now());
-        const data = await res.json();
-        if (!data || !data.success) throw new Error((data && data.error) || 'Introuvable');
-        gbState.detail = data;
-        renderGbShopDetail(data);
-      } catch (err) {
-        pane.innerHTML = '<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
-      }
-    }
-    window.openGbShopDetail = openGbShopDetail;
-
-    function renderGbShopDetail(d) {
-      const pane = document.getElementById('gb-right-detail');
-      if (!pane) return;
-      const shop = d.shop || {};
-      const owner = d.owner || {};
-      const stats = d.stats || {};
-      const storage = d.storage || {};
-      const sub = d.subscription || null;
-      const products = Array.isArray(d.products) ? d.products : [];
-      const reviews = Array.isArray(d.reviews) ? d.reviews : [];
-      const team = Array.isArray(d.teamMembers) ? d.teamMembers : [];
-      const reqs = Array.isArray(d.verificationRequests) ? d.verificationRequests : [];
-      const msgs = Array.isArray(d.adminMessages) ? d.adminMessages : [];
-      const latestPendingReq = reqs.find(function(r) { return r.status === 'pending'; }) || reqs[0] || null;
-      const activeReqId = gbState.selectedRequestId || (latestPendingReq ? latestPendingReq.id : '');
-
-      const isVerified = Number(shop.is_verified || 0) === 1;
-      const isBlocked = Number(shop.is_blocked || 0) === 1;
-      const verifBadge = isVerified
-        ? '<span class="px-2.5 py-1 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[11px] font-black">✓ Boutique Vérifiée</span>'
-        : (shop.verification_status === 'pending'
-          ? '<span class="px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] font-black">⏳ Vérification en attente</span>'
-          : (shop.verification_status === 'rejected'
-            ? '<span class="px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[11px] font-black">✕ Refusée</span>'
-            : '<span class="px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 text-[11px] font-bold">Non vérifiée</span>'));
-
-      const usedMb = Number(storage.used_mb || 0);
-      const totalMb = Math.max(1, Number(storage.total_mb || 30));
-      const pctStorage = Math.min(100, Math.round((usedMb / totalMb) * 100));
-
-      let html = '';
-
-      // 1. Bannière + En-tête identité boutique
-      html += '<div class="rounded-2xl border border-slate-800 bg-slate-900/60 overflow-hidden">';
-      if (safeGbImg(shop.shop_banner_url)) {
-        html += '<div class="h-32 w-full relative overflow-hidden"><img src="' + safeGbImg(shop.shop_banner_url) + '" class="w-full h-full object-cover" /></div>';
-      }
-      html += '<div class="p-4 flex flex-wrap items-start justify-between gap-3">' +
-        '<div class="flex items-start gap-3 min-w-0">' +
-          '<div class="relative w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center text-lg font-black text-orange-400 shrink-0">' +
-            '<span>' + escapeHtml(String(shop.shop_name || 'BT').slice(0, 2).toUpperCase()) + '</span>' +
-            (safeGbImg(shop.shop_avatar_url) ? '<img src="' + safeGbImg(shop.shop_avatar_url) + '" class="absolute inset-0 w-full h-full object-cover bg-white" onerror="this.hidden=true" />' : '') +
-          '</div>' +
-          '<div class="min-w-0 space-y-1">' +
-            '<div class="flex flex-wrap items-center gap-2">' +
-              '<h3 class="text-base font-black text-white">' + escapeHtml(shop.shop_name || 'Boutique') + '</h3>' +
-              verifBadge +
-              (isBlocked ? '<span class="px-2.5 py-1 rounded-full bg-rose-600/30 text-rose-200 border border-rose-500/50 text-[11px] font-black">🚫 BOUTIQUE BLOQUÉE</span>' : '') +
-            '</div>' +
-            '<div class="text-xs text-orange-300 font-bold">Spécialité : ' + escapeHtml(shop.shop_category || 'Non définie') + '</div>' +
-            '<div class="text-[11px] text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">' +
-              '<span>📞 ' + escapeHtml(shop.shop_phone || owner.phone || '-') + '</span>' +
-              '<span>💬 WhatsApp : ' + escapeHtml(shop.shop_whatsapp || '-') + '</span>' +
-              '<span>✉️ ' + escapeHtml(shop.email || owner.email || '-') + '</span>' +
-              '<span>📍 ' + escapeHtml([shop.city, shop.country].filter(Boolean).join(', ') || '-') + '</span>' +
-            '</div>' +
-          '</div>' +
-        '</div>' +
-        '<div class="flex flex-wrap gap-1.5">' +
-          (isVerified ? '<button type="button" onclick="submitGbDecision(&quot;revoke&quot;)" class="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-bold cursor-pointer">Retirer badge vérifié</button>' : '') +
-          '<button type="button" onclick="toggleGbShopBlock()" class="px-3 py-1.5 rounded-xl ' + (isBlocked ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-rose-500/15 text-rose-300 border-rose-500/35') + ' border text-[11px] font-bold cursor-pointer">' +
-            (isBlocked ? '🔓 Débloquer boutique' : '🚫 Bloquer boutique') +
-          '</button>' +
-        '</div>' +
-      '</div>';
-
-      if (shop.shop_description || shop.terms_of_sale || shop.return_policy) {
-        html += '<div class="px-4 pb-4 pt-1 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] text-slate-300">' +
-          '<div><span class="text-[10px] font-black uppercase text-slate-500 block">Description</span>' + escapeHtml(shop.shop_description || '—') + '</div>' +
-          '<div><span class="text-[10px] font-black uppercase text-slate-500 block">Conditions de vente</span>' + escapeHtml(shop.terms_of_sale || '—') + '</div>' +
-          '<div><span class="text-[10px] font-black uppercase text-slate-500 block">Politique de retour</span>' + escapeHtml(shop.return_policy || '—') + '</div>' +
-        '</div>';
-      }
-      html += '</div>';
-
-      // 2. Note de la demande vendeur si présente
-      if (latestPendingReq && latestPendingReq.request_note) {
-        html += '<div class="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-xs space-y-1">' +
-          '<div class="font-black text-amber-300">📩 Note envoyée par le vendeur avec sa demande :</div>' +
-          '<p class="text-slate-200">' + escapeHtml(latestPendingReq.request_note) + '</p>' +
-        '</div>';
-      }
-
-      // 3. Grille Métriques complètes : Étoiles, Cœurs, Abonnés, Produits, Vues, Commandes/CA
-      html += '<div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">' +
-        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">⭐ Étoiles</div><div class="text-lg font-black text-amber-400">' + Number(stats.avg_rating || 0).toFixed(1) + ' / 5</div><div class="text-[10px] text-slate-400">' + Number(stats.reviews_count || 0) + ' avis</div></div>' +
-        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">❤️ Cœurs / Favoris</div><div class="text-lg font-black text-rose-400">' + Number(stats.hearts_count || 0) + '</div><div class="text-[10px] text-slate-400">Produits aimés</div></div>' +
-        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">👥 Abonnés</div><div class="text-lg font-black text-sky-400">' + Number(stats.followers_count || 0) + '</div><div class="text-[10px] text-slate-400">Suivent la boutique</div></div>' +
-        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">📦 Produits</div><div class="text-lg font-black text-white">' + products.length + '</div><div class="text-[10px] text-slate-400">' + Number(stats.total_views || 0) + ' vues</div></div>' +
-        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">🛒 Commandes</div><div class="text-lg font-black text-emerald-400">' + Number(stats.orders_count || 0) + '</div><div class="text-[10px] text-slate-400">' + Math.round(Number(stats.total_revenue || 0)).toLocaleString('fr-FR') + ' FCFA</div></div>' +
-        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">🤝 Collaborateurs</div><div class="text-lg font-black text-violet-400">' + team.length + '</div><div class="text-[10px] text-slate-400">Équipe active</div></div>' +
-      '</div>';
-
-      // 4. Compte Propriétaire : Stockage + Abonnement + Crédits IA
-      html += '<div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">' +
-        '<div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-1.5">' +
-          '<div class="text-[10px] font-black uppercase tracking-wider text-slate-400">👤 Compte Propriétaire</div>' +
-          '<div class="font-black text-white text-sm">' + escapeHtml(owner.name || 'Inconnu') + '</div>' +
-          '<div class="text-[11px] text-slate-300">Email : ' + escapeHtml(owner.email || '-') + '</div>' +
-          '<div class="text-[11px] text-slate-300">Tél : ' + escapeHtml(owner.phone || '-') + '</div>' +
-          '<div class="text-[11px] text-slate-400">' + escapeHtml([owner.school, owner.filiere, owner.country].filter(Boolean).join(' • ') || '-') + '</div>' +
-        '</div>' +
-        '<div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-2">' +
-          '<div class="flex items-center justify-between"><span class="text-[10px] font-black uppercase tracking-wider text-slate-400">💾 Stockage du compte</span><span class="text-[11px] font-black text-orange-400">' + pctStorage + '%</span></div>' +
-          '<div class="text-sm font-black text-white">' + usedMb.toFixed(2) + ' Mo / ' + totalMb.toFixed(0) + ' Mo</div>' +
-          '<div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden"><div class="h-full bg-gradient-to-r from-orange-500 to-amber-400" style="width:' + pctStorage + '%"></div></div>' +
-          '<div class="text-[10.5px] text-slate-400">Bienvenue : ' + Number(storage.welcome_mb || 30).toFixed(0) + ' Mo • Payé : ' + Number(storage.paid_mb || 0).toFixed(0) + ' Mo • Bonus : ' + Number(storage.bonus_mb || 0).toFixed(0) + ' Mo</div>' +
-        '</div>' +
-        '<div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-1.5">' +
-          '<div class="text-[10px] font-black uppercase tracking-wider text-slate-400">💳 Abonnement &amp; Crédits IA</div>' +
-          (sub
-            ? '<div class="font-black text-emerald-400 text-sm">' + escapeHtml(sub.plan_name || 'Abonnement actif') + ' (' + escapeHtml(sub.status || 'active') + ')</div>' +
-              '<div class="text-[11px] text-slate-300">' + Math.round(Number(sub.monthly_price || 0)).toLocaleString('fr-FR') + ' ' + escapeHtml(sub.currency || 'FCFA') + ' / mois • ' + Number(sub.total_storage_mb || 0).toFixed(0) + ' Mo</div>' +
-              '<div class="text-[10.5px] text-slate-400">Début : ' + escapeHtml(String(sub.start_date || '').slice(0, 10)) + (sub.end_date ? ' • Fin : ' + escapeHtml(String(sub.end_date).slice(0, 10)) : '') + '</div>'
-            : '<div class="font-bold text-slate-300">Plan Gratuit (aucun abonnement payant actif)</div>') +
-          '<div class="text-[11px] text-violet-300 font-bold pt-1">🤖 Crédits IA : ' + Number(d.aiCredits || 0).toLocaleString('fr-FR') + ' crédits</div>' +
-        '</div>' +
-      '</div>';
-
-      // 5. ZONE DÉCISION ADMIN : ACCEPTER / REFUSER AVEC JUSTIFICATION OBLIGATOIRE + CHOIX DU CANAL
-      html += '<div class="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-[#11192e] border border-orange-500/35 space-y-3 text-xs">' +
-        '<div class="flex flex-wrap items-center justify-between gap-2">' +
-          '<h4 class="text-sm font-black text-white">⚖️ Décision de Vérification (Acceptation / Refus)</h4>' +
-          '<div class="flex flex-wrap gap-1.5 text-[10.5px]">' +
-            '<button type="button" onclick="setGbQuickJustif(&quot;Félicitations ! Votre boutique respecte tous les critères de qualité et de confiance StudyCloud. Votre badge vérifié est activé.&quot;)" class="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 cursor-pointer">+ Modèle acceptation</button>' +
-            '<button type="button" onclick="setGbQuickJustif(&quot;Votre demande a été refusée car certaines informations de la boutique (description, visuels ou produits) doivent être complétées avant certification.&quot;)" class="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-300 cursor-pointer">+ Modèle refus</button>' +
-          '</div>' +
-        '</div>' +
-        '<input type="hidden" id="gb-active-req-id" value="' + escapeHtml(activeReqId) + '" />' +
-        '<div>' +
-          '<label class="block font-bold text-slate-300 mb-1">Justification obligatoire (pour acceptation ou refus) *</label>' +
-          '<textarea id="gb-decision-justif" rows="3" placeholder="Expliquez clairement au vendeur la raison de votre acceptation ou de votre refus..." class="w-full rounded-xl bg-slate-950 border border-slate-700 p-3 text-xs text-white outline-none focus:border-orange-500">' + escapeHtml(shop.verification_justification || '') + '</textarea>' +
-        '</div>' +
-        '<div class="space-y-1.5">' +
-          '<div class="font-bold text-slate-300">Choisir où envoyer la notification au vendeur :</div>' +
-          '<div class="flex flex-wrap gap-2">' +
-            '<label class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 cursor-pointer"><input type="radio" name="gb_decision_channel" value="both" checked class="accent-orange-500" /> <span>📩 Email + 🔔 Dans l’application</span></label>' +
-            '<label class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 cursor-pointer"><input type="radio" name="gb_decision_channel" value="app" class="accent-orange-500" /> <span>🔔 Dans l’application seulement</span></label>' +
-            '<label class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 cursor-pointer"><input type="radio" name="gb_decision_channel" value="email" class="accent-orange-500" /> <span>✉️ Par Email seulement</span></label>' +
-          '</div>' +
-        '</div>' +
-        '<div class="flex flex-wrap items-center gap-2 pt-1">' +
-          '<button type="button" id="gb-btn-approve" onclick="submitGbDecision(&quot;approved&quot;)" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer">✅ Accepter &amp; Certifier la boutique</button>' +
-          '<button type="button" id="gb-btn-reject" onclick="submitGbDecision(&quot;rejected&quot;)" class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black cursor-pointer">❌ Refuser la demande</button>' +
-        '</div>' +
-      '</div>';
-
-      // 6. MESSAGE PERSONNEL DIRECT AU VENDEUR (EMAIL / APP / LES DEUX)
-      html += '<div class="p-4 rounded-2xl bg-slate-900/80 border border-violet-500/35 space-y-3 text-xs">' +
-        '<h4 class="text-sm font-black text-violet-300">✉️ Envoyer un message personnel au propriétaire</h4>' +
-        '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">' +
-          '<input id="gb-msg-subject" placeholder="Objet du message (ex: Conseil pour votre boutique)" class="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-violet-500" />' +
-          '<select id="gb-msg-channel" class="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white font-bold outline-none">' +
-            '<option value="both">📩 Par Email + 🔔 Dans l’application</option>' +
-            '<option value="app">🔔 Dans l’application seulement</option>' +
-            '<option value="email">✉️ Par Email seulement</option>' +
-          '</select>' +
-        '</div>' +
-        '<textarea id="gb-msg-body" rows="3" placeholder="Écrivez votre message personnel au vendeur..." class="w-full rounded-xl bg-slate-950 border border-slate-700 p-3 text-xs text-white outline-none focus:border-violet-500"></textarea>' +
-        '<div class="flex justify-end">' +
-          '<button type="button" id="gb-btn-send-msg" onclick="sendGbPersonalMessage()" class="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-black cursor-pointer">Envoyer le message personnel</button>' +
-        '</div>' +
-      '</div>';
-
-      // 7. CONTENU COMPLET DE LA BOUTIQUE (TOUS SES PRODUITS + AVIS ASSOCIÉS PAR PRODUIT)
-      const reviewsByProduct = {};
-      reviews.forEach(function(rv) {
-        const pid = String(rv.product_id || '');
-        if (!reviewsByProduct[pid]) reviewsByProduct[pid] = [];
-        reviewsByProduct[pid].push(rv);
-      });
-      const reportedReviews = reviews.filter(function(rv) { return Number(rv.is_reported || 0) === 1; });
-
-      const renderGbReviewItem = function(rv, showProductTitle) {
-        const isRep = Number(rv.is_reported || 0) === 1;
-        const stars = '★'.repeat(Math.max(1, Math.min(5, Number(rv.rating || 5))));
-        return '<div class="p-2.5 rounded-xl ' + (isRep ? 'bg-rose-950/40 border border-rose-500/45' : 'bg-slate-950 border border-slate-800') + ' space-y-1">' +
-          '<div class="flex items-center justify-between gap-2">' +
-            '<div class="flex items-center gap-1.5 flex-wrap">' +
-              '<span class="font-bold text-amber-400">' + stars + '</span>' +
-              '<span class="font-bold text-white text-[11px]">' + escapeHtml(rv.user_name || 'Client') + '</span>' +
-              (isRep ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9.5px] font-black">🚩 SIGNALÉ</span>' : '') +
-            '</div>' +
-            '<div class="flex items-center gap-2 shrink-0">' +
-              '<span class="text-[10px] text-slate-500">' + escapeHtml(String(rv.created_at || '').slice(0, 10)) + '</span>' +
-              '<button type="button" onclick="deleteGbReview(&quot;' + escapeHtml(rv.id) + '&quot;)" class="px-2 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[10px] font-bold cursor-pointer" title="Supprimer cet avis">🗑️ Supprimer</button>' +
-            '</div>' +
-          '</div>' +
-          (showProductTitle && rv.product_title ? '<div class="text-[10px] text-orange-300 font-bold">📦 ' + escapeHtml(rv.product_title) + '</div>' : '') +
-          '<div class="text-[11px] text-slate-200 leading-relaxed">' + escapeHtml(rv.comment || '(Sans commentaire)') + '</div>' +
-          (isRep && rv.report_reason ? '<div class="text-[10px] text-rose-300 font-semibold">Motif signalement vendeur : ' + escapeHtml(rv.report_reason) + '</div>' : '') +
-          (rv.seller_reply ? '<div class="p-2 rounded-lg bg-orange-500/10 border border-orange-500/25 text-[10.5px] text-orange-200 mt-1"><span class="font-black text-orange-400">Réponse boutique :</span> ' + escapeHtml(rv.seller_reply) + '</div>' : '') +
-        '</div>';
-      };
-
-      html += '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3 text-xs">' +
-        '<div class="flex flex-wrap items-center justify-between gap-2">' +
-          '<h4 class="text-sm font-black text-white">📦 Produits de la boutique &amp; avis associés (' + products.length + ' produit' + (products.length > 1 ? 's' : '') + ')</h4>' +
-          (reportedReviews.length > 0 ? '<span class="px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10.5px] font-black">🚩 ' + reportedReviews.length + ' avis signalé(s)</span>' : '') +
-        '</div>';
-      if (products.length === 0) {
-        html += '<div class="py-6 text-center text-slate-400">Cette boutique n’a encore publié aucun produit.</div>';
-      } else {
-        html += '<div class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">' +
-          products.map(function(p) {
-            const pRevs = reviewsByProduct[String(p.id)] || [];
-            const pAvg = pRevs.length > 0 ? (pRevs.reduce(function(acc, r) { return acc + Number(r.rating || 0); }, 0) / pRevs.length).toFixed(1) : null;
-            const pReported = pRevs.filter(function(r) { return Number(r.is_reported || 0) === 1; }).length;
-            return '<div class="p-3 rounded-xl bg-slate-950/90 border ' + (pReported > 0 ? 'border-rose-500/45' : 'border-slate-800') + ' space-y-2">' +
-              '<div class="flex items-center gap-2.5">' +
-                '<div class="w-12 h-12 rounded-lg bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center text-xs font-bold text-slate-500">' +
-                  (safeGbImg(p.image) ? '<img src="' + safeGbImg(p.image) + '" class="w-full h-full object-cover" />' : '📦') +
-                '</div>' +
-                '<div class="min-w-0 flex-1">' +
-                  '<div class="font-bold text-white truncate">' + escapeHtml(p.title) + '</div>' +
-                  '<div class="flex items-center gap-2 flex-wrap">' +
-                    '<span class="text-[11px] font-black text-orange-400">' + escapeHtml(p.price || '0 FCFA') + '</span>' +
-                    (pAvg ? '<span class="text-[10.5px] font-black text-amber-400">★ ' + pAvg + ' (' + pRevs.length + ' avis)</span>' : '<span class="text-[10px] text-slate-500">Aucun avis</span>') +
-                    (pReported > 0 ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9.5px] font-black">🚩 ' + pReported + '</span>' : '') +
-                  '</div>' +
-                  '<div class="text-[10px] text-slate-400 truncate">Stock: ' + Number(p.stock_qty || 0) + ' • 👁 ' + Number(p.views || 0) + ' • Ventes: ' + Number(p.sales || 0) + '</div>' +
-                '</div>' +
-              '</div>' +
-              (pRevs.length > 0
-                ? '<details class="pt-1 border-t border-slate-800/80"' + (pReported > 0 ? ' open' : '') + '>' +
-                    '<summary class="cursor-pointer text-[11px] font-bold text-sky-300 hover:text-sky-200 select-none">💬 Voir les ' + pRevs.length + ' avis sur ce produit</summary>' +
-                    '<div class="space-y-1.5 mt-2">' + pRevs.map(function(rv) { return renderGbReviewItem(rv, false); }).join('') + '</div>' +
-                  '</details>'
-                : '') +
-            '</div>';
-          }).join('') +
-        '</div>';
-      }
-      html += '</div>';
-
-      // 8. AVIS CLIENTS (TOUS / SIGNALÉS + MODÉRATION) + HISTORIQUE MESSAGES
-      const onlyReported = Boolean(gbState.reviewsOnlyReported);
-      const visibleReviews = onlyReported ? reportedReviews : reviews;
-      html += '<div class="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">' +
-        '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5">' +
-          '<div class="flex flex-wrap items-center justify-between gap-2">' +
-            '<h4 class="text-sm font-black text-white">⭐ Avis clients de la boutique (' + reviews.length + ')</h4>' +
-            '<div class="flex items-center gap-1">' +
-              '<button type="button" onclick="setGbReviewFilter(false)" class="px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer ' + (!onlyReported ? 'bg-orange-500 text-white' : 'bg-slate-800 text-slate-300') + '">Tous (' + reviews.length + ')</button>' +
-              '<button type="button" onclick="setGbReviewFilter(true)" class="px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer ' + (onlyReported ? 'bg-rose-600 text-white' : 'bg-slate-800 text-rose-300') + '">🚩 Signalés (' + reportedReviews.length + ')</button>' +
-            '</div>' +
-          '</div>' +
-          '<div class="space-y-2 max-h-72 overflow-y-auto pr-1">' +
-            (visibleReviews.length === 0
-              ? '<div class="text-slate-400 py-4 text-center">' + (onlyReported ? 'Aucun avis signalé sur cette boutique.' : 'Aucun avis client.') + '</div>'
-              : visibleReviews.slice(0, 40).map(function(rv) { return renderGbReviewItem(rv, true); }).join('')) +
-          '</div>' +
-        '</div>' +
-        '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2">' +
-          '<h4 class="text-sm font-black text-white">📜 Historique décisions &amp; messages envoyés (' + msgs.length + ')</h4>' +
-          '<div class="space-y-2 max-h-72 overflow-y-auto">' +
-            (msgs.length === 0
-              ? '<div class="text-slate-400 py-4 text-center">Aucun message envoyé pour l’instant.</div>'
-              : msgs.map(function(m) {
-                  return '<div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-0.5">' +
-                    '<div class="flex items-center justify-between gap-2"><span class="font-bold text-white">' + escapeHtml(m.title) + '</span><span class="text-[10px] text-slate-500">' + escapeHtml(String(m.created_at || '').slice(0, 16).replace('T', ' ')) + '</span></div>' +
-                    '<div class="text-[11px] text-slate-300">' + escapeHtml(m.message) + '</div>' +
-                    '<div class="text-[10px] text-slate-500">Canal : ' + escapeHtml(m.delivery_channel || 'both') + (m.email_sent ? ' • Email envoyé ✓' : '') + '</div>' +
-                  '</div>';
-                }).join('')) +
-          '</div>' +
-        '</div>' +
-      '</div>';
-
-      pane.innerHTML = html;
-    }
-
-    function setGbReviewFilter(onlyRep) {
-      gbState.reviewsOnlyReported = Boolean(onlyRep);
-      if (gbState.detail) renderGbShopDetail(gbState.detail);
-    }
-    window.setGbReviewFilter = setGbReviewFilter;
-
-    async function deleteGbReview(reviewId) {
-      if (!reviewId) return;
-      if (!confirm('Supprimer définitivement cet avis client ?')) return;
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/delete-review', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reviewId: reviewId }),
-        });
-        const data = await res.json();
-        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur suppression');
-        showToast('🗑️ Avis supprimé avec succès.');
-        if (gbState.selectedSellerId) {
-          await openGbShopDetail(gbState.selectedSellerId, gbState.selectedRequestId);
-        }
-      } catch (err) {
-        showToast('⚠️ ' + (err.message || String(err)));
-      }
-    }
-    window.deleteGbReview = deleteGbReview;
-
-    function setGbQuickJustif(txt) {
-      const el = document.getElementById('gb-decision-justif');
-      if (el) el.value = txt;
-    }
-    window.setGbQuickJustif = setGbQuickJustif;
-
-    async function submitGbDecision(decision) {
-      if (!gbState.selectedSellerId) return;
-      const justifEl = document.getElementById('gb-decision-justif');
-      const justification = String((justifEl && justifEl.value) || '').trim();
-      if ((decision === 'approved' || decision === 'rejected') && !justification) {
-        showToast('⚠️ Veuillez saisir une justification obligatoire avant de valider ou refuser.');
-        if (justifEl) justifEl.focus();
-        return;
-      }
-      const checkedRadio = document.querySelector('input[name="gb_decision_channel"]:checked');
-      const channel = checkedRadio ? checkedRadio.value : 'both';
-      const reqId = (document.getElementById('gb-active-req-id') && document.getElementById('gb-active-req-id').value) || '';
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/decision', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sellerId: gbState.selectedSellerId,
-            requestId: reqId,
-            decision: decision,
-            justification: justification || 'Badge vérifié retiré par l’administration.',
-            channel: channel,
-          }),
-        });
-        const data = await res.json();
-        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur serveur');
-        showToast(
-          (decision === 'approved' ? '✅ Boutique certifiée ! ' : decision === 'rejected' ? '❌ Demande refusée. ' : 'ℹ️ Badge retiré. ') +
-          (data.inAppSent ? 'Notif App ✓ ' : '') +
-          (data.emailSent ? 'Email envoyé ✓' : (channel === 'app' ? '' : (data.emailError ? '(Email non configuré: ' + data.emailError + ')' : '')))
-        );
-        await loadGestionBoutiques(true);
-      } catch (err) {
-        showToast('⚠️ ' + (err.message || String(err)));
-      }
-    }
-    window.submitGbDecision = submitGbDecision;
-
-    async function sendGbPersonalMessage() {
-      if (!gbState.selectedSellerId) return;
-      const subj = String((document.getElementById('gb-msg-subject') && document.getElementById('gb-msg-subject').value) || '').trim();
-      const msg = String((document.getElementById('gb-msg-body') && document.getElementById('gb-msg-body').value) || '').trim();
-      const channel = (document.getElementById('gb-msg-channel') && document.getElementById('gb-msg-channel').value) || 'both';
-      if (!msg) {
-        showToast('⚠️ Veuillez rédiger votre message personnel.');
-        return;
-      }
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/message', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sellerId: gbState.selectedSellerId,
-            subject: subj || 'Message de l’Administration StudyCloud',
-            message: msg,
-            channel: channel,
-          }),
-        });
-        const data = await res.json();
-        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur envoi');
-        showToast('✅ Message envoyé ! ' + (data.inAppSent ? 'App ✓ ' : '') + (data.emailSent ? 'Email ✓' : ''));
-        if (document.getElementById('gb-msg-body')) document.getElementById('gb-msg-body').value = '';
-        if (document.getElementById('gb-msg-subject')) document.getElementById('gb-msg-subject').value = '';
-        await openGbShopDetail(gbState.selectedSellerId, gbState.selectedRequestId);
-      } catch (err) {
-        showToast('⚠️ ' + (err.message || String(err)));
-      }
-    }
-    window.sendGbPersonalMessage = sendGbPersonalMessage;
-
-    async function toggleGbShopBlock() {
-      if (!gbState.selectedSellerId) return;
-      const isCurrentlyBlocked = Number(gbState.detail && gbState.detail.shop && gbState.detail.shop.is_blocked || 0) === 1;
-      const reason = isCurrentlyBlocked ? '' : (window.prompt('Motif du blocage de la boutique :', 'Non-respect des conditions StudyMarket') || '');
-      if (!isCurrentlyBlocked && !reason) return;
-      try {
-        const res = await fetch('/api/admin/gestion-boutiques/toggle-block', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sellerId: gbState.selectedSellerId, reason: reason }),
-        });
-        const data = await res.json();
-        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur');
-        showToast(data.blocked ? '🚫 Boutique bloquée.' : '🔓 Boutique débloquée.');
-        await loadGestionBoutiques(true);
-      } catch (err) {
-        showToast('⚠️ ' + (err.message || String(err)));
-      }
-    }
-    window.toggleGbShopBlock = toggleGbShopBlock;
-
-    // Précharger le badge des demandes de vérification en attente au démarrage du dashboard
-    setTimeout(function() {
-      fetch('/api/admin/gestion-boutiques/list?_t=' + Date.now())
-        .then(function(r) { return r.json(); })
-        .then(function(d) { if (d && d.success) updateGbSidebarBadge(Number(d.pendingCount || 0)); })
-        .catch(function() {});
-    }, 1800);
 
     window.addEventListener('focus', () => {
       smartAutoRefresh();
@@ -33385,23 +27259,20 @@ self.addEventListener('fetch', (event) => {
       });
     }
 
-    // Avatars officiels par défaut StudyCloud (Étudiant & Professionnel)
+    // Avatars officiels légers StudyCloud (SVG ultra-rapide, zéro base64 lourd)
     if (request.method === 'GET' && (
       path === '/default-avatar/pro.jpg' ||
       path === '/default-avatar/student.jpg' ||
       /^\/assets\/(pro|student)-(logo|avatar)/i.test(path)
     )) {
       const isPro = /pro/i.test(path);
-      const b64 = isPro ? "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCALgAuADASIAAhEBAxEB/8QAHgABAAIBBQEBAAAAAAAAAAAAAAgJBwIDBQYKBAH/xABmEAABAwMCAgQHCAwICgYGCwAAAgMEAQUGBwgREgkTIjIUITFCUmJyIzNBUWGBgqEVNENEU3FzkZKiscEWJFRjZIOywhcYJTV0k5Sz0fAmNleV4fEnOHV2tNIZVVZlhIWWo6TT1P/EABcBAQEBAQAAAAAAAAAAAAAAAAACAwH/xAAbEQEBAQEAAwEAAAAAAAAAAAAAAhIBETJCMf/aAAwDAQACEQMRAD8AtTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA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" : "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";
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return new Response(bytes, {
+      const bg1 = isPro ? '#16242E' : '#ea580c';
+      const bg2 = isPro ? '#0f172a' : '#f97316';
+      const label = isPro ? 'PRO' : 'SC';
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg1}"/><stop offset="100%" stop-color="${bg2}"/></linearGradient></defs><rect width="128" height="128" rx="32" fill="url(#g)"/><text x="64" y="76" text-anchor="middle" font-family="system-ui,sans-serif" font-size="38" font-weight="800" fill="#ffffff">${label}</text></svg>`;
+      return new Response(svg, {
         status: 200,
-        headers: {
-          'Content-Type': 'image/jpeg',
-          'Cache-Control': 'public, max-age=604800'
-        }
+        headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff' }
       });
     }
 
@@ -33447,7 +27318,7 @@ self.addEventListener('fetch', (event) => {
         (path.startsWith('/api/storage/file/') && request.method === 'GET') ||
         ((path === '/api/user/storage/upgrade-request' || path === '/api/user/storage/delete-history-item') && request.method === 'POST') ||
         ((path === '/api/user/storage/upgrade-requests' || path === '/api/user/purchases-history' || path === '/api/user/subscriptions') && request.method === 'GET') ||
-        ((path.startsWith('/api/payment-methods/image/') || path === '/api/company-profile' || path === '/api/subscription-plans') && request.method === 'GET');
+        ((path === '/api/company-profile' || path === '/api/subscription-plans') && request.method === 'GET');
 
       if (path.startsWith('/api/') && !isPublicOrUserApiRoute) {
         const adminBlocked = await requireAdminRequestGuard(request, url, env);
@@ -33517,6 +27388,17 @@ self.addEventListener('fetch', (event) => {
       ) {
         return await handleAiHubRoutes(request, path, url, origin, db, env);
       }
+      // INTERCEPTION RAPIDE : VEILLE DES APPLICATIONS STUDYCLOUD (/api/admin/apps-monitor)
+      if (request.method === 'GET' && path === '/api/admin/apps-monitor') {
+        const adminBlocked = await requireAdminRequestGuard(request, url, env);
+        if (adminBlocked) return adminBlocked;
+        const period = String(url.searchParams.get('period') || 'all').trim().toLowerCase();
+        const payload = await buildAppsMonitorPayload(db, period);
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: adminJsonHeaders(url)
+        });
+      }
       // ----------------------------------------------------------------------
       // ROUTE GET : /api/storage/file/* (Téléchargement / Affichage Fichiers & Reçus R2)
       // ----------------------------------------------------------------------
@@ -33536,7 +27418,6 @@ self.addEventListener('fetch', (event) => {
           });
         }
         const isPublicDashAsset =
-          key.startsWith('payment-methods/') ||
           key.startsWith('dkd-store/') ||
           key.startsWith('dkd-store-logos/') ||
           key.startsWith('dkd-store-promo-images/') ||
@@ -33604,98 +27485,20 @@ self.addEventListener('fetch', (event) => {
       }
 
       // ----------------------------------------------------------------------
-      // ROUTE POST : /api/user/storage/upgrade-request
+      // PAIEMENTS MANUELS SUPPRIMÉS : /api/user/storage/upgrade-request*
       // ----------------------------------------------------------------------
       if (request.method === 'POST' && path === '/api/user/storage/upgrade-request') {
-        const body = await request.json().catch(() => ({}));
-        const userId = await resolveAuthenticatedDashboardUserId(url.searchParams.get('userId') || request.headers.get('x-user-id') || body.userId);
-        if (!userId) {
-          return new Response(JSON.stringify({ success: false, error: 'Authentification requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) } });
-        }
-
-        const requestId = 'REQ_' + Math.random().toString(36).substring(2, 10).toUpperCase();
-        const packId = body.packId || 'custom';
-        const packName = body.packName || 'Pack Personnalisé';
-        const additionalMb = Number(body.additionalMb || 1024);
-        const additionalWords = Number(body.additionalWords || 100000);
-        const contactPhone = body.contactPhone || body.userPhone || '';
-        const userWhatsapp = body.whatsappNumber || body.userWhatsapp || '';
-        const rawNotes = body.notes || '';
-        const notes = [rawNotes, userWhatsapp ? `WhatsApp: ${userWhatsapp}` : ''].filter(Boolean).join(' | ');
-        const userName = body.userName || '';
-        const userEmail = body.userEmail || '';
-        const pricePaid = Number(body.pricePaid || body.price || 0);
-        const currency = body.currency || 'FCFA';
-        const paymentMethod = body.paymentMethod || 'Wave / Orange / Moov / MTN';
-        const paymentReference = body.paymentReference || '';
-        const receiptImageUrl = body.receiptImageUrl || body.receiptUrl || '';
-        const receiptR2Key = body.receiptR2Key || (receiptImageUrl ? `storage-receipts/${userId}/recu_${requestId}.jpg` : '');
-
-        const storageDisplay = body.storageDisplay || (additionalMb >= 1024 ? `${(additionalMb / 1024).toFixed(additionalMb % 1024 === 0 ? 0 : 1)} Go (${additionalMb} Mo)` : `${additionalMb} Mo`);
-        const priceDisplay = body.priceDisplay || `${pricePaid} ${currency}`;
-        const billingCycle = body.billingCycle || 'annual';
-        const requestType = body.requestType || (body.isRenewal || (packName && packName.toLowerCase().includes('renouvellement')) ? 'renewal' : 'upgrade');
-
-        let finalReceiptUrl = receiptImageUrl;
-        if (receiptImageUrl && receiptImageUrl.startsWith('data:') && bucket) {
-          try {
-            const mimeMatch = receiptImageUrl.match(/^data:([^;]+);base64,/);
-            const contentType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-            const base64Content = receiptImageUrl.replace(/^data:[^;]+;base64,/, '');
-            const binStr = atob(base64Content);
-            const bytes = new Uint8Array(binStr.length);
-            for (let i = 0; i < binStr.length; i++) {
-              bytes[i] = binStr.charCodeAt(i);
-            }
-            await bucket.put(receiptR2Key, bytes.buffer, { httpMetadata: { contentType } });
-            finalReceiptUrl = `${url.origin}/api/storage/file/${encodeURIComponent(receiptR2Key)}`;
-          } catch (imgErr) {
-            console.warn('Erreur R2 reçu:', imgErr);
-          }
-        }
-
-        await safeRun(db, `
-          INSERT INTO storage_upgrade_requests (
-            id, user_id, user_name, user_phone, user_email, pack_id, pack_name,
-            additional_mb, additional_words, price_paid, currency, payment_method, payment_reference,
-            receipt_image_url, receipt_r2_key, contact_phone, user_whatsapp,
-            storage_display, price_display, billing_cycle, notes, request_type, status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        `, [
-          requestId, userId, userName, contactPhone, userEmail, packId, packName,
-          additionalMb, additionalWords, pricePaid, currency, paymentMethod, paymentReference,
-          finalReceiptUrl, receiptR2Key, contactPhone, userWhatsapp,
-          storageDisplay, priceDisplay, billingCycle, notes, requestType
-        ]);
-
         return new Response(JSON.stringify({
-          success: true,
-          message: 'Demande enregistrée avec succès',
-          requestId
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-        });
+          success: false,
+          error: 'Les demandes de paiement manuel ont été définitivement désactivées. Utilisez le paiement sécurisé Paystack.'
+        }), { status: 410, headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) } });
       }
-
-      // ----------------------------------------------------------------------
-      // ROUTE GET : /api/user/storage/upgrade-requests
-      // ----------------------------------------------------------------------
       if (request.method === 'GET' && path === '/api/user/storage/upgrade-requests') {
         const userId = await resolveAuthenticatedDashboardUserId(url.searchParams.get('userId') || request.headers.get('x-user-id'));
         if (!userId) {
           return new Response(JSON.stringify({ success: false, error: 'Authentification requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) } });
         }
-        await ensureStorageTables(db);
-        const includeDeleted = url.searchParams.get('includeDeleted') === 'true';
-        const query = `SELECT * FROM storage_upgrade_requests WHERE user_id = ? ORDER BY created_at DESC`;
-        const reqs = await safeQuery(db, query, [userId], { results: [] });
-        const list = (reqs && reqs.results) ? reqs.results : [];
-        const filtered = includeDeleted ? list : list.filter(r => !r.user_deleted_at);
-        return new Response(JSON.stringify({
-          success: true,
-          requests: filtered
-        }), {
+        return new Response(JSON.stringify({ success: true, requests: [] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
         });
@@ -34043,429 +27846,6 @@ self.addEventListener('fetch', (event) => {
       }
 
       // ----------------------------------------------------------------------
-      // ROUTE POST : /api/storage-requests/approve (CONFIRMATION AVEC DATES ET DÉLAI DE BLOCAGE)
-      // ----------------------------------------------------------------------
-      if (request.method === 'POST' && path === '/api/storage-requests/approve') {
-        const body = await request.json().catch(() => ({}));
-        const requestId = body.requestId;
-        if (!requestId) {
-          return new Response(JSON.stringify({ success: false, error: 'requestId requis' }), { status: 400, headers: corsHeaders(origin) });
-        }
-
-        const reqRow = await safeFirst(db, `SELECT * FROM storage_upgrade_requests WHERE id = ?`, [requestId]);
-        if (!reqRow) {
-          return new Response(JSON.stringify({ success: false, error: 'Demande introuvable' }), { status: 404, headers: corsHeaders(origin) });
-        }
-
-        const userId = reqRow.user_id;
-        const addMb = Number(body.allocatedMb !== undefined ? body.allocatedMb : (reqRow.additional_mb || 1024));
-        const pricePaid = Number(body.pricePaid !== undefined ? body.pricePaid : (reqRow.price_paid || 0));
-        const startDate = body.startDate || new Date().toISOString();
-        const endDate = body.endDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-        const gracePeriodDays = Number(body.gracePeriodDays || 5);
-
-        // 1. Marquer la demande approuvée avec dates et délai configurés
-        await safeRun(db, `
-          UPDATE storage_upgrade_requests 
-          SET status = 'approved', 
-              confirmed_start_date = ?, 
-              confirmed_end_date = ?, 
-              grace_period_days = ?, 
-              updated_at = CURRENT_TIMESTAMP 
-          WHERE id = ?
-        `, [startDate, endDate, gracePeriodDays, requestId]);
-
-        // 2. Allouer le stockage à l'utilisateur dans user_storage_quotas
-        const currentQuota = await safeFirst(db, `SELECT * FROM user_storage_quotas WHERE user_id = ?`, [userId]);
-        const currentPaid = currentQuota ? Number(currentQuota.paid_total_mb || 0) : 0;
-        const isRenewalReq = (reqRow.request_type === 'renewal') || (reqRow.pack_name && reqRow.pack_name.toLowerCase().includes('renouvellement'));
-        let newPaid = currentPaid + addMb;
-        if (isRenewalReq && (body.allocatedMb === undefined || body.allocatedMb === 0)) {
-          newPaid = currentPaid > 0 ? currentPaid : addMb;
-        }
-        const wTotal = currentQuota ? Number(currentQuota.welcome_total_mb || 30) : 30;
-
-        await safeRun(db, `
-          INSERT INTO user_storage_quotas (user_id, welcome_total_mb, welcome_r2_mb, welcome_d1_mb, paid_total_mb, paid_r2_mb, paid_d1_mb, plan_name, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 'payant', CURRENT_TIMESTAMP)
-          ON CONFLICT(user_id) DO UPDATE SET
-            paid_total_mb = excluded.paid_total_mb,
-            paid_r2_mb = excluded.paid_r2_mb,
-            paid_d1_mb = excluded.paid_d1_mb,
-            plan_name = 'payant',
-            updated_at = CURRENT_TIMESTAMP
-        `, [userId, wTotal, Math.round(wTotal/3), Math.round(wTotal*2/3), newPaid, Math.round(newPaid/2), Math.round(newPaid/2)]);
-
-        // 3. Créer ou activer la souscription dans user_subscriptions
-        const subId = 'sub_' + Math.random().toString(36).substring(2, 10);
-        const subData = {
-          id: subId,
-          user_id: userId,
-          user_name: reqRow.user_name || '',
-          user_phone: reqRow.user_phone || '',
-          user_email: reqRow.user_email || '',
-          plan_name: reqRow.pack_name || 'Pack Stockage',
-          total_storage_mb: wTotal + newPaid,
-          monthly_price: pricePaid,
-          currency: reqRow.currency || 'FCFA',
-          status: 'active',
-          start_date: startDate,
-          end_date: endDate,
-          grace_period_days: gracePeriodDays,
-          request_id: requestId,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString()
-        };
-
-        // 3. Marquer les anciens abonnements actifs comme 'renewed'
-        await safeRun(db, `
-          UPDATE user_subscriptions 
-          SET status = 'renewed', updated_at = CURRENT_TIMESTAMP 
-          WHERE user_id = ? AND status = 'active'
-        `, [userId]);
-
-        await safeRun(db, `
-          INSERT INTO user_subscriptions (id, user_id, user_name, user_phone, user_email, plan_name, total_storage_mb, monthly_price, currency, status, start_date, end_date, grace_period_days, request_id, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, [
-          subData.id, subData.user_id, subData.user_name, subData.user_phone, subData.user_email,
-          subData.plan_name, subData.total_storage_mb, subData.monthly_price, subData.currency,
-          subData.status, subData.start_date, subData.end_date, subData.grace_period_days,
-          subData.request_id, subData.created_at, subData.updated_at
-        ]);
-
-        // 4. Enregistrer immédiatement l'achat dans user_purchases_history
-        const purchaseId = 'PUR_' + Math.random().toString(36).substring(2, 10).toUpperCase();
-        try {
-          await safeRun(db, `
-            INSERT INTO user_purchases_history (
-              id, user_id, user_name, user_phone, user_email, pack_name,
-              storage_bought_mb, total_storage_mb, price_paid, currency,
-              payment_method, payment_reference, billing_cycle, renewal_date,
-              status, purchased_at, confirmed_at, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, CURRENT_TIMESTAMP)
-          `, [
-            purchaseId, userId, reqRow.user_name || '', reqRow.user_phone || '', reqRow.user_email || '',
-            reqRow.pack_name || 'Pack Stockage', addMb, wTotal + newPaid, pricePaid, reqRow.currency || 'FCFA',
-            reqRow.payment_method || 'Mobile Money', reqRow.payment_reference || reqRow.id || '',
-            reqRow.billing_cycle || 'monthly', endDate, startDate, startDate
-          ]);
-        } catch (e) {}
-
-        return new Response(JSON.stringify({
-          success: true,
-          requestId,
-          userId,
-          newPaidTotalMb: newPaid,
-          subscription: subData,
-          message: 'Abonnement confirmé et stockage alloué avec succès'
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-        });
-      }
-
-      // ----------------------------------------------------------------------
-      // ROUTE POST : /api/storage-requests/reject
-      // ----------------------------------------------------------------------
-      if (request.method === 'POST' && path === '/api/storage-requests/reject') {
-        const body = await request.json().catch(() => ({}));
-        const requestId = body.requestId;
-        const reason = body.reason || 'Paiement non confirmé';
-        if (!requestId) {
-          return new Response(JSON.stringify({ success: false, error: 'requestId requis' }), { status: 400, headers: corsHeaders(origin) });
-        }
-
-        await safeRun(db, `UPDATE storage_upgrade_requests SET status = 'rejected', admin_notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [reason, requestId]);
-
-        return new Response(JSON.stringify({ success: true, requestId, message: 'Demande rejetée' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-        });
-      }
-
-      // ----------------------------------------------------------------------
-      // ROUTE POST : /api/ai-requests/approve (Validation & Attribution de Crédits IA)
-      // ----------------------------------------------------------------------
-      if (request.method === 'POST' && path === '/api/ai-requests/approve') {
-        const body = await request.json().catch(() => ({}));
-        const requestId = body.requestId;
-        const startDate = body.startDate || new Date().toISOString();
-        const endDate = body.endDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-        const gracePeriodDays = Number(body.gracePeriodDays || 5);
-        const allocatedWords = Number(body.allocatedWords || 100000);
-        const pricePaid = Number(body.pricePaid || 0);
-
-        if (!requestId) {
-          return new Response(JSON.stringify({ success: false, error: 'requestId requis' }), { status: 400, headers: corsHeaders(origin) });
-        }
-
-        const reqRow = await safeFirst(db, `SELECT * FROM storage_upgrade_requests WHERE id = ?`, [requestId]);
-        if (!reqRow) {
-          return new Response(JSON.stringify({ success: false, error: 'Demande introuvable' }), { status: 404, headers: corsHeaders(origin) });
-        }
-
-        const userId = reqRow.user_id;
-
-        // 1. Mettre à jour la demande dans storage_upgrade_requests
-        await safeRun(db, `
-          UPDATE storage_upgrade_requests 
-          SET status = 'approved', 
-              additional_words = ?,
-              credits_amount = ?,
-              price_paid = ?,
-              confirmed_start_date = ?, 
-              confirmed_end_date = ?, 
-              grace_period_days = ?, 
-              updated_at = CURRENT_TIMESTAMP 
-          WHERE id = ?
-        `, [allocatedWords, allocatedWords, pricePaid, startDate, endDate, gracePeriodDays, requestId]);
-
-        // 2. Allouer les crédits dans user_ai_credits (synchronisation balance et total acheté D1)
-        await safeRun(db, `
-          CREATE TABLE IF NOT EXISTS user_ai_credits (
-            user_id TEXT PRIMARY KEY,
-            credits_balance REAL DEFAULT 50.0,
-            total_credits_purchased REAL DEFAULT 0.0,
-            total_credits_consumed REAL DEFAULT 0.0,
-            total_tokens_consumed INTEGER DEFAULT 0,
-            plan_tier TEXT DEFAULT 'free',
-            total_credits REAL DEFAULT 0,
-            remaining_credits REAL DEFAULT 0,
-            used_credits REAL DEFAULT 0,
-            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )
-        `);
-
-        await safeRun(db, `
-          INSERT INTO user_ai_credits (
-            user_id, 
-            credits_balance, 
-            total_credits_purchased, 
-            purchased_remaining,
-            total_credits, 
-            remaining_credits, 
-            used_credits, 
-            plan_tier,
-            reference_credits,
-            updated_at
-          )
-          VALUES (?, ?, ?, ?, ?, ?, 0, 'pro', ?, CURRENT_TIMESTAMP)
-          ON CONFLICT(user_id) DO UPDATE SET
-            credits_balance = credits_balance + excluded.credits_balance,
-            total_credits_purchased = total_credits_purchased + excluded.total_credits_purchased,
-            purchased_remaining = COALESCE(purchased_remaining, 0) + excluded.purchased_remaining,
-            total_credits = total_credits + excluded.total_credits,
-            remaining_credits = remaining_credits + excluded.remaining_credits,
-            reference_credits = credits_balance + excluded.credits_balance,
-            plan_tier = 'pro',
-            updated_at = CURRENT_TIMESTAMP
-        `, [userId, allocatedWords, allocatedWords, allocatedWords, allocatedWords, allocatedWords, allocatedWords]);
-
-        // 2b. Enregistrer impérativement dans user_ai_purchases sous les crédits achetés
-        const aiPurId = 'pur_req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-        await safeRun(db, `
-          INSERT OR REPLACE INTO user_ai_purchases (
-            id, user_id, credits_amount, price_paid, currency, 
-            payment_method, payment_reference, reason, status, created_at, confirmed_at
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        `, [
-          aiPurId, 
-          userId, 
-          allocatedWords, 
-          pricePaid, 
-          reqRow.currency || 'FCFA', 
-          reqRow.payment_method || 'Mobile Money', 
-          reqRow.payment_reference || reqRow.id || '', 
-          reqRow.pack_name || 'Recharge Crédits IA (Validation Admin)'
-        ]);
-
-        // 3. Mettre à jour user_word_counts
-        await safeRun(db, `
-          INSERT INTO user_word_counts (id, user_id, word_count, token_count, updated_at)
-          VALUES (?, ?, ?, 0, CURRENT_TIMESTAMP)
-          ON CONFLICT(id) DO UPDATE SET
-            word_count = word_count + excluded.word_count,
-            updated_at = CURRENT_TIMESTAMP
-        `, ['words_' + userId, userId, allocatedWords]);
-
-        // 4. Créer ou activer la souscription dans user_subscriptions
-        const subId = 'sub_ia_' + Math.random().toString(36).substring(2, 10);
-        const subData = {
-          id: subId,
-          user_id: userId,
-          user_name: reqRow.user_name || '',
-          user_phone: reqRow.user_phone || reqRow.contact_phone || '',
-          user_email: reqRow.user_email || '',
-          plan_name: reqRow.pack_name || 'Pack IA',
-          total_storage_mb: 0,
-          monthly_price: pricePaid,
-          currency: reqRow.currency || 'FCFA',
-          status: 'active',
-          start_date: startDate,
-          end_date: endDate,
-          grace_period_days: gracePeriodDays,
-          request_id: requestId,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString()
-        };
-
-        // Marquer les anciens abonnements IA actifs comme 'renewed'
-        await safeRun(db, `
-          UPDATE user_subscriptions 
-          SET status = 'renewed', updated_at = CURRENT_TIMESTAMP 
-          WHERE user_id = ? AND status = 'active' AND (plan_name LIKE '%ia%' OR plan_name LIKE '%mots%' OR plan_name LIKE '%credit%')
-        `, [userId]);
-
-        await safeRun(db, `
-          INSERT INTO user_subscriptions (id, user_id, user_name, user_phone, user_email, plan_name, total_storage_mb, monthly_price, currency, status, start_date, end_date, grace_period_days, request_id, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, [
-          subData.id, subData.user_id, subData.user_name, subData.user_phone, subData.user_email,
-          subData.plan_name, subData.total_storage_mb, subData.monthly_price, subData.currency,
-          subData.status, subData.start_date, subData.end_date, subData.grace_period_days,
-          subData.request_id, subData.created_at, subData.updated_at
-        ]);
-
-        // 5. Enregistrer l'achat dans user_purchases_history
-        const purchaseId = 'PUR_IA_' + Math.random().toString(36).substring(2, 10).toUpperCase();
-        try {
-          await safeRun(db, `
-            INSERT INTO user_purchases_history (
-              id, user_id, user_name, user_phone, user_email, pack_name,
-              additional_words, storage_bought_mb, total_storage_mb, price_paid, currency,
-              payment_method, payment_reference, billing_cycle, renewal_date,
-              status, purchased_at, confirmed_at, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, CURRENT_TIMESTAMP)
-          `, [
-            purchaseId, userId, reqRow.user_name || '', reqRow.user_phone || reqRow.contact_phone || '', reqRow.user_email || '',
-            reqRow.pack_name || 'Pack IA', allocatedWords, pricePaid, reqRow.currency || 'FCFA',
-            reqRow.payment_method || 'Mobile Money', reqRow.payment_reference || reqRow.id || '',
-            reqRow.billing_cycle || 'monthly', endDate, startDate, startDate
-          ]);
-        } catch (e) {}
-
-        return new Response(JSON.stringify({
-          success: true,
-          requestId,
-          userId,
-          allocatedWords,
-          subscription: subData,
-          message: 'Demande de crédits IA confirmée et allouée avec succès'
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-        });
-      }
-
-      // ----------------------------------------------------------------------
-      // ROUTE POST : /api/ai-requests/reject (Rejet d'une demande de crédits IA)
-      // ----------------------------------------------------------------------
-      if (request.method === 'POST' && path === '/api/ai-requests/reject') {
-        const body = await request.json().catch(() => ({}));
-        const requestId = body.requestId;
-        const reason = body.reason || 'Paiement non confirmé';
-        if (!requestId) {
-          return new Response(JSON.stringify({ success: false, error: 'requestId requis' }), { status: 400, headers: corsHeaders(origin) });
-        }
-
-        await safeRun(db, `UPDATE storage_upgrade_requests SET status = 'rejected', admin_notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [reason, requestId]);
-
-        return new Response(JSON.stringify({ success: true, requestId, message: 'Demande IA rejetée' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-        });
-      }
-
-      // ----------------------------------------------------------------------
-      // ROUTE POST : /api/storage-requests/cancel-subscription
-      // ----------------------------------------------------------------------
-      if (request.method === 'POST' && path === '/api/storage-requests/cancel-subscription') {
-        const body = await request.json().catch(() => ({}));
-        const subscriptionId = body.subscriptionId;
-        const userId = body.userId;
-        const reason = body.reason || 'Résiliation';
-
-        if (!subscriptionId) {
-          return new Response(JSON.stringify({ success: false, error: 'subscriptionId requis' }), { status: 400, headers: corsHeaders(origin) });
-        }
-
-        const subRow = await safeFirst(db, `SELECT * FROM user_subscriptions WHERE id = ?`, [subscriptionId]);
-        const targetUserId = userId || (subRow ? subRow.user_id : null);
-
-        const prevStorage = subRow ? Number(subRow.total_storage_mb || 0) : 0;
-
-        await safeRun(db, `
-          UPDATE user_subscriptions 
-          SET status = 'cancelled', 
-              cancelled_at = CURRENT_TIMESTAMP, 
-              cancel_reason = ?, 
-              previous_storage_mb = ?,
-              updated_at = CURRENT_TIMESTAMP 
-          WHERE id = ?
-        `, [reason, prevStorage, subscriptionId]);
-
-        // Retirer le quota payant si l'utilisateur est trouvé
-        let newPaid = 0;
-        if (targetUserId) {
-          const quota = await safeFirst(db, `SELECT * FROM user_storage_quotas WHERE user_id = ?`, [targetUserId]);
-          if (quota) {
-            newPaid = Math.max(0, Number(quota.paid_total_mb || 0) - (subRow ? Number(subRow.total_storage_mb || 0) : 0));
-            await safeRun(db, `UPDATE user_storage_quotas SET paid_total_mb = ?, plan_name = 'gratuit', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`, [newPaid, targetUserId]);
-          }
-        }
-
-        return new Response(JSON.stringify({
-          success: true,
-          subscriptionId,
-          previousStorageMb: prevStorage,
-          newPaidTotalMb: newPaid,
-          message: 'Abonnement résilié avec succès'
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-        });
-      }
-
-      // ----------------------------------------------------------------------
-      // ROUTE POST : /api/storage-requests/delete (SUPPRESSION DÉFINITIVE D'UNE DEMANDE)
-      // ----------------------------------------------------------------------
-      if (request.method === 'POST' && path === '/api/storage-requests/delete') {
-        const body = await request.json().catch(() => ({}));
-        const requestId = body.requestId;
-        if (!requestId) {
-          return new Response(JSON.stringify({ success: false, error: 'requestId requis' }), { status: 400, headers: corsHeaders(origin) });
-        }
-
-        await safeRun(db, `DELETE FROM storage_upgrade_requests WHERE id = ?`, [requestId]);
-        return new Response(JSON.stringify({ success: true, message: 'Demande supprimée définitivement' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-        });
-      }
-
-      // ----------------------------------------------------------------------
-      // ROUTE POST : /api/storage-requests/bulk-delete (NETTOYER REFUSÉES / ANNULÉES)
-      // ----------------------------------------------------------------------
-      if (request.method === 'POST' && path === '/api/storage-requests/bulk-delete') {
-        const body = await request.json().catch(() => ({}));
-        const scope = String(body.scope || 'all');
-        let res;
-        if (scope === 'ai') {
-          res = await safeRun(db, `DELETE FROM storage_upgrade_requests WHERE status IN ('rejected', 'cancelled') AND (LOWER(COALESCE(pack_name, '')) LIKE '%ia%' OR LOWER(COALESCE(request_type, '')) LIKE '%ai%')`);
-        } else if (scope === 'storage') {
-          res = await safeRun(db, `DELETE FROM storage_upgrade_requests WHERE status IN ('rejected', 'cancelled') AND LOWER(COALESCE(request_type, '')) NOT LIKE '%ai%'`);
-        } else {
-          res = await safeRun(db, `DELETE FROM storage_upgrade_requests WHERE status IN ('rejected', 'cancelled')`);
-        }
-        return new Response(JSON.stringify({ success: true, deletedCount: Number(res?.meta?.changes || 0), message: 'Nettoyage effectué' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-        });
-      }
-
-      // ----------------------------------------------------------------------
       // ROUTE POST : /api/users/toggle-online
       // ----------------------------------------------------------------------
       if (request.method === 'POST' && path === '/api/users/toggle-online') {
@@ -34776,6 +28156,51 @@ self.addEventListener('fetch', (event) => {
         });
       }
 
+
+      // ----------------------------------------------------------------------
+      // ROUTE POST : /api/users/unlock-login (DÉBLOCAGE ANTI-BRUTE-FORCE 1 CLIC)
+      // ----------------------------------------------------------------------
+      if (request.method === 'POST' && path === '/api/users/unlock-login') {
+        const body = await request.json().catch(() => ({}));
+        const targetUserId = String(body.userId || '').trim();
+        let targetEmail = String(body.email || '').trim().toLowerCase();
+        if (!targetEmail && targetUserId) {
+          const row = await safeFirst(db, 'SELECT email FROM users WHERE id = ?', [targetUserId]);
+          targetEmail = String(row?.email || '').trim().toLowerCase();
+        }
+        if (!targetEmail) {
+          return new Response(JSON.stringify({ success: false, error: 'Email ou userId requis' }), { status: 400, headers: adminJsonHeaders(url) });
+        }
+        await Promise.all([
+          safeRun(db, 'DELETE FROM login_lockouts WHERE LOWER(TRIM(email)) = ?', [targetEmail]),
+          safeRun(db, "DELETE FROM auth_rate_limits WHERE key LIKE ?", ['%' + targetEmail + '%'])
+        ]);
+        return new Response(JSON.stringify({ success: true, email: targetEmail, message: 'Verrouillage de connexion levé.' }), {
+          status: 200,
+          headers: adminJsonHeaders(url)
+        });
+      }
+
+      // ----------------------------------------------------------------------
+      // ROUTE POST : /api/users/revoke-sessions (DÉCONNEXION FORCÉE TOUS APPAREILS)
+      // ----------------------------------------------------------------------
+      if (request.method === 'POST' && path === '/api/users/revoke-sessions') {
+        const body = await request.json().catch(() => ({}));
+        const targetUserId = String(body.userId || '').trim();
+        if (!targetUserId) {
+          return new Response(JSON.stringify({ success: false, error: 'userId requis' }), { status: 400, headers: adminJsonHeaders(url) });
+        }
+        await Promise.all([
+          safeRun(db, 'DELETE FROM auth_sessions WHERE user_id = ?', [targetUserId]),
+          safeRun(db, 'UPDATE users SET last_active_at = datetime(\'now\', \'-2 hours\') WHERE id = ?', [targetUserId]),
+          safeRun(db, "INSERT INTO auth_user_revocations (user_id, revoked_after, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET revoked_after = excluded.revoked_after, updated_at = CURRENT_TIMESTAMP", [targetUserId, Math.floor(Date.now() / 1000)])
+        ]);
+        return new Response(JSON.stringify({ success: true, userId: targetUserId, message: 'Toutes les sessions ont été révoquées.' }), {
+          status: 200,
+          headers: adminJsonHeaders(url)
+        });
+      }
+
       // ----------------------------------------------------------------------
       // ROUTE POST : /api/users/delete (SUPPRESSION DÉFINITIVE D'UN UTILISATEUR AVEC CONFIRMATION D'EMAIL OBLIGATOIRE)
       // ----------------------------------------------------------------------
@@ -34827,8 +28252,12 @@ self.addEventListener('fetch', (event) => {
           return new Response(JSON.stringify({ success: false, error: 'userId requis' }), { status: 400, headers: corsHeaders(origin) });
         }
         const updatedUsage = await recalculateAndSaveUserStorage(db, targetUserId, bucket);
-        const userRow = await safeFirst(db, `SELECT * FROM users WHERE id = ?`, [targetUserId]);
-        const detailedUser = await inspectUserStorageDetail(db, bucket, userRow || { id: targetUserId }, globalConfigRow, updatedUsage);
+        const [userRow, aiCfgRow, usersCtx] = await Promise.all([
+          safeFirst(db, `SELECT * FROM users WHERE id = ?`, [targetUserId]),
+          safeFirst(db, "SELECT * FROM ai_billing_config WHERE id = 'default'", [], {}),
+          preloadAllUsersAdminContext(db)
+        ]);
+        const detailedUser = buildDetailedUserFast(userRow || { id: targetUserId }, globalConfigRow, usersCtx, aiCfgRow || {});
         return new Response(JSON.stringify({ success: true, user: detailedUser, usage: updatedUsage }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
@@ -34895,83 +28324,64 @@ self.addEventListener('fetch', (event) => {
         estimatedCostUsd: '0.00 $ (Inclus dans les quotas gratuits)'
       };
 
+      const wantsDeepScan = url.searchParams.get('deep') === '1';
       if (needsHeavyOverview) {
         rawUsers = usersQuery && usersQuery.results ? usersQuery.results : [];
+        const [aiBillingCfgLoaded, usersCtx] = await Promise.all([
+          safeFirst(db, "SELECT * FROM ai_billing_config WHERE id = 'default'", [], null),
+          preloadAllUsersAdminContext(db)
+        ]);
+        if (aiBillingCfgLoaded) aiBillingConfigRow = aiBillingCfgLoaded;
 
-        // Préchargement ultra-rapide de user_storage_usage pour éviter tout timeout D1
-        const usageMap = new Map();
-        const usagesRes = await safeQuery(db, `SELECT * FROM user_storage_usage`, []);
-        if (usagesRes && usagesRes.results) {
-          for (const row of usagesRes.results) {
-            usageMap.set(row.user_id, row);
+        detailedUsers = rawUsers.map(u => buildDetailedUserFast(u, globalConfigRow, usersCtx, aiBillingConfigRow));
+
+        if (wantsDeepScan && path === '/api/overview') {
+          const [d1GlobalData, r2GlobalData] = await Promise.all([
+            inspectAllD1TablesGlobal(db),
+            inspectRealR2Global(bucket, db, detailedUsers)
+          ]);
+          tablesMeta = d1GlobalData.tablesMeta;
+          d1TablesGlobal = d1GlobalData.d1TablesGlobal;
+          globalD1Bytes = d1GlobalData.totalD1Bytes;
+          globalD1Rows = d1GlobalData.totalD1Rows;
+          globalR2Bytes = r2GlobalData.totalR2Bytes;
+          globalR2Files = r2GlobalData.totalR2Files;
+          r2FoldersGlobal = r2GlobalData.r2FoldersGlobal;
+          r2Meta = r2GlobalData.r2Meta;
+
+          let sumOriginalBytes = 0;
+          let sumSavedBytes = 0;
+          let onlineUsersCount = 0;
+          for (const du of detailedUsers) {
+            if (du?.user?.isOnline) onlineUsersCount++;
+            sumOriginalBytes += du.storage?.original?.totalBytes || du.storage?.totalBytes || 0;
+            sumSavedBytes += du.storage?.compression?.savedBytes || 0;
           }
-        }
-
-        // Préchargement de la configuration de facturation IA et des soldes utilisateurs D1
-        aiBillingConfigRow = await safeFirst(db, "SELECT * FROM ai_billing_config WHERE id = 'default'") || aiBillingConfigRow;
-
-        const aiCreditsMap = new Map();
-        const aiCreditsRes = await safeQuery(db, "SELECT * FROM user_ai_credits", []);
-        if (aiCreditsRes && aiCreditsRes.results) {
-          for (const row of aiCreditsRes.results) {
-            aiCreditsMap.set(row.user_id, row);
-          }
-        }
-
-        for (const u of rawUsers) {
-          const detail = await inspectUserStorageDetail(db, bucket, u, globalConfigRow, usageMap.get(u.id));
-          detail.aiCredits = aiCreditsMap.get(u.id) || {
-            credits_balance: (aiBillingConfigRow.welcome_credits !== undefined ? aiBillingConfigRow.welcome_credits : 50.0),
-            total_tokens_consumed: 0,
-            total_credits_purchased: 0,
-            total_credits_consumed: 0,
-            last_daily_grant_date: '',
-            plan_tier: 'gratuit'
+          if (sumOriginalBytes === 0) sumOriginalBytes = globalR2Bytes + globalD1Bytes;
+          globalSummary = {
+            totalUsers: rawUsers.length,
+            onlineUsersCount,
+            totalStorageBytes: globalR2Bytes + globalD1Bytes,
+            totalStorageFormatted: formatBytes(globalR2Bytes + globalD1Bytes),
+            totalOriginalBytes: sumOriginalBytes,
+            totalOriginalFormatted: formatBytes(sumOriginalBytes),
+            totalSavedBytes: sumSavedBytes,
+            totalSavedFormatted: formatBytes(sumSavedBytes),
+            totalR2Bytes: globalR2Bytes,
+            totalR2Formatted: formatBytes(globalR2Bytes),
+            totalR2Files: globalR2Files,
+            totalD1Bytes: globalD1Bytes,
+            totalD1Formatted: formatBytes(globalD1Bytes),
+            totalD1Rows: globalD1Rows,
+            cloudflareR2FreeQuota: '10 Go (10737418240 Octets)',
+            cloudflareD1FreeQuota: '5 Go (5368709120 Octets)',
+            estimatedCostUsd: '0.00 $ (Inclus dans les quotas gratuits)',
+            isFastEstimate: false
           };
-          detailedUsers.push(detail);
+        } else {
+          // Ouverture instantanée (< 200ms) : aucun scan bloquant sur GET /
+          globalSummary = await buildFastInfraSummary(db, detailedUsers);
         }
-
-        // Inspection GLOBALE et DYNAMIQUE de TOUTES les tables D1 (actuelles et futures)
-        const d1GlobalData = await inspectAllD1TablesGlobal(db);
-        tablesMeta = d1GlobalData.tablesMeta;
-        d1TablesGlobal = d1GlobalData.d1TablesGlobal;
-        globalD1Bytes = d1GlobalData.totalD1Bytes;
-        globalD1Rows = d1GlobalData.totalD1Rows;
-
-        // Inspection GLOBALE et RÉELLE de TOUT le stockage R2 (fichiers de toute l'application)
-        const r2GlobalData = await inspectRealR2Global(bucket, db, detailedUsers);
-        globalR2Bytes = r2GlobalData.totalR2Bytes;
-        globalR2Files = r2GlobalData.totalR2Files;
-        r2FoldersGlobal = r2GlobalData.r2FoldersGlobal;
-        r2Meta = r2GlobalData.r2Meta;
-
-        // Synthèse globale RÉELLE de l'application entière (incluant facturation et économie)
-        let sumOriginalBytes = 0;
-        let sumSavedBytes = 0;
-        for (const du of detailedUsers) {
-          sumOriginalBytes += du.storage?.original?.totalBytes || du.storage?.totalBytes || 0;
-          sumSavedBytes += du.storage?.compression?.savedBytes || 0;
-        }
-        if (sumOriginalBytes === 0) sumOriginalBytes = globalR2Bytes + globalD1Bytes;
-
-        globalSummary = {
-          totalUsers: rawUsers.length,
-          totalStorageBytes: globalR2Bytes + globalD1Bytes,
-          totalStorageFormatted: formatBytes(globalR2Bytes + globalD1Bytes),
-          totalOriginalBytes: sumOriginalBytes,
-          totalOriginalFormatted: formatBytes(sumOriginalBytes),
-          totalSavedBytes: sumSavedBytes,
-          totalSavedFormatted: formatBytes(sumSavedBytes),
-          totalR2Bytes: globalR2Bytes,
-          totalR2Formatted: formatBytes(globalR2Bytes),
-          totalR2Files: globalR2Files,
-          totalD1Bytes: globalD1Bytes,
-          totalD1Formatted: formatBytes(globalD1Bytes),
-          totalD1Rows: globalD1Rows,
-          cloudflareR2FreeQuota: '10 Go (10737418240 Octets)',
-          cloudflareD1FreeQuota: '5 Go (5368709120 Octets)',
-          estimatedCostUsd: '0.00 $ (Inclus dans les quotas gratuits)'
-        };
       }
 
       // ----------------------------------------------------------------------
@@ -35076,104 +28486,9 @@ self.addEventListener('fetch', (event) => {
         });
       }
 
-      // ----------------------------------------------------------------------
-      // ROUTE POST : /api/company-profile/upload-payment-image (Stockage R2)
-      // ----------------------------------------------------------------------
-      if (request.method === 'POST' && path === '/api/company-profile/upload-payment-image') {
-        if (!db) {
-          return new Response(JSON.stringify({ success: false, message: 'Base de données D1 indisponible' }), {
-            status: 500,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-          });
-        }
-                const body = await request.json().catch(() => ({}));
-        const network = (body.network || '').toLowerCase().trim();
-        if (!['wave', 'orange', 'mtn', 'moov'].includes(network)) {
-          return new Response(JSON.stringify({ success: false, message: 'Réseau de paiement invalide (wave, orange, mtn, moov)' }), {
-            status: 400,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-          });
-        }
-
-        const rawData = body.image || '';
-        if (!rawData) {
-          return new Response(JSON.stringify({ success: false, message: 'Image manquante' }), {
-            status: 400,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-          });
-        }
-
-        let imageUrl = rawData;
-        const ext = (body.ext || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
-        const r2Key = `payment-methods/${network}_merchant_${Date.now()}.${ext}`;
-
-        // Si le bucket Cloudflare R2 est disponible, stocker le binaire physiquement dans R2
-        if (bucket && rawData.startsWith('data:')) {
-          try {
-            const parts = rawData.split(',');
-            const mimeMatch = parts[0].match(/:(.*?);/);
-            const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
-            const base64Data = parts[1];
-            const binaryString = atob(base64Data);
-            const len = binaryString.length;
-            const bytes = new Uint8Array(len);
-            for (let i = 0; i < len; i++) {
-              bytes[i] = binaryString.charCodeAt(i);
-            }
-
-            await bucket.put(r2Key, bytes, {
-              httpMetadata: { contentType: mimeType }
-            });
-
-            const workerOrigin = (url && url.origin) ? url.origin : 'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev';
-            imageUrl = `${workerOrigin}/api/payment-methods/image/${encodeURIComponent(r2Key)}`;
-          } catch (r2Err) {
-            console.warn('[R2 Upload Error Fallback base64]:', r2Err);
-            imageUrl = rawData;
-          }
-        }
-
-        // Sauvegarder l'URL ou dataUrl dans D1
-        const fieldName = `${network}_image_url`;
-        await safeRun(db, `UPDATE company_profile SET ${fieldName} = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 'main'`, [imageUrl]);
-
-        return new Response(JSON.stringify({ 
-          success: true, 
-          url: imageUrl, 
-          key: r2Key,
-          message: 'Carte commerçant / QR enregistré avec succès dans R2' 
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-        });
-      }
-
-      // ----------------------------------------------------------------------
-      // ROUTE GET : /api/payment-methods/image/:key (Stream depuis R2)
-      // ----------------------------------------------------------------------
-      if (request.method === 'GET' && path.startsWith('/api/payment-methods/image/')) {
-        const key = decodeURIComponent(path.replace('/api/payment-methods/image/', ''));
-        if (bucket && key) {
-          try {
-            const object = await bucket.get(key);
-            if (object) {
-              const headers = new Headers();
-              object.writeHttpMetadata(headers);
-              headers.set('etag', object.httpEtag);
-              headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-              headers.set('Access-Control-Allow-Origin', origin);
-              headers.set('X-Content-Type-Options', 'nosniff');
-              const ext = (key.split('.').pop() || '').toLowerCase();
-              const ct = (headers.get('Content-Type') || '').toLowerCase();
-              if (['html', 'htm', 'svg', 'xml', 'xhtml', 'js', 'mjs'].includes(ext) || ct.includes('html') || ct.includes('svg') || ct.includes('javascript') || ct.includes('xml')) {
-                headers.set('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
-              }
-              return new Response(object.body, { headers });
-            }
-          } catch (e) {}
-        }
-        return new Response(JSON.stringify({ error: 'Image de paiement introuvable dans R2' }), {
-          status: 404,
+      if (path === '/api/company-profile/upload-payment-image' || path.startsWith('/api/payment-methods/image/')) {
+        return new Response(JSON.stringify({ success: false, error: 'Les paiements manuels et cartes QR Mobile Money ont été supprimés.' }), {
+          status: 410,
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
         });
       }
@@ -35274,85 +28589,6 @@ self.addEventListener('fetch', (event) => {
         }
         return { allow_auto: 0, allow_manual: 1, is_infinite: 0, billing_mode: 'manual', is_auto_billing: 0 };
       };
-
-      // ----------------------------------------------------------------------
-      // ROUTE POST/GET : /api/subscription-plans/reset-tables (Suppression et recréation à neuf des tables)
-      // ----------------------------------------------------------------------
-      if ((request.method === 'POST' || request.method === 'GET') && path === '/api/subscription-plans/reset-tables') {
-        if (!db) {
-          return new Response(JSON.stringify({ success: false, error: 'Base de données D1 indisponible' }), {
-            status: 500,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-          });
-        }
-        try {
-          await db.prepare("DROP TABLE IF EXISTS storage_subscription_plans").run();
-          await db.prepare("DROP TABLE IF EXISTS ai_subscription_plans").run();
-
-          await db.prepare(`
-            CREATE TABLE IF NOT EXISTS storage_subscription_plans (
-              id TEXT PRIMARY KEY,
-              name TEXT NOT NULL,
-              badge TEXT DEFAULT '',
-              description TEXT DEFAULT '',
-              storage_amount TEXT NOT NULL,
-              storage_mb REAL DEFAULT 0,
-              price REAL NOT NULL,
-              primary_currency TEXT DEFAULT 'USD',
-              currencies_enabled TEXT DEFAULT '["USD","XOF","EUR"]',
-              currency_conversions TEXT DEFAULT '{}',
-              features TEXT DEFAULT '[]',
-              is_auto_billing INTEGER DEFAULT 0,
-              billing_mode TEXT DEFAULT 'manual',
-              duration_days INTEGER DEFAULT 30,
-              allow_auto INTEGER DEFAULT 0,
-              allow_manual INTEGER DEFAULT 1,
-              is_infinite INTEGER DEFAULT 0,
-              is_active INTEGER DEFAULT 1,
-              sort_order INTEGER DEFAULT 0,
-              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-          `).run();
-
-          await db.prepare(`
-            CREATE TABLE IF NOT EXISTS ai_subscription_plans (
-              id TEXT PRIMARY KEY,
-              name TEXT NOT NULL,
-              badge TEXT DEFAULT '',
-              description TEXT DEFAULT '',
-              credits_or_words TEXT NOT NULL,
-              credits_count REAL DEFAULT 0,
-              price REAL NOT NULL,
-              primary_currency TEXT DEFAULT 'USD',
-              currencies_enabled TEXT DEFAULT '["USD","XOF","EUR"]',
-              currency_conversions TEXT DEFAULT '{}',
-              features TEXT DEFAULT '[]',
-              is_auto_billing INTEGER DEFAULT 0,
-              billing_mode TEXT DEFAULT 'manual',
-              duration_days INTEGER DEFAULT 30,
-              allow_auto INTEGER DEFAULT 0,
-              allow_manual INTEGER DEFAULT 1,
-              is_infinite INTEGER DEFAULT 0,
-              is_active INTEGER DEFAULT 1,
-              sort_order INTEGER DEFAULT 0,
-              pricing_model TEXT DEFAULT 'subscription',
-              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-          `).run();
-
-          return new Response(JSON.stringify({ success: true, message: 'Tables storage_subscription_plans et ai_subscription_plans supprimées et recréées à neuf avec succès !' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-          });
-        } catch (err) {
-          return new Response(JSON.stringify({ success: false, error: err.message }), {
-            status: 500,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-          });
-        }
-      }
 
       if (request.method === 'GET' && path === '/api/subscription-plans') {
                 const onlyActive = url.searchParams.get('active_only') === '1';
@@ -35753,7 +28989,7 @@ self.addEventListener('fetch', (event) => {
           id: 'default',
           provider: 'paystack',
           paystack_enabled: 1,
-          manual_receipt_enabled: 1,
+          manual_receipt_enabled: 0,
           default_currency: 'XOF',
           callback_url: 'https://studycloud.dkd-technologies.com/?payment=paystack-return'
         };
@@ -36008,7 +29244,7 @@ self.addEventListener('fetch', (event) => {
         await ensureStorageTables(db);
         const body = await request.json().catch(() => ({}));
         const paystackEnabled = body.paystack_enabled !== undefined ? (body.paystack_enabled ? 1 : 0) : 1;
-        const manualReceiptEnabled = body.manual_receipt_enabled !== undefined ? (body.manual_receipt_enabled ? 1 : 0) : 1;
+        const manualReceiptEnabled = 0;
         const defaultCurrency = String(body.default_currency || 'XOF').toUpperCase();
 
         await db.prepare(`
@@ -36288,7 +29524,7 @@ self.addEventListener('fetch', (event) => {
         await ensureStorageTables(db);
         const body = await request.json().catch(() => ({}));
         const appKey = String(body.app_key || '').trim();
-        const coreApps = ['moyennes', 'studymarket', 'maintpro', 'axio', 'drive_pro', 'clipchat', 'red_robot', 'studyspace'];
+        const coreApps = ['moyennes', 'maintpro', 'axio', 'drive_pro', 'red_robot', 'studyspace'];
         if (!appKey || coreApps.includes(appKey)) {
           return new Response(JSON.stringify({ success: false, error: 'Les applications principales StudyCloud ne peuvent pas être supprimées.' }), {
             status: 400,
@@ -36562,133 +29798,7 @@ self.addEventListener('fetch', (event) => {
         });
       }
 
-      // ----------------------------------------------------------------------
-      // REQUÊTES D1 : DEMANDES DE STOCKAGE & ABONNEMENTS
-      // ----------------------------------------------------------------------
-      let upgradeRequestsRes = await safeQuery(db, `SELECT * FROM storage_upgrade_requests ORDER BY created_at DESC`, [], { results: [] });
-      let userSubsRes = await safeQuery(db, `SELECT * FROM user_subscriptions ORDER BY created_at DESC`, [], { results: [] });
-      if (db) {
-        await safeRun(db, `INSERT OR IGNORE INTO company_profile (id) VALUES ('main')`);
-      }
-      let companyProfileRow = await safeFirst(db, `SELECT * FROM company_profile WHERE id = 'main'`);
-      if (!companyProfileRow) {
-        companyProfileRow = {
-          id: 'main',
-          company_name: 'DKD Technologies',
-          activity: 'Technologies & Éducation Numérique',
-          location: 'Abidjan, Côte d\'Ivoire',
-          address: 'Abidjan, Côte d\'Ivoire',
-          phone_contact: '+225 0101007978',
-          phone_contact_secondary: '',
-          phone_whatsapp: '+225 0101007978',
-          email: 'contact@dkd-technologies.com',
-          website: 'https://studycloud.dkd-technologies.com',
-          wave_number: '+225 07 00 00 00 00',
-          wave_name: 'StudyCloud CI',
-          wave_enabled: 1,
-          wave_show_number: 1,
-          wave_show_image: 1,
-          wave_image_url: '',
-          orange_number: '+225 07 00 00 00 00',
-          orange_name: 'Orange Money Côte d\'Ivoire',
-          orange_enabled: 1,
-          orange_show_number: 1,
-          orange_show_image: 1,
-          orange_image_url: '',
-          mtn_number: '+225 05 00 00 00 00',
-          mtn_name: 'MTN Mobile Money CI',
-          mtn_enabled: 1,
-          mtn_show_number: 1,
-          mtn_show_image: 1,
-          mtn_image_url: '',
-          moov_number: '+225 01 00 00 00 00',
-          moov_name: 'Moov Money Côte d\'Ivoire',
-          moov_enabled: 1,
-          moov_show_number: 1,
-          moov_show_image: 1,
-          moov_image_url: '',
-          payment_instructions: 'Transférez le montant exact sur l\'un de nos numéros officiels ci-dessous, puis importez une capture claire de votre reçu avec la date et le numéro de transaction.',
-          about_text: 'Plateforme d\'apprentissage et de gestion documentaire intelligente pour étudiants et professionnels.',
-          notes: ''
-        };
-      } else {
-        if (!companyProfileRow.mtn_name || companyProfileRow.mtn_name === 'Paiement Mobile National' || companyProfileRow.mtn_name.includes('Moov')) {
-          companyProfileRow.mtn_name = 'MTN Mobile Money CI';
-        }
-        if (!companyProfileRow.moov_number) {
-          companyProfileRow.moov_number = '+225 01 00 00 00 00';
-        }
-        if (!companyProfileRow.moov_name) {
-          companyProfileRow.moov_name = "Moov Money Côte d'Ivoire";
-        }
-        const toFlag = (v, defaultVal = 1) => {
-          if (v === undefined || v === null || v === '') return defaultVal;
-          return (v === 1 || v === '1' || v === true) ? 1 : 0;
-        };
-        companyProfileRow.wave_enabled = toFlag(companyProfileRow.wave_enabled, 1);
-        companyProfileRow.wave_show_number = toFlag(companyProfileRow.wave_show_number, 1);
-        companyProfileRow.wave_show_image = toFlag(companyProfileRow.wave_show_image, 1);
-        companyProfileRow.orange_enabled = toFlag(companyProfileRow.orange_enabled, 1);
-        companyProfileRow.orange_show_number = toFlag(companyProfileRow.orange_show_number, 1);
-        companyProfileRow.orange_show_image = toFlag(companyProfileRow.orange_show_image, 1);
-        companyProfileRow.mtn_enabled = toFlag(companyProfileRow.mtn_enabled, 1);
-        companyProfileRow.mtn_show_number = toFlag(companyProfileRow.mtn_show_number, 1);
-        companyProfileRow.mtn_show_image = toFlag(companyProfileRow.mtn_show_image, 1);
-        companyProfileRow.moov_enabled = toFlag(companyProfileRow.moov_enabled, 1);
-        companyProfileRow.moov_show_number = toFlag(companyProfileRow.moov_show_number, 1);
-        companyProfileRow.moov_show_image = toFlag(companyProfileRow.moov_show_image, 1);
-      }
-
-      const rawUpgradeRequests = (upgradeRequestsRes && upgradeRequestsRes.results) ? upgradeRequestsRes.results : [];
-      const rawUserSubs = (userSubsRes && userSubsRes.results) ? userSubsRes.results : [];
-
-      let storagePlansRes = { results: [] };
-      let aiPlansRes = { results: [] };
-      try {
-        storagePlansRes = await db.prepare("SELECT * FROM storage_subscription_plans ORDER BY sort_order ASC, created_at ASC").all();
-      } catch (e) {}
-      try {
-        aiPlansRes = await db.prepare("SELECT * FROM ai_subscription_plans ORDER BY sort_order ASC, created_at ASC").all();
-      } catch (e) {}
-      let alertRulesRes = { results: [] };
-      let alertLogsRes = { results: [] };
-      try {
-        alertRulesRes = await db.prepare("SELECT * FROM storage_alert_rules ORDER BY threshold_percent ASC").all();
-      } catch (e) {}
-      try {
-        alertLogsRes = await db.prepare("SELECT rowid, * FROM storage_alert_logs ORDER BY sent_at DESC LIMIT 100").all();
-      } catch (e) {}
-
       let robotRougeConfigRes = null;
-      try {
-        robotRougeConfigRes = await db.prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default'").first();
-      } catch (e) {}
-      if (!robotRougeConfigRes) {
-        robotRougeConfigRes = {
-          default_model: '@cf/google/gemma-4-26b-a4b-it',
-          fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
-          role_tutor_model: '@cf/google/gemma-4-26b-a4b-it',
-          role_reasoning_model: '@cf/openai/gpt-oss-120b',
-          role_structured_model: '@cf/zai-org/glm-4.7-flash',
-          role_vision_model: '@cf/google/gemma-4-26b-a4b-it',
-          role_fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
-          edge_router_url: 'https://router.delmaskouassidibi.workers.dev',
-          is_maintenance: 0,
-          gemini_api_key: '',
-          openai_api_key: '',
-          anthropic_api_key: '',
-          cf_ai_token: '',
-          system_instructions: 'Tu es Agent Delmas, l\'assistant d\'étude IA officiel de StudyCloud. Sois pédagogique, précis, encourageant et clair. Utilise le format Markdown et LaTeX pour les formules mathématiques.',
-          cost_per_request: 1,
-          welcome_credits: 50
-        };
-      }
-
-      let robotRougeModelsRes = null;
-      try {
-        robotRougeModelsRes = await db.prepare("SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC").all();
-      } catch (e) {}
-
       // ----------------------------------------------------------------------
       // ROUTES ROBOT ROUGE (STUDIO IA - AGENT DELMAS OPTION B)
       // ----------------------------------------------------------------------
@@ -36698,7 +29808,20 @@ self.addEventListener('fetch', (event) => {
           cfg = await db.prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default'").first();
         } catch (e) {}
         if (!cfg) {
-          cfg = robotRougeConfigRes;
+          cfg = {
+            default_model: '@cf/google/gemma-4-26b-a4b-it',
+            fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+            role_tutor_model: '@cf/google/gemma-4-26b-a4b-it',
+            role_reasoning_model: '@cf/openai/gpt-oss-120b',
+            role_structured_model: '@cf/zai-org/glm-4.7-flash',
+            role_vision_model: '@cf/google/gemma-4-26b-a4b-it',
+            role_fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+            edge_router_url: 'https://router.delmaskouassidibi.workers.dev',
+            is_maintenance: 0,
+            gemini_api_key: '', openai_api_key: '', anthropic_api_key: '', cf_ai_token: '',
+            system_instructions: "Tu es Agent Delmas, l'assistant d'étude IA officiel de StudyCloud.",
+            cost_per_request: 1, welcome_credits: 50
+          };
         }
 
         const retiredSet = new Set([
@@ -37886,1006 +31009,6 @@ self.addEventListener('fetch', (event) => {
       }
 
       // ----------------------------------------------------------------------
-      // GRAND MENU : GESTION DES BOUTIQUES (VÉRIFICATION, DOSSIER 360° & MESSAGES)
-      // ----------------------------------------------------------------------
-      if (path.startsWith('/api/admin/gestion-boutiques/')) {
-        // Sécurité stricte Same-Origin : interdit tout appel cross-origin tiers depuis un autre site
-        const reqOrigin = request.headers.get('Origin');
-        if (reqOrigin && reqOrigin !== url.origin) {
-          return new Response(
-            JSON.stringify({ success: false, error: 'Origine non autorisée pour Gestion des Boutiques.' }),
-            {
-              status: 403,
-              headers: {
-                'Content-Type': 'application/json',
-                'Cache-Control': 'no-store',
-                'X-Content-Type-Options': 'nosniff',
-              },
-            }
-          );
-        }
-        const gbSecHeaders = {
-          'Content-Type': 'application/json',
-          'Cache-Control': 'no-store',
-          'X-Content-Type-Options': 'nosniff',
-        };
-        const cleanAdminStr = (v, max = 1000) =>
-          String(v ?? '')
-            .replace(/\u0000/g, '')
-            .replace(/<\s*\/?\s*(script|iframe|object|embed|style|svg)[^>]*>/gi, '')
-            .replace(/javascript\s*:/gi, '')
-            .trim()
-            .slice(0, max);
-
-        // S'assurer que les colonnes & tables nécessaires existent
-        const gbMigrations = [
-          "ALTER TABLE shop_profiles ADD COLUMN verification_status TEXT DEFAULT 'unverified'",
-          "ALTER TABLE shop_profiles ADD COLUMN verification_requested_at TEXT DEFAULT ''",
-          "ALTER TABLE shop_profiles ADD COLUMN verification_reviewed_at TEXT DEFAULT ''",
-          "ALTER TABLE shop_profiles ADD COLUMN verification_justification TEXT DEFAULT ''",
-          "ALTER TABLE shop_profiles ADD COLUMN verification_request_note TEXT DEFAULT ''",
-          "ALTER TABLE shop_profiles ADD COLUMN is_verified INTEGER DEFAULT 0",
-          "ALTER TABLE shop_profiles ADD COLUMN is_blocked INTEGER DEFAULT 0",
-          "ALTER TABLE shop_profiles ADD COLUMN block_reason TEXT DEFAULT ''",
-          `CREATE TABLE IF NOT EXISTS shop_verification_requests (
-            id TEXT PRIMARY KEY,
-            seller_id TEXT NOT NULL,
-            shop_name TEXT DEFAULT '',
-            request_note TEXT DEFAULT '',
-            status TEXT DEFAULT 'pending',
-            justification TEXT DEFAULT '',
-            admin_message TEXT DEFAULT '',
-            delivery_channel TEXT DEFAULT 'both',
-            email_sent INTEGER DEFAULT 0,
-            in_app_sent INTEGER DEFAULT 0,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            reviewed_at TEXT DEFAULT ''
-          )`,
-          `CREATE TABLE IF NOT EXISTS seller_admin_messages (
-            id TEXT PRIMARY KEY,
-            seller_id TEXT NOT NULL,
-            title TEXT NOT NULL,
-            message TEXT NOT NULL,
-            justification TEXT DEFAULT '',
-            category TEXT DEFAULT 'shop_management',
-            delivery_channel TEXT DEFAULT 'both',
-            email_sent INTEGER DEFAULT 0,
-            is_read INTEGER DEFAULT 0,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )`,
-        ];
-        for (const sql of gbMigrations) {
-          try { await db.prepare(sql).run(); } catch (e) {}
-        }
-
-        const sendShopAdminEmail = async ({ toEmail, ownerName, shopName, subject, badgeText, badgeColor, bodyText, justification }) => {
-          if (!toEmail) return { success: false, error: 'Aucun email vendeur' };
-          let apiKey = String(env.RESEND_API_KEY || '').trim();
-          if (!apiKey) {
-            try {
-              const cfg = await db.prepare("SELECT resend_api_key FROM storage_global_config WHERE id = 'default'").first();
-              if (cfg && cfg.resend_api_key) apiKey = String(cfg.resend_api_key).trim();
-            } catch (e) {}
-          }
-          if (!apiKey) return { success: false, error: 'Clé Resend non configurée' };
-
-          const safeHtml = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>');
-          const html = `<!DOCTYPE html>
-<html lang="fr"><body style="margin:0;padding:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="padding:28px 16px;">
-    <tr><td align="center">
-      <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #e2e8f0;">
-        <tr><td style="background:linear-gradient(135deg,#0f172a,#1e293b);padding:24px 32px;color:#ffffff;">
-          <div style="font-size:12px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:#fb923c;">StudyCloud • Gestion des Boutiques</div>
-          <h1 style="margin:8px 0 0 0;font-size:20px;font-weight:900;">${safeHtml(subject)}</h1>
-        </td></tr>
-        <tr><td style="padding:28px 32px;color:#1e293b;font-size:14px;line-height:1.6;">
-          <div style="display:inline-block;padding:6px 12px;border-radius:999px;background:${badgeColor};color:#ffffff;font-size:12px;font-weight:800;margin-bottom:16px;">${safeHtml(badgeText)}</div>
-          <p style="margin:0 0 12px 0;">Bonjour <strong>${safeHtml(ownerName || 'Vendeur')}</strong>,</p>
-          <p style="margin:0 0 14px 0;">Concernant votre boutique <strong>${safeHtml(shopName || 'Votre boutique')}</strong> :</p>
-          <div style="background:#f8fafc;border-left:4px solid #f97316;padding:14px 16px;border-radius:8px;margin-bottom:16px;">${safeHtml(bodyText)}</div>
-          ${justification ? `<div style="background:#fff7ed;border:1px solid #fed7aa;padding:12px 14px;border-radius:10px;font-size:13px;"><strong>Justification de l’administration :</strong><br/>${safeHtml(justification)}</div>` : ''}
-          <p style="margin:20px 0 0 0;font-size:12px;color:#64748b;">Équipe StudyCloud / DKD Technologies</p>
-        </td></tr>
-      </table>
-    </td></tr>
-  </table>
-</body></html>`;
-          try {
-            const resp = await fetch('https://api.resend.com/emails', {
-              method: 'POST',
-              headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                from: 'StudyCloud <noreply@dkd-technologies.com>',
-                to: [toEmail],
-                reply_to: 'StudyClouddkd@gmail.com',
-                subject,
-                html,
-              }),
-            });
-            if (resp.ok) return { success: true };
-            const errTxt = await resp.text().catch(() => '');
-            return { success: false, error: errTxt.slice(0, 140) || `HTTP ${resp.status}` };
-          } catch (e) {
-            return { success: false, error: e?.message || 'Erreur réseau Resend' };
-          }
-        };
-
-        if (request.method === 'GET' && path === '/api/admin/gestion-boutiques/list') {
-          const [shopsRes, reqsRes, prodStatsRes, revStatsRes, folStatsRes, favStatsRes] = await Promise.all([
-            db.prepare(`
-              SELECT sp.*, u.name AS owner_name, u.email AS owner_email, u.phone AS owner_phone
-              FROM shop_profiles sp
-              LEFT JOIN users u ON u.id = sp.user_id
-              ORDER BY CASE WHEN sp.verification_status = 'pending' THEN 0 ELSE 1 END, sp.updated_at DESC
-            `).all().catch(() => ({ results: [] })),
-            db.prepare(`
-              SELECT vr.*, sp.shop_avatar_url, sp.shop_category, sp.is_verified, sp.is_blocked,
-                     u.name AS owner_name, u.email AS owner_email
-              FROM shop_verification_requests vr
-              LEFT JOIN shop_profiles sp ON sp.user_id = vr.seller_id
-              LEFT JOIN users u ON u.id = vr.seller_id
-              ORDER BY CASE WHEN vr.status = 'pending' THEN 0 ELSE 1 END, vr.created_at DESC
-              LIMIT 200
-            `).all().catch(() => ({ results: [] })),
-            db.prepare(`SELECT seller_id, COUNT(*) AS products_count, COALESCE(SUM(views), 0) AS total_views, COALESCE(SUM(COALESCE(favorites_count, 0)), 0) AS prod_favs FROM products GROUP BY seller_id`).all().catch(() => ({ results: [] })),
-            db.prepare(`SELECT p.seller_id, COUNT(r.id) AS reviews_count, COALESCE(AVG(r.rating), 0) AS avg_rating FROM product_reviews r INNER JOIN products p ON p.id = r.product_id GROUP BY p.seller_id`).all().catch(() => ({ results: [] })),
-            db.prepare(`SELECT seller_id, COUNT(*) AS followers_count FROM seller_follows GROUP BY seller_id`).all().catch(() => ({ results: [] })),
-            db.prepare(`SELECT p.seller_id, COUNT(i.id) AS hearts_inter FROM user_product_interactions i INNER JOIN products p ON p.id = i.product_id WHERE i.interaction_type IN ('like', 'favorite', 'heart', 'wishlist') GROUP BY p.seller_id`).all().catch(() => ({ results: [] })),
-          ]);
-
-          const prodMap = new Map((prodStatsRes?.results || []).map((r) => [String(r.seller_id), r]));
-          const revMap = new Map((revStatsRes?.results || []).map((r) => [String(r.seller_id), r]));
-          const folMap = new Map((folStatsRes?.results || []).map((r) => [String(r.seller_id), r]));
-          const favMap = new Map((favStatsRes?.results || []).map((r) => [String(r.seller_id), r]));
-
-          const enrichStats = (sid) => {
-            const p = prodMap.get(String(sid)) || {};
-            const rv = revMap.get(String(sid)) || {};
-            const f = folMap.get(String(sid)) || {};
-            const fav = favMap.get(String(sid)) || {};
-            return {
-              products_count: Number(p.products_count || 0),
-              total_views: Number(p.total_views || 0),
-              reviews_count: Number(rv.reviews_count || 0),
-              avg_rating: Number(rv.avg_rating || 0),
-              followers_count: Number(f.followers_count || 0),
-              hearts_count: Number(p.prod_favs || 0) + Number(fav.hearts_inter || 0),
-            };
-          };
-
-          const shops = (shopsRes?.results || []).map((s) => ({ ...s, ...enrichStats(s.user_id) }));
-          const requests = (reqsRes?.results || []).map((r) => ({ ...r, ...enrichStats(r.seller_id) }));
-          const pendingCount = requests.filter((r) => r.status === 'pending').length;
-
-          return new Response(JSON.stringify({ success: true, pendingCount, requests, shops }), {
-            status: 200,
-            headers: gbSecHeaders
-          });
-        }
-
-        if (request.method === 'GET' && path === '/api/admin/gestion-boutiques/detail') {
-          const sellerId = String(url.searchParams.get('sellerId') || '').trim();
-          if (!sellerId) {
-            return new Response(JSON.stringify({ success: false, error: 'sellerId requis' }), {
-              status: 400,
-              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-            });
-          }
-
-          const [shop, owner, productsRes, reviewsRes, ordersRes, followersRow, heartsRow, quotaRow, usageRow, subRow, aiRow, teamRes, reqsRes, msgsRes] = await Promise.all([
-            db.prepare('SELECT * FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null),
-            db.prepare('SELECT id, name, email, phone, school, filiere, country, avatar_url, created_at FROM users WHERE id = ?').bind(sellerId).first().catch(() => null),
-            db.prepare('SELECT * FROM products WHERE seller_id = ? ORDER BY created_at DESC LIMIT 200').bind(sellerId).all().catch(() => ({ results: [] })),
-            db.prepare('SELECT r.*, p.title AS product_title FROM product_reviews r INNER JOIN products p ON p.id = r.product_id WHERE p.seller_id = ? ORDER BY r.created_at DESC LIMIT 250').bind(sellerId).all().catch(() => ({ results: [] })),
-            db.prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS rev FROM marketplace_orders WHERE seller_id = ?').bind(sellerId).first().catch(() => ({ cnt: 0, rev: 0 })),
-            db.prepare('SELECT COUNT(*) AS cnt FROM seller_follows WHERE seller_id = ?').bind(sellerId).first().catch(() => ({ cnt: 0 })),
-            db.prepare("SELECT COUNT(*) AS cnt FROM user_product_interactions i INNER JOIN products p ON p.id = i.product_id WHERE p.seller_id = ? AND i.interaction_type IN ('like', 'favorite', 'heart', 'wishlist')").bind(sellerId).first().catch(() => ({ cnt: 0 })),
-            db.prepare('SELECT * FROM user_storage_quotas WHERE user_id = ?').bind(sellerId).first().catch(() => null),
-            db.prepare('SELECT * FROM user_storage_usage WHERE user_id = ?').bind(sellerId).first().catch(() => null),
-            db.prepare("SELECT * FROM user_subscriptions WHERE user_id = ? ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1").bind(sellerId).first().catch(() => null),
-            db.prepare('SELECT credits_balance, total_credits FROM user_ai_credits WHERE user_id = ?').bind(sellerId).first().catch(() => null),
-            db.prepare(`SELECT tm.id, COALESCE(NULLIF(u.name, ''), tm.name) AS name, COALESCE(NULLIF(u.phone, ''), tm.phone) AS phone, tm.email, tm.role, tm.status FROM seller_team_members tm LEFT JOIN users u ON u.id = tm.employee_user_id WHERE tm.seller_id = ?`).bind(sellerId).all().catch(() => ({ results: [] })),
-            db.prepare('SELECT * FROM shop_verification_requests WHERE seller_id = ? ORDER BY created_at DESC LIMIT 30').bind(sellerId).all().catch(() => ({ results: [] })),
-            db.prepare('SELECT * FROM seller_admin_messages WHERE seller_id = ? ORDER BY created_at DESC LIMIT 40').bind(sellerId).all().catch(() => ({ results: [] })),
-          ]);
-
-          const prods = (productsRes?.results || []).map((p) => {
-            let imgs = [];
-            try { imgs = JSON.parse(p.image_urls_json || '[]'); } catch (e) {}
-            return { ...p, image: imgs[0] || '' };
-          });
-          const revs = reviewsRes?.results || [];
-          const avgRating = revs.length > 0 ? revs.reduce((acc, r) => acc + Number(r.rating || 0), 0) / revs.length : 0;
-          const prodFavs = prods.reduce((acc, p) => acc + Number(p.favorites_count || 0), 0);
-          const totalViews = prods.reduce((acc, p) => acc + Number(p.views || 0), 0);
-
-          const welcomeMb = Number(quotaRow?.welcome_total_mb ?? 30);
-          const paidMb = Number(quotaRow?.paid_total_mb ?? 0);
-          const bonusMb = Number(quotaRow?.bonus_total_mb ?? 0);
-          const totalMb = welcomeMb + paidMb + bonusMb;
-          const liveUsageRow = usageRow || (await recalculateAndSaveUserStorage(db, sellerId, bucket).catch(() => null));
-          const usedR2Bytes = Number(liveUsageRow?.total_r2_compressed_bytes || 0);
-          const usedD1Bytes = Number(liveUsageRow?.total_d1_database_bytes || 0);
-          const usedBytes = Number(liveUsageRow?.total_original_bytes || (usedR2Bytes + usedD1Bytes));
-          const usedMb = usedBytes > 0 ? Number((usedBytes / (1024 * 1024)).toFixed(3)) : 0;
-
-          return new Response(JSON.stringify({
-            success: true,
-            shop,
-            owner,
-            stats: {
-              avg_rating: avgRating,
-              reviews_count: revs.length,
-              hearts_count: prodFavs + Number(heartsRow?.cnt || 0),
-              followers_count: Number(followersRow?.cnt || 0),
-              total_views: totalViews,
-              orders_count: Number(ordersRes?.cnt || 0),
-              total_revenue: Number(ordersRes?.rev || 0),
-            },
-            storage: {
-              used_mb: usedMb,
-              total_mb: totalMb,
-              welcome_mb: welcomeMb,
-              paid_mb: paidMb,
-              bonus_mb: bonusMb,
-              plan_name: quotaRow?.plan_name || 'gratuit',
-            },
-            subscription: subRow || null,
-            aiCredits: Number(aiRow?.credits_balance ?? aiRow?.total_credits ?? 0),
-            products: prods,
-            reviews: revs,
-            teamMembers: teamRes?.results || [],
-            verificationRequests: reqsRes?.results || [],
-            adminMessages: msgsRes?.results || [],
-          }), {
-            status: 200,
-            headers: gbSecHeaders
-          });
-        }
-
-        if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/decision') {
-          const b = await request.json().catch(() => ({}));
-          const sellerId = cleanAdminStr(b.sellerId, 120);
-          const requestId = cleanAdminStr(b.requestId, 120);
-          const decision = cleanAdminStr(b.decision, 30);
-          const justification = cleanAdminStr(b.justification, 1500);
-          const channel = ['both', 'app', 'email'].includes(b.channel) ? b.channel : 'both';
-
-          if (!sellerId || !['approved', 'rejected', 'revoke'].includes(decision)) {
-            return new Response(JSON.stringify({ success: false, error: 'Paramètres de décision invalides.' }), {
-              status: 400,
-              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-            });
-          }
-          if ((decision === 'approved' || decision === 'rejected') && !justification) {
-            return new Response(JSON.stringify({ success: false, error: 'La justification est obligatoire.' }), {
-              status: 400,
-              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-            });
-          }
-
-          const [shop, owner] = await Promise.all([
-            db.prepare('SELECT * FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null),
-            db.prepare('SELECT name, email FROM users WHERE id = ?').bind(sellerId).first().catch(() => null),
-          ]);
-          const shopName = shop?.shop_name || 'Votre boutique';
-          const targetEmail = String(shop?.email || owner?.email || '').trim();
-          const nowIso = new Date().toISOString();
-
-          const nextVerified = decision === 'approved' ? 1 : 0;
-          const nextStatus = decision === 'approved' ? 'verified' : decision === 'rejected' ? 'rejected' : 'unverified';
-
-          await db.prepare(`
-            UPDATE shop_profiles
-            SET is_verified = ?,
-                verification_status = ?,
-                verification_reviewed_at = ?,
-                verification_justification = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE user_id = ?
-          `).bind(nextVerified, nextStatus, nowIso, justification, sellerId).run();
-
-          if (requestId) {
-            await db.prepare(`
-              UPDATE shop_verification_requests
-              SET status = ?, justification = ?, delivery_channel = ?, reviewed_at = ?
-              WHERE id = ?
-            `).bind(decision === 'approved' ? 'approved' : 'rejected', justification, channel, nowIso, requestId).run().catch(() => {});
-          } else {
-            await db.prepare(`
-              UPDATE shop_verification_requests
-              SET status = ?, justification = ?, delivery_channel = ?, reviewed_at = ?
-              WHERE seller_id = ? AND status = 'pending'
-            `).bind(decision === 'approved' ? 'approved' : 'rejected', justification, channel, nowIso, sellerId).run().catch(() => {});
-          }
-
-          const title = decision === 'approved'
-            ? `✅ Boutique vérifiée : ${shopName}`
-            : decision === 'rejected'
-            ? `❌ Demande de vérification refusée : ${shopName}`
-            : `ℹ️ Badge vérifié retiré : ${shopName}`;
-          const messageBody = decision === 'approved'
-            ? `Félicitations ! Votre boutique « ${shopName} » a été vérifiée et certifiée par l’administration StudyCloud. Votre badge bleu est désormais visible par tous les acheteurs.`
-            : decision === 'rejected'
-            ? `Votre demande de vérification pour la boutique « ${shopName} » n’a pas été acceptée pour le moment.`
-            : `Le badge vérifié de votre boutique « ${shopName} » a été retiré par l’administration.`;
-
-          let emailSent = false;
-          let emailError = '';
-          let inAppSent = false;
-
-          if (channel === 'email' || channel === 'both') {
-            const em = await sendShopAdminEmail({
-              toEmail: targetEmail,
-              ownerName: owner?.name || shopName,
-              shopName,
-              subject: title,
-              badgeText: decision === 'approved' ? 'BOUTIQUE VÉRIFIÉE ✓' : decision === 'rejected' ? 'DEMANDE REFUSÉE' : 'STATUT MODIFIÉ',
-              badgeColor: decision === 'approved' ? '#059669' : '#dc2626',
-              bodyText: messageBody,
-              justification,
-            });
-            emailSent = Boolean(em.success);
-            emailError = em.error || '';
-          }
-
-          if (channel === 'app' || channel === 'both') {
-            const notifId = `notif_gb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            await db.prepare(`
-              INSERT INTO notifications (id, user_id, title, description, item_ref, type, is_read, created_at)
-              VALUES (?, ?, ?, ?, ?, 'shop_verification', 0, CURRENT_TIMESTAMP)
-            `).bind(notifId, sellerId, title, `${messageBody}\nJustification : ${justification}`, sellerId).run().catch(() => {});
-            inAppSent = true;
-          }
-
-          const msgId = `adm_msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-          await db.prepare(`
-            INSERT INTO seller_admin_messages (id, seller_id, title, message, justification, category, delivery_channel, email_sent, is_read, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-          `).bind(msgId, sellerId, title, messageBody, justification, decision === 'approved' ? 'verification_approved' : 'verification_rejected', channel, emailSent ? 1 : 0, nowIso).run().catch(() => {});
-
-          return new Response(JSON.stringify({ success: true, status: nextStatus, emailSent, emailError, inAppSent }), {
-            status: 200,
-            headers: gbSecHeaders
-          });
-        }
-
-        if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/message') {
-          const b = await request.json().catch(() => ({}));
-          const sellerId = cleanAdminStr(b.sellerId, 120);
-          const subject = cleanAdminStr(b.subject || 'Message de l’Administration StudyCloud', 180) || 'Message de l’Administration StudyCloud';
-          const message = cleanAdminStr(b.message, 2500);
-          const channel = ['both', 'app', 'email'].includes(b.channel) ? b.channel : 'both';
-          if (!sellerId || !message) {
-            return new Response(JSON.stringify({ success: false, error: 'Destinataire et message requis.' }), {
-              status: 400,
-              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-            });
-          }
-
-          const [shop, owner] = await Promise.all([
-            db.prepare('SELECT shop_name, email FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null),
-            db.prepare('SELECT name, email FROM users WHERE id = ?').bind(sellerId).first().catch(() => null),
-          ]);
-          const shopName = shop?.shop_name || 'Votre boutique';
-          const targetEmail = String(shop?.email || owner?.email || '').trim();
-
-          let emailSent = false;
-          let inAppSent = false;
-          if (channel === 'email' || channel === 'both') {
-            const em = await sendShopAdminEmail({
-              toEmail: targetEmail,
-              ownerName: owner?.name || shopName,
-              shopName,
-              subject,
-              badgeText: 'MESSAGE PERSONNEL ADMIN',
-              badgeColor: '#7c3aed',
-              bodyText: message,
-              justification: '',
-            });
-            emailSent = Boolean(em.success);
-          }
-          if (channel === 'app' || channel === 'both') {
-            const notifId = `notif_gbm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            await db.prepare(`
-              INSERT INTO notifications (id, user_id, title, description, item_ref, type, is_read, created_at)
-              VALUES (?, ?, ?, ?, ?, 'shop_admin_message', 0, CURRENT_TIMESTAMP)
-            `).bind(notifId, sellerId, `✉️ ${subject}`, message, sellerId).run().catch(() => {});
-            inAppSent = true;
-          }
-
-          const msgId = `adm_pm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-          await db.prepare(`
-            INSERT INTO seller_admin_messages (id, seller_id, title, message, justification, category, delivery_channel, email_sent, is_read, created_at)
-            VALUES (?, ?, ?, ?, '', 'personal_message', ?, ?, 0, CURRENT_TIMESTAMP)
-          `).bind(msgId, sellerId, subject, message, channel, emailSent ? 1 : 0).run().catch(() => {});
-
-          return new Response(JSON.stringify({ success: true, emailSent, inAppSent }), {
-            status: 200,
-            headers: gbSecHeaders
-          });
-        }
-
-        if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/toggle-block') {
-          const b = await request.json().catch(() => ({}));
-          const sellerId = cleanAdminStr(b.sellerId, 120);
-          const reason = cleanAdminStr(b.reason, 400);
-          const shop = await db.prepare('SELECT is_blocked FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null);
-          const nextBlocked = Number(shop?.is_blocked || 0) === 1 ? 0 : 1;
-          await db.prepare(`UPDATE shop_profiles SET is_blocked = ?, block_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`)
-            .bind(nextBlocked, nextBlocked ? reason : '', sellerId)
-            .run();
-          return new Response(JSON.stringify({ success: true, blocked: nextBlocked === 1 }), {
-            status: 200,
-            headers: gbSecHeaders
-          });
-        }
-
-        if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/delete-review') {
-          const b = await request.json().catch(() => ({}));
-          const reviewId = cleanAdminStr(b.reviewId, 120);
-          if (!reviewId) {
-            return new Response(JSON.stringify({ success: false, error: 'reviewId requis' }), {
-              status: 400,
-              headers: gbSecHeaders
-            });
-          }
-          await db.prepare('DELETE FROM product_reviews WHERE id = ?').bind(reviewId).run();
-          return new Response(JSON.stringify({ success: true, deleted: true }), {
-            status: 200,
-            headers: gbSecHeaders
-          });
-        }
-
-        // ── UPLOAD LOGO 3D CATÉGORIE VERS R2 (ET MISE À JOUR D1) ──
-        if (path === '/api/admin/gestion-boutiques/categories/upload-logo' && request.method === 'POST') {
-          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN logo_url TEXT DEFAULT ''").run().catch(() => {});
-          const r2Bucket = env.BUCKET || env.MON_R2_STUDYCLOUD;
-          if (!r2Bucket) {
-            return new Response(JSON.stringify({ success: false, error: 'Stockage R2 indisponible.' }), { status: 503, headers: gbSecHeaders });
-          }
-          const b = await request.json().catch(() => ({}));
-          const rawDataUrl = String(b.dataUrl || '').trim();
-          const m = rawDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-          if (!m) {
-            return new Response(JSON.stringify({ success: false, error: 'Image base64 invalide (PNG, JPG ou WEBP requis).' }), { status: 400, headers: gbSecHeaders });
-          }
-          const mime = m[1].toLowerCase();
-          const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
-          const bin = atob(m[2]);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          if (bytes.byteLength > 8 * 1024 * 1024) {
-            return new Response(JSON.stringify({ success: false, error: 'Image trop lourde (max 8 Mo).' }), { status: 413, headers: gbSecHeaders });
-          }
-          const slugBase = String(b.slug || b.name || b.categoryId || 'cat')
-            .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'cat';
-          const fixedSlug = Boolean(b.useCanonicalKey);
-          const key = fixedSlug
-            ? `marketplace/categories/3d/${slugBase}.${ext}`
-            : `marketplace/categories/3d/${slugBase}_${Date.now().toString(36)}.${ext}`;
-          await r2Bucket.put(key, bytes.buffer, { httpMetadata: { contentType: mime } });
-          const logoUrl = `https://api-worker.dkd-technologies.com/api/storage/file/${encodeURIComponent(key)}`;
-          if (b.categoryId) {
-            await db.prepare('UPDATE marketplace_categories SET logo_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-              .bind(logoUrl, cleanAdminStr(b.categoryId, 80)).run().catch(() => {});
-          }
-          return new Response(JSON.stringify({ success: true, key, logo_url: logoUrl }), { status: 200, headers: gbSecHeaders });
-        }
-
-        // ── GÉNÉRATION LOGO 3D PLEIN CARRÉ PAR CLOUDFLARE WORKERS AI (FLUX-1-SCHNELL) ──
-        if (path === '/api/admin/gestion-boutiques/categories/generate-3d-logo' && request.method === 'POST') {
-          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN logo_url TEXT DEFAULT ''").run().catch(() => {});
-          const r2Bucket = env.BUCKET || env.MON_R2_STUDYCLOUD;
-          if (!env.AI || !r2Bucket) {
-            return new Response(JSON.stringify({ success: false, error: 'Workers AI ou R2 non configuré.' }), { status: 503, headers: gbSecHeaders });
-          }
-          const b = await request.json().catch(() => ({}));
-          const name = cleanAdminStr(b.name || 'Catégorie', 100);
-          const subject = cleanAdminStr(b.promptSubject || b.description || name, 240);
-          const bgPalette = cleanAdminStr(b.bgPalette || 'rich vibrant studio gradient background', 120);
-          const slugBase = String(b.slug || name)
-            .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'cat';
-
-          const aiPrompt = `Ultra-premium 3D clay and glass studio icon of ${subject}, centered large glossy 3D object with soft studio rim lighting on a seamless ${bgPalette} filling the ENTIRE square frame edge to edge, modern e-commerce 3D render like Apple and Blender Cycles, ZERO borders, ZERO white frame, ZERO inner box, ZERO margins, ZERO text, ZERO letters, ZERO watermark`;
-
-          const aiRes = await env.AI.run('@cf/black-forest-labs/flux-1-schnell', {
-            prompt: aiPrompt,
-            steps: 4,
-          });
-          let imgBytes = null;
-          if (aiRes && typeof aiRes.image === 'string') {
-            const bin = atob(aiRes.image);
-            imgBytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) imgBytes[i] = bin.charCodeAt(i);
-          } else if (aiRes instanceof Uint8Array) {
-            imgBytes = aiRes;
-          } else if (aiRes && typeof aiRes.arrayBuffer === 'function') {
-            imgBytes = new Uint8Array(await aiRes.arrayBuffer());
-          }
-          if (!imgBytes || imgBytes.byteLength < 100) {
-            return new Response(JSON.stringify({ success: false, error: 'Échec génération image 3D IA.' }), { status: 500, headers: gbSecHeaders });
-          }
-          const key = b.useCanonicalKey
-            ? `marketplace/categories/3d/${slugBase}.jpg`
-            : `marketplace/categories/3d/${slugBase}_${Date.now().toString(36)}.jpg`;
-          await r2Bucket.put(key, imgBytes.buffer, { httpMetadata: { contentType: 'image/jpeg' } });
-          const logoUrl = `https://api-worker.dkd-technologies.com/api/storage/file/${encodeURIComponent(key)}`;
-          if (b.categoryId) {
-            await db.prepare('UPDATE marketplace_categories SET logo_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-              .bind(logoUrl, cleanAdminStr(b.categoryId, 80)).run().catch(() => {});
-          }
-          return new Response(JSON.stringify({ success: true, key, logo_url: logoUrl }), { status: 200, headers: gbSecHeaders });
-        }
-
-        // ── SYNCHRONISATION EN MASSE DE LA TAXONOMIE 32 UNIVERS + 1 000+ SOUS-CATÉGORIES ──
-        if (path === '/api/admin/gestion-boutiques/categories/bulk-seed' && request.method === 'POST') {
-          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN logo_url TEXT DEFAULT ''").run().catch(() => {});
-          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN short_label TEXT DEFAULT ''").run().catch(() => {});
-          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN featured_home INTEGER DEFAULT 1").run().catch(() => {});
-          const b = await request.json().catch(() => ({}));
-          const items = Array.isArray(b.categories) ? b.categories : [];
-          let upserted = 0;
-          for (const item of items) {
-            if (!item || !item.id || !item.name) continue;
-            const subs = Array.isArray(item.subcategories) ? item.subcategories.slice(0, 200) : [];
-            const existing = await db.prepare('SELECT id, logo_url FROM marketplace_categories WHERE id = ? OR slug = ? LIMIT 1')
-              .bind(item.id, item.slug || item.id).first().catch(() => null);
-            if (existing) {
-              const keepLogo = (existing.logo_url && !b.overwriteLogos) ? existing.logo_url : (item.logo_url || existing.logo_url || '');
-              await db.prepare(`
-                UPDATE marketplace_categories
-                SET name = ?, short_label = ?, description = ?, icon = ?, logo_url = ?,
-                    subcategories_json = ?, smart_profile = ?, display_order = ?, featured_home = ?, is_active = 1, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-              `).bind(
-                item.name, item.short_label || item.name, item.description || '', item.icon || '📦',
-                keepLogo, JSON.stringify(subs), item.smart_profile || 'Électronique',
-                Number(item.display_order || 0), Number(item.featured_home ?? 1), existing.id
-              ).run().catch(() => {});
-            } else {
-              await db.prepare(`
-                INSERT OR IGNORE INTO marketplace_categories (id, slug, name, short_label, description, icon, logo_url, subcategories_json, smart_profile, display_order, featured_home, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-              `).bind(
-                item.id, item.slug || item.id, item.name, item.short_label || item.name,
-                item.description || '', item.icon || '📦', item.logo_url || '',
-                JSON.stringify(subs), item.smart_profile || 'Électronique',
-                Number(item.display_order || 0), Number(item.featured_home ?? 1)
-              ).run().catch(() => {});
-            }
-            upserted++;
-          }
-          return new Response(JSON.stringify({ success: true, upserted }), { status: 200, headers: gbSecHeaders });
-        }
-
-        // ── GESTION DES CATÉGORIES PRODUITS OFFICIELLES (OBLIGATOIRES POUR LES VENDEURS) ──
-        if (path === '/api/admin/gestion-boutiques/categories') {
-          await db.prepare(`
-            CREATE TABLE IF NOT EXISTS marketplace_categories (
-              id TEXT PRIMARY KEY,
-              slug TEXT UNIQUE NOT NULL,
-              name TEXT UNIQUE NOT NULL,
-              short_label TEXT DEFAULT '',
-              description TEXT DEFAULT '',
-              icon TEXT DEFAULT '📦',
-              logo_url TEXT DEFAULT '',
-              subcategories_json TEXT DEFAULT '[]',
-              smart_profile TEXT DEFAULT 'Électronique',
-              display_order INTEGER DEFAULT 0,
-              featured_home INTEGER DEFAULT 1,
-              is_active INTEGER DEFAULT 1,
-              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-          `).run().catch(() => {});
-          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN logo_url TEXT DEFAULT ''").run().catch(() => {});
-          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN short_label TEXT DEFAULT ''").run().catch(() => {});
-          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN featured_home INTEGER DEFAULT 1").run().catch(() => {});
-
-          if (request.method === 'GET') {
-            const [catRes, prodCountsRes] = await Promise.all([
-              db.prepare('SELECT * FROM marketplace_categories ORDER BY display_order ASC, name ASC').all().catch(() => ({ results: [] })),
-              db.prepare('SELECT category, COUNT(*) AS cnt FROM products GROUP BY category').all().catch(() => ({ results: [] })),
-            ]);
-            const countMap = new Map();
-            for (const pc of (prodCountsRes.results || [])) {
-              countMap.set(String(pc.category || '').toLowerCase(), Number(pc.cnt || 0));
-            }
-            const categories = (catRes.results || []).map((r) => {
-              let subs = [];
-              try { subs = JSON.parse(r.subcategories_json || '[]'); } catch (_) { subs = []; }
-              return {
-                id: r.id,
-                slug: r.slug,
-                name: r.name,
-                short_label: r.short_label || '',
-                description: r.description || '',
-                icon: r.icon || '📦',
-                logo_url: r.logo_url || '',
-                subcategories: Array.isArray(subs) ? subs : [],
-                smart_profile: r.smart_profile || 'Électronique',
-                display_order: Number(r.display_order || 0),
-                featured_home: Number(r.featured_home ?? 1),
-                is_active: Number(r.is_active ?? 1),
-                product_count: countMap.get(String(r.name || '').toLowerCase()) || 0,
-              };
-            });
-            return new Response(JSON.stringify({ success: true, categories }), { status: 200, headers: gbSecHeaders });
-          }
-
-          if (request.method === 'POST') {
-            const b = await request.json().catch(() => ({}));
-            const id = cleanAdminStr(b.id, 80) || ('mcat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
-            const name = cleanAdminStr(b.name, 90);
-            if (!name || name.length < 2) {
-              return new Response(JSON.stringify({ success: false, error: 'Nom de catégorie requis (min. 2 caractères).' }), { status: 400, headers: gbSecHeaders });
-            }
-            const slug = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || id;
-            const shortLabel = cleanAdminStr(b.short_label || '', 40);
-            const icon = cleanAdminStr(b.icon || '📦', 8) || '📦';
-            const rawLogo = String(b.logo_url || '').trim();
-            const logoUrl = rawLogo && (/^https?:\/\//i.test(rawLogo) || rawLogo.startsWith('/')) ? rawLogo.slice(0, 2048) : '';
-            const description = cleanAdminStr(b.description, 260);
-            const subs = Array.isArray(b.subcategories) ? b.subcategories.map((s) => cleanAdminStr(s, 90)).filter(Boolean).slice(0, 200) : [];
-            const smartProfile = cleanAdminStr(b.smart_profile || 'Électronique', 40) || 'Électronique';
-            const displayOrder = Math.max(0, Math.min(9999, parseInt(b.display_order ?? 0, 10) || 0));
-            const featuredHome = Number(b.featured_home ?? 1) === 1 ? 1 : 0;
-            const isActive = Number(b.is_active ?? 1) === 1 ? 1 : 0;
-
-            const existing = await db.prepare('SELECT id, name FROM marketplace_categories WHERE id = ?').bind(id).first().catch(() => null);
-            const dup = await db.prepare('SELECT id FROM marketplace_categories WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ?').bind(name, id).first().catch(() => null);
-            if (dup) {
-              return new Response(JSON.stringify({ success: false, error: 'Une catégorie officielle porte déjà ce nom.' }), { status: 409, headers: gbSecHeaders });
-            }
-
-            if (existing) {
-              await db.prepare(`
-                UPDATE marketplace_categories
-                SET slug = ?, name = ?, short_label = ?, description = ?, icon = ?, logo_url = ?, subcategories_json = ?, smart_profile = ?, display_order = ?, featured_home = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-              `).bind(slug, name, shortLabel, description, icon, logoUrl, JSON.stringify(subs), smartProfile, displayOrder, featuredHome, isActive, id).run();
-              if (existing.name && existing.name !== name) {
-                await db.prepare('UPDATE products SET category = ? WHERE category = ?').bind(name, existing.name).run().catch(() => {});
-              }
-            } else {
-              await db.prepare(`
-                INSERT INTO marketplace_categories (id, slug, name, short_label, description, icon, logo_url, subcategories_json, smart_profile, display_order, featured_home, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-              `).bind(id, slug + '-' + id.slice(-4), name, shortLabel, description, icon, logoUrl, JSON.stringify(subs), smartProfile, displayOrder, featuredHome, isActive).run();
-            }
-            return new Response(JSON.stringify({ success: true, id }), { status: existing ? 200 : 201, headers: gbSecHeaders });
-          }
-
-          if (request.method === 'DELETE') {
-            const b = await request.json().catch(() => ({}));
-            const id = cleanAdminStr(b.id, 80);
-            if (!id) {
-              return new Response(JSON.stringify({ success: false, error: 'Identifiant requis.' }), { status: 400, headers: gbSecHeaders });
-            }
-            await db.prepare('DELETE FROM marketplace_categories WHERE id = ?').bind(id).run();
-            return new Response(JSON.stringify({ success: true }), { status: 200, headers: gbSecHeaders });
-          }
-        }
-
-        // ------------------------------------------------------------------
-        // PUBLICITÉS STUDYMARKET : CONFIG, VALIDATION ADMIN & CARTES PUB VISA
-        // ------------------------------------------------------------------
-        if (path.startsWith('/api/admin/gestion-boutiques/ads/')) {
-          await ensureStorageTables(db);
-          // Garantir les colonnes avancées sur seller_ad_campaigns si créées avant
-          const adColAdds = [
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN ad_format TEXT DEFAULT 'sponsored_product'",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN target_scope TEXT DEFAULT 'selected_products'",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN target_category TEXT DEFAULT ''",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN billing_model TEXT DEFAULT 'pack_duration'",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN remaining_budget_fcfa REAL DEFAULT 0",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN gift_used_fcfa REAL DEFAULT 0",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN paid_used_fcfa REAL DEFAULT 0",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN payment_status TEXT DEFAULT 'paid'",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN approval_status TEXT DEFAULT 'pending_review'",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN rejection_reason TEXT DEFAULT ''",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN reviewed_by TEXT DEFAULT ''",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN reviewed_at TEXT DEFAULT ''",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN creative_headline TEXT DEFAULT ''",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN creative_subtitle TEXT DEFAULT ''",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN creative_image_url TEXT DEFAULT ''",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN refunded_remaining_at TEXT DEFAULT ''",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN is_free_privileged_ad INTEGER DEFAULT 0",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN flash_end_at TEXT DEFAULT ''",
-            "ALTER TABLE seller_ad_campaigns ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP",
-            "ALTER TABLE seller_ad_wallets ADD COLUMN is_free_ads_enabled INTEGER DEFAULT 0",
-          ];
-          for (const al of adColAdds) {
-            try { await db.prepare(al).run(); } catch (_) {}
-          }
-
-          if (path === '/api/admin/gestion-boutiques/ads/overview' && request.method === 'GET') {
-            const cfgRow = await safeFirst(db, "SELECT * FROM ad_global_config WHERE id = 'default' LIMIT 1");
-            const campRes = await safeQuery(
-              db,
-              `SELECT c.*,
-                      COALESCE(sp.shop_name, u.name, 'Boutique') AS shop_name,
-                      COALESCE(u.email, '') AS owner_email
-               FROM seller_ad_campaigns c
-               LEFT JOIN shop_profiles sp ON sp.user_id = c.seller_id
-               LEFT JOIN users u ON u.id = c.seller_id
-               ORDER BY CASE WHEN COALESCE(c.approval_status, 'pending_review') = 'pending_review' AND COALESCE(c.payment_status, 'paid') = 'paid' THEN 0 ELSE 1 END ASC, c.created_at DESC
-               LIMIT 150`,
-              [],
-              { results: [] }
-            );
-            const walRes = await safeQuery(
-              db,
-              `SELECT sp.user_id, sp.shop_name, COALESCE(u.name, '') AS owner_name, COALESCE(u.email, '') AS owner_email,
-                      COALESCE(w.card_number_last4, '0000') AS card_number_last4,
-                      COALESCE(w.gift_balance_fcfa, 0) AS gift_balance_fcfa,
-                      COALESCE(w.paid_balance_fcfa, 0) AS paid_balance_fcfa,
-                      COALESCE(w.reserved_balance_fcfa, 0) AS reserved_balance_fcfa,
-                      COALESCE(w.total_gifted_fcfa, 0) AS total_gifted_fcfa,
-                      COALESCE(w.total_recharged_fcfa, 0) AS total_recharged_fcfa,
-                      COALESCE(w.total_spent_fcfa, 0) AS total_spent_fcfa,
-                      COALESCE(w.welcome_credit_granted, 0) AS welcome_credit_granted,
-                      COALESCE(w.is_free_ads_enabled, 0) AS is_free_ads_enabled
-               FROM shop_profiles sp
-               LEFT JOIN users u ON u.id = sp.user_id
-               LEFT JOIN seller_ad_wallets w ON w.user_id = sp.user_id
-               WHERE COALESCE(TRIM(sp.shop_name), '') != ''
-               ORDER BY COALESCE(w.is_free_ads_enabled, 0) DESC, sp.updated_at DESC
-               LIMIT 250`,
-              [],
-              { results: [] }
-            );
-            const campaigns = campRes.results || [];
-            const wallets = walRes.results || [];
-            const pendingCount = campaigns.filter(function(c) { return String(c.approval_status || '') === 'pending_review' && String(c.payment_status || '') === 'paid'; }).length;
-            const activeCount = campaigns.filter(function(c) { return String(c.approval_status || '') === 'approved' && String(c.status || '') === 'active'; }).length;
-            const totalRechargedFcfa = wallets.reduce(function(s, w) { return s + Number(w.total_recharged_fcfa || 0); }, 0);
-            const totalGiftedFcfa = wallets.reduce(function(s, w) { return s + Number(w.total_gifted_fcfa || 0); }, 0);
-
-            return new Response(
-              JSON.stringify({
-                success: true,
-                config: cfgRow || { welcome_ad_credit_fcfa: 2000, default_cpc_fcfa: 25, default_cpm_fcfa: 500, min_daily_budget_fcfa: 500, max_daily_budget_fcfa: 500000, moderation_mode: 'manual', auto_approve_verified_shops: 0 },
-                campaigns,
-                wallets,
-                pendingCount,
-                activeCount,
-                totalRechargedFcfa,
-                totalGiftedFcfa,
-              }),
-              { status: 200, headers: gbSecHeaders }
-            );
-          }
-
-          if (path === '/api/admin/gestion-boutiques/ads/config' && request.method === 'POST') {
-            const b = await request.json().catch(() => ({}));
-            const welcomeCredit = Math.max(0, Math.min(5000000, Math.round(Number(b.welcome_ad_credit_fcfa ?? 2000))));
-            const defaultCpc = Math.max(5, Math.min(5000, Math.round(Number(b.default_cpc_fcfa ?? 25))));
-            const defaultCpm = Math.max(50, Math.min(50000, Math.round(Number(b.default_cpm_fcfa ?? 500))));
-            const minDaily = Math.max(100, Math.min(100000, Math.round(Number(b.min_daily_budget_fcfa ?? 500))));
-            const maxDaily = Math.max(minDaily, Math.min(10000000, Math.round(Number(b.max_daily_budget_fcfa ?? 500000))));
-            const modMode = ['manual', 'ai_assisted', 'auto_verified'].includes(String(b.moderation_mode || '')) ? String(b.moderation_mode) : 'manual';
-            const autoVer = modMode === 'auto_verified' ? 1 : 0;
-
-            await db.prepare(`
-              INSERT INTO ad_global_config (
-                id, welcome_ad_credit_fcfa, default_cpc_fcfa, default_cpm_fcfa,
-                min_daily_budget_fcfa, max_daily_budget_fcfa, moderation_mode, auto_approve_verified_shops, updated_at
-              ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-              ON CONFLICT(id) DO UPDATE SET
-                welcome_ad_credit_fcfa = excluded.welcome_ad_credit_fcfa,
-                default_cpc_fcfa = excluded.default_cpc_fcfa,
-                default_cpm_fcfa = excluded.default_cpm_fcfa,
-                min_daily_budget_fcfa = excluded.min_daily_budget_fcfa,
-                max_daily_budget_fcfa = excluded.max_daily_budget_fcfa,
-                moderation_mode = excluded.moderation_mode,
-                auto_approve_verified_shops = excluded.auto_approve_verified_shops,
-                updated_at = CURRENT_TIMESTAMP
-            `).bind(welcomeCredit, defaultCpc, defaultCpm, minDaily, maxDaily, modMode, autoVer).run();
-
-            return new Response(JSON.stringify({ success: true }), { status: 200, headers: gbSecHeaders });
-          }
-
-          if (path === '/api/admin/gestion-boutiques/ads/grant-welcome-all' && request.method === 'POST') {
-            const b = await request.json().catch(() => ({}));
-            const cfgRow = await safeFirst(db, "SELECT welcome_ad_credit_fcfa FROM ad_global_config WHERE id = 'default' LIMIT 1");
-            const amt = Math.max(0, Math.round(Number(b.amount_fcfa ?? cfgRow?.welcome_ad_credit_fcfa ?? 2000)));
-            if (amt <= 0) {
-              return new Response(JSON.stringify({ success: false, error: 'Montant cadeau invalide.' }), { status: 400, headers: gbSecHeaders });
-            }
-            const shopsRes = await safeQuery(db, "SELECT user_id, shop_name FROM shop_profiles WHERE COALESCE(TRIM(shop_name), '') != ''", [], { results: [] });
-            const nowIso = new Date().toISOString();
-            let grantedCount = 0;
-            for (const sh of (shopsRes.results || [])) {
-              const uid = String(sh.user_id || '').trim();
-              if (!uid) continue;
-              let h = 2166136261;
-              for (let i = 0; i < uid.length; i++) { h ^= uid.charCodeAt(i); h = Math.imul(h, 16777619); }
-              const last4 = String((Math.abs(h) % 9000) + 1000);
-              await db.prepare(
-                "INSERT OR IGNORE INTO seller_ad_wallets (user_id, card_bin, card_number_last4, gift_balance_fcfa, paid_balance_fcfa, reserved_balance_fcfa, welcome_credit_granted) VALUES (?, '4532', ?, 0, 0, 0, 0)"
-              ).bind(uid, last4).run().catch(() => {});
-              const upd = await db.prepare(
-                "UPDATE seller_ad_wallets SET gift_balance_fcfa = gift_balance_fcfa + ?, total_gifted_fcfa = total_gifted_fcfa + ?, welcome_credit_granted = 1, welcome_credit_granted_at = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND COALESCE(welcome_credit_granted, 0) = 0"
-              ).bind(amt, amt, nowIso, uid).run().catch(() => null);
-              if (Number(upd?.meta?.changes || 0) === 1) {
-                grantedCount++;
-                await db.prepare(
-                  "INSERT INTO seller_ad_wallet_ledger (id, user_id, seller_id, entry_type, amount_fcfa, balance_type, note) VALUES (?, ?, ?, 'welcome_gift', ?, 'gift', ?)"
-                ).bind('adled_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7), uid, uid, amt, 'Crédit cadeau de bienvenue StudyMarket (' + amt.toLocaleString('fr-FR') + ' FCFA).').run().catch(() => {});
-              }
-            }
-            return new Response(JSON.stringify({ success: true, grantedCount }), { status: 200, headers: gbSecHeaders });
-          }
-
-          if (path === '/api/admin/gestion-boutiques/ads/decision' && request.method === 'POST') {
-            const b = await request.json().catch(() => ({}));
-            const campId = cleanAdminStr(b.campaignId, 80);
-            const decision = String(b.decision || '').trim().toLowerCase();
-            const reason = cleanAdminStr(b.reason || '', 300);
-            if (!campId || !['approve', 'reject', 'suspend', 'resume'].includes(decision)) {
-              return new Response(JSON.stringify({ success: false, error: 'Paramètres de décision invalides.' }), { status: 400, headers: gbSecHeaders });
-            }
-            const camp = await safeFirst(db, 'SELECT * FROM seller_ad_campaigns WHERE id = ? LIMIT 1', [campId]);
-            if (!camp) {
-              return new Response(JSON.stringify({ success: false, error: 'Campagne introuvable.' }), { status: 404, headers: gbSecHeaders });
-            }
-            const sid = String(camp.seller_id);
-            const nowIso = new Date().toISOString();
-
-            if (decision === 'approve' || decision === 'resume') {
-              await db.prepare(
-                "UPDATE seller_ad_campaigns SET approval_status = 'approved', status = 'active', rejection_reason = '', reviewed_by = 'admin', reviewed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-              ).bind(nowIso, campId).run();
-            } else if (decision === 'suspend') {
-              await db.prepare(
-                "UPDATE seller_ad_campaigns SET approval_status = 'suspended', status = 'paused', rejection_reason = ?, reviewed_by = 'admin', reviewed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-              ).bind(reason || 'Suspendue par l’administrateur', nowIso, campId).run();
-            } else if (decision === 'reject') {
-              await db.prepare(
-                "UPDATE seller_ad_campaigns SET approval_status = 'rejected', status = 'stopped', rejection_reason = ?, reviewed_by = 'admin', reviewed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-              ).bind(reason || 'Campagne non conforme aux règles StudyMarket', nowIso, campId).run();
-
-              // Remboursement atomique 100 % du solde non consommé sur la Carte Pub Visa du vendeur
-              const remaining = Math.max(0, Math.round(Number(camp.remaining_budget_fcfa ?? Math.max(0, Number(camp.total_budget || 0) - Number(camp.spent || 0)))));
-              if (remaining > 0 && String(camp.payment_status || '') === 'paid' && String(camp.refunded_remaining_at || '').trim() === '') {
-                const lockRef = await db.prepare(
-                  "UPDATE seller_ad_campaigns SET remaining_budget_fcfa = 0, refunded_remaining_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND COALESCE(refunded_remaining_at, '') = ''"
-                ).bind(nowIso, campId).run().catch(() => null);
-                if (Number(lockRef?.meta?.changes || 0) === 1) {
-                  const giftOrig = Math.max(0, Number(camp.gift_used_fcfa || 0));
-                  const paidOrig = Math.max(0, Number(camp.paid_used_fcfa || 0));
-                  const paidRefund = Math.min(paidOrig, remaining);
-                  const giftRefund = Math.min(giftOrig, Math.max(0, remaining - paidRefund));
-                  await db.prepare(
-                    "UPDATE seller_ad_wallets SET gift_balance_fcfa = gift_balance_fcfa + ?, paid_balance_fcfa = paid_balance_fcfa + ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
-                  ).bind(giftRefund, paidRefund, sid).run().catch(() => {});
-                  await db.prepare(
-                    "INSERT INTO seller_ad_wallet_ledger (id, user_id, seller_id, entry_type, amount_fcfa, balance_type, campaign_id, note) VALUES (?, ?, ?, 'campaign_refund', ?, 'mixed', ?, ?)"
-                  ).bind('adled_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7), sid, sid, remaining, campId, 'Refus campagne « ' + String(camp.name || '') + ' » : remboursement intégral (' + remaining.toLocaleString('fr-FR') + ' FCFA).').run().catch(() => {});
-                }
-              }
-            }
-
-            // Resynchroniser products.is_boosted et le solde engagé de la carte du vendeur
-            const activeCampsRes = await safeQuery(
-              db,
-              "SELECT * FROM seller_ad_campaigns WHERE seller_id = ? AND status = 'active' AND COALESCE(approval_status, 'pending_review') = 'approved' AND COALESCE(payment_status, 'paid') = 'paid'",
-              [sid],
-              { results: [] }
-            );
-            await db.prepare("UPDATE products SET is_boosted = 0, boost_formula = '', boost_end_date = '' WHERE seller_id = ?").bind(sid).run().catch(() => {});
-            for (const ac of (activeCampsRes.results || [])) {
-              const scope = String(ac.target_scope || 'selected_products');
-              if (scope === 'shop') continue;
-              if (scope === 'all_shop_products') {
-                await db.prepare("UPDATE products SET is_boosted = 1, boost_formula = ?, boost_end_date = ? WHERE seller_id = ? AND COALESCE(status, 'published') = 'published'").bind(String(ac.ad_format || 'sponsored_product'), String(ac.end_date || ''), sid).run().catch(() => {});
-              } else if (scope === 'category' && ac.target_category) {
-                const catLike = '%' + String(ac.target_category).toLowerCase() + '%';
-                await db.prepare("UPDATE products SET is_boosted = 1, boost_formula = ?, boost_end_date = ? WHERE seller_id = ? AND (LOWER(COALESCE(category, '')) LIKE ? OR LOWER(COALESCE(categories_json, '')) LIKE ?)").bind(String(ac.ad_format || 'sponsored_product'), String(ac.end_date || ''), sid, catLike, catLike).run().catch(() => {});
-              } else {
-                let ids = [];
-                try { ids = JSON.parse(ac.target_ids_json || '[]'); } catch (_) {}
-                for (const pid of ids) {
-                  await db.prepare("UPDATE products SET is_boosted = 1, boost_formula = ?, boost_end_date = ? WHERE id = ? AND seller_id = ?").bind(String(ac.ad_format || 'sponsored_product'), String(ac.end_date || ''), String(pid), sid).run().catch(() => {});
-                }
-              }
-            }
-            const resSum = await safeFirst(
-              db,
-              "SELECT COALESCE(SUM(CASE WHEN remaining_budget_fcfa > 0 THEN remaining_budget_fcfa ELSE 0 END), 0) AS s FROM seller_ad_campaigns WHERE seller_id = ? AND COALESCE(payment_status, 'paid') = 'paid' AND status IN ('active','paused') AND COALESCE(approval_status, 'pending_review') IN ('pending_review','approved')",
-              [sid]
-            );
-            await db.prepare('UPDATE seller_ad_wallets SET reserved_balance_fcfa = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?').bind(Math.max(0, Number(resSum?.s || 0)), sid).run().catch(() => {});
-
-            // Notifier le vendeur dans l'application
-            const notifTitle = decision === 'approve' || decision === 'resume'
-              ? 'Publicité StudyMarket approuvée et en diffusion'
-              : decision === 'reject'
-              ? 'Publicité StudyMarket refusée (montant remboursé)'
-              : 'Publicité StudyMarket suspendue';
-            const notifBody = decision === 'approve' || decision === 'resume'
-              ? 'Votre campagne « ' + String(camp.name || '') + ' » a été validée et est désormais diffusée sur StudyMarket.'
-              : 'Votre campagne « ' + String(camp.name || '') + ' » a été ' + (decision === 'reject' ? 'refusée (solde recrédité sur votre Carte Pub Visa)' : 'suspendue') + (reason ? ' — Motif : ' + reason : '.');
-            await db.prepare(
-              "INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at) VALUES (?, ?, ?, ?, 'marketplace_ad', 0, CURRENT_TIMESTAMP)"
-            ).bind('ntf_ad_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), sid, notifTitle, notifBody).run().catch(() => {});
-
-            return new Response(JSON.stringify({ success: true, campaignId: campId, decision }), { status: 200, headers: gbSecHeaders });
-          }
-
-          if (path === '/api/admin/gestion-boutiques/ads/wallet-credit' && request.method === 'POST') {
-            const b = await request.json().catch(() => ({}));
-            const targetUserId = cleanAdminStr(b.userId, 120);
-            const amt = Math.round(Number(b.amount_fcfa || 0));
-            const note = cleanAdminStr(b.note || 'Crédit cadeau publicitaire offert par l’administrateur', 240);
-            if (!targetUserId || !amt || amt <= 0 || amt > 5000000) {
-              return new Response(JSON.stringify({ success: false, error: 'Boutique ou montant invalide.' }), { status: 400, headers: gbSecHeaders });
-            }
-            let h = 2166136261;
-            for (let i = 0; i < targetUserId.length; i++) { h ^= targetUserId.charCodeAt(i); h = Math.imul(h, 16777619); }
-            const last4 = String((Math.abs(h) % 9000) + 1000);
-            await db.prepare(
-              "INSERT OR IGNORE INTO seller_ad_wallets (user_id, card_bin, card_number_last4, gift_balance_fcfa, paid_balance_fcfa, reserved_balance_fcfa) VALUES (?, '4532', ?, 0, 0, 0)"
-            ).bind(targetUserId, last4).run().catch(() => {});
-            await db.prepare(
-              "UPDATE seller_ad_wallets SET gift_balance_fcfa = gift_balance_fcfa + ?, total_gifted_fcfa = total_gifted_fcfa + ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
-            ).bind(amt, amt, targetUserId).run();
-            await db.prepare(
-              "INSERT INTO seller_ad_wallet_ledger (id, user_id, seller_id, entry_type, amount_fcfa, balance_type, note) VALUES (?, ?, ?, 'admin_gift', ?, 'gift', ?)"
-            ).bind('adled_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7), targetUserId, targetUserId, amt, note).run().catch(() => {});
-            await db.prepare(
-              "INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at) VALUES (?, ?, ?, ?, 'marketplace_ad', 0, CURRENT_TIMESTAMP)"
-            ).bind('ntf_adgift_' + Date.now(), targetUserId, 'Crédit cadeau publicitaire reçu', '+' + amt.toLocaleString('fr-FR') + ' FCFA ont été crédités sur votre Carte Pub Visa StudyMarket. ' + note).run().catch(() => {});
-
-            return new Response(JSON.stringify({ success: true, userId: targetUserId, amount_fcfa: amt }), { status: 200, headers: gbSecHeaders });
-          }
-
-          if (path === '/api/admin/gestion-boutiques/ads/toggle-free-ads' && request.method === 'POST') {
-            const b = await request.json().catch(() => ({}));
-            const targetUserId = cleanAdminStr(b.userId, 120);
-            const enabledInt = b.enabled ? 1 : 0;
-            if (!targetUserId) {
-              return new Response(JSON.stringify({ success: false, error: 'Identifiant utilisateur vendeur manquant.' }), { status: 400, headers: gbSecHeaders });
-            }
-            let h = 2166136261;
-            for (let i = 0; i < targetUserId.length; i++) { h ^= targetUserId.charCodeAt(i); h = Math.imul(h, 16777619); }
-            const last4 = String((Math.abs(h) % 9000) + 1000);
-            await db.prepare(
-              "INSERT OR IGNORE INTO seller_ad_wallets (user_id, card_bin, card_number_last4, gift_balance_fcfa, paid_balance_fcfa, reserved_balance_fcfa, is_free_ads_enabled) VALUES (?, '4532', ?, 0, 0, 0, ?)"
-            ).bind(targetUserId, last4, enabledInt).run().catch(() => {});
-            await db.prepare(
-              "UPDATE seller_ad_wallets SET is_free_ads_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
-            ).bind(enabledInt, targetUserId).run();
-            await db.prepare(
-              "INSERT INTO seller_ad_wallet_ledger (id, user_id, seller_id, entry_type, amount_fcfa, balance_type, note) VALUES (?, ?, ?, 'admin_adjust', 0, 'gift', ?)"
-            ).bind(
-              'adled_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
-              targetUserId,
-              targetUserId,
-              enabledInt
-                ? 'Privilège Publicités Gratuites (priorité basse) activé par l’administrateur.'
-                : 'Privilège Publicités Gratuites (priorité basse) désactivé par l’administrateur.'
-            ).run().catch(() => {});
-            await db.prepare(
-              "INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at) VALUES (?, ?, ?, ?, 'marketplace_ad', 0, CURRENT_TIMESTAMP)"
-            ).bind(
-              'ntf_freead_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-              targetUserId,
-              enabledInt ? 'Privilège Publicités Gratuites activé' : 'Privilège Publicités Gratuites désactivé',
-              enabledInt
-                ? 'Votre boutique est autorisée à publier gratuitement toutes les campagnes StudyMarket (diffusion directe, priorité basse derrière les publicités payantes).'
-                : 'Le privilège de publicités gratuites a été retiré de votre boutique par l’administrateur.'
-            ).run().catch(() => {});
-
-            return new Response(JSON.stringify({ success: true, userId: targetUserId, is_free_ads_enabled: enabledInt }), { status: 200, headers: gbSecHeaders });
-          }
-        }
-      }
-
-      // ----------------------------------------------------------------------
       // ROUTES GESTION DES RÈGLES D'ALERTE DE STOCKAGE (D1 & RESEND)
       // ----------------------------------------------------------------------
       if (request.method === 'GET' && path === '/api/storage/alert-rules') {
@@ -39175,7 +31298,7 @@ self.addEventListener('fetch', (event) => {
       }
 
       // ----------------------------------------------------------------------
-      // ROUTE PAR DÉFAUT : Page Web Tableau de Bord (HTML)
+      // ROUTE PAR DÉFAUT : Page Web Tableau de Bord (HTML) — CHARGEMENT PARALLÈLE RAPIDE
       // ----------------------------------------------------------------------
       await safeRun(db, `
         UPDATE dkd_store_sites
@@ -39186,22 +31309,71 @@ self.addEventListener('fetch', (event) => {
           AND recommended_expires_at <= ?
       `, [Date.now()]);
 
-      const dkdStoreConfigRow = (await safeFirst(db, "SELECT * FROM dkd_store_config WHERE id = 'default'")) || {
+      const [
+        companyProfileLoaded,
+        storagePlansRes,
+        aiPlansRes,
+        alertRulesRes,
+        alertLogsRes,
+        robotRougeCfgLoaded,
+        robotRougeModelsRes,
+        dkdStoreConfigLoaded,
+        dkdStoreCatsRes,
+        dkdStoreSubcatsRes,
+        dkdStoreSitesRes,
+        paymentGatewayLoaded
+      ] = await Promise.all([
+        safeFirst(db, "SELECT * FROM company_profile WHERE id = 'main'", [], null),
+        safeQuery(db, "SELECT * FROM storage_subscription_plans ORDER BY sort_order ASC, created_at ASC", [], { results: [] }),
+        safeQuery(db, "SELECT * FROM ai_subscription_plans ORDER BY sort_order ASC, created_at ASC", [], { results: [] }),
+        safeQuery(db, "SELECT * FROM storage_alert_rules ORDER BY threshold_percent ASC", [], { results: [] }),
+        safeQuery(db, "SELECT rowid, * FROM storage_alert_logs ORDER BY sent_at DESC LIMIT 100", [], { results: [] }),
+        safeFirst(db, "SELECT * FROM robot_rouge_global_config WHERE id = 'default'", [], null),
+        safeQuery(db, "SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC", [], { results: [] }),
+        safeFirst(db, "SELECT * FROM dkd_store_config WHERE id = 'default'", [], null),
+        safeQuery(db, "SELECT * FROM dkd_store_categories ORDER BY sort_order ASC, created_at ASC", [], { results: [] }),
+        safeQuery(db, "SELECT * FROM dkd_store_subcategories ORDER BY sort_order ASC, created_at ASC", [], { results: [] }),
+        safeQuery(db, "SELECT * FROM dkd_store_sites ORDER BY sort_order ASC, created_at ASC", [], { results: [] }),
+        safeFirst(db, "SELECT * FROM payment_gateway_config WHERE id = 'default' LIMIT 1", [], null)
+      ]);
+
+      const companyProfileRow = companyProfileLoaded || {
+        id: 'main',
+        company_name: 'DKD Technologies',
+        activity: 'Technologies & Éducation Numérique',
+        location: "Abidjan, Côte d'Ivoire",
+        address: "Abidjan, Côte d'Ivoire",
+        phone_contact: '+225 0101007978',
+        phone_contact_secondary: '',
+        phone_whatsapp: '+225 0101007978',
+        email: 'contact@dkd-technologies.com',
+        website: 'https://studycloud.dkd-technologies.com',
+        about_text: "Plateforme d'apprentissage et de gestion documentaire intelligente pour étudiants et professionnels.",
+        notes: ''
+      };
+      const dkdStoreConfigRow = dkdStoreConfigLoaded || {
         id: 'default',
         sites_sort_mode: 'custom',
         categories_sort_mode: 'custom',
         recommended_interval_sites: 6
       };
-      const dkdStoreCatsRes = await safeQuery(db, "SELECT * FROM dkd_store_categories ORDER BY sort_order ASC, created_at ASC", [], { results: [] });
-      const dkdStoreSubcatsRes = await safeQuery(db, "SELECT * FROM dkd_store_subcategories ORDER BY sort_order ASC, created_at ASC", [], { results: [] });
-      const dkdStoreSitesRes = await safeQuery(db, "SELECT * FROM dkd_store_sites ORDER BY sort_order ASC, created_at ASC", [], { results: [] });
-
-      const paymentGatewayConfigRow = (await safeFirst(db, "SELECT * FROM payment_gateway_config WHERE id = 'default' LIMIT 1")) || {
-        id: 'default',
-        provider: 'paystack',
-        paystack_enabled: 1,
-        manual_receipt_enabled: 0,
-        default_currency: 'XOF'
+      const paymentGatewayConfigRow = {
+        ...(paymentGatewayLoaded || { id: 'default', provider: 'paystack', paystack_enabled: 1, default_currency: 'XOF' }),
+        manual_receipt_enabled: 0
+      };
+      robotRougeConfigRes = robotRougeCfgLoaded || {
+        default_model: '@cf/google/gemma-4-26b-a4b-it',
+        fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+        role_tutor_model: '@cf/google/gemma-4-26b-a4b-it',
+        role_reasoning_model: '@cf/openai/gpt-oss-120b',
+        role_structured_model: '@cf/zai-org/glm-4.7-flash',
+        role_vision_model: '@cf/google/gemma-4-26b-a4b-it',
+        role_fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+        edge_router_url: 'https://router.delmaskouassidibi.workers.dev',
+        is_maintenance: 0,
+        gemini_api_key: '', openai_api_key: '', anthropic_api_key: '', cf_ai_token: '',
+        system_instructions: "Tu es Agent Delmas, l'assistant d'étude IA officiel de StudyCloud.",
+        cost_per_request: 1, welcome_credits: 50
       };
 
       const htmlContent = renderDashboardHtml({
@@ -39212,8 +31384,8 @@ self.addEventListener('fetch', (event) => {
         r2FoldersGlobal,
         tablesMeta,
         r2Meta,
-        upgradeRequests: rawUpgradeRequests,
-        userSubscriptions: rawUserSubs,
+        upgradeRequests: [],
+        userSubscriptions: [],
         companyProfile: companyProfileRow,
         paymentGatewayConfig: paymentGatewayConfigRow,
         storagePlans: (storagePlansRes && storagePlansRes.results) ? storagePlansRes.results : [],
@@ -39236,6 +31408,9 @@ self.addEventListener('fetch', (event) => {
         'Cache-Control': 'no-cache, no-store, must-revalidate',
         'X-Frame-Options': 'DENY',
         'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+        'Content-Security-Policy': "default-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.tailwindcss.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; object-src 'none';"
       });
       const dashCsrfCookie = await buildDashCsrfSetCookie(url, env);
       if (dashCsrfCookie) {
