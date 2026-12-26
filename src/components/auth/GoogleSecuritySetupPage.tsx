@@ -17,18 +17,9 @@ export function GoogleSecuritySetupPage() {
   const { user, token, updateProfile, logout } = useAuth();
 
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-
-  // Questions de sécurité personnelles
-  const [securityQuestion1, setSecurityQuestion1] = useState(
-    user?.security_question_1 || 'Quelle est votre ville de naissance ?'
-  );
-  const [securityAnswer1, setSecurityAnswer1] = useState('');
-
-  const [securityQuestion2, setSecurityQuestion2] = useState(
-    user?.security_question_2 || 'Quel est le prénom de votre mère ?'
-  );
-  const [securityAnswer2, setSecurityAnswer2] = useState('');
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,7 +69,7 @@ export function GoogleSecuritySetupPage() {
     localStorage.setItem('sc_auth_redirect_mode', 'register');
     localStorage.setItem(
       'sc_auth_redirect_notice',
-      "Le temps imparti pour cette étape de l'inscription est écoulé. Vos informations et votre adresse e-mail ont été automatiquement supprimées de la base de données. Veuillez recommencer l'inscription depuis l'accueil."
+      "Votre session d'inscription a expiré. Par mesure de sécurité, l'inscription a été interrompue. Veuillez recommencer depuis l'accueil."
     );
     window.dispatchEvent(new Event('studycloud_auth_redirect'));
     logout();
@@ -136,23 +127,8 @@ export function GoogleSecuritySetupPage() {
       return;
     }
 
-    if (!securityAnswer1.trim()) {
-      setError('Veuillez renseigner la réponse à la première question de sécurité.');
-      return;
-    }
-
-    if (securityAnswer1.trim().length > 30) {
-      setError('La première réponse secrète ne doit pas dépasser 30 caractères.');
-      return;
-    }
-
-    if (!securityAnswer2.trim()) {
-      setError('Veuillez renseigner la réponse à la deuxième question de sécurité.');
-      return;
-    }
-
-    if (securityAnswer2.trim().length > 30) {
-      setError('La deuxième réponse secrète ne doit pas dépasser 30 caractères.');
+    if (password !== confirmPassword) {
+      setError('Les deux mots de passe ne correspondent pas. Veuillez vérifier votre saisie.');
       return;
     }
 
@@ -161,10 +137,6 @@ export function GoogleSecuritySetupPage() {
     try {
       const res = await StudyCloudAPI.setupSecurity(token, {
         password,
-        securityQuestion1,
-        securityAnswer1: securityAnswer1.trim().slice(0, 30),
-        securityQuestion2,
-        securityAnswer2: securityAnswer2.trim().slice(0, 30),
       });
 
       if (res.success && res.user) {
@@ -267,9 +239,9 @@ export function GoogleSecuritySetupPage() {
                       01
                     </span>
                     <div>
-                      <p className="text-xs font-bold text-white">Sécurité du compte</p>
+                      <p className="text-xs font-bold text-white">Mot de passe du compte</p>
                       <p className="text-[11px] text-white/60 mt-0.5 leading-relaxed">
-                        Mot de passe personnel et questions de récupération.
+                        Définissez votre mot de passe personnel StudyCloud.
                       </p>
                     </div>
                   </div>
@@ -288,7 +260,7 @@ export function GoogleSecuritySetupPage() {
               </div>
 
               <p className="hidden md:block text-[11px] text-white/50 leading-relaxed">
-                Protection chiffrée StudyCloud · Vos réponses secrètes restent strictement confidentielles.
+                Votre espace StudyCloud est protégé et personnel. En cas d’oubli, vous pourrez réinitialiser votre mot de passe par email.
               </p>
             </aside>
 
@@ -302,7 +274,7 @@ export function GoogleSecuritySetupPage() {
                   Sécurisez votre compte Google
                 </h1>
                 <p className="text-xs sm:text-sm text-white/65 mt-1 leading-relaxed">
-                  Définissez votre mot de passe StudyCloud et vos deux questions secrètes pour récupérer votre espace à tout moment.
+                  Définissez votre mot de passe personnel StudyCloud pour accéder à votre espace par email ou avec Google à tout moment.
                 </p>
               </div>
 
@@ -376,80 +348,50 @@ export function GoogleSecuritySetupPage() {
                   </div>
                 </div>
 
-                {/* Section Questions secrètes de récupération */}
-                <div className="pt-4 border-t border-white/12 space-y-3">
-                  <div>
-                    <p className="text-xs font-bold text-white uppercase tracking-wider">
-                      Questions secrètes de récupération
-                    </p>
-                    <p className="text-[11px] text-white/60 mt-0.5">
-                      Ces deux réponses servent à vérifier votre identité en cas de perte de mot de passe.
-                    </p>
+                {/* Confirmation du mot de passe */}
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-white/90 block">
+                    Confirmer le mot de passe <span className="text-orange-400">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      value={confirmPassword}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      required
+                      minLength={6}
+                      placeholder="Retapez votre mot de passe"
+                      className={`w-full h-11 pl-3.5 pr-11 rounded-[4px] text-sm font-medium text-white placeholder-white/50 bg-white/[0.10] outline-none transition-colors ${
+                        confirmPassword.length > 0 && confirmPassword !== password
+                          ? 'border border-red-400 focus:ring-1 focus:ring-red-400/40'
+                          : confirmPassword.length > 0 && confirmPassword === password
+                            ? 'border border-emerald-400 focus:ring-1 focus:ring-emerald-400/40'
+                            : 'border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40'
+                      }`}
+                      autoComplete="new-password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-white/60 hover:text-white transition-colors cursor-pointer"
+                      title={showConfirmPassword ? 'Masquer' : 'Afficher'}
+                    >
+                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {/* Question 1 */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="text-xs font-semibold text-white/90">
-                          Question secrète 1 <span className="text-orange-400">*</span>
-                        </label>
-                        <span className={`text-[10.5px] font-mono font-semibold tabular-nums ${securityAnswer1.length >= 30 ? 'text-amber-300' : 'text-white/55'}`}>
-                          {securityAnswer1.length}/30
-                        </span>
-                      </div>
-                      <select
-                        value={securityQuestion1}
-                        onChange={(e) => setSecurityQuestion1(e.target.value)}
-                        className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none cursor-pointer transition-colors"
-                      >
-                        <option value="Quelle est votre ville de naissance ?" className="bg-[#162044] text-white">Quelle est votre ville de naissance ?</option>
-                        <option value="Quel est le nom de votre premier animal de compagnie ?" className="bg-[#162044] text-white">Quel est le nom de votre premier animal de compagnie ?</option>
-                        <option value="Quel est votre plat ivoirien préféré ?" className="bg-[#162044] text-white">Quel est votre plat ivoirien préféré ?</option>
-                        <option value="Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?" className="bg-[#162044] text-white">Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?</option>
-                      </select>
-                      <input
-                        type="text"
-                        value={securityAnswer1}
-                        onChange={(e) => setSecurityAnswer1(e.target.value.slice(0, 30))}
-                        maxLength={30}
-                        placeholder="Votre réponse secrète 1 (max 30 car.) *"
-                        required
-                        className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
-                      />
-                    </div>
-
-                    {/* Question 2 */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="text-xs font-semibold text-white/90">
-                          Question secrète 2 <span className="text-orange-400">*</span>
-                        </label>
-                        <span className={`text-[10.5px] font-mono font-semibold tabular-nums ${securityAnswer2.length >= 30 ? 'text-amber-300' : 'text-white/55'}`}>
-                          {securityAnswer2.length}/30
-                        </span>
-                      </div>
-                      <select
-                        value={securityQuestion2}
-                        onChange={(e) => setSecurityQuestion2(e.target.value)}
-                        className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none cursor-pointer transition-colors"
-                      >
-                        <option value="Quel est le prénom de votre mère ?" className="bg-[#162044] text-white">Quel est le prénom de votre mère ?</option>
-                        <option value="Quel était votre surnom à l'école ?" className="bg-[#162044] text-white">Quel était votre surnom à l'école ?</option>
-                        <option value="Dans quelle commune avez-vous grandi ?" className="bg-[#162044] text-white">Dans quelle commune avez-vous grandi ?</option>
-                        <option value="Quel est le nom de votre école primaire ?" className="bg-[#162044] text-white">Quel est le nom de votre école primaire ?</option>
-                      </select>
-                      <input
-                        type="text"
-                        value={securityAnswer2}
-                        onChange={(e) => setSecurityAnswer2(e.target.value.slice(0, 30))}
-                        maxLength={30}
-                        placeholder="Votre réponse secrète 2 (max 30 car.) *"
-                        required
-                        className="w-full h-10 px-3 rounded-[4px] text-xs font-medium text-white placeholder-white/50 bg-white/[0.10] border border-white/25 hover:border-white/40 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
-                      />
-                    </div>
-                  </div>
+                  {confirmPassword.length > 0 && confirmPassword !== password && (
+                    <p className="text-[11px] text-red-300 font-medium">
+                      Les mots de passe ne correspondent pas.
+                    </p>
+                  )}
+                  {confirmPassword.length > 0 && confirmPassword === password && (
+                    <p className="text-[11px] text-emerald-300 font-medium">
+                      Les mots de passe correspondent.
+                    </p>
+                  )}
                 </div>
 
                 {/* Bouton Continuer */}

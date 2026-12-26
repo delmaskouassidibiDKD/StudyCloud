@@ -621,11 +621,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [token]);
 
   const isAuthenticated = !!user && !!token;
-  // 1. D'abord la configuration de sécurité (mot de passe pour reconnexion + questions secrètes de récupération pour compte Google)
+  // 1. D'abord la définition du mot de passe personnel StudyCloud (comptes Google sans mot de passe)
   const needsSecuritySetup = Boolean(
     isAuthenticated &&
     user &&
-    (user.has_password === false || user.has_security_questions === false)
+    user.has_password === false
   );
   // 2. Ensuite les questions personnelles obligatoires d'onboarding (tant que is_onboarded !== 1, l'accès à l'application est bloqué)
   const needsOnboarding = Boolean(

@@ -439,7 +439,7 @@ export function OnboardingPage() {
       setTimeLeft(remaining);
       if (remaining <= 0) {
         purgeAndRedirectToRegistration(
-          "Le temps imparti pour remplir cette étape de l'inscription est écoulé. Vos informations et votre adresse e-mail ont été automatiquement supprimées de la base de données. Veuillez recommencer l'inscription depuis l'accueil."
+          "Votre session d'inscription a expiré. Par mesure de sécurité, l'inscription a été interrompue. Veuillez recommencer depuis l'accueil."
         );
       }
     };
@@ -624,7 +624,7 @@ export function OnboardingPage() {
 
     if (isMissingOrInvalidMandatory) {
       await purgeAndRedirectToRegistration(
-        "Compte refusé : toutes les informations obligatoires (numéro de téléphone, e-mail, niveau, filière, établissement) n'ont pas été remplies. Votre adresse e-mail et vos informations associées ont été automatiquement supprimées. Veuillez recommencer l'inscription depuis le départ."
+        "Inscription incomplète : toutes les informations obligatoires doivent être renseignées. Veuillez recommencer l'inscription depuis l'accueil."
       );
       setIsLoading(false);
       return;
@@ -654,7 +654,7 @@ export function OnboardingPage() {
 
       if (res?.accountDeleted || res?.code === 'INCOMPLETE_REGISTRATION_DELETED' || res?.code === 'REGISTRATION_EXPIRED_DELETED') {
         await purgeAndRedirectToRegistration(
-          res?.error || "Compte refusé : toutes les informations obligatoires n'ont pas été enregistrées dans la base de données. Votre adresse e-mail et vos informations associées ont été automatiquement supprimées."
+          res?.error || "Votre inscription n'a pas pu être validée car certaines informations obligatoires sont manquantes. Veuillez recommencer depuis l'accueil."
         );
         return;
       }
@@ -695,7 +695,7 @@ export function OnboardingPage() {
         });
       } else {
         await purgeAndRedirectToRegistration(
-          res?.error || "Compte refusé : la vérification dans la base de données a échoué car toutes les informations obligatoires n'ont pas été remplies. Votre adresse e-mail et vos données ont été automatiquement supprimées."
+          res?.error || "Votre inscription n'a pas pu être validée car certaines informations obligatoires sont manquantes. Veuillez recommencer depuis l'accueil."
         );
       }
     } catch (err: any) {
@@ -707,7 +707,7 @@ export function OnboardingPage() {
         err?.code === 'REGISTRATION_EXPIRED_DELETED'
       ) {
         await purgeAndRedirectToRegistration(
-          err?.message || "Compte refusé : toutes les informations obligatoires n'ont pas été remplies. Votre adresse e-mail et vos informations associées ont été automatiquement supprimées."
+          err?.message || "Votre session d'inscription a expiré ou des informations obligatoires sont manquantes. Veuillez recommencer depuis l'accueil."
         );
         return;
       }

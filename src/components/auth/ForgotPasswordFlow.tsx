@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   ShieldAlert,
-  ShieldCheck,
   RefreshCw,
   Eye,
   EyeOff,
@@ -217,8 +216,8 @@ export function ForgotPasswordFlow({
 
   const stepOrder: { id: Step; num: string; title: string; desc: string }[] = [
     { id: 'request', num: '01', title: 'Adresse du compte', desc: 'Envoi d’un code à usage unique' },
-    { id: 'verify', num: '02', title: 'Code & mot de passe', desc: 'Validation 10 min et nouveau mot de passe' },
-    { id: 'success', num: '03', title: 'Accès sécurisé', desc: 'Sessions révoquées et alerte envoyée' },
+    { id: 'verify', num: '02', title: 'Code & mot de passe', desc: 'Saisie du code et nouveau mot de passe' },
+    { id: 'success', num: '03', title: 'Accès rétabli', desc: 'Votre nouveau mot de passe est actif' },
   ];
   const currentStepIdx = stepOrder.findIndex((s) => s.id === step);
 
@@ -322,25 +321,19 @@ export function ForgotPasswordFlow({
                 </div>
               </div>
 
-              <div className="hidden md:block p-3 rounded-[4px] bg-white/[0.06] border border-white/15 space-y-1.5">
-                <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>Récupération standard OWASP</span>
-                </div>
-                <p className="text-[11px] text-white/60 leading-relaxed">
-                  Code à usage unique chiffré (10 min), 5 essais max, déconnexion de tous vos appareils et email d’alerte après modification.
-                </p>
-              </div>
+              <p className="hidden md:block text-[11px] text-white/50 leading-relaxed">
+                Un code temporaire vous est envoyé par email afin de sécuriser la réinitialisation de votre mot de passe.
+              </p>
             </aside>
 
             {/* Colonne droite : Formulaires */}
             <div className="md:col-span-8 p-5 sm:p-7 lg:p-8 flex flex-col justify-center">
-              {/* Bannière quota 24h si bloqué */}
+              {/* Bannière limite temporaire si bloqué */}
               {isBlocked && (
                 <div className="mb-4 p-3.5 rounded-[4px] bg-amber-500/12 border border-amber-400/45 text-amber-100 space-y-1.5">
                   <div className="flex items-center gap-2 font-bold text-xs text-amber-200">
                     <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
-                    <span>Quota journalier atteint (4 codes max / 24h)</span>
+                    <span>Envoi temporairement limité</span>
                   </div>
                   <p className="text-[11.5px] text-amber-100/85 leading-relaxed">
                     Par mesure de protection, veuillez patienter <strong>{formatBlockedRemaining()}</strong> avant de demander un nouveau code.
@@ -729,7 +722,7 @@ export function ForgotPasswordFlow({
                       Mot de passe mis à jour avec succès
                     </h2>
                     <p className="text-xs sm:text-sm text-white/70 mt-1.5 leading-relaxed">
-                      Votre nouveau mot de passe est actif. Par sécurité, toutes vos anciennes sessions sur vos autres appareils ont été déconnectées et un email de confirmation vous a été envoyé.
+                      Votre nouveau mot de passe est maintenant actif. Un email de confirmation vous a été envoyé et vous pouvez vous connecter à votre espace StudyCloud.
                     </p>
                   </div>
 

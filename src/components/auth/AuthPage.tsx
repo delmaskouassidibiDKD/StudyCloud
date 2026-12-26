@@ -141,11 +141,6 @@ export function AuthPage({ onBack }: AuthPageProps) {
     };
   }, []);
 
-  // Questions de sécurité personnelles pour récupération de mot de passe
-  const [securityQuestion1, setSecurityQuestion1] = useState('Quelle est votre ville de naissance ?');
-  const [securityAnswer1, setSecurityAnswer1] = useState('');
-  const [securityQuestion2, setSecurityQuestion2] = useState('Quel est le prénom de votre mère ?');
-  const [securityAnswer2, setSecurityAnswer2] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
 
   // Flux de mot de passe oublié
@@ -207,8 +202,6 @@ export function AuthPage({ onBack }: AuthPageProps) {
     setEmailTouched(false);
     setPassword('');
     setName('');
-    setSecurityAnswer1('');
-    setSecurityAnswer2('');
     setAcceptedTerms(false);
     setError(null);
     setAccountNotFoundNotice(null);
@@ -248,10 +241,6 @@ export function AuthPage({ onBack }: AuthPageProps) {
         setError('Le nom complet est requis.');
         return;
       }
-      if (!securityAnswer1.trim() || !securityAnswer2.trim()) {
-        setError('Veuillez renseigner les réponses à vos deux questions de sécurité pour protéger votre compte.');
-        return;
-      }
       if (!acceptedTerms) {
         setError("Veuillez accepter les Conditions d'utilisation et la Politique de confidentialité pour créer votre compte.");
         return;
@@ -272,10 +261,6 @@ export function AuthPage({ onBack }: AuthPageProps) {
           name: name.trim(),
           email: email.trim(),
           password,
-          securityQuestion1,
-          securityAnswer1: securityAnswer1.trim(),
-          securityQuestion2,
-          securityAnswer2: securityAnswer2.trim(),
         });
       } else {
         res = await StudyCloudAPI.login({ email: email.trim(), password });
@@ -512,7 +497,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                   Votre écosystème numérique tout-en-un pour travailler, créer, stocker et explorer.
                 </h2>
                 <p className="text-xs text-white/60 leading-relaxed mb-6">
-                  Particuliers, étudiants, créateurs, indépendants et entreprises : un espace centralisé réunissant stockage cloud sécurisé, explorateur de ressources, place de marché et assistance IA.
+                  Particuliers, étudiants, créateurs, indépendants et entreprises : un espace centralisé réunissant stockage cloud sécurisé, partage de fichiers, explorateur de ressources et assistance IA.
                 </p>
 
                 {/* Liste structurée en lignes nettes */}
@@ -533,10 +518,10 @@ export function AuthPage({ onBack }: AuthPageProps) {
                     <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">02</span>
                     <div>
                       <h4 className="text-xs font-bold text-white mb-0.5">
-                        Place de Marché &amp; Boutique
+                        Partage Sécurisé &amp; Liens
                       </h4>
                       <p className="text-[11px] text-white/55 leading-relaxed">
-                        Créez votre boutique en ligne pour proposer vos documents numériques, fiches et contenus.
+                        Créez des liens de partage protégés pour envoyer vos fichiers, documents et dossiers en un clic.
                       </p>
                     </div>
                   </div>
@@ -557,10 +542,10 @@ export function AuthPage({ onBack }: AuthPageProps) {
                     <span className="text-[11px] font-mono font-bold text-orange-400 mt-0.5 shrink-0">04</span>
                     <div>
                       <h4 className="text-xs font-bold text-white mb-0.5">
-                        Assistant IA Delmas &amp; Partage
+                        Assistant IA Delmas
                       </h4>
                       <p className="text-[11px] text-white/55 leading-relaxed">
-                        Synthèses, rédaction, création pédagogique et partage sécurisé de dossiers en un clic.
+                        Synthèses, rédaction, création pédagogique et accompagnement intelligent au quotidien.
                       </p>
                     </div>
                   </div>
@@ -713,11 +698,11 @@ export function AuthPage({ onBack }: AuthPageProps) {
                     </p>
                   </div>
 
-                  {/* Bannière d'information (compte refusé/expiré ou compte non trouvé) */}
+                  {/* Bannière d'information (session expirée, inscription incomplète ou compte non trouvé) */}
                   {accountNotFoundNotice && (
                     <div
                       className={`mb-5 p-3.5 rounded-[4px] flex items-start gap-3 border ${
-                        accountNotFoundNotice.toLowerCase().includes('supprim') || accountNotFoundNotice.toLowerCase().includes('refus') || accountNotFoundNotice.toLowerCase().includes('écoulé') || accountNotFoundNotice.toLowerCase().includes('expir')
+                        accountNotFoundNotice.toLowerCase().includes('supprim') || accountNotFoundNotice.toLowerCase().includes('refus') || accountNotFoundNotice.toLowerCase().includes('incompl') || accountNotFoundNotice.toLowerCase().includes('écoulé') || accountNotFoundNotice.toLowerCase().includes('expir')
                           ? 'bg-red-500/15 border-red-500/45'
                           : 'bg-orange-500/12 border-orange-500/40'
                       }`}
@@ -726,10 +711,10 @@ export function AuthPage({ onBack }: AuthPageProps) {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2 mb-1">
                           <span className="text-[11px] font-bold text-orange-300 uppercase tracking-wider">
-                            {accountNotFoundNotice.toLowerCase().includes('refus')
-                              ? 'Compte refusé — Informations incomplètes'
+                            {accountNotFoundNotice.toLowerCase().includes('refus') || accountNotFoundNotice.toLowerCase().includes('incompl') || accountNotFoundNotice.toLowerCase().includes('manquant')
+                              ? 'Inscription incomplète'
                               : accountNotFoundNotice.toLowerCase().includes('supprim') || accountNotFoundNotice.toLowerCase().includes('écoulé') || accountNotFoundNotice.toLowerCase().includes('expir')
-                                ? 'Temps écoulé — Inscription annulée'
+                                ? 'Session d’inscription expirée'
                                 : 'Compte non trouvé — Inscription'}
                           </span>
                           <button
@@ -744,7 +729,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
                         <p className="text-xs text-white/90 leading-relaxed">
                           {accountNotFoundNotice}
                         </p>
-                        {email && !accountNotFoundNotice.toLowerCase().includes('supprim') && (
+                        {email && !accountNotFoundNotice.toLowerCase().includes('supprim') && !accountNotFoundNotice.toLowerCase().includes('expir') && !accountNotFoundNotice.toLowerCase().includes('incompl') && (
                           <p className="text-[11px] text-emerald-300/90 font-medium mt-1.5 flex items-center gap-1.5">
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             <span>Votre adresse email a été conservée ci-dessous.</span>
@@ -1053,84 +1038,6 @@ export function AuthPage({ onBack }: AuthPageProps) {
                               </div>
                             </div>
                           </>
-                        )}
-
-                        {/* Questions de sécurité (register only — 2 colonnes symétriques carrées) */}
-                        {mode === 'register' && (
-                          <div className="pt-4 border-t border-white/12 space-y-3">
-                            <div>
-                              <p className="text-xs font-bold text-orange-400 uppercase tracking-wider">
-                                Récupération de compte
-                              </p>
-                              <p className="text-[11px] text-white/55 mt-0.5 leading-relaxed">
-                                Renseignez vos deux réponses secrètes pour récupérer votre mot de passe en cas d’oubli.
-                              </p>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                              {/* Question 1 */}
-                              <div className="space-y-2">
-                                <div className="flex items-center justify-between gap-2">
-                                  <label className="text-[11px] font-semibold text-white/85">
-                                    Question secrète 1 <span className="text-orange-400">*</span>
-                                  </label>
-                                  <span className={`text-[10px] font-mono font-semibold tabular-nums ${securityAnswer1.length >= 30 ? 'text-amber-400' : 'text-white/50'}`}>
-                                    {securityAnswer1.length}/30
-                                  </span>
-                                </div>
-                                <select
-                                  value={securityQuestion1}
-                                  onChange={(e) => setSecurityQuestion1(e.target.value)}
-                                  className="w-full h-10 px-3 rounded-[4px] text-base sm:text-xs font-medium text-white bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none cursor-pointer transition-colors"
-                                >
-                                  <option value="Quelle est votre ville de naissance ?" className="bg-[#1a1a3e] text-white">Quelle est votre ville de naissance ?</option>
-                                  <option value="Quel est le nom de votre premier animal de compagnie ?" className="bg-[#1a1a3e] text-white">Quel est le nom de votre premier animal de compagnie ?</option>
-                                  <option value="Quel est votre plat ivoirien préféré ?" className="bg-[#1a1a3e] text-white">Quel est votre plat ivoirien préféré ?</option>
-                                  <option value="Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?" className="bg-[#1a1a3e] text-white">Quel est le prénom de votre meilleur(e) ami(e) d'enfance ?</option>
-                                </select>
-                                <input
-                                  type="text"
-                                  value={securityAnswer1}
-                                  onChange={(e) => setSecurityAnswer1(e.target.value.slice(0, 30))}
-                                  maxLength={30}
-                                  placeholder="Votre réponse secrète (max 30 car.) *"
-                                  required
-                                  className="w-full h-10 px-3 rounded-[4px] text-base sm:text-xs font-medium text-white placeholder-white/40 bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
-                                />
-                              </div>
-
-                              {/* Question 2 */}
-                              <div className="space-y-2">
-                                <div className="flex items-center justify-between gap-2">
-                                  <label className="text-[11px] font-semibold text-white/85">
-                                    Question secrète 2 <span className="text-orange-400">*</span>
-                                  </label>
-                                  <span className={`text-[10px] font-mono font-semibold tabular-nums ${securityAnswer2.length >= 30 ? 'text-amber-400' : 'text-white/50'}`}>
-                                    {securityAnswer2.length}/30
-                                  </span>
-                                </div>
-                                <select
-                                  value={securityQuestion2}
-                                  onChange={(e) => setSecurityQuestion2(e.target.value)}
-                                  className="w-full h-10 px-3 rounded-[4px] text-base sm:text-xs font-medium text-white bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none cursor-pointer transition-colors"
-                                >
-                                  <option value="Quel est le prénom de votre mère ?" className="bg-[#1a1a3e] text-white">Quel est le prénom de votre mère ?</option>
-                                  <option value="Quel était votre surnom à l'école ?" className="bg-[#1a1a3e] text-white">Quel était votre surnom à l'école ?</option>
-                                  <option value="Dans quelle commune avez-vous grandi ?" className="bg-[#1a1a3e] text-white">Dans quelle commune avez-vous grandi ?</option>
-                                  <option value="Quel est le nom de votre école primaire ?" className="bg-[#1a1a3e] text-white">Quel est le nom de votre école primaire ?</option>
-                                </select>
-                                <input
-                                  type="text"
-                                  value={securityAnswer2}
-                                  onChange={(e) => setSecurityAnswer2(e.target.value.slice(0, 30))}
-                                  maxLength={30}
-                                  placeholder="Votre réponse secrète (max 30 car.) *"
-                                  required
-                                  className="w-full h-10 px-3 rounded-[4px] text-base sm:text-xs font-medium text-white placeholder-white/40 bg-white/[0.08] border border-white/20 hover:border-white/30 focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40 outline-none transition-colors"
-                                />
-                              </div>
-                            </div>
-                          </div>
                         )}
 
                         {/* Error / Success */}

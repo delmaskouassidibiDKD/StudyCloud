@@ -20,7 +20,6 @@ export function EmailPendingVerification({
   useAuthViewportLock();
   const [secondsLeft, setSecondsLeft] = useState(70);
   const [blockedUntil, setBlockedUntil] = useState<string | null>(null);
-  const [blockStage, setBlockStage] = useState(1);
   const [resendCount, setResendCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [isManualChecking, setIsManualChecking] = useState(false);
@@ -123,7 +122,7 @@ export function EmailPendingVerification({
           localStorage.setItem('sc_auth_redirect_mode', 'register');
           localStorage.setItem(
             'sc_auth_redirect_notice',
-            "Le délai de 30 minutes pour finaliser votre inscription est écoulé. Vos informations et votre adresse e-mail ont été automatiquement supprimées. Veuillez recommencer l'inscription depuis le départ."
+            "Votre session d'inscription a expiré. Par mesure de sécurité, l'inscription a été interrompue. Veuillez recommencer depuis l'accueil."
           );
           window.dispatchEvent(new Event('studycloud_auth_redirect'));
         }
@@ -229,9 +228,6 @@ export function EmailPendingVerification({
             if (prev) localStorage.removeItem(BLOCKED_KEY);
             return null;
           });
-        }
-        if (typeof res.blockStage === 'number' && res.blockStage > 0) {
-          setBlockStage(res.blockStage);
         }
         if (forceManual) {
           setError("La confirmation n'a pas encore été reçue. Cliquez sur le lien dans votre email puis réessayez.");
@@ -350,7 +346,6 @@ export function EmailPendingVerification({
         localStorage.setItem(COUNT_KEY, newCount.toString());
 
         const stage = typeof res.blockStage === 'number' && res.blockStage > 0 ? res.blockStage : 1;
-        setBlockStage(stage);
 
         // Relancer le décompte persistant de 70 secondes
         const targetTime = res.nextAllowedAt ? new Date(res.nextAllowedAt).getTime() : (Date.now() + COOLDOWN_DURATION_MS);
@@ -364,7 +359,7 @@ export function EmailPendingVerification({
           const blockDate = res.blockedUntil || new Date(Date.now() + stageHours * 3600 * 1000).toISOString();
           setBlockedUntil(blockDate);
           localStorage.setItem(BLOCKED_KEY, blockDate);
-          setError(`Quota de 5 renvois atteint. Votre compte est suspendu temporairement pendant ${stageHours} heure${stageHours > 1 ? 's' : ''}.`);
+          setError(`Limite temporaire d'envoi atteinte. Veuillez patienter ${stageHours} heure${stageHours > 1 ? 's' : ''} avant de réessayer.`);
         } else {
           setMessage('Un nouveau lien de confirmation vient de vous être envoyé par email.');
         }
@@ -372,7 +367,6 @@ export function EmailPendingVerification({
         if (res.isBlocked && res.blockedUntil) {
           setBlockedUntil(res.blockedUntil);
           localStorage.setItem(BLOCKED_KEY, res.blockedUntil);
-          if (res.blockStage) setBlockStage(res.blockStage);
         }
         setError(res.error || "Impossible de renvoyer l'email.");
       }
@@ -380,7 +374,6 @@ export function EmailPendingVerification({
       if (err.data?.isBlocked && err.data?.blockedUntil) {
         setBlockedUntil(err.data.blockedUntil);
         localStorage.setItem(BLOCKED_KEY, err.data.blockedUntil);
-        if (err.data.blockStage) setBlockStage(err.data.blockStage);
         if (typeof err.data.resendCount === 'number') {
           setResendCount(err.data.resendCount);
           localStorage.setItem(COUNT_KEY, err.data.resendCount.toString());
@@ -547,68 +540,21 @@ export function EmailPendingVerification({
                 </div>
               )}
 
-              {/* Blocage temporaire ou compteur de renvois */}
-              {isBlocked ? (
+              {/* Blocage temporaire si limite atteinte */}
+              {isBlocked && (
                 <div className="mb-5 p-4 rounded-[4px] bg-amber-500/12 border border-amber-400/45 text-amber-100 space-y-2.5">
                   <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-amber-200">
                     <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
-                    <span>
-                      Limite de 5 renvois atteinte (Palier {blockStage} : {blockStage === 2 ? '3 heures' : blockStage === 3 ? '24 heures' : '1 heure'})
-                    </span>
+                    <span>Envoi temporairement limité</span>
                   </div>
                   <p className="text-xs leading-relaxed text-amber-100/85">
-                    Vous avez demandé 5 renvois sans confirmation. Par mesure de sécurité anti-spam, le renvoi est suspendu pendant {blockStage === 2 ? '3 heures' : blockStage === 3 ? '24 heures' : '1 heure'}.
+                    Par mesure de sécurité, le renvoi d’email est temporairement suspendu. Veuillez patienter avant de demander un nouveau lien.
                   </p>
                   <div className="flex items-center justify-between pt-2 border-t border-amber-400/25 text-xs">
                     <span className="font-semibold text-amber-200">Temps d’attente restant :</span>
                     <span className="font-mono font-bold text-white bg-amber-500/25 px-2.5 py-1 rounded-[3px] border border-amber-400/45 tabular-nums">
                       {formatBlockedTime()}
                     </span>
-                  </div>
-                </div>
-              ) : (
-                <div className="mb-5 p-3.5 rounded-[4px] bg-white/[0.08] border border-white/20 flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="text-white/60">Renvois effectués :</span>
-                      <span
-                        className={`font-mono font-bold text-xs px-2 py-0.5 rounded-[3px] border ${
-                          resendCount >= 4
-                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                            : 'bg-white/[0.06] text-white border-white/10'
-                        }`}
-                      >
-                        {resendCount} / 5
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-medium text-white/50">
-                      {resendCount >= 5 ? (
-                        <span className="text-amber-400 font-semibold">Quota atteint</span>
-                      ) : (
-                        <span>
-                          {Math.max(0, 5 - resendCount)} disponible{Math.max(0, 5 - resendCount) > 1 ? 's' : ''}
-                        </span>
-                      )}
-                    </span>
-                  </div>
-
-                  {/* Barre segmentée carrée (5 paliers) */}
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {[1, 2, 3, 4, 5].map((step) => {
-                      const isFilled = step <= resendCount;
-                      return (
-                        <div
-                          key={step}
-                          className={`h-1.5 rounded-[2px] transition-colors ${
-                            isFilled
-                              ? isLogin
-                                ? 'bg-blue-500'
-                                : 'bg-orange-500'
-                              : 'bg-white/12'
-                          }`}
-                        />
-                      );
-                    })}
                   </div>
                 </div>
               )}

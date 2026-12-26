@@ -1856,10 +1856,6 @@ export const StudyCloudAPI = {
     email: string;
     password: string;
     referralCode?: string;
-    securityQuestion1?: string;
-    securityAnswer1?: string;
-    securityQuestion2?: string;
-    securityAnswer2?: string;
   }) {
     return requestAuth('/api/auth/register', { method: 'POST', body: JSON.stringify(data) });
   },
@@ -1965,10 +1961,6 @@ export const StudyCloudAPI = {
   async setupSecurity(token: string, data: {
     name?: string;
     password: string;
-    securityQuestion1: string;
-    securityAnswer1: string;
-    securityQuestion2: string;
-    securityAnswer2: string;
   }) {
     return requestAuth('/api/auth/setup-security', { method: 'POST', body: JSON.stringify(data) }, token);
   },

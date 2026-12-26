@@ -8239,7 +8239,14 @@ a:hover{transform:translateY(-2px)}
 
       function sanitizeUser(user: any) {
         if (!user) return null;
-        const { password_hash: _ph, security_answer_1_hash: _s1, security_answer_2_hash: _s2, ...rest } = user;
+        const {
+          password_hash: _ph,
+          security_question_1: _sq1,
+          security_question_2: _sq2,
+          security_answer_1_hash: _s1,
+          security_answer_2_hash: _s2,
+          ...rest
+        } = user;
         const cleanAvatarUrl = isPollutedWallpaperAvatar(user.avatar_url) ? null : (user.avatar_url ?? null);
         const fullyRegistered = isUserFullyRegisteredInDb(user);
         return {
@@ -8251,14 +8258,7 @@ a:hover{transform:translateY(-2px)}
           onboarding_step: user.onboarding_step || 'step_1',
           avatar_url: cleanAvatarUrl,
           has_password: Boolean(user.password_hash && typeof user.password_hash === 'string' && user.password_hash.trim().length > 0),
-          has_security_questions: Boolean(
-            user.security_answer_1_hash &&
-            typeof user.security_answer_1_hash === 'string' &&
-            user.security_answer_1_hash.trim().length > 0 &&
-            user.security_answer_2_hash &&
-            typeof user.security_answer_2_hash === 'string' &&
-            user.security_answer_2_hash.trim().length > 0
-          ),
+          has_security_questions: true,
         };
       }
 
@@ -8763,9 +8763,10 @@ a:hover{transform:translateY(-2px)}
             ? '🎉 Bienvenue sur StudyCloud !'
             : 'Bienvenue sur StudyCloud';
 
+          const safeWelcomeName = escapeAuthHtml(name || (isStudent ? 'Étudiant' : 'Membre'));
           const heading = isStudent
-            ? `Bienvenue sur StudyCloud, ${name} ! 🎓`
-            : `Bienvenue sur StudyCloud, ${name}`;
+            ? `Bienvenue sur StudyCloud, ${safeWelcomeName} ! 🎓`
+            : `Bienvenue sur StudyCloud, ${safeWelcomeName}`;
 
           const introText = isStudent
             ? `Toute l'équipe de <strong>StudyCloud</strong> a le plaisir de vous accueillir ! Votre profil a été configuré avec succès et votre espace de travail numérique personnel est immédiatement opérationnel.`
@@ -9029,7 +9030,7 @@ a:hover{transform:translateY(-2px)}
 
               <div style="border-left:3px solid #dc2626;background:#fef2f2;padding:12px 14px;margin:22px 0;border-radius:0 4px 4px 0;">
                 <p style="margin:0;color:#7f1d1d;font-size:12.5px;line-height:1.55;">
-                  <strong>Validité stricte : 10 minutes</strong> (usage unique, 5 essais maximum).<br>
+                  <strong>Validité : 10 minutes</strong> (code à usage unique).<br>
                   <strong>Sécurité :</strong> Ne partagez jamais ce code. Si vous n’êtes pas à l’origine de cette demande, ignorez simplement cet email — votre mot de passe reste inchangé.
                 </p>
               </div>
@@ -9102,7 +9103,7 @@ a:hover{transform:translateY(-2px)}
               </p>
               <div style="background:#f0fdf4;border-left:3px solid #16a34a;padding:12px 14px;margin:18px 0;border-radius:0 4px 4px 0;">
                 <p style="margin:0;color:#166534;font-size:12.5px;line-height:1.55;">
-                  Par mesure de protection, toutes vos anciennes sessions actives sur vos autres appareils ont été déconnectées automatiquement.
+                  Par mesure de sécurité, tous vos autres appareils connectés ont été déconnectés automatiquement.
                 </p>
               </div>
               <p style="margin:16px 0 0 0;color:#991b1b;font-size:13px;line-height:1.55;">
@@ -9113,7 +9114,7 @@ a:hover{transform:translateY(-2px)}
           <tr>
             <td style="background:#f8fafc;padding:16px 32px;border-top:1px solid #e2e8f0;text-align:center;">
               <p style="margin:0;color:#94a3b8;font-size:12px;">
-                StudyCloud par <strong>DKD Technologies</strong> · Alerte de sécurité automatique
+                StudyCloud par <strong>DKD Technologies</strong> · Protection de compte
               </p>
             </td>
           </tr>
@@ -9988,17 +9989,17 @@ a:hover{transform:translateY(-2px)}
         await ensureEmailVerificationsTable(env.DB);
       }
 
-      // POST /api/auth/register — Inscription email/password avec confirmation obligatoire & questions de sécurité
+      // POST /api/auth/register — Inscription email/password avec confirmation email obligatoire
       if (path === '/api/auth/register' && method === 'POST') {
         if (!isEmailVerifTableInitialized) await ensureEmailVerificationsTable(env.DB);
         if (!isSchemaInitialized) await ensureDatabaseSchema(env.DB);
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
 
-        // Protection anti-spam / anti-abus d'inscription par IP (max 10 tentatives / 15 min)
+        // Protection anti-spam / anti-abus d'inscription par IP
         const regIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
         const regIpKey = `register_ip_${regIp}`;
         if (await isRateLimitedD1(env.DB, regIpKey, 10)) {
-          return errorResponse('Trop de tentatives d’inscription depuis cet appareil. Veuillez patienter 15 minutes avant de réessayer.', 429, origin);
+          return errorResponse('Demande temporairement limitée. Veuillez patienter quelques minutes avant de réessayer.', 429, origin);
         }
         await recordRateLimitHitD1(env.DB, regIpKey, 15 * 60 * 1000);
 
@@ -10008,10 +10009,6 @@ a:hover{transform:translateY(-2px)}
           email,
           password,
           referralCode,
-          securityQuestion1,
-          securityAnswer1,
-          securityQuestion2,
-          securityAnswer2,
         } = body;
         if (!name || !email || !password) return errorResponse('Nom, email et mot de passe requis', 400, origin);
         if (!isValidEmail(email)) return errorResponse('Format d\'adresse email invalide (ex: exemple@gmail.com)', 400, origin);
@@ -10020,7 +10017,7 @@ a:hover{transform:translateY(-2px)}
 
         const cleanEmail = email.toLowerCase().trim();
 
-        // REJET IMMÉDIAT EN BASE DE DONNÉES SI L'E-MAIL EST BLOQUÉ
+        // REJET IMMÉDIAT SI L'E-MAIL EST BLOQUÉ
         if (await isEmailOrUserBlocked(env.DB, cleanEmail)) {
           return jsonResponse({
             success: false,
@@ -10036,11 +10033,6 @@ a:hover{transform:translateY(-2px)}
         } catch (e) {}
 
         const existing: any = await env.DB.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
-
-        const q1 = securityQuestion1 || 'Quelle est votre ville de naissance ?';
-        const q2 = securityQuestion2 || 'Quel est le prénom de votre mère ?';
-        const answer1Hash = securityAnswer1 ? await hashToken(securityAnswer1.slice(0, 30).toLowerCase().trim()) : '';
-        const answer2Hash = securityAnswer2 ? await hashToken(securityAnswer2.slice(0, 30).toLowerCase().trim()) : '';
 
         if (existing) {
           // Si le compte est déjà entièrement finalisé : avertir immédiatement
@@ -10065,10 +10057,6 @@ a:hover{transform:translateY(-2px)}
           email: cleanEmail,
           passwordHash,
           referralCode: referralCode ? String(referralCode).trim() : '',
-          securityQuestion1: q1,
-          securityAnswer1Hash: answer1Hash,
-          securityQuestion2: q2,
-          securityAnswer2Hash: answer2Hash,
         });
 
         // Création du token de confirmation (valable 70 secondes, calé exactement sur le décompteur)
@@ -10161,7 +10149,7 @@ a:hover{transform:translateY(-2px)}
               const stageHours = stage === 1 ? 1 : stage === 2 ? 3 : 24;
               return jsonResponse({
                 success: false,
-                error: `Quota de 5 renvois atteint. Votre compte est suspendu (${stageHours}h). Veuillez patienter ${remainingMin} minute(s).`,
+                error: `Limite temporaire d'envoi atteinte. Veuillez patienter ${remainingMin} minute(s) avant de réessayer.`,
                 isBlocked: true,
                 blockedUntil: verif.blocked_until,
                 blockStage: stage,
@@ -10239,7 +10227,7 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({
             success: true,
             message: isNowBlocked
-              ? `Email envoyé. Quota de 5 renvois atteint. Prochain renvoi bloqué pendant ${stageHours} heure${stageHours > 1 ? 's' : ''}.`
+              ? `Email envoyé. Limite temporaire atteinte, prochain renvoi disponible dans ${stageHours} heure${stageHours > 1 ? 's' : ''}.`
               : 'Email de confirmation renvoyé !',
             resendCount: newCount,
             maxCount: 5,
@@ -10475,10 +10463,9 @@ a:hover{transform:translateY(-2px)}
                   id, name, email, password_hash, provider, email_verified, is_onboarded,
                   school, filiere, level, phone,
                   registration_status, onboarding_deadline_at, step_deadline_at, onboarding_step,
-                  security_question_1, security_answer_1_hash, security_question_2, security_answer_2_hash,
                   last_active_at, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, 'email', 1, 0, NULL, NULL, NULL, NULL, 'en_attente_de_finition', ?, ?, 'step_1', ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, 'email', 1, 0, NULL, NULL, NULL, NULL, 'en_attente_de_finition', ?, ?, 'step_1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 ON CONFLICT(id) DO UPDATE SET
                   email_verified = 1,
                   registration_status = 'en_attente_de_finition',
@@ -10493,11 +10480,7 @@ a:hover{transform:translateY(-2px)}
                 userData.email,
                 userData.passwordHash || '',
                 globalDeadlineMs,
-                stepDeadlineMs,
-                userData.securityQuestion1 || 'Quelle est votre ville de naissance ?',
-                userData.securityAnswer1Hash || '',
-                userData.securityQuestion2 || 'Quel est le prénom de votre mère ?',
-                userData.securityAnswer2Hash || ''
+                stepDeadlineMs
               ).run();
 
               await env.DB.prepare('INSERT OR IGNORE INTO user_preferences (user_id) VALUES (?)').bind(userId).run();
@@ -10948,35 +10931,35 @@ a:hover{transform:translateY(-2px)}
         const RESEND_COOLDOWN_MS = 60 * 1000; // 60 secondes
         const TWENTY_FOUR_HOURS_MS = 24 * 3600 * 1000;
 
-        // 1. Rate-limit global par IP (max 10 demandes / 15 min)
+        // 1. Rate-limit global par IP
         const ipRateKey = `fp_req_ip_${reqIp}`;
         if (await isRateLimitedD1(env.DB, ipRateKey, 10)) {
           return jsonResponse({
             success: false,
-            error: 'Trop de demandes de réinitialisation depuis cet appareil. Veuillez patienter 15 minutes.',
+            error: 'Demande temporairement indisponible. Veuillez patienter quelques minutes avant de réessayer.',
             retryAfterSec: 900,
           }, 429, origin);
         }
 
-        // 2. Cooldown anti-spam uniforme par couple (email + IP) de 60s (identique que le compte existe ou non -> anti-énumération)
+        // 2. Cooldown anti-spam uniforme par couple (email + IP) de 60s
         const pairCooldownKey = `fp_cd_${cleanEmail}_${reqIp}`;
         if (await isRateLimitedD1(env.DB, pairCooldownKey, 1)) {
           return jsonResponse({
             success: false,
             isCooldown: true,
             retryAfterSec: 60,
-            error: 'Un code vient déjà d’être demandé pour cette adresse. Veuillez patienter 60 secondes avant de renvoyer.',
+            error: 'Un code vient déjà d’être envoyé pour cette adresse. Veuillez patienter quelques instants avant d’en demander un nouveau.',
           }, 429, origin);
         }
 
-        // 3. Quota journalier uniforme par couple (email + IP) : max 4 / 24h (anti-énumération)
+        // 3. Quota journalier uniforme par couple (email + IP)
         const pairDailyKey = `fp_day_${cleanEmail}_${reqIp}`;
         if (await isRateLimitedD1(env.DB, pairDailyKey, 4)) {
           return jsonResponse({
             success: false,
             isBlocked: true,
             blockedUntil: new Date(now + TWENTY_FOUR_HOURS_MS).toISOString(),
-            error: 'Quota journalier atteint (4 codes maximum par 24 heures). Veuillez patienter avant de recommencer.',
+            error: 'Limite temporaire d’envoi de codes atteinte. Veuillez patienter avant de recommencer.',
           }, 429, origin);
         }
 
@@ -11028,7 +11011,7 @@ a:hover{transform:translateY(-2px)}
             success: false,
             isBlocked: true,
             blockedUntil: new Date(unblockTime).toISOString(),
-            error: `Quota journalier atteint (4 codes maximum par 24h). Veuillez patienter environ ${remainingHours} heure(s).`,
+            error: `Limite temporaire d’envoi de codes atteinte. Veuillez patienter environ ${remainingHours} heure(s) avant de recommencer.`,
           }, 429, origin);
         }
 
@@ -11079,7 +11062,7 @@ a:hover{transform:translateY(-2px)}
         return genericSuccessResponse();
       }
 
-      // Anciennes routes KBA (questions secrètes) retirées conformément à OWASP ASVS / NIST SP 800-63B
+      // Anciennes routes KBA (questions secrètes) retirées
       if (
         (path === '/api/auth/forgot-password/init' ||
           path === '/api/auth/forgot-password/verify-answers' ||
@@ -11087,18 +11070,18 @@ a:hover{transform:translateY(-2px)}
         method === 'POST'
       ) {
         return errorResponse(
-          'La récupération de mot de passe a été mise à jour vers un parcours sécurisé par code email. Veuillez actualiser la page.',
+          'La récupération de mot de passe a été mise à jour. Veuillez actualiser la page.',
           410,
           origin
         );
       }
 
-      // POST /api/auth/reset-password — Validation atomique du code haché (10 min max, 5 essais max) & mise à jour sécurisée
+      // POST /api/auth/reset-password — Validation atomique du code haché & mise à jour sécurisée
       if (path === '/api/auth/reset-password' && method === 'POST') {
         const resetIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
         const resetIpKey = `fp_reset_ip_${resetIp}`;
         if (await isRateLimitedD1(env.DB, resetIpKey, 15)) {
-          return errorResponse('Trop de tentatives de réinitialisation. Veuillez patienter 15 minutes.', 429, origin);
+          return errorResponse('Action temporairement indisponible. Veuillez patienter quelques minutes avant de réessayer.', 429, origin);
         }
 
         const body: any = await request.json().catch(() => ({}));
@@ -11178,13 +11161,12 @@ a:hover{transform:translateY(-2px)}
             await env.DB.prepare('UPDATE password_resets SET used = 1, attempts_today = ? WHERE id = ?')
               .bind(nextWrongAttempts, activeReset.id)
               .run();
-            return errorResponse('Trop de tentatives incorrectes (5/5). Ce code a été invalidé par sécurité, veuillez en demander un nouveau.', 429, origin);
+            return errorResponse('Ce code de sécurité n’est plus valide. Veuillez demander un nouveau code par email.', 429, origin);
           }
           await env.DB.prepare('UPDATE password_resets SET attempts_today = ? WHERE id = ?')
             .bind(nextWrongAttempts, activeReset.id)
             .run();
-          const remaining = 5 - nextWrongAttempts;
-          return errorResponse(`Code de réinitialisation incorrect (${remaining} essai${remaining > 1 ? 's' : ''} restant${remaining > 1 ? 's' : ''}).`, 400, origin);
+          return errorResponse('Code de vérification invalide ou expiré. Veuillez vérifier le code reçu ou en demander un nouveau.', 400, origin);
         }
 
         // Empêcher la réutilisation exacte de l'ancien mot de passe (sans consommer l'OTP valide)
@@ -11219,7 +11201,7 @@ a:hover{transform:translateY(-2px)}
 
         const resp = jsonResponse({
           success: true,
-          message: 'Votre mot de passe a été modifié avec succès ! Toutes vos anciennes sessions ont été déconnectées.',
+          message: 'Votre mot de passe a été modifié avec succès.',
         }, 200, origin);
         resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
         resp.headers.set('Pragma', 'no-cache');
@@ -11471,7 +11453,7 @@ a:hover{transform:translateY(-2px)}
             success: false,
             accountDeleted: true,
             code: 'REGISTRATION_EXPIRED_DELETED',
-            error: "Votre inscription n'a pas été finalisée dans le délai imparti. Votre compte et votre adresse e-mail ont été automatiquement supprimés. Veuillez recommencer l'inscription depuis le départ.",
+            error: "Votre session d'inscription a expiré. Par mesure de sécurité, l'inscription a été interrompue. Veuillez recommencer depuis l'accueil.",
           }, 410, origin);
         }
 
@@ -11530,7 +11512,7 @@ a:hover{transform:translateY(-2px)}
             success: false,
             accountDeleted: true,
             code: 'REGISTRATION_EXPIRED_DELETED',
-            error: "Votre inscription a expiré et votre compte non finalisé a été automatiquement supprimé.",
+            error: "Votre session d'inscription a expiré. Veuillez recommencer l'inscription depuis l'accueil.",
           }, 410, origin);
         }
 
@@ -11555,7 +11537,7 @@ a:hover{transform:translateY(-2px)}
         );
       }
 
-      // PUT ou POST /api/auth/setup-security — Configuration obligatoire (Nom, Mot de passe, Questions de sécurité) après connexion Google
+      // PUT ou POST /api/auth/setup-security — Configuration obligatoire du mot de passe personnel après connexion Google
       if ((path === '/api/auth/setup-security' || path === '/api/auth/google/complete-security') && (method === 'PUT' || method === 'POST')) {
         const payload = await getAuthUser(request);
         if (!payload?.userId) return errorResponse('Token invalide ou expiré', 401, origin);
@@ -11568,24 +11550,17 @@ a:hover{transform:translateY(-2px)}
             success: false,
             accountDeleted: true,
             code: 'REGISTRATION_EXPIRED_DELETED',
-            error: "Le temps imparti pour cette étape est écoulé. Vos informations et votre adresse e-mail ont été supprimées. Veuillez recommencer l'inscription depuis l'accueil.",
+            error: "Votre session d'inscription a expiré. Par mesure de sécurité, l'inscription a été interrompue. Veuillez recommencer depuis l'accueil.",
           }, 410, origin);
         }
 
         const body: any = await request.json();
-        const { name, password, securityQuestion1, securityAnswer1, securityQuestion2, securityAnswer2 } = body;
+        const { name, password } = body;
 
         const pwdCheck = validatePasswordFormat(password);
         if (!pwdCheck.valid) return errorResponse(pwdCheck.error || 'Mot de passe non conforme', 400, origin);
-        if (!securityAnswer1 || !securityAnswer1.trim() || !securityAnswer2 || !securityAnswer2.trim()) {
-          return errorResponse('Veuillez renseigner les réponses à vos deux questions de sécurité', 400, origin);
-        }
 
         const passwordHash = await hashPassword(password);
-        const ans1Hash = await hashToken(securityAnswer1.slice(0, 30).toLowerCase().trim());
-        const ans2Hash = await hashToken(securityAnswer2.slice(0, 30).toLowerCase().trim());
-        const q1 = securityQuestion1 || 'Quelle est votre ville de naissance ?';
-        const q2 = securityQuestion2 || 'Quel est le prénom de votre mère ?';
         const finalName = (name && typeof name === 'string' && name.trim()) ? name.trim() : null;
 
         const globalDeadlineMs = Number(existingSecUser.onboarding_deadline_at) > 0
@@ -11597,10 +11572,6 @@ a:hover{transform:translateY(-2px)}
           UPDATE users SET
             name = COALESCE(?, name),
             password_hash = ?,
-            security_question_1 = ?,
-            security_answer_1_hash = ?,
-            security_question_2 = ?,
-            security_answer_2_hash = ?,
             registration_status = 'en_attente_de_finition',
             onboarding_step = 'step_1',
             onboarding_deadline_at = ?,
@@ -11608,14 +11579,14 @@ a:hover{transform:translateY(-2px)}
             last_active_at = CURRENT_TIMESTAMP,
             updated_at = CURRENT_TIMESTAMP
           WHERE id = ?
-        `).bind(finalName, passwordHash, q1, ans1Hash, q2, ans2Hash, globalDeadlineMs, nextStepDeadlineMs, payload.userId).run();
+        `).bind(finalName, passwordHash, globalDeadlineMs, nextStepDeadlineMs, payload.userId).run();
 
         const updatedUser: any = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(payload.userId).first();
         const safeUser = sanitizeUser(updatedUser);
 
         return jsonResponse({
           success: true,
-          message: 'Sécurité de votre compte configurée avec succès !',
+          message: 'Mot de passe de votre compte configuré avec succès !',
           user: safeUser,
         }, 200, origin);
       }
@@ -11633,7 +11604,7 @@ a:hover{transform:translateY(-2px)}
             success: false,
             accountDeleted: true,
             code: 'REGISTRATION_EXPIRED_DELETED',
-            error: "Le délai de 30 minutes ou le décompteur d'étape est dépassé. Votre compte et votre adresse e-mail ont été automatiquement supprimés. Veuillez recommencer l'inscription depuis l'accueil.",
+            error: "Votre session d'inscription a expiré. Par mesure de sécurité, l'inscription a été interrompue. Veuillez recommencer depuis l'accueil.",
           }, 410, origin);
         }
 
@@ -11671,7 +11642,7 @@ a:hover{transform:translateY(-2px)}
           !finalLevel || finalLevel === 'Non spécifié' || finalLevel === 'Non renseigné' || finalLevel === 'Étudiant'
         ) {
           return await rejectAndPurgeIncompleteAccount(
-            "Compte refusé : toutes les informations obligatoires (numéro de téléphone, e-mail, niveau, filière, établissement) n'ont pas été remplies. Votre adresse e-mail et vos informations associées ont été automatiquement supprimées. Veuillez recommencer l'inscription depuis le départ."
+            "Inscription incomplète : toutes les informations obligatoires doivent être renseignées. Par mesure de sécurité, l'inscription a été interrompue. Veuillez recommencer depuis l'accueil."
           );
         }
 
@@ -11711,7 +11682,7 @@ a:hover{transform:translateY(-2px)}
           }
           if (!countryCfg.lengths.includes(pDigits.length)) {
             return await rejectAndPurgeIncompleteAccount(
-              `Compte refusé : le numéro de téléphone est invalide ou incomplet (${pDigits.length} chiffre(s) au lieu de ${countryCfg.hint}). Votre adresse e-mail et vos informations associées ont été automatiquement supprimées. Veuillez recommencer l'inscription depuis le départ.`
+              `Numéro de téléphone invalide ou incomplet (${pDigits.length} chiffre(s) au lieu de ${countryCfg.hint}). Veuillez recommencer l'inscription depuis l'accueil.`
             );
           }
         }
@@ -11755,11 +11726,11 @@ a:hover{transform:translateY(-2px)}
           payload.userId
         ).run();
 
-        // 4. VÉRIFICATION ANTI-TRICHE EN BASE DE DONNÉES D1 : Relire la ligne SQL et contrôler que TOUT est bien enregistré
+        // 4. VÉRIFICATION FINALE DES CHAMPS OBLIGATOIRES
         const user: any = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(payload.userId).first();
         if (!user || !verifyNewOnboardingFieldsInDb(user)) {
           return await rejectAndPurgeIncompleteAccount(
-            "Compte refusé après vérification dans la base de données : toutes les informations obligatoires n'ont pas été enregistrées. Votre adresse e-mail et vos données ont été automatiquement supprimées."
+            "Votre inscription n'a pas pu être validée car certaines informations obligatoires sont manquantes. Veuillez recommencer depuis l'accueil."
           );
         }
 
@@ -11807,7 +11778,7 @@ a:hover{transform:translateY(-2px)}
             success: false,
             accountDeleted: true,
             code: 'REGISTRATION_EXPIRED_DELETED',
-            error: "Le temps imparti pour votre inscription est écoulé. Vos informations et votre adresse e-mail ont été automatiquement supprimées.",
+            error: "Votre session d'inscription a expiré. Veuillez recommencer l'inscription depuis l'accueil.",
           }, 410, origin);
         }
 

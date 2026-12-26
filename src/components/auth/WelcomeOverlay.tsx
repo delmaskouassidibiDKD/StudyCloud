@@ -10,7 +10,7 @@ interface WelcomeOverlayProps {
 const features = [
   { num: '01', label: 'Organisez vos cours, documents et dossiers professionnels' },
   { num: '02', label: 'Partagez vos fichiers de manière sécurisée en un clic' },
-  { num: '03', label: 'Accédez à l’explorateur de ressources et à la place de marché' },
+  { num: '03', label: 'Accédez à l’explorateur de ressources et à vos outils en ligne' },
   { num: '04', label: 'Assistant IA Delmas intégré à votre espace de travail' },
 ];
 
@@ -77,7 +77,7 @@ export function WelcomeOverlay({ onConnect }: WelcomeOverlayProps) {
 
         {/* Note */}
         <p className="text-[11px] text-white/40 font-medium text-center mt-5 leading-relaxed">
-          Vos données sont chiffrées et associées à votre compte unique. Connexion via Email ou Google.
+          Vos données sont protégées et associées à votre compte personnel. Connexion par Email ou Google.
         </p>
       </div>
     </div>
