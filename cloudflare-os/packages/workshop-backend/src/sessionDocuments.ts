@@ -62,6 +62,26 @@ export interface IngestSessionDocumentParams {
     mimeType?: string;
   }) => Promise<string>;
   whisperRunner?: (audioBase64: string) => Promise<string>;
+  /**
+   * Garde-fou facturation IA : appelé UNIQUEMENT avant un appel payant Whisper ou Vision OCR
+   * (jamais pour un texte déjà extrait ni un hit de cache). Si retourne false -> aucun appel IA payant exécuté.
+   */
+  authorizeAiCost?: (params: { estimatedCalls: number; kind: "vision" | "whisper" }) => Promise<boolean>;
+  /**
+   * Garde-fou quota stockage R2 : vérifie que le compte utilisateur a la place pour stocker le texte extrait en R2.
+   */
+  checkStorageQuota?: (incomingBytes: number) => Promise<{ allowed: boolean; error?: string }>;
+  /**
+   * Callback déclenché après un put R2 réussi pour incrémenter immédiatement user_storage_usage.
+   */
+  onR2Stored?: (storedBytes: number) => Promise<void>;
+}
+
+export interface SessionIngestAiUsage {
+  visionCalls: number;
+  whisperCalls: number;
+  promptTokens: number;
+  completionTokens: number;
 }
 
 export interface IngestSessionDocumentResult {
@@ -70,6 +90,9 @@ export interface IngestSessionDocumentResult {
   reusedFromCache: boolean;
   document: SessionDocumentMeta;
   error?: string;
+  insufficientCredits?: boolean;
+  storageQuotaExceeded?: boolean;
+  aiUsage?: SessionIngestAiUsage;
 }
 
 export interface LoadedSessionDocumentsContext {
@@ -291,9 +314,11 @@ async function runSessionVisionOcr(params: {
   mimeType?: string;
   cfAccountId: string;
   cfToken: string;
-}): Promise<string> {
+}): Promise<{ text: string; promptTokens: number; completionTokens: number }> {
   const { targetImage, docName, mimeType, cfAccountId, cfToken } = params;
-  if (!targetImage || targetImage.length < 50 || !cfAccountId || !cfToken) return "";
+  if (!targetImage || targetImage.length < 50 || !cfAccountId || !cfToken) {
+    return { text: "", promptTokens: 0, completionTokens: 0 };
+  }
 
   const cleanB64 = targetImage.includes("base64,")
     ? targetImage.split("base64,")[1].trim()
@@ -353,7 +378,9 @@ Ne rajoute aucun commentaire méta et n'invente rien qui ne soit visible.`;
           const data: any = await res.json();
           const text = String(data?.choices?.[0]?.message?.content || "").trim();
           if (text.length >= 15 && !isInvalidOcrRefusal(text)) {
-            return text;
+            const pTok = Math.max(1200, Number(data?.usage?.prompt_tokens || 0));
+            const cTok = Math.max(Math.ceil(text.length / 3.8), Number(data?.usage?.completion_tokens || 0));
+            return { text, promptTokens: pTok, completionTokens: cTok };
           }
         }
       } finally {
@@ -363,7 +390,7 @@ Ne rajoute aucun commentaire méta et n'invente rien qui ne soit visible.`;
       // Essaie le modèle vision de secours
     }
   }
-  return "";
+  return { text: "", promptTokens: 0, completionTokens: 0 };
 }
 
 function rowToMeta(row: any): SessionDocumentMeta {
@@ -421,7 +448,18 @@ export async function ingestSessionDocument(
     isSelected = true,
     visionRunner,
     whisperRunner,
+    authorizeAiCost,
+    checkStorageQuota,
+    onR2Stored,
   } = params;
+
+  const aiUsage: SessionIngestAiUsage = {
+    visionCalls: 0,
+    whisperCalls: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+  };
+  let aiBlockedByCredits = false;
 
   const cleanUserId = String(userId || "").trim();
   const cleanConvId = String(conversationId || "").trim();
@@ -531,6 +569,7 @@ export async function ingestSessionDocument(
             success: true,
             status: "ready",
             reusedFromCache: true,
+            aiUsage,
             document: rowToMeta(
               freshRow || {
                 ...cachedRow,
@@ -560,73 +599,112 @@ export async function ingestSessionDocument(
     parts.push(rawCleanText);
   }
 
-  // Audio -> Whisper transcription si texte absent ou très court
+  // Audio -> Whisper transcription si texte absent ou très court (vérification crédits IA obligatoire avant appel)
   if (audioBase64 && audioBase64.length > 50 && rawCleanText.length < 40) {
-    try {
-      let transcript = "";
-      if (whisperRunner) {
-        transcript = String(await whisperRunner(audioBase64)).trim();
-      } else if (cfToken && cfAccountId) {
-        const wRes = await callWhisperExpert(audioBase64, cfToken, cfAccountId);
-        transcript = String(wRes?.content || "").trim();
+    const allowedWhisper = authorizeAiCost
+      ? await authorizeAiCost({ estimatedCalls: 1, kind: "whisper" }).catch(() => false)
+      : true;
+    if (!allowedWhisper) {
+      aiBlockedByCredits = true;
+    } else {
+      try {
+        let transcript = "";
+        if (whisperRunner) {
+          transcript = String(await whisperRunner(audioBase64)).trim();
+        } else if (cfToken && cfAccountId) {
+          const wRes = await callWhisperExpert(audioBase64, cfToken, cfAccountId);
+          transcript = String(wRes?.content || "").trim();
+        }
+        if (transcript && transcript.length >= 10 && !isInvalidOcrRefusal(transcript)) {
+          aiUsage.whisperCalls += 1;
+          aiUsage.promptTokens += 600;
+          aiUsage.completionTokens += Math.max(50, Math.ceil(transcript.length / 3.8));
+          parts.push(`[TRANSCRIPTION AUDIO — ${cleanFileName}]\n${transcript}`);
+        }
+      } catch (wErr) {
+        console.warn("[SessionDocuments] Whisper ingest warning:", wErr);
       }
-      if (transcript && transcript.length >= 10 && !isInvalidOcrRefusal(transcript)) {
-        parts.push(`[TRANSCRIPTION AUDIO — ${cleanFileName}]\n${transcript}`);
-      }
-    } catch (wErr) {
-      console.warn("[SessionDocuments] Whisper ingest warning:", wErr);
     }
   }
 
-  // Image seule -> OCR Vision
+  // Image seule -> OCR Vision (vérification crédits IA obligatoire avant appel)
   const runVision = async (targetImg: string, label: string, imgMime?: string): Promise<string> => {
     if (visionRunner) {
       const out = String(await visionRunner({ targetImage: targetImg, docName: label, mimeType: imgMime })).trim();
-      return isInvalidOcrRefusal(out) ? "" : out;
+      if (out && !isInvalidOcrRefusal(out)) {
+        aiUsage.visionCalls += 1;
+        aiUsage.promptTokens += 1200;
+        aiUsage.completionTokens += Math.max(50, Math.ceil(out.length / 3.8));
+        return out;
+      }
+      return "";
     }
-    return runSessionVisionOcr({
+    const vRes = await runSessionVisionOcr({
       targetImage: targetImg,
       docName: label,
       mimeType: imgMime,
       cfAccountId,
       cfToken,
     });
+    if (vRes.text) {
+      aiUsage.visionCalls += 1;
+      aiUsage.promptTokens += vRes.promptTokens;
+      aiUsage.completionTokens += vRes.completionTokens;
+    }
+    return vRes.text;
   };
 
   if (imageBase64 && imageBase64.length > 50 && rawCleanText.length < 180) {
-    try {
-      const ocrText = await runVision(imageBase64, cleanFileName, mimeType);
-      if (ocrText) {
-        parts.push(`[CONTENU VISUEL EXTRAIT — ${cleanFileName}]\n${ocrText}`);
+    const allowedVision = authorizeAiCost
+      ? await authorizeAiCost({ estimatedCalls: 1, kind: "vision" }).catch(() => false)
+      : true;
+    if (!allowedVision) {
+      aiBlockedByCredits = true;
+    } else {
+      try {
+        const ocrText = await runVision(imageBase64, cleanFileName, mimeType);
+        if (ocrText) {
+          parts.push(`[CONTENU VISUEL EXTRAIT — ${cleanFileName}]\n${ocrText}`);
+        }
+      } catch (vErr) {
+        console.warn("[SessionDocuments] Single image OCR warning:", vErr);
       }
-    } catch (vErr) {
-      console.warn("[SessionDocuments] Single image OCR warning:", vErr);
     }
   }
 
   // Pages visuelles (PDF scanné, schémas, DOCX/PPTX avec images) -> OCR parallèle borné (max 6 pages)
-  if (Array.isArray(documentImages) && documentImages.length > 0) {
+  // NOTE : si le document a déjà un texte riche (>= 200 car.), on évite de lancer automatiquement 6 appels Vision
+  // coûteux dès l'import : les visuels restent inspectables à la demande via les "Yeux" (`inspect_visual_page`),
+  // ce qui protège à la fois le solde de crédits de l'étudiant et les coûts Cloudflare.
+  if (Array.isArray(documentImages) && documentImages.length > 0 && rawCleanText.length < 200) {
     const pagesToOcr = documentImages
       .filter((p) => p && typeof p.base64 === "string" && p.base64.length > 50)
       .slice(0, 6);
     if (pagesToOcr.length > 0) {
-      const ocrResults: string[] = [];
-      const batchSize = 3;
-      for (let i = 0; i < pagesToOcr.length; i += batchSize) {
-        const chunk = pagesToOcr.slice(i, i + batchSize);
-        const settled = await Promise.all(
-          chunk.map(async (p, idx) => {
-            const label = p.name || `${cleanFileName} (Page ${i + idx + 1})`;
-            const out = await runVision(p.base64, label, p.mimeType);
-            return out ? `[${label}]\n${out}` : "";
-          })
-        );
-        for (const s of settled) {
-          if (s) ocrResults.push(s);
+      const allowedBatchVision = authorizeAiCost
+        ? await authorizeAiCost({ estimatedCalls: pagesToOcr.length, kind: "vision" }).catch(() => false)
+        : true;
+      if (!allowedBatchVision) {
+        aiBlockedByCredits = true;
+      } else {
+        const ocrResults: string[] = [];
+        const batchSize = 3;
+        for (let i = 0; i < pagesToOcr.length; i += batchSize) {
+          const chunk = pagesToOcr.slice(i, i + batchSize);
+          const settled = await Promise.all(
+            chunk.map(async (p, idx) => {
+              const label = p.name || `${cleanFileName} (Page ${i + idx + 1})`;
+              const out = await runVision(p.base64, label, p.mimeType);
+              return out ? `[${label}]\n${out}` : "";
+            })
+          );
+          for (const s of settled) {
+            if (s) ocrResults.push(s);
+          }
         }
-      }
-      if (ocrResults.length > 0) {
-        parts.push(`[OBSERVATIONS VISUELLES ET SCHÉMAS — ${cleanFileName}]\n${ocrResults.join("\n\n")}`);
+        if (ocrResults.length > 0) {
+          parts.push(`[OBSERVATIONS VISUELLES ET SCHÉMAS — ${cleanFileName}]\n${ocrResults.join("\n\n")}`);
+        }
       }
     }
   }
@@ -640,10 +718,11 @@ export async function ingestSessionDocument(
   const isUsable = finalFullText.length >= 20 && !isInvalidOcrRefusal(finalFullText);
 
   if (!isUsable) {
-    const errMsg =
-      "Impossible d'extraire du texte lisible depuis ce document. Vérifiez que le fichier n'est pas vide, corrompu, protégé par mot de passe ou trop flou.";
+    const errMsg = aiBlockedByCredits
+      ? "Crédits IA insuffisants pour lire automatiquement ce fichier (image, audio ou PDF scanné). Rechargez votre solde de crédits IA pour continuer."
+      : "Impossible d'extraire du texte lisible depuis ce document. Vérifiez que le fichier n'est pas vide, corrompu, protégé par mot de passe ou trop flou.";
 
-    if (db && cleanConvId && cleanUserId) {
+    if (db && cleanConvId && cleanUserId && !aiBlockedByCredits) {
       await db
         .prepare(`
           INSERT INTO conversation_documents (
@@ -684,6 +763,8 @@ export async function ingestSessionDocument(
       status: "error",
       reusedFromCache: false,
       error: errMsg,
+      insufficientCredits: aiBlockedByCredits || undefined,
+      aiUsage,
       document: {
         id: docRowId,
         conversationId: cleanConvId,
@@ -707,22 +788,34 @@ export async function ingestSessionDocument(
     };
   }
 
-  // 3. Stockage du texte intégral dans R2 (avec aperçu substantiel en D1 en secours)
+  // 3. Stockage du texte intégral dans R2 (soumis au quota stockage du compte utilisateur)
   const boundedFullText = finalFullText.slice(0, 600_000);
+  const utf8Bytes = new TextEncoder().encode(boundedFullText).byteLength;
   let storedR2Key = "";
+  let storageQuotaExceeded = false;
   if (bucket) {
-    try {
-      await bucket.put(r2TextKey, boundedFullText, {
-        httpMetadata: { contentType: "text/plain; charset=utf-8" },
-        customMetadata: {
-          userId: cleanUserId,
-          fileName: cleanFileName.slice(0, 180),
-          contentHash,
-        },
-      });
-      storedR2Key = r2TextKey;
-    } catch (r2Err) {
-      console.warn("[SessionDocuments] R2 put warning (fallback preview D1):", r2Err);
+    const quota = checkStorageQuota
+      ? await checkStorageQuota(utf8Bytes).catch(() => ({ allowed: false, error: "Quota stockage indisponible." }))
+      : { allowed: true };
+    if (!quota.allowed) {
+      storageQuotaExceeded = true;
+    } else {
+      try {
+        await bucket.put(r2TextKey, boundedFullText, {
+          httpMetadata: { contentType: "text/plain; charset=utf-8" },
+          customMetadata: {
+            userId: cleanUserId,
+            fileName: cleanFileName.slice(0, 180),
+            contentHash,
+          },
+        });
+        storedR2Key = r2TextKey;
+        if (onR2Stored) {
+          await onR2Stored(utf8Bytes).catch(() => {});
+        }
+      } catch (r2Err) {
+        console.warn("[SessionDocuments] R2 put warning (fallback preview D1):", r2Err);
+      }
     }
   }
 
@@ -779,6 +872,8 @@ export async function ingestSessionDocument(
     success: true,
     status: "ready",
     reusedFromCache: false,
+    storageQuotaExceeded: storageQuotaExceeded || undefined,
+    aiUsage,
     document: {
       id: docRowId,
       conversationId: cleanConvId,

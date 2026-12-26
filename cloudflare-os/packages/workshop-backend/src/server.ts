@@ -1072,6 +1072,195 @@ async function resolveCloudflareAiToken(env: any, db: any): Promise<string> {
   return cachedD1CfAiToken || "";
 }
 
+interface AuxAiUsageTracker {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  visionCalls: number;
+  blueprintTokens?: number;
+}
+
+function formatWorkshopStorageBytes(bytes: number): string {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b < 1024) return `${Math.round(b)} o`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} Ko`;
+  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} Go`;
+  return `${(b / (1024 * 1024)).toFixed(2)} Mo`;
+}
+
+/**
+ * Vérification alignée sur `worker/src/index.ts` (« Mon stockage ») avant toute écriture R2
+ * depuis `workshop-backend` (ex: textes extraits `session-docs/{userId}/...`).
+ */
+async function checkUserStorageQuotaForWorkshop(
+  db: any,
+  userId: string,
+  incomingBytes: number
+): Promise<{ allowed: boolean; error?: string }> {
+  if (!db || !userId || userId === "default-user" || incomingBytes <= 0) {
+    return { allowed: true };
+  }
+  try {
+    const [globalCfg, quotaRow, usageRow, upgradeReqs, activeSub, latestSub]: any[] = await Promise.all([
+      db
+        .prepare(
+          "SELECT default_welcome_total_mb, welcome_storage_mb, default_welcome_r2_mb, default_welcome_d1_mb FROM storage_global_config WHERE id IN ('global', 'default') ORDER BY updated_at DESC LIMIT 1"
+        )
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          "SELECT welcome_total_mb, welcome_r2_mb, welcome_d1_mb, paid_total_mb, paid_r2_mb, paid_d1_mb, bonus_total_mb, bonus_r2_mb, bonus_d1_mb, is_unlimited FROM user_storage_quotas WHERE user_id = ? LIMIT 1"
+        )
+        .bind(userId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          "SELECT (COALESCE(total_r2_compressed_bytes, 0) + COALESCE(total_d1_database_bytes, 0)) AS totalBytes FROM user_storage_usage WHERE user_id = ? LIMIT 1"
+        )
+        .bind(userId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          "SELECT COALESCE(SUM(additional_mb), 0) AS totalMb FROM storage_upgrade_requests WHERE user_id = ? AND status IN ('active', 'approved', 'completed')"
+        )
+        .bind(userId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          "SELECT status, granted_storage_mb, is_infinite, renewal_mode FROM active_subscriptions WHERE user_id = ? AND product_type = 'storage' AND status IN ('active', 'grace', 'trialing') ORDER BY updated_at DESC LIMIT 1"
+        )
+        .bind(userId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          "SELECT status, is_infinite, renewal_mode FROM active_subscriptions WHERE user_id = ? AND product_type = 'storage' ORDER BY updated_at DESC LIMIT 1"
+        )
+        .bind(userId)
+        .first()
+        .catch(() => null),
+    ]);
+
+    let welcomeMb = 100.0;
+    if (globalCfg) {
+      const legacyGlobal =
+        Number(globalCfg.default_welcome_r2_mb || 0) + Number(globalCfg.default_welcome_d1_mb || 0);
+      const rawGlobal =
+        globalCfg.default_welcome_total_mb ??
+        globalCfg.welcome_storage_mb ??
+        (legacyGlobal > 0 ? legacyGlobal : 100.0);
+      if (Number.isFinite(Number(rawGlobal)) && Number(rawGlobal) >= 0) {
+        welcomeMb = Number(rawGlobal);
+      }
+    }
+    let paidMb = 0;
+    let bonusMb = 0;
+    let isUnlimited = false;
+    if (quotaRow) {
+      if (Number(quotaRow.is_unlimited || 0) === 1) isUnlimited = true;
+      if (quotaRow.welcome_total_mb !== null && quotaRow.welcome_total_mb !== undefined) {
+        welcomeMb = Math.max(0, Number(quotaRow.welcome_total_mb));
+      } else {
+        const lw = Number(quotaRow.welcome_r2_mb || 0) + Number(quotaRow.welcome_d1_mb || 0);
+        if (lw > 0) welcomeMb = lw;
+      }
+      if (quotaRow.paid_total_mb !== null && quotaRow.paid_total_mb !== undefined) {
+        paidMb = Math.max(0, Number(quotaRow.paid_total_mb));
+      } else {
+        paidMb = Math.max(0, Number(quotaRow.paid_r2_mb || 0) + Number(quotaRow.paid_d1_mb || 0));
+      }
+      if (quotaRow.bonus_total_mb !== null && quotaRow.bonus_total_mb !== undefined) {
+        bonusMb = Math.max(0, Number(quotaRow.bonus_total_mb));
+      } else {
+        bonusMb = Math.max(0, Number(quotaRow.bonus_r2_mb || 0) + Number(quotaRow.bonus_d1_mb || 0));
+      }
+    }
+    const reqMb = Math.max(0, Number(upgradeReqs?.totalMb || 0));
+    if (reqMb > paidMb) paidMb = reqMb;
+
+    if (activeSub) {
+      const subMb = Math.max(0, Number(activeSub.granted_storage_mb || 0));
+      if (subMb > paidMb) paidMb = subMb;
+      if (
+        Number(activeSub.is_infinite || 0) === 1 ||
+        String(activeSub.renewal_mode || "").toLowerCase() === "infinite"
+      ) {
+        isUnlimited = true;
+      }
+    } else if (
+      latestSub &&
+      Number(latestSub.is_infinite || 0) !== 1 &&
+      String(latestSub.renewal_mode || "").toLowerCase() !== "infinite" &&
+      ["blocked", "cancelled"].includes(String(latestSub.status || "").toLowerCase())
+    ) {
+      paidMb = 0;
+    }
+
+    if (isUnlimited) return { allowed: true };
+
+    const usedBytes = Math.max(0, Number(usageRow?.totalBytes || 0));
+    const limitBytes = Math.round((welcomeMb + paidMb + bonusMb) * 1024 * 1024);
+    if (limitBytes <= 0 || usedBytes >= limitBytes || usedBytes + incomingBytes > limitBytes) {
+      return {
+        allowed: false,
+        error: `Espace de stockage StudyCloud atteint (${formatWorkshopStorageBytes(limitBytes)}). Libérez de l'espace ou augmentez votre forfait dans « Mon stockage ».`,
+      };
+    }
+    return { allowed: true };
+  } catch {
+    return { allowed: false, error: "Impossible de vérifier votre quota de stockage pour le moment." };
+  }
+}
+
+async function recordWorkshopR2Delta(db: any, userId: string, addedBytes: number): Promise<void> {
+  if (!db || !userId || userId === "default-user" || !Number.isFinite(addedBytes) || addedBytes <= 0) return;
+  const delta = Math.round(addedBytes);
+  try {
+    const cur: any = await db
+      .prepare(
+        "SELECT total_r2_compressed_bytes, total_original_bytes, total_files_count FROM user_storage_usage WHERE user_id = ? LIMIT 1"
+      )
+      .bind(userId)
+      .first()
+      .catch(() => null);
+    const nextR2 = Math.max(0, Number(cur?.total_r2_compressed_bytes || 0)) + delta;
+    const nextOrig = Math.max(0, Number(cur?.total_original_bytes || 0)) + delta;
+    const nextCount = Math.max(0, Number(cur?.total_files_count || 0)) + 1;
+    await db
+      .prepare(`
+        INSERT INTO user_storage_usage (
+          user_id, total_original_bytes, total_original_formatted,
+          total_r2_compressed_bytes, total_r2_formatted,
+          total_files_count, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id) DO UPDATE SET
+          total_original_bytes = COALESCE(user_storage_usage.total_original_bytes, 0) + ?,
+          total_original_formatted = ?,
+          total_r2_compressed_bytes = COALESCE(user_storage_usage.total_r2_compressed_bytes, 0) + ?,
+          total_r2_formatted = ?,
+          updated_at = CURRENT_TIMESTAMP
+      `)
+      .bind(
+        userId,
+        nextOrig,
+        formatWorkshopStorageBytes(nextOrig),
+        nextR2,
+        formatWorkshopStorageBytes(nextR2),
+        nextCount,
+        delta,
+        formatWorkshopStorageBytes(nextOrig),
+        delta,
+        formatWorkshopStorageBytes(nextR2)
+      )
+      .run()
+      .catch(() => {});
+  } catch {}
+}
+
 async function runCloudflareVisionAnalysis(params: {
   targetImage: string;
   docName?: string;
@@ -1079,6 +1268,7 @@ async function runCloudflareVisionAnalysis(params: {
   assistantContext?: string;
   cfToken: string;
   accountId: string;
+  usageOut?: AuxAiUsageTracker;
 }): Promise<string> {
   const { targetImage, docName, mimeType, assistantContext, cfToken, accountId } = params;
   if (!targetImage || targetImage.length < 50 || !cfToken || !accountId) return "";
@@ -1166,6 +1356,17 @@ Donne une observation fidèle et exhaustive sans inventer.`;
             const visionData: any = await visionRes.json();
             const visionText = String(visionData?.choices?.[0]?.message?.content || "").trim();
             if (visionText.length > 15 && !isInvalidOcrRefusal(visionText)) {
+              if (params.usageOut) {
+                const pTok = Math.max(1200, Number(visionData?.usage?.prompt_tokens || 0));
+                const cTok = Math.max(
+                  Math.ceil(visionText.length / 3.8),
+                  Number(visionData?.usage?.completion_tokens || 0)
+                );
+                params.usageOut.promptTokens += pTok;
+                params.usageOut.completionTokens += cTok;
+                params.usageOut.totalTokens += Math.max(Number(visionData?.usage?.total_tokens || 0), pTok + cTok);
+                params.usageOut.visionCalls += 1;
+              }
               return stripAiReasoningScratchpad(cleanTechnicalMediaJargon(visionText));
             }
           }
@@ -1931,6 +2132,37 @@ export default {
         const safeDocumentImages = Array.isArray(body.documentImages) ? body.documentImages.slice(0, 20) : [];
         const accountId = String((env as any).CF_ACCOUNT_ID || "c80164ed977e6535efd1b67a54741ed6").trim();
         const cfToken = await resolveCloudflareAiToken(env, db);
+
+        // Facturation atomique paresseuse : ne réserve/débite des crédits IA QUE si Whisper ou Vision OCR est réellement déclenché
+        let ingestReservation: CreditReservation | null = null;
+        let ingestCreditRejected = false;
+        const authorizeIngestAiCost = async ({
+          kind,
+        }: {
+          estimatedCalls: number;
+          kind: "vision" | "whisper";
+        }): Promise<boolean> => {
+          if (ingestReservation) return true;
+          if (ingestCreditRejected) return false;
+          if (!db || !userId || userId === "default-user") {
+            ingestCreditRejected = true;
+            return false;
+          }
+          const r = await reserveCreditsAtomically({
+            db,
+            userId,
+            creationId: `ingest_${fileId.slice(0, 48)}`,
+            actionType: kind === "whisper" ? "session_ingest_whisper" : "session_ingest_vision",
+            isAgentCreationTask: true,
+          }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const }));
+          if (!r.ok || !r.reservation) {
+            ingestCreditRejected = true;
+            return false;
+          }
+          ingestReservation = r.reservation;
+          return true;
+        };
+
         const result = await ingestSessionDocument({
           db,
           bucket,
@@ -1949,7 +2181,45 @@ export default {
           audioMimeType: String(body.audioMimeType || "").trim().slice(0, 120),
           pageCount: Math.max(0, Math.min(Number(body.pageCount || 0) || 0, 2000)),
           isSelected: body.isSelected !== false,
+          authorizeAiCost: authorizeIngestAiCost,
+          checkStorageQuota: (incomingBytes) =>
+            checkUserStorageQuotaForWorkshop(db, userId, incomingBytes),
+          onR2Stored: (storedBytes) => recordWorkshopR2Delta(db, userId, storedBytes),
         });
+
+        let ingestCreditsDeducted = 0;
+        let ingestRemainingCredits: number | undefined;
+        if (ingestReservation && db) {
+          const vCalls = Number(result.aiUsage?.visionCalls || 0);
+          const wCalls = Number(result.aiUsage?.whisperCalls || 0);
+          const pTok = Number(result.aiUsage?.promptTokens || 0);
+          const cTok = Number(result.aiUsage?.completionTokens || 0);
+          if (result.success && vCalls + wCalls > 0) {
+            const totalTok = pTok + cTok;
+            const actualCost = Number(
+              Math.max(vCalls * 0.25 + wCalls * 0.15, totalTok / 1500).toFixed(2)
+            );
+            const settled = await settleCreditReservation({
+              db,
+              reservation: ingestReservation,
+              actualCredits: actualCost,
+              totalTokens: totalTok,
+              promptTokens: pTok,
+              completionTokens: cTok,
+              actionType: vCalls > 0 ? "session_ingest_vision" : "session_ingest_whisper",
+              modelLabel: vCalls > 0 ? "Agent Delmas Vision" : "Agent Delmas Whisper",
+            }).catch(() => null);
+            ingestCreditsDeducted = settled?.actualCredits ?? actualCost;
+            if (settled) ingestRemainingCredits = settled.remainingCredits;
+          } else {
+            await refundCreditReservation(
+              db,
+              ingestReservation,
+              result.success ? "no_paid_ai_call_used" : "ingest_failed"
+            ).catch(() => {});
+          }
+        }
+
         const allDocs = await listSessionDocuments(db, conversationId, userId);
         return new Response(
           JSON.stringify({
@@ -1959,9 +2229,16 @@ export default {
             document: result.document,
             documents: allDocs,
             error: result.error,
+            code: result.insufficientCredits
+              ? "INSUFFICIENT_CREDITS"
+              : result.storageQuotaExceeded
+              ? "STORAGE_QUOTA_WARNING"
+              : undefined,
+            credits_deducted: ingestCreditsDeducted,
+            remaining_credits: ingestRemainingCredits,
           }),
           {
-            status: result.success ? 200 : 422,
+            status: result.success ? 200 : result.insufficientCredits ? 402 : 422,
             headers: { "Content-Type": "application/json", ...corsHeaders },
           }
         );
@@ -2819,6 +3096,16 @@ export default {
           const skipPreExtractionForOpenRouter =
             useOpenRouterPowerPath && orGlobalCfg.enable_native_multimodal === 1;
 
+          // Cumul exact de TOUS les appels IA auxiliaires (Whisper, Vision OCR, Yeux R2, Blueprint Map-Reduce)
+          // pour refacturation 100 % au compte de crédits IA de l'utilisateur (zéro coût caché).
+          const auxAiUsage: AuxAiUsageTracker = {
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            visionCalls: 0,
+            blueprintTokens: 0,
+          };
+
           // En Mode Puissant multimodal natif (ex: Gemini 4 Neon), on court-circuite Whisper & Llama Vision
           // car le modèle lit directement l'audio, les images et les PDF en un seul appel !
           let audioTranscript = "";
@@ -2833,6 +3120,10 @@ export default {
               const whisperRes = await callWhisperExpert(audioBase64, cfToken, accountId);
               if (whisperRes && whisperRes.content) {
                 audioTranscript = whisperRes.content.trim();
+                const wComp = Math.max(50, Math.ceil(audioTranscript.length / 3.8));
+                auxAiUsage.promptTokens += 600;
+                auxAiUsage.completionTokens += wComp;
+                auxAiUsage.totalTokens += 600 + wComp;
               }
             } catch (wErr) {
               logger.warn("Whisper audio transcription failed", { event: "whisper_error", error: wErr });
@@ -3015,6 +3306,7 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
                   assistantContext,
                   cfToken,
                   accountId,
+                  usageOut: auxAiUsage,
                 }).then((rep) => (rep && documentImages.length > 0 ? `[${docName || "Image 1"}]\n${rep}` : rep))
               );
             }
@@ -3033,6 +3325,7 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
                       assistantContext,
                       cfToken,
                       accountId,
+                      usageOut: auxAiUsage,
                     }).then((rep) => (rep ? `[${pageLabel}]\n${rep}` : ""))
                   );
                 }
@@ -3054,6 +3347,7 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
                       assistantContext,
                       cfToken,
                       accountId,
+                      usageOut: auxAiUsage,
                     }).then((rep) => (rep ? `[${frameLabel}]\n${rep}` : ""))
                   );
                 }
@@ -3243,6 +3537,7 @@ ${combinedTeacherFileContent}
                       assistantContext,
                       cfToken,
                       accountId,
+                      usageOut: auxAiUsage,
                     });
                     if (rep) visualDescs.push(`[👁️ SCHÉMA ANALYSÉ — ${pageTag}]\n${rep}`);
                   }
@@ -3383,6 +3678,12 @@ ${combinedTeacherFileContent}
                   roleConfig: delmasRoleConfig,
                   fingerprint: docFingerprint,
                 });
+                if (bpRes.usage && bpRes.usage.totalTokens > 0) {
+                  auxAiUsage.promptTokens += bpRes.usage.promptTokens;
+                  auxAiUsage.completionTokens += bpRes.usage.completionTokens;
+                  auxAiUsage.totalTokens += bpRes.usage.totalTokens;
+                  auxAiUsage.blueprintTokens = (auxAiUsage.blueprintTokens || 0) + bpRes.usage.totalTokens;
+                }
                 if (bpRes.blueprint) {
                   resolvedBlueprint = bpRes.blueprint;
                   blueprintCacheHit = bpRes.fromCache;
@@ -4660,14 +4961,24 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               globalCfg: orGlobalCfg,
               usage: orUsageAcc,
             });
+            const auxGlobalTpc = Math.max(1, billingConfig?.tokens_per_credit || 1000);
+            const auxCreditsOnOr =
+              auxAiUsage.totalTokens > 0 || auxAiUsage.visionCalls > 0
+                ? Number(
+                    Math.max(
+                      auxAiUsage.visionCalls * 0.25,
+                      auxAiUsage.totalTokens / auxGlobalTpc
+                    ).toFixed(2)
+                  )
+                : 0;
             calculatedTokens = Math.max(
               orUsageAcc.totalTokens || orBilling.effectiveTokens,
               orUsageAcc.promptTokens + orUsageAcc.completionTokens,
               90
-            );
-            creditsDeducted = orBilling.creditsDeducted;
-            loggedPromptTokens = Math.max(1, orUsageAcc.promptTokens || loggedPromptTokens);
-            loggedCompletionTokens = Math.max(1, orUsageAcc.completionTokens || loggedCompletionTokens);
+            ) + auxAiUsage.totalTokens;
+            creditsDeducted = Number((orBilling.creditsDeducted + auxCreditsOnOr).toFixed(2));
+            loggedPromptTokens = Math.max(1, orUsageAcc.promptTokens || loggedPromptTokens) + auxAiUsage.promptTokens;
+            loggedCompletionTokens = Math.max(1, orUsageAcc.completionTokens || loggedCompletionTokens) + auxAiUsage.completionTokens;
 
             await logOpenRouterUsage({
               db,
@@ -4702,27 +5013,36 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               (extractedVisionReport || "").slice(0, 4000).length;
             const estTotalTokens = Math.max(90, Math.ceil(totalChars / 3.8));
             if (cfUsagePromptTokens > 0 || cfUsageCompletionTokens > 0) {
-              loggedPromptTokens = Math.max(1, cfUsagePromptTokens || loggedPromptTokens);
-              loggedCompletionTokens = Math.max(1, cfUsageCompletionTokens || loggedCompletionTokens);
-              calculatedTokens = Math.max(90, cfUsageTotalTokens || (loggedPromptTokens + loggedCompletionTokens));
+              loggedPromptTokens = Math.max(1, cfUsagePromptTokens || loggedPromptTokens) + auxAiUsage.promptTokens;
+              loggedCompletionTokens = Math.max(1, cfUsageCompletionTokens || loggedCompletionTokens) + auxAiUsage.completionTokens;
+              calculatedTokens =
+                Math.max(90, cfUsageTotalTokens || (cfUsagePromptTokens + cfUsageCompletionTokens)) +
+                auxAiUsage.totalTokens;
             } else {
-              calculatedTokens = estTotalTokens;
+              loggedPromptTokens = loggedPromptTokens + auxAiUsage.promptTokens;
+              loggedCompletionTokens = loggedCompletionTokens + auxAiUsage.completionTokens;
+              calculatedTokens = estTotalTokens + auxAiUsage.totalTokens;
             }
 
             const globalTpc = Math.max(1, billingConfig?.tokens_per_credit || 1000);
             const modelTpc = workersRule && workersRule.tokens_per_credit > 0 ? workersRule.tokens_per_credit : globalTpc;
             const minCr = workersRule ? Math.max(0.01, workersRule.min_credits_per_call) : 0.01;
+            const visionFloorCredits = Number((auxAiUsage.visionCalls * 0.25).toFixed(2));
+            const blueprintFixedExtra = Number(((auxAiUsage.blueprintTokens || 0) / modelTpc).toFixed(2));
 
             if (workersRule && workersRule.billing_mode === "fixed_per_call" && workersRule.fixed_credits_per_call > 0) {
-              creditsDeducted = Math.max(minCr, +workersRule.fixed_credits_per_call.toFixed(2));
+              creditsDeducted = Math.max(
+                minCr,
+                +(workersRule.fixed_credits_per_call + visionFloorCredits + blueprintFixedExtra).toFixed(2)
+              );
             } else if (workersRule && workersRule.billing_mode === "weighted_tokens") {
               const weightedTokens =
                 loggedPromptTokens * workersRule.input_token_weight +
                 loggedCompletionTokens * workersRule.output_token_weight;
-              creditsDeducted = Math.max(minCr, +(weightedTokens / modelTpc).toFixed(2));
+              creditsDeducted = Math.max(minCr + visionFloorCredits, +(weightedTokens / modelTpc).toFixed(2));
             } else {
               const rawCreditsDeducted = calculatedTokens / modelTpc;
-              creditsDeducted = Math.max(minCr, +rawCreditsDeducted.toFixed(2));
+              creditsDeducted = Math.max(minCr + visionFloorCredits, +rawCreditsDeducted.toFixed(2));
             }
           }
 

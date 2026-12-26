@@ -63,6 +63,8 @@ import {
 } from "./credits";
 import {
   checkUserStudyCloudStorageQuota,
+  decrementUserR2StorageDelta,
+  ensureCreationVisualAssetsTable,
   recordUserR2StorageDelta,
 } from "./storageStore";
 import {
@@ -547,10 +549,10 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     fileName: string;
     imageDataUrls: string[];
     focusQuestion?: string;
-  }): Promise<{ text: string; analyzedBy?: string; error?: string }> {
+  }): Promise<{ text: string; analyzedBy?: string; promptTokens: number; completionTokens: number; error?: string }> {
     const validImages = params.imageDataUrls.slice(0, 4);
     if (validImages.length === 0) {
-      return { text: "", error: "Aucune image exploitable reçue." };
+      return { text: "", promptTokens: 0, completionTokens: 0, error: "Aucune image exploitable reçue." };
     }
 
     const focusLine = params.focusQuestion
@@ -634,7 +636,11 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         });
         const out = String(res.text || "").trim();
         if (out.length >= 12) {
-          return { text: out, analyzedBy: cand.label };
+          const rawIn = Number((res as any)?.usage?.inputTokens || (res as any)?.usage?.promptTokens || 0);
+          const rawOut = Number((res as any)?.usage?.outputTokens || (res as any)?.usage?.completionTokens || 0);
+          const promptTokens = Math.max(1000 * validImages.length, rawIn);
+          const completionTokens = Math.max(Math.ceil(out.length / 4), rawOut);
+          return { text: out, analyzedBy: cand.label, promptTokens, completionTokens };
         }
         lastErr = "Réponse visuelle vide.";
       } catch (err: any) {
@@ -646,6 +652,8 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
 
     return {
       text: "",
+      promptTokens: 0,
+      completionTokens: 0,
       error: lastErr || "Impossible d'analyser cette image pour le moment.",
     };
   }
@@ -684,19 +692,28 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     fileId: string;
     fileName: string;
     visuals: Array<{ dataUrl: string; pageNumber?: number; label: string; mimeType: string }>;
-  }): Promise<number> {
+  }): Promise<{ stored: number; storedBytes: number; quotaBlocked?: boolean }> {
     const ownerUserId = this.getMeta("owner_user_id");
     const convId = this.getMeta("conversation_id") || this.state.conversationId || String(this.name || "");
-    if (!ownerUserId || !convId || !this.env.BUCKET || params.visuals.length === 0) return 0;
+    if (!ownerUserId || !convId || !this.env.BUCKET || params.visuals.length === 0) {
+      return { stored: 0, storedBytes: 0 };
+    }
 
     const safeOwner = ownerUserId.replace(/[^a-zA-Z0-9._-]/g, "_");
     const safeConv = convId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
     const safeFile = params.fileId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
 
-    // Remplacer les anciens visuels de ce même fichier proprement
-    await this.deleteFileVisualsFromPrivateR2(params.fileId).catch(() => {});
-
-    let stored = 0;
+    // Décoder d'abord pour connaître la taille exacte en octets et vérifier le quota stockage du compte !
+    const prepared: Array<{
+      idx: number;
+      bytes: Uint8Array;
+      mimeType: string;
+      ext: string;
+      r2Key: string;
+      pageNumber?: number;
+      label: string;
+    }> = [];
+    let incomingBytes = 0;
     for (let idx = 0; idx < Math.min(10, params.visuals.length); idx++) {
       const vis = params.visuals[idx];
       const decoded = this.decodeBase64DataUrlToBytes(vis.dataUrl);
@@ -707,23 +724,55 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         ? "webp"
         : "jpg";
       const r2Key = `users/${safeOwner}/creation-visuals/${safeConv}/${safeFile}/vis-${idx + 1}.${ext}`;
+      prepared.push({
+        idx,
+        bytes: decoded.bytes,
+        mimeType: decoded.mimeType,
+        ext,
+        r2Key,
+        pageNumber: vis.pageNumber,
+        label: vis.label,
+      });
+      incomingBytes += decoded.bytes.byteLength;
+    }
+
+    if (prepared.length === 0 || incomingBytes <= 0) {
+      return { stored: 0, storedBytes: 0 };
+    }
+
+    // Remplacer les anciens visuels de ce même fichier proprement (libère d'abord leurs octets du quota)
+    await this.deleteFileVisualsFromPrivateR2(params.fileId).catch(() => {});
+
+    // Vérification stricte du quota stockage utilisateur AVANT toute écriture R2 (0 octet stocké hors forfait)
+    if (this.env.DB) {
+      const quotaCheck = await checkUserStudyCloudStorageQuota(this.env.DB, ownerUserId, incomingBytes);
+      if (!quotaCheck.allowed) {
+        return { stored: 0, storedBytes: 0, quotaBlocked: true };
+      }
+      await ensureCreationVisualAssetsTable(this.env.DB);
+    }
+
+    let stored = 0;
+    let storedBytes = 0;
+    const nowMs = Date.now();
+    for (const item of prepared) {
       try {
-        await this.env.BUCKET.put(r2Key, decoded.bytes, {
-          httpMetadata: { contentType: decoded.mimeType },
+        await this.env.BUCKET.put(item.r2Key, item.bytes, {
+          httpMetadata: { contentType: item.mimeType },
           customMetadata: {
             ownerUserId: safeOwner,
             conversationId: safeConv,
             fileId: safeFile,
-            pageNumber: vis.pageNumber ? String(vis.pageNumber) : "",
+            pageNumber: item.pageNumber ? String(item.pageNumber) : "",
           },
         });
-        const visualId = `${params.fileId}::vis_${idx + 1}`;
+        const visualId = `${params.fileId}::vis_${item.idx + 1}`;
         this.sql`
           INSERT INTO creation_file_visuals (
             visual_id, file_id, visual_index, page_number, label, r2_key, mime_type, vision_description, analyzed_at
           ) VALUES (
-            ${visualId}, ${params.fileId}, ${idx + 1}, ${vis.pageNumber ?? null}, ${vis.label.slice(0, 140)},
-            ${r2Key}, ${decoded.mimeType}, '', 0
+            ${visualId}, ${params.fileId}, ${item.idx + 1}, ${item.pageNumber ?? null}, ${item.label.slice(0, 140)},
+            ${item.r2Key}, ${item.mimeType}, '', 0
           )
           ON CONFLICT(visual_id) DO UPDATE SET
             page_number = excluded.page_number,
@@ -731,22 +780,75 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
             r2_key = excluded.r2_key,
             mime_type = excluded.mime_type
         `;
+        if (this.env.DB) {
+          await this.env.DB
+            .prepare(`
+              INSERT INTO creation_visual_assets (
+                r2_key, user_id, conversation_id, file_id, size_bytes, mime_type, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(r2_key) DO UPDATE SET
+                size_bytes = excluded.size_bytes,
+                mime_type = excluded.mime_type,
+                created_at = excluded.created_at
+            `)
+            .bind(
+              item.r2Key,
+              ownerUserId,
+              convId,
+              params.fileId,
+              item.bytes.byteLength,
+              item.mimeType,
+              nowMs
+            )
+            .run()
+            .catch(() => {});
+        }
         stored++;
+        storedBytes += item.bytes.byteLength;
       } catch {
         // Non-bloquant
       }
     }
-    return stored;
+    if (storedBytes > 0 && this.env.DB) {
+      await recordUserR2StorageDelta(this.env.DB, ownerUserId, storedBytes).catch(() => {});
+    }
+    return { stored, storedBytes };
   }
 
   private async deleteFileVisualsFromPrivateR2(fileId?: string): Promise<void> {
     const ownerUserId = this.getMeta("owner_user_id");
+    const convId = this.getMeta("conversation_id") || this.state.conversationId || String(this.name || "");
     if (!ownerUserId) return;
     const safeOwnerPrefix = `users/${ownerUserId.replace(/[^a-zA-Z0-9._-]/g, "_")}/`;
     this.ensureTables();
     const rows = fileId
       ? this.sql<{ r2_key: string }>`SELECT r2_key FROM creation_file_visuals WHERE file_id = ${fileId}`
       : this.sql<{ r2_key: string }>`SELECT r2_key FROM creation_file_visuals`;
+
+    let removedBytes = 0;
+    let removedCount = 0;
+    if (this.env.DB && convId) {
+      try {
+        await ensureCreationVisualAssetsTable(this.env.DB);
+        const stat: any = fileId
+          ? await this.env.DB
+              .prepare(
+                "SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as totalBytes FROM creation_visual_assets WHERE user_id = ? AND conversation_id = ? AND file_id = ?"
+              )
+              .bind(ownerUserId, convId, fileId)
+              .first()
+              .catch(() => null)
+          : await this.env.DB
+              .prepare(
+                "SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as totalBytes FROM creation_visual_assets WHERE user_id = ? AND conversation_id = ?"
+              )
+              .bind(ownerUserId, convId)
+              .first()
+              .catch(() => null);
+        removedBytes = Math.max(0, Number(stat?.totalBytes || 0));
+        removedCount = Math.max(0, Number(stat?.cnt || 0));
+      } catch {}
+    }
 
     if (this.env.BUCKET && rows.length > 0) {
       await Promise.allSettled(
@@ -759,6 +861,27 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
       this.sql`DELETE FROM creation_file_visuals WHERE file_id = ${fileId}`;
     } else {
       this.sql`DELETE FROM creation_file_visuals`;
+    }
+
+    if (this.env.DB && convId) {
+      try {
+        if (fileId) {
+          await this.env.DB
+            .prepare("DELETE FROM creation_visual_assets WHERE user_id = ? AND conversation_id = ? AND file_id = ?")
+            .bind(ownerUserId, convId, fileId)
+            .run()
+            .catch(() => {});
+        } else {
+          await this.env.DB
+            .prepare("DELETE FROM creation_visual_assets WHERE user_id = ? AND conversation_id = ?")
+            .bind(ownerUserId, convId)
+            .run()
+            .catch(() => {});
+        }
+        if (removedBytes > 0) {
+          await decrementUserR2StorageDelta(this.env.DB, ownerUserId, removedBytes, removedCount).catch(() => {});
+        }
+      } catch {}
     }
   }
 
@@ -847,7 +970,16 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     fileName: string;
     pageOrVisualIndex?: number;
     question?: string;
-  }): Promise<{ ok: boolean; label?: string; pageNumber?: number | null; description?: string; fromCache?: boolean; error?: string }> {
+  }): Promise<{
+    ok: boolean;
+    label?: string;
+    pageNumber?: number | null;
+    description?: string;
+    fromCache?: boolean;
+    promptTokens?: number;
+    completionTokens?: number;
+    error?: string;
+  }> {
     const ownerUserId = this.getMeta("owner_user_id");
     if (!ownerUserId || !this.env.BUCKET) {
       return { ok: false, error: "Stockage visuel non disponible." };
@@ -909,6 +1041,8 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         pageNumber: chosen.pageNumber,
         description: visionRes.text,
         fromCache: false,
+        promptTokens: visionRes.promptTokens,
+        completionTokens: visionRes.completionTokens,
       };
     } catch (err: any) {
       return { ok: false, error: String(err?.message || "Erreur d'inspection visuelle") };
@@ -984,6 +1118,38 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     }
 
     if (fullText.length < 60 && visualDataUrls.length > 0) {
+      const ownerUserId = this.getMeta("owner_user_id");
+      const convId = this.getMeta("conversation_id") || this.state.conversationId || String(this.name || "");
+      if (!ownerUserId || !this.env.DB) {
+        return {
+          ok: false,
+          files: this.loadFileSummaries(),
+          priorityFileId: this.state.priorityFileId,
+          error: "Session utilisateur requise pour analyser visuellement ce document.",
+        };
+      }
+      const ocrHold = Number(Math.min(2.0, Math.max(0.35, 0.35 * visualDataUrls.length)).toFixed(2));
+      const ocrResv = await reserveCreditsAtomically({
+        db: this.env.DB,
+        userId: ownerUserId,
+        projectId: convId || null,
+        actionType: "creation_vision_ocr",
+        targetHold: ocrHold,
+        minRequiredBalance: 0.1,
+      }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const }));
+
+      if (!ocrResv || !ocrResv.ok || !ocrResv.reservation) {
+        return {
+          ok: false,
+          files: this.loadFileSummaries(),
+          priorityFileId: this.state.priorityFileId,
+          error:
+            ocrResv?.reason === "INSUFFICIENT_CREDITS"
+              ? "Crédits IA insuffisants pour lire automatiquement cette image / ce PDF scanné. Rechargez vos crédits IA pour continuer."
+              : "Service de facturation IA temporairement indisponible. Réessayez dans un instant.",
+        };
+      }
+
       const visionRes = await this.extractVisualContentWithActiveModel({
         fileName,
         imageDataUrls: visualDataUrls,
@@ -991,13 +1157,39 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
       if (visionRes.text) {
         fullText = `[CONTENU VISUEL ANALYSÉ — ${fileName}]\n${visionRes.text}`.slice(0, 350_000);
         analyzedBy = visionRes.analyzedBy;
-      } else if (!fullText) {
-        return {
-          ok: false,
-          files: this.loadFileSummaries(),
-          priorityFileId: this.state.priorityFileId,
-          error: visionRes.error || "Impossible de lire le contenu de cette image.",
-        };
+        const totalOcrTokens = (visionRes.promptTokens || 0) + (visionRes.completionTokens || 0);
+        const ocrCost = Number(
+          Math.max(0.25 * visualDataUrls.length, totalOcrTokens / 1500).toFixed(2)
+        );
+        const settled = await settleCreditReservation({
+          db: this.env.DB,
+          reservation: ocrResv.reservation,
+          actualCredits: ocrCost,
+          totalTokens: totalOcrTokens,
+          promptTokens: visionRes.promptTokens || 0,
+          completionTokens: visionRes.completionTokens || 0,
+          modelLabel: visionRes.analyzedBy || "Agent Delmas Vision",
+        }).catch(() => null);
+        if (settled) {
+          this.patchState({
+            creditsSpentSession: Number(((this.state.creditsSpentSession || 0) + (settled.actualCredits ?? ocrCost)).toFixed(2)),
+            creditsRemaining: settled.remainingCredits,
+          });
+        }
+      } else {
+        await refundCreditReservation({
+          db: this.env.DB,
+          reservation: ocrResv.reservation,
+          reason: "creation_vision_ocr_empty",
+        }).catch(() => {});
+        if (!fullText) {
+          return {
+            ok: false,
+            files: this.loadFileSummaries(),
+            priorityFileId: this.state.priorityFileId,
+            error: visionRes.error || "Impossible de lire le contenu de cette image.",
+          };
+        }
       }
     }
 
@@ -1653,6 +1845,11 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
             question: userPrompt,
           });
           if (vis.ok && vis.description) {
+            if (!vis.fromCache) {
+              extraToolCredits += 0.35;
+              totalInputTokens += Number(vis.promptTokens || 0);
+              totalOutputTokens += Number(vis.completionTokens || 0);
+            }
             activeVisualAnalysisBlock = `\n\n[👁️ INSPECTION VISUELLE DIRECTE DU SCHÉMA (${vis.label || "Page visuelle"})] :\n${vis.description}`;
           }
         }
@@ -1679,6 +1876,11 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
             question: userPrompt,
           });
           if (vis.ok && vis.description) {
+            if (!vis.fromCache) {
+              extraToolCredits += 0.35;
+              totalInputTokens += Number(vis.promptTokens || 0);
+              totalOutputTokens += Number(vis.completionTokens || 0);
+            }
             activeVisualAnalysisBlock = `\n\n[👁️ INSPECTION VISUELLE DIRECTE DU SCHÉMA (${vis.label || "Page visuelle"})] :\n${vis.description}`;
           }
         }
@@ -1974,6 +2176,8 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
             });
             if (res.ok && !res.fromCache) {
               extraToolCredits += 0.35;
+              totalInputTokens += Number(res.promptTokens || 0);
+              totalOutputTokens += Number(res.completionTokens || 0);
             }
             return res;
           },

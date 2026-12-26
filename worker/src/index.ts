@@ -7072,6 +7072,9 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       aiBlueprintStats,
       aiCreationRunStats,
       aiReactionStats,
+      creationVisualAssetsStats,
+      convDocsStats,
+      aiIngestionStats,
       dkdStudioStorage,
       teacherStorage,
       studyMarketStorage,
@@ -7165,6 +7168,24 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(doc_name, '')) + LENGTH(COALESCE(blueprint_json, '')) + LENGTH(COALESCE(model_used, ''))), 0) as textBytes FROM ai_document_blueprints WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(tool_type, '')) + LENGTH(COALESCE(surgical_repairs_json, ''))), 0) as textBytes FROM ai_creation_runs WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content_id, '')) + LENGTH(COALESCE(reaction, '')) + LENGTH(COALESCE(comment, ''))), 0) as textBytes FROM ai_reactions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      // 10b-bis. Visuels privés R2 du Menu de Création (`creation_visual_assets`), textes de session R2 (`conversation_documents`) & cache d'ingestion isolé (`ai_document_ingestions`)
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as r2Bytes, COALESCE(SUM(LENGTH(COALESCE(r2_key, '')) + LENGTH(COALESCE(conversation_id, '')) + LENGTH(COALESCE(file_id, ''))), 0) as textBytes FROM creation_visual_assets WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
+      db.prepare(`
+        SELECT
+          COUNT(*) as cnt,
+          COALESCE((
+            SELECT SUM(max_len) FROM (
+              SELECT MAX(COALESCE(char_count, 0)) as max_len
+              FROM conversation_documents
+              WHERE user_id = ? AND extracted_text_r2_key != ''
+              GROUP BY extracted_text_r2_key
+            )
+          ), 0) as r2Bytes,
+          COALESCE(SUM(LENGTH(COALESCE(file_name, '')) + LENGTH(COALESCE(extracted_preview, '')) + LENGTH(COALESCE(keywords_json, '')) + LENGTH(COALESCE(extracted_text_r2_key, ''))), 0) as textBytes
+        FROM conversation_documents
+        WHERE user_id = ?
+      `).bind(userId, userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(doc_name, '')) + LENGTH(COALESCE(vision_ocr_text, '')) + LENGTH(COALESCE(blueprint_json, ''))), 0) as textBytes FROM ai_document_ingestions WHERE owner_user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       // 10c. DKD Studio (R2 workspaces + binaires images + conversations IA + sites publiés + D1 index & agent jobs)
       computeDkdStudioStorageUsage(db, userId, rawEnv),
 
@@ -7211,6 +7232,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                        Number(studyFileStats?.cnt || 0) +
                        Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) +
                        Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) +
+                       Number(creationVisualAssetsStats?.cnt || 0) +
                        Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount + dpR2FilesCount + nfSchoolR2FilesCount + studyHrR2FilesCount;
 
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + 
@@ -7221,6 +7243,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(trashStats?.compBytes || 0) +
                              Number(sharedFilesStats?.r2Bytes || 0) +
                              Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.compBytes || 0) +
+                             Number(creationVisualAssetsStats?.r2Bytes || 0) + Number(convDocsStats?.r2Bytes || 0) +
                              Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
 
     const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
@@ -7241,6 +7264,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) +
                              Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) +
                              Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) +
+                             Number(creationVisualAssetsStats?.textBytes || 0) + Number(convDocsStats?.textBytes || 0) + Number(aiIngestionStats?.textBytes || 0) +
                              Number(dkdStudioStorage?.d1TextBytes || 0) +
                              Number(teacherStorage?.d1TextBytes || 0) +
                              Number(studyMarketStorage?.d1TextBytes || 0) +
@@ -7264,6 +7288,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) +
                         Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) +
                         Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) +
+                        Number(convDocsStats?.cnt || 0) + Number(aiIngestionStats?.cnt || 0) +
                         Number(dkdStudioStorage?.d1RowsCount || 0) +
                         Number(teacherStorage?.d1RowsCount || 0) +
                         Number(studyMarketStorage?.d1RowsCount || 0) +
@@ -7274,8 +7299,11 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
 
-    const creationR2FilesCount = Number(studyImportedStats?.cnt || 0);
-    const creationR2Bytes = Number(studyImportedStats?.compBytes || 0);
+    const creationR2FilesCount = Number(studyImportedStats?.cnt || 0) + Number(creationVisualAssetsStats?.cnt || 0);
+    const creationR2Bytes =
+      Number(studyImportedStats?.compBytes || 0) +
+      Number(creationVisualAssetsStats?.r2Bytes || 0) +
+      Number(convDocsStats?.r2Bytes || 0);
     const creationD1TextBytes =
       Number(aiContentStats?.textBytes || 0) +
       Number(aiConvStats?.textBytes || 0) +
@@ -7285,7 +7313,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       Number(aiCreationRunStats?.textBytes || 0) +
       Number(aiReactionStats?.textBytes || 0) +
       Number(aiPerceptionStats?.textBytes || 0) +
-      Number(studyImportedStats?.textBytes || 0);
+      Number(studyImportedStats?.textBytes || 0) +
+      Number(creationVisualAssetsStats?.textBytes || 0) +
+      Number(convDocsStats?.textBytes || 0) +
+      Number(aiIngestionStats?.textBytes || 0);
     const creationD1RowsCount =
       Number(aiContentStats?.cnt || 0) +
       Number(aiConvStats?.cnt || 0) +
@@ -7295,7 +7326,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       Number(aiCreationRunStats?.cnt || 0) +
       Number(aiReactionStats?.cnt || 0) +
       Number(aiPerceptionStats?.cnt || 0) +
-      Number(studyImportedStats?.cnt || 0);
+      Number(studyImportedStats?.cnt || 0) +
+      Number(creationVisualAssetsStats?.cnt || 0) +
+      Number(convDocsStats?.cnt || 0) +
+      Number(aiIngestionStats?.cnt || 0);
     const creationD1EstimatedBytes = creationD1RowsCount > 0 ? creationD1TextBytes + (creationD1RowsCount * 160) : 0;
     const creationStudioStorage = {
       r2FilesCount: creationR2FilesCount,
@@ -7320,6 +7354,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                                    Number(downloadStats?.origBytes || 0) + Number(secureStats?.origBytes || 0) + 
                                    Number(trashStats?.origBytes || 0) +
                                    Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.origBytes || 0) +
+                                   Number(creationVisualAssetsStats?.r2Bytes || 0) + Number(convDocsStats?.r2Bytes || 0) +
                                    Number(teacherStorage?.r2Bytes || 0);
 
     const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes + nfSchoolR2Bytes + studyHrR2Bytes + estimatedD1Bytes;
@@ -7353,6 +7388,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
         studymarket_ai_files: studyMarketStorage.r2Breakdown.marketplaceSellerAiFiles,
         cliptok_media: studyMarketStorage.r2Breakdown.cliptokMedia,
         study_imported_files: { count: Number(studyImportedStats?.cnt || 0), originalBytes: Number(studyImportedStats?.origBytes || 0), compressedBytes: Number(studyImportedStats?.compBytes || 0) },
+        creation_visual_assets: { count: Number(creationVisualAssetsStats?.cnt || 0), bytes: Number(creationVisualAssetsStats?.r2Bytes || 0), originalBytes: Number(creationVisualAssetsStats?.r2Bytes || 0), compressedBytes: Number(creationVisualAssetsStats?.r2Bytes || 0) },
+        creation_session_docs_r2: { count: Number(convDocsStats?.cnt || 0), bytes: Number(convDocsStats?.r2Bytes || 0), originalBytes: Number(convDocsStats?.r2Bytes || 0), compressedBytes: Number(convDocsStats?.r2Bytes || 0) },
         teacher_school_logos: {
           count: Number(teacherStorage?.schoolLogosCount || 0),
           bytes: Number(teacherStorage?.schoolLogosBytes || 0),
@@ -7443,6 +7480,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
         ai_document_blueprints: { count: Number(aiBlueprintStats?.cnt || 0), bytes: Number(aiBlueprintStats?.textBytes || 0) },
         ai_creation_runs: { count: Number(aiCreationRunStats?.cnt || 0), bytes: Number(aiCreationRunStats?.textBytes || 0) },
         ai_reactions: { count: Number(aiReactionStats?.cnt || 0), bytes: Number(aiReactionStats?.textBytes || 0) },
+        conversation_documents: { count: Number(convDocsStats?.cnt || 0), bytes: Number(convDocsStats?.textBytes || 0), r2Bytes: Number(convDocsStats?.r2Bytes || 0) },
+        ai_document_ingestions: { count: Number(aiIngestionStats?.cnt || 0), bytes: Number(aiIngestionStats?.textBytes || 0) },
         creation_studio_all: creationStudioStorage,
         sync_items: { count: Number(syncItemStats?.cnt || 0), bytes: Number(syncItemStats?.textBytes || 0) },
         study_imported_meta: { count: Number(studyImportedStats?.cnt || 0), bytes: Number(studyImportedStats?.textBytes || 0) },
@@ -13559,11 +13598,49 @@ a:hover{transform:translateY(-2px)}
           await env.DB.prepare('DELETE FROM study_imported_files WHERE id = ? AND user_id = ?').bind(item.id, reqUserId).run().catch(() => {});
         }
 
-        // Purge également les perceptions liées à cette conversation
+        // Purge également les perceptions, visuels privés R2 et documents de session liés à cette conversation
         await env.DB.prepare(`ALTER TABLE ai_document_perceptions ADD COLUMN conversation_id TEXT`).run().catch(() => {});
         await env.DB.prepare(
           'DELETE FROM ai_document_perceptions WHERE user_id = ? AND conversation_id = ?'
         ).bind(reqUserId, convId).run().catch(() => {});
+
+        try {
+          const safeOwnerPrefix = `users/${String(reqUserId).replace(/[^a-zA-Z0-9._-]/g, '_')}/`;
+          const visRows: any = await env.DB.prepare(
+            'SELECT r2_key FROM creation_visual_assets WHERE user_id = ? AND conversation_id = ?'
+          ).bind(reqUserId, convId).all().catch(() => ({ results: [] }));
+          const visKeys: string[] = Array.isArray(visRows?.results)
+            ? visRows.results.map((r: any) => String(r?.r2_key || '')).filter((k: string) => k.startsWith(safeOwnerPrefix))
+            : [];
+          if (visKeys.length > 0 && env.BUCKET) {
+            await Promise.allSettled(visKeys.map((k) => env.BUCKET.delete(k).catch(() => {})));
+          }
+          await env.DB.prepare(
+            'DELETE FROM creation_visual_assets WHERE user_id = ? AND conversation_id = ?'
+          ).bind(reqUserId, convId).run().catch(() => {});
+        } catch {}
+
+        try {
+          const docRows: any = await env.DB.prepare(
+            'SELECT extracted_text_r2_key FROM conversation_documents WHERE user_id = ? AND conversation_id = ?'
+          ).bind(reqUserId, convId).all().catch(() => ({ results: [] }));
+          const docKeys: string[] = Array.isArray(docRows?.results)
+            ? Array.from(new Set(docRows.results.map((r: any) => String(r?.extracted_text_r2_key || '').trim()).filter(Boolean)))
+            : [];
+          await env.DB.prepare(
+            'DELETE FROM conversation_documents WHERE user_id = ? AND conversation_id = ?'
+          ).bind(reqUserId, convId).run().catch(() => {});
+          if (docKeys.length > 0 && env.BUCKET) {
+            for (const tk of docKeys) {
+              const ref: any = await env.DB.prepare(
+                'SELECT COUNT(*) as cnt FROM conversation_documents WHERE extracted_text_r2_key = ?'
+              ).bind(tk).first().catch(() => ({ cnt: 1 }));
+              if (Number(ref?.cnt || 0) === 0) {
+                await env.BUCKET.delete(tk).catch(() => {});
+              }
+            }
+          }
+        } catch {}
 
         recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
         return jsonResponse({

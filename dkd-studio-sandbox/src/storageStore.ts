@@ -350,6 +350,93 @@ export async function recordUserR2StorageDelta(
 }
 
 /**
+ * Décrémente immédiatement `user_storage_usage` lorsqu'un ou plusieurs visuels R2
+ * sont supprimés (suppression d'un fichier ou d'une conversation), sans jamais descendre sous 0.
+ */
+export async function decrementUserR2StorageDelta(
+  db: D1Database | undefined,
+  userId: string,
+  removedBytes: number,
+  removedFilesCount = 1
+): Promise<void> {
+  if (!db || !userId || !Number.isFinite(removedBytes) || removedBytes <= 0) return;
+  const delta = Math.round(removedBytes);
+  const filesDelta = Math.max(0, Math.round(Number(removedFilesCount) || 0));
+  try {
+    const cur: any = await db
+      .prepare(
+        "SELECT total_r2_compressed_bytes, total_original_bytes, total_files_count FROM user_storage_usage WHERE user_id = ? LIMIT 1"
+      )
+      .bind(userId)
+      .first()
+      .catch(() => null);
+    if (!cur) return;
+    const nextR2 = Math.max(0, Number(cur.total_r2_compressed_bytes || 0) - delta);
+    const nextOrig = Math.max(0, Number(cur.total_original_bytes || 0) - delta);
+    const nextCount = Math.max(0, Number(cur.total_files_count || 0) - filesDelta);
+
+    await db
+      .prepare(`
+        UPDATE user_storage_usage
+        SET total_original_bytes = ?,
+            total_original_formatted = ?,
+            total_r2_compressed_bytes = ?,
+            total_r2_formatted = ?,
+            total_files_count = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = ?
+      `)
+      .bind(
+        nextOrig,
+        formatStorageBytes(nextOrig),
+        nextR2,
+        formatStorageBytes(nextR2),
+        nextCount,
+        userId
+      )
+      .run()
+      .catch(() => {});
+  } catch {
+    // Non-bloquant
+  }
+}
+
+let _creationVisualAssetsTableReady = false;
+
+/**
+ * Table D1 maîtresse recensant tous les visuels/schémas R2 privés du Menu de Création
+ * (`users/{userId}/creation-visuals/...`) afin qu'ils soient 100 % comptabilisés dans
+ * le quota stockage de chaque utilisateur et purgés proprement à la suppression.
+ */
+export async function ensureCreationVisualAssetsTable(db: D1Database | undefined): Promise<void> {
+  if (!db || _creationVisualAssetsTableReady) return;
+  try {
+    await db
+      .prepare(`
+        CREATE TABLE IF NOT EXISTS creation_visual_assets (
+          r2_key TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          file_id TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL DEFAULT 0,
+          mime_type TEXT DEFAULT 'image/jpeg',
+          created_at INTEGER NOT NULL
+        )
+      `)
+      .run();
+    await db
+      .prepare(
+        "CREATE INDEX IF NOT EXISTS idx_creation_visual_assets_user_conv ON creation_visual_assets(user_id, conversation_id, file_id)"
+      )
+      .run()
+      .catch(() => {});
+    _creationVisualAssetsTableReady = true;
+  } catch {
+    // Non-bloquant
+  }
+}
+
+/**
  * Charge 100 % des fichiers d'un projet (R2 prioritaire sans limite 1 Mo, fallback D1 legacy).
  */
 export async function loadProjectFilesFromR2OrD1(

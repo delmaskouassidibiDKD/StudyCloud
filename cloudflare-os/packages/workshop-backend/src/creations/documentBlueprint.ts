@@ -99,9 +99,24 @@ function computeFastDocHash(docName: string, docContent: string): string {
   return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}_${docContent.length}`;
 }
 
+export interface DocumentBlueprintUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  apiCalls: number;
+}
+
+const ZERO_BLUEPRINT_USAGE: DocumentBlueprintUsage = {
+  promptTokens: 0,
+  completionTokens: 0,
+  totalTokens: 0,
+  apiCalls: 0,
+};
+
 /**
  * Récupère depuis le cache D1 ou extrait via Gemma 4 26B (256K contexte) la Carte Maîtresse
  * d'un document avant de générer des créations pédagogiques profondes.
+ * Retourne TOUJOURS l'usage réel en tokens (Map + Reduce) pour refacturation exacte sur le compte utilisateur.
  */
 export async function getOrCreateDocumentBlueprint(params: {
   db: any;
@@ -112,13 +127,13 @@ export async function getOrCreateDocumentBlueprint(params: {
   accountId: string;
   roleConfig: AgentDelmasRoleConfig;
   fingerprint?: string;
-}): Promise<{ blueprint: DocumentBlueprint | null; fromCache: boolean }> {
+}): Promise<{ blueprint: DocumentBlueprint | null; fromCache: boolean; usage: DocumentBlueprintUsage }> {
   const { db, userId, docName, docContent, cfToken, accountId, roleConfig, fingerprint = "" } = params;
   const trimmed = String(docContent || "").trim();
   // Pas besoin d'un appel Blueprint séparé si le texte est court (< 3500 chars) :
   // il est déjà lu intégralement mot pour mot en une seule passe sans aucune perte !
   if (trimmed.length < 3500 || !cfToken || !accountId) {
-    return { blueprint: null, fromCache: false };
+    return { blueprint: null, fromCache: false, usage: { ...ZERO_BLUEPRINT_USAGE } };
   }
 
   // 1. Lecture prioritaire dans le cache d'ingestion strictement isolé par compte (SHA-256 + owner_user_id, TTL 30j)
@@ -126,7 +141,7 @@ export async function getOrCreateDocumentBlueprint(params: {
     try {
       const ing = await getCachedDocumentIngestion(db, fingerprint, userId);
       if (ing?.blueprint) {
-        return { blueprint: ing.blueprint, fromCache: true };
+        return { blueprint: ing.blueprint, fromCache: true, usage: { ...ZERO_BLUEPRINT_USAGE } };
       }
     } catch {}
   }
@@ -158,13 +173,35 @@ export async function getOrCreateDocumentBlueprint(params: {
               blueprint: parsed as DocumentBlueprint,
             }).catch(() => {});
           }
-          return { blueprint: parsed as DocumentBlueprint, fromCache: true };
+          return { blueprint: parsed as DocumentBlueprint, fromCache: true, usage: { ...ZERO_BLUEPRINT_USAGE } };
         }
       }
     } catch {
       // Continue vers extraction fraîche
     }
   }
+
+  const usageAcc: DocumentBlueprintUsage = {
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    apiCalls: 0,
+  };
+  const recordCallUsage = (data: any, fallbackPromptChars: number, fallbackOutChars: number) => {
+    const pTok = Math.max(
+      Number(data?.usage?.prompt_tokens || 0),
+      Math.ceil(Math.max(1, fallbackPromptChars) / 3.8)
+    );
+    const cTok = Math.max(
+      Number(data?.usage?.completion_tokens || 0),
+      Math.ceil(Math.max(1, fallbackOutChars) / 3.8)
+    );
+    const tTok = Math.max(Number(data?.usage?.total_tokens || 0), pTok + cTok);
+    usageAcc.promptTokens += pTok;
+    usageAcc.completionTokens += cTok;
+    usageAcc.totalTokens += tTok;
+    usageAcc.apiCalls += 1;
+  };
 
   // 2. Extraction profonde ultra-rapide (calibrée sur benchmark live Cloudflare Workers AI) :
   // - Cours <= 115K chars : Llama 3.3 70B Fast (~9-13s, 0 thinking bloat) puis GPT-OSS 120B (reasoning_effort: low)
@@ -230,6 +267,7 @@ export async function getOrCreateDocumentBlueprint(params: {
             if (!res.ok) return "";
             const data: any = await res.json();
             const digest = String(data?.choices?.[0]?.message?.content || "").trim();
+            recordCallUsage(data, batch.text.length + 500, digest.length);
             return digest ? `=== SYNTHÈSE COMPLÈTE LOT ${batch.batchIndex}/${batches.length} (${batch.pageRangeLabel}) ===\n${digest}` : "";
           } catch {
             clearTimeout(timer);
@@ -320,6 +358,7 @@ SCHÉMA JSON EXACT :
       if (!res.ok) continue;
       const data: any = await res.json();
       const raw = data?.choices?.[0]?.message?.content || "";
+      recordCallUsage(data, systemPrompt.length + userMsg.length, String(raw).length);
       const parsed = safeJsonParse(raw);
 
       if (
@@ -402,14 +441,14 @@ SCHÉMA JSON EXACT :
             .catch(() => {});
         }
 
-        return { blueprint: normalized, fromCache: false };
+        return { blueprint: normalized, fromCache: false, usage: usageAcc };
       }
     } catch {
       // Essaye le modèle suivant dans la chaîne Option B
     }
   }
 
-  return { blueprint: null, fromCache: false };
+  return { blueprint: null, fromCache: false, usage: usageAcc };
 }
 
 /**
