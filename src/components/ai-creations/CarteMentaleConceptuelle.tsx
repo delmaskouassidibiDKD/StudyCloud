@@ -486,6 +486,7 @@ export default function CarteMentaleConceptuelle({ data, title }: { data?: any; 
   const [isExportingPng, setIsExportingPng] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const pendingFocusCardIdRef = useRef<string | null>(null);
   const hasUserInteractedRef = useRef(false);
   const isDraggingCanvasRef = useRef(false);
   const isDraggingCardRef = useRef(false);
@@ -697,8 +698,18 @@ export default function CarteMentaleConceptuelle({ data, title }: { data?: any; 
 
   useEffect(() => {
     if (viewMode !== 'canvas' || !dynamicDataset) return;
+    if (pendingFocusCardIdRef.current) {
+      const targetId = pendingFocusCardIdRef.current;
+      pendingFocusCardIdRef.current = null;
+      const tFocus = setTimeout(() => focusCard(targetId), 50);
+      return () => clearTimeout(tFocus);
+    }
     fitToScreen(true);
-    const t = setTimeout(() => fitToScreen(true), 120);
+    const t = setTimeout(() => {
+      if (!hasUserInteractedRef.current) {
+        fitToScreen(true);
+      }
+    }, 120);
     return () => clearTimeout(t);
   }, [dynamicDataset, viewMode]);
 
@@ -1625,16 +1636,18 @@ export default function CarteMentaleConceptuelle({ data, title }: { data?: any; 
                         <button
                           type="button"
                           onClick={() => {
+                            pendingFocusCardIdRef.current = pillar.id;
                             setViewMode('canvas');
-                            setTimeout(() => focusCard(pillar.id), 90);
                           }}
-                          className={`text-[11px] font-semibold px-2 py-0.5 rounded-md cursor-pointer ${
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-md border cursor-pointer transition-colors ${
                             isDarkCanvas
-                              ? 'bg-slate-800 hover:bg-slate-700 text-orange-300'
-                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                              ? 'bg-slate-800/80 border-slate-700 hover:bg-slate-700 text-slate-200'
+                              : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
                           }`}
+                          title="Localiser ce pilier sur le schéma"
                         >
-                          Voir
+                          <Crosshair className="w-3 h-3 text-orange-400" />
+                          <span>Schéma</span>
                         </button>
                       </div>
                       <div

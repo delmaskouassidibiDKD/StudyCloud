@@ -22,6 +22,7 @@ import {
   Search,
   ChevronUp,
   ChevronDown,
+  ChevronRight,
   ListTree,
   Network
 } from 'lucide-react';
@@ -613,7 +614,9 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
 }
 
 function computeInitialCollapsed(nodeList: MindNode[]): Record<string, boolean> {
-  if (!Array.isArray(nodeList) || nodeList.length <= 22) return {};
+  // Les cartes standard (<= 52 nœuds) s'ouvrent entièrement dépliées pour une lecture directe complète.
+  // Seules les très grandes arborescences (> 52 nœuds) replient les feuilles de niveau 2+ par défaut.
+  if (!Array.isArray(nodeList) || nodeList.length <= 52) return {};
   const parentHasChildren = new Set<string>();
   nodeList.forEach((n) => {
     if (n.parentId) parentHasChildren.add(n.parentId);
@@ -625,6 +628,11 @@ function computeInitialCollapsed(nodeList: MindNode[]): Record<string, boolean> 
     }
   });
   return collapsed;
+}
+
+const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+function toRomanIndex(idx: number): string {
+  return ROMAN_NUMERALS[idx] || String(idx + 1);
 }
 
 export default function CarteMentale({ data, title }: { data?: any; title?: string }) {
@@ -647,6 +655,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     return true;
   });
   const [viewMode, setViewMode] = useState<'canvas' | 'outline'>('canvas');
+  const [outlineCollapsed, setOutlineCollapsed] = useState<Record<string, boolean>>({});
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
@@ -654,6 +663,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
   const [isExportingPng, setIsExportingPng] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const pendingFocusNodeIdRef = useRef<string | null>(null);
   const hasUserInteractedRef = useRef(false);
   const isDraggingCanvasRef = useRef(false);
   const isDraggingNodeRef = useRef(false);
@@ -678,6 +688,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
   useEffect(() => {
     setNodes(dynamicNodes);
     setCollapsedNodes(computeInitialCollapsed(dynamicNodes));
+    setOutlineCollapsed({});
     setSelectedNodeId(null);
     setSearchQuery('');
     setShowSearch(false);
@@ -784,6 +795,23 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       setActiveMatchIdx(0);
       if (viewMode === 'canvas') {
         focusNode(matchedNodeIds[0]);
+      } else {
+        // En mode Plan, déplier automatiquement les branches contenant un résultat et défiler vers le 1er résultat
+        const toOpen: Record<string, boolean> = {};
+        matchedNodeIds.forEach((mid) => {
+          let curr = nodeMap.get(mid);
+          while (curr?.parentId) {
+            toOpen[curr.parentId] = false;
+            curr = nodeMap.get(curr.parentId);
+          }
+        });
+        if (Object.keys(toOpen).length > 0) {
+          setOutlineCollapsed((prev) => ({ ...prev, ...toOpen }));
+        }
+        setTimeout(() => {
+          const el = document.getElementById(`outline-node-${matchedNodeIds[0]}`);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 60);
       }
     }
   }, [searchQuery]);
@@ -793,9 +821,15 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       if (matchedNodeIds.length === 0) return;
       const next = (activeMatchIdx + dir + matchedNodeIds.length) % matchedNodeIds.length;
       setActiveMatchIdx(next);
-      focusNode(matchedNodeIds[next]);
+      if (viewMode === 'canvas') {
+        focusNode(matchedNodeIds[next]);
+      } else {
+        const targetId = matchedNodeIds[next];
+        const el = document.getElementById(`outline-node-${targetId}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
     },
-    [matchedNodeIds, activeMatchIdx, focusNode]
+    [matchedNodeIds, activeMatchIdx, focusNode, viewMode]
   );
 
   const fitToScreen = useCallback(
@@ -869,11 +903,28 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
 
   useEffect(() => {
     if (viewMode !== 'canvas' || dynamicNodes.length === 0) return;
-    const initCollapsed = computeInitialCollapsed(dynamicNodes);
-    fitToScreen(true, dynamicNodes, initCollapsed, false);
 
-    const t1 = setTimeout(() => fitToScreen(true, dynamicNodes, initCollapsed, false), 90);
-    const t2 = setTimeout(() => fitToScreen(true, dynamicNodes, initCollapsed, false), 280);
+    // Si l'utilisateur vient de cliquer « Localiser sur le schéma » depuis le Plan,
+    // centrer sur ce nœud précis sans que fitToScreen vienne écraser le zoom 280 ms plus tard !
+    if (pendingFocusNodeIdRef.current) {
+      const targetId = pendingFocusNodeIdRef.current;
+      pendingFocusNodeIdRef.current = null;
+      const tFocus = setTimeout(() => focusNode(targetId), 50);
+      return () => clearTimeout(tFocus);
+    }
+
+    fitToScreen(true, nodes.length > 0 ? nodes : dynamicNodes, collapsedNodes, false);
+
+    const t1 = setTimeout(() => {
+      if (!hasUserInteractedRef.current) {
+        fitToScreen(true, nodes.length > 0 ? nodes : dynamicNodes, collapsedNodes, false);
+      }
+    }, 90);
+    const t2 = setTimeout(() => {
+      if (!hasUserInteractedRef.current) {
+        fitToScreen(true, nodes.length > 0 ? nodes : dynamicNodes, collapsedNodes, false);
+      }
+    }, 280);
 
     const handleWindowResize = () => {
       if (!hasUserInteractedRef.current) {
@@ -1253,47 +1304,254 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     );
   }
 
-  // Rendu récursif pour le mode Plan (Outline View)
-  const renderOutlineBranch = (node: MindNode, depth: number) => {
+  const outlineBranches = childrenMap.get(rootNode?.id || 'root') || [];
+  const hasOutlineCollapsedAny = Object.values(outlineCollapsed).some(Boolean);
+
+  const handleToggleOutlineNode = (nodeId: string) => {
+    setOutlineCollapsed((prev) => ({
+      ...prev,
+      [nodeId]: !prev[nodeId],
+    }));
+  };
+
+  const handleOutlineCollapseAll = () => {
+    const next: Record<string, boolean> = {};
+    outlineBranches.forEach((b) => {
+      if ((childrenMap.get(b.id) || []).length > 0) {
+        next[b.id] = true;
+      }
+    });
+    setOutlineCollapsed(next);
+  };
+
+  const handleOutlineExpandAll = () => {
+    setOutlineCollapsed({});
+  };
+
+  const jumpToNodeInSchema = (nodeId: string) => {
+    pendingFocusNodeIdRef.current = nodeId;
+    setViewMode('canvas');
+  };
+
+  const scrollToOutlinePillar = (pillarId: string) => {
+    setOutlineCollapsed((prev) => ({ ...prev, [pillarId]: false }));
+    setTimeout(() => {
+      const el = document.getElementById(`outline-node-${pillarId}`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 40);
+  };
+
+  // Rendu hiérarchique épuré pour le mode Plan (Outline View) :
+  // - Niveau 1 (Pilier I, II, III...) : section accordéon lisible avec compteur de notions et localisation optionnelle
+  // - Niveau 2 (Sous-concepts)       : sous-sections structurées à l'intérieur du pilier (dépliables sur place)
+  // - Niveau 3+ (Feuilles / détails) : liste à puces propre et aérée (zéro empilement de 35 mini-boîtes !)
+  const renderOutlineSubNode = (node: MindNode, depth: number, subIndex: number) => {
     const kids = childrenMap.get(node.id) || [];
     const isMatch = matchedSet.has(node.id);
-    return (
-      <div key={node.id} className={depth > 1 ? 'ml-4 sm:ml-6 mt-2 border-l-2 pl-3' : 'mt-3'} style={{ borderColor: depth > 1 ? `${node.color}55` : undefined }}>
+    const isSubCollapsed = Boolean(outlineCollapsed[node.id]);
+
+    if (depth === 2) {
+      return (
         <div
-          className={`rounded-xl p-3.5 border transition-all ${
+          key={node.id}
+          id={`outline-node-${node.id}`}
+          className={`pl-3.5 border-l-2 py-1.5 transition-colors ${
             isMatch
               ? isDarkCanvas
-                ? 'bg-amber-500/15 border-amber-400 text-white'
-                : 'bg-amber-50 border-amber-400 text-slate-900'
-              : isDarkCanvas
-              ? 'bg-[#151C2C] border-slate-700/80 text-slate-100'
-              : 'bg-white border-slate-200 text-slate-900'
+                ? 'bg-amber-500/15 rounded-r-lg pr-2'
+                : 'bg-amber-50 rounded-r-lg pr-2'
+              : ''
           }`}
-          style={{ borderLeft: `4px solid ${node.color}` }}
+          style={{ borderColor: `${node.color}70` }}
         >
           <div className="flex items-start justify-between gap-2">
-            <div className={`leading-relaxed break-words ${depth === 1 ? 'font-bold text-sm sm:text-base' : 'font-medium text-xs sm:text-sm'}`}>
-              <MathText text={node.text} inline />
-            </div>
             <button
               type="button"
-              onClick={() => {
-                setViewMode('canvas');
-                setTimeout(() => focusNode(node.id), 90);
-              }}
-              className={`shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
-                isDarkCanvas ? 'bg-slate-800 hover:bg-slate-700 text-orange-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+              onClick={() => kids.length > 0 && handleToggleOutlineNode(node.id)}
+              className={`flex items-start gap-2 text-left flex-1 min-w-0 ${
+                kids.length > 0 ? 'cursor-pointer group' : 'cursor-default'
               }`}
-              title="Voir ce nœud sur le schéma"
             >
-              Voir
+              {kids.length > 0 ? (
+                <span
+                  className={`mt-0.5 shrink-0 p-0.5 rounded transition-colors ${
+                    isDarkCanvas ? 'text-slate-400 group-hover:text-white' : 'text-slate-500 group-hover:text-slate-900'
+                  }`}
+                >
+                  {isSubCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </span>
+              ) : (
+                <span
+                  className="mt-2 w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: node.color }}
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <span
+                  className={`text-xs sm:text-sm font-bold leading-snug break-words ${
+                    isDarkCanvas ? 'text-slate-100' : 'text-slate-800'
+                  }`}
+                >
+                  <span className="opacity-60 mr-1.5">{subIndex + 1}.</span>
+                  <MathText text={node.text} inline />
+                </span>
+                {isSubCollapsed && kids.length > 0 && (
+                  <span
+                    className={`ml-2 inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                      isDarkCanvas ? 'bg-slate-800 text-slate-300' : 'bg-slate-200/80 text-slate-600'
+                    }`}
+                  >
+                    +{kids.length} point{kids.length > 1 ? 's' : ''}
+                  </span>
+                )}
+              </div>
             </button>
+            <button
+              type="button"
+              onClick={() => jumpToNodeInSchema(node.id)}
+              className={`shrink-0 p-1 rounded transition-colors cursor-pointer opacity-60 hover:opacity-100 ${
+                isDarkCanvas ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-200 text-slate-600'
+              }`}
+              title="Localiser cette sous-notion sur le schéma"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {kids.length > 0 && !isSubCollapsed && (
+            <ul className="mt-2 ml-5 space-y-1.5">
+              {kids.map((leaf, leafIdx) => renderOutlineSubNode(leaf, depth + 1, leafIdx))}
+            </ul>
+          )}
+        </div>
+      );
+    }
+
+    // Niveau 3+ : puce propre, lisible, sans encadré redondant
+    return (
+      <li
+        key={node.id}
+        id={`outline-node-${node.id}`}
+        className={`flex flex-col gap-1 rounded-md px-2 py-1 transition-colors ${
+          isMatch
+            ? isDarkCanvas
+              ? 'bg-amber-500/20 text-amber-100 ring-1 ring-amber-400/50'
+              : 'bg-amber-100/80 text-slate-900 ring-1 ring-amber-400/60'
+            : isDarkCanvas
+            ? 'text-slate-300 hover:bg-slate-800/50'
+            : 'text-slate-700 hover:bg-slate-100/80'
+        }`}
+      >
+        <div className="flex items-start gap-2">
+          <span
+            className="mt-[7px] w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ backgroundColor: node.color }}
+          />
+          <div className="text-xs sm:text-[13px] leading-relaxed break-words flex-1">
+            <MathText text={node.text} inline />
           </div>
         </div>
         {kids.length > 0 && (
-          <div className="space-y-1.5">{kids.map((child) => renderOutlineBranch(child, depth + 1))}</div>
+          <ul className="ml-4 mt-1 space-y-1 border-l pl-2.5 border-slate-700/40">
+            {kids.map((grandChild, gIdx) => renderOutlineSubNode(grandChild, depth + 1, gIdx))}
+          </ul>
         )}
-      </div>
+      </li>
+    );
+  };
+
+  const renderOutlinePillar = (pillar: MindNode, pillarIdx: number) => {
+    const kids = childrenMap.get(pillar.id) || [];
+    const totalSubItems = getDescendantIds(pillar.id).length;
+    const isCollapsed = Boolean(outlineCollapsed[pillar.id]);
+    const isMatch = matchedSet.has(pillar.id);
+
+    return (
+      <section
+        key={pillar.id}
+        id={`outline-node-${pillar.id}`}
+        className={`rounded-lg border overflow-hidden transition-all shadow-sm ${
+          isMatch
+            ? isDarkCanvas
+              ? 'bg-[#151C2C] border-amber-400/80'
+              : 'bg-amber-50/40 border-amber-400'
+            : isDarkCanvas
+            ? 'bg-[#131927] border-slate-700/80'
+            : 'bg-white border-slate-200'
+        }`}
+        style={{ borderLeft: `4px solid ${pillar.color}` }}
+      >
+        {/* En-tête accordéon du pilier */}
+        <div
+          className={`flex items-center justify-between gap-2 px-3.5 sm:px-4 py-3 ${
+            isDarkCanvas ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'
+          } transition-colors`}
+        >
+          <button
+            type="button"
+            onClick={() => kids.length > 0 && handleToggleOutlineNode(pillar.id)}
+            className={`flex items-center gap-2.5 flex-1 min-w-0 text-left ${
+              kids.length > 0 ? 'cursor-pointer' : 'cursor-default'
+            }`}
+          >
+            <span
+              className="w-7 h-7 rounded-md text-xs font-black text-white flex items-center justify-center shrink-0 shadow-sm"
+              style={{ backgroundColor: pillar.color }}
+            >
+              {toRomanIndex(pillarIdx)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <h3
+                className={`font-extrabold text-sm sm:text-base leading-snug break-words ${
+                  isDarkCanvas ? 'text-white' : 'text-slate-900'
+                }`}
+              >
+                <MathText text={pillar.text} inline />
+              </h3>
+              {totalSubItems > 0 && (
+                <p className={`text-[11px] mt-0.5 ${isDarkCanvas ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {kids.length} sous-thème{kids.length > 1 ? 's' : ''} · {totalSubItems} notion{totalSubItems > 1 ? 's' : ''}
+                </p>
+              )}
+            </div>
+            {kids.length > 0 && (
+              <span
+                className={`p-1 rounded shrink-0 ${
+                  isDarkCanvas ? 'text-slate-400' : 'text-slate-500'
+                }`}
+                title={isCollapsed ? 'Déplier ce pilier' : 'Replier ce pilier'}
+              >
+                {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => jumpToNodeInSchema(pillar.id)}
+            className={`shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+              isDarkCanvas
+                ? 'bg-slate-800/80 border-slate-700 hover:bg-slate-700 text-slate-200'
+                : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
+            }`}
+            title="Localiser ce pilier sur le schéma interactif"
+          >
+            <Crosshair className="w-3 h-3 text-orange-400" />
+            <span className="hidden sm:inline">Schéma</span>
+          </button>
+        </div>
+
+        {/* Corps structuré du pilier (lisible directement sur place) */}
+        {kids.length > 0 && !isCollapsed && (
+          <div
+            className={`px-3.5 sm:px-5 py-3.5 space-y-3 border-t ${
+              isDarkCanvas ? 'border-slate-800/90 bg-[#0F1420]/60' : 'border-slate-100 bg-slate-50/40'
+            }`}
+          >
+            {kids.map((child, childIdx) => renderOutlineSubNode(child, 2, childIdx))}
+          </div>
+        )}
+      </section>
     );
   };
 
@@ -1434,25 +1692,44 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
-
-              <button
-                id="btn-mm-expand"
-                type="button"
-                onClick={hasCollapsedAny ? handleExpandAll : handleCollapseAll}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold transition-colors active:scale-95 cursor-pointer ${
-                  hasCollapsedAny
-                    ? 'bg-orange-500/20 text-orange-300 hover:bg-orange-500/30 border border-orange-500/40'
-                    : isDarkCanvas
-                    ? 'hover:bg-slate-800 text-slate-200'
-                    : 'hover:bg-slate-100 text-slate-700'
-                }`}
-                title={hasCollapsedAny ? 'Tout déplier' : 'Replier les sous-branches'}
-              >
-                {hasCollapsedAny ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                <span className="hidden lg:inline">{hasCollapsedAny ? 'Déplier' : 'Replier'}</span>
-              </button>
             </>
           )}
+
+          {/* Bouton Déplier / Replier fonctionnel dans les DEUX modes (Schéma & Plan) */}
+          <button
+            id="btn-mm-expand"
+            type="button"
+            onClick={() => {
+              if (viewMode === 'outline') {
+                if (hasOutlineCollapsedAny) handleOutlineExpandAll();
+                else handleOutlineCollapseAll();
+              } else {
+                if (hasCollapsedAny) handleExpandAll();
+                else handleCollapseAll();
+              }
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold transition-colors active:scale-95 cursor-pointer ${
+              (viewMode === 'outline' ? hasOutlineCollapsedAny : hasCollapsedAny)
+                ? 'bg-orange-500/20 text-orange-300 hover:bg-orange-500/30 border border-orange-500/40'
+                : isDarkCanvas
+                ? 'hover:bg-slate-800 text-slate-200'
+                : 'hover:bg-slate-100 text-slate-700'
+            }`}
+            title={
+              (viewMode === 'outline' ? hasOutlineCollapsedAny : hasCollapsedAny)
+                ? 'Tout déplier'
+                : 'Replier les branches'
+            }
+          >
+            {(viewMode === 'outline' ? hasOutlineCollapsedAny : hasCollapsedAny) ? (
+              <Eye className="w-3.5 h-3.5" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden lg:inline">
+              {(viewMode === 'outline' ? hasOutlineCollapsedAny : hasCollapsedAny) ? 'Déplier' : 'Replier'}
+            </span>
+          </button>
 
           <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
 
@@ -1752,31 +2029,95 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
         </div>
       )}
 
-      {/* VUE PLAN STRUCTURÉ (OUTLINE) */}
+      {/* VUE PLAN STRUCTURÉ (OUTLINE HIÉRARCHIQUE LISIBLE) */}
       {viewMode === 'outline' ? (
-        <div className="w-full h-full overflow-y-auto pt-20 pb-12 px-4 sm:px-6 select-text">
-          <div className="max-w-3xl mx-auto space-y-4">
+        <div className="w-full h-full overflow-y-auto pt-20 pb-14 px-3.5 sm:px-6 select-text">
+          <div className="max-w-4xl mx-auto space-y-5">
             {rootNode && (
               <div
-                className={`rounded-2xl p-5 border text-center shadow-lg ${
+                className={`rounded-xl p-4 sm:p-5 border shadow-sm space-y-4 ${
                   isDarkCanvas
-                    ? 'bg-gradient-to-r from-orange-600/25 via-[#151C2C] to-orange-600/25 border-orange-500/40 text-white'
-                    : 'bg-white border-orange-300 text-slate-900'
+                    ? 'bg-[#131927] border-slate-700/80 text-white'
+                    : 'bg-white border-slate-200 text-slate-900'
                 }`}
+                style={{ borderTop: '4px solid #F97316' }}
               >
-                <div className="text-[11px] font-bold uppercase tracking-wider text-orange-400 mb-1">
-                  Sujet Central • {nodes.length} notions
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-orange-400 mb-1">
+                      Plan structuré · {outlineBranches.length} pilier{outlineBranches.length > 1 ? 's' : ''} · {Math.max(0, nodes.length - 1)} notions
+                    </div>
+                    <h2 className="text-lg sm:text-xl font-extrabold leading-tight break-words">
+                      <MathText text={rootNode.text} inline />
+                    </h2>
+                  </div>
+
+                  {/* Contrôles directs Tout déplier / Tout replier dans le Plan */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleOutlineExpandAll}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
+                        !hasOutlineCollapsedAny
+                          ? 'bg-orange-500/15 border-orange-500/40 text-orange-400'
+                          : isDarkCanvas
+                          ? 'bg-slate-800/80 border-slate-700 hover:bg-slate-700 text-slate-200'
+                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Tout déplier</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOutlineCollapseAll}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
+                        hasOutlineCollapsedAny
+                          ? 'bg-orange-500/15 border-orange-500/40 text-orange-400'
+                          : isDarkCanvas
+                          ? 'bg-slate-800/80 border-slate-700 hover:bg-slate-700 text-slate-200'
+                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      <EyeOff className="w-3.5 h-3.5" />
+                      <span>Tout replier</span>
+                    </button>
+                  </div>
                 </div>
-                <h2 className="text-lg sm:text-xl font-extrabold">
-                  <MathText text={rootNode.text} inline />
-                </h2>
+
+                {/* Sommaire rapide cliquable (navigue directement DANS le Plan sans jamais éjecter vers le Schéma) */}
+                {outlineBranches.length > 1 && (
+                  <div
+                    className={`flex flex-wrap items-center gap-1.5 pt-3 border-t ${
+                      isDarkCanvas ? 'border-slate-800' : 'border-slate-100'
+                    }`}
+                  >
+                    {outlineBranches.map((pillar, idx) => (
+                      <button
+                        key={pillar.id}
+                        type="button"
+                        onClick={() => scrollToOutlinePillar(pillar.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors cursor-pointer max-w-full ${
+                          isDarkCanvas
+                            ? 'bg-[#0F1420] border-slate-700/80 hover:border-slate-500 text-slate-200'
+                            : 'bg-slate-50 border-slate-200 hover:border-slate-300 text-slate-800'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: pillar.color }}
+                        />
+                        <span className="font-bold opacity-70">{toRomanIndex(idx)}.</span>
+                        <span className="truncate max-w-[180px] sm:max-w-[230px]">{pillar.text}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
-            <div>
-              {(childrenMap.get(rootNode?.id || 'root') || []).map((branch) =>
-                renderOutlineBranch(branch, 1)
-              )}
+            <div className="space-y-3.5">
+              {outlineBranches.map((branch, idx) => renderOutlinePillar(branch, idx))}
             </div>
           </div>
         </div>
