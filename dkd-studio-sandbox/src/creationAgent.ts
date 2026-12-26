@@ -1286,6 +1286,95 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
   }
 
   @callable()
+  async listAllVisuals(): Promise<
+    Array<{
+      visualId: string;
+      fileId: string;
+      visualIndex: number;
+      pageNumber: number | null;
+      label: string;
+      mimeType: string;
+    }>
+  > {
+    this.ensureTables();
+    const rows = this.sql<{
+      visual_id: string;
+      file_id: string;
+      visual_index: number;
+      page_number: number | null;
+      label: string;
+      mime_type: string;
+    }>`
+      SELECT visual_id, file_id, visual_index, page_number, label, mime_type
+      FROM creation_file_visuals
+      ORDER BY file_id ASC, visual_index ASC
+    `;
+    return rows.map((r) => ({
+      visualId: r.visual_id,
+      fileId: r.file_id,
+      visualIndex: Number(r.visual_index || 1),
+      pageNumber: r.page_number !== null && r.page_number !== undefined ? Number(r.page_number) : null,
+      label: String(r.label || ""),
+      mimeType: String(r.mime_type || "image/jpeg"),
+    }));
+  }
+
+  @callable()
+  async resolveVisualR2Key(input: {
+    fileId?: string;
+    fileName?: string;
+    page?: number;
+    visualIndex?: number;
+  }): Promise<{
+    ok: boolean;
+    r2Key?: string;
+    mimeType?: string;
+    label?: string;
+    pageNumber?: number | null;
+    visualIndex?: number;
+    fileId?: string;
+    fileName?: string;
+    error?: string;
+  }> {
+    this.ensureTables();
+    const ownerUserId = this.getMeta("owner_user_id");
+    if (!ownerUserId) return { ok: false, error: "Propriétaire introuvable." };
+    const safeOwnerPrefix = `users/${ownerUserId.replace(/[^a-zA-Z0-9._-]/g, "_")}/`;
+    const targetRow = this.resolveFileRowByHint(input?.fileId || input?.fileName);
+    if (!targetRow) return { ok: false, error: "Fichier introuvable dans cette conversation." };
+    const visuals = this.listVisualsForFile(targetRow.file_id);
+    if (visuals.length === 0) {
+      return { ok: false, error: "Aucune image stockée pour ce fichier." };
+    }
+    let chosen = visuals[0];
+    if (input?.page && input.page >= 1) {
+      const exactPage = visuals.find((v) => v.pageNumber === input.page);
+      if (exactPage) {
+        chosen = exactPage;
+      } else if (input?.visualIndex && input.visualIndex >= 1) {
+        chosen = visuals.find((v) => v.visualIndex === input.visualIndex) || visuals[0];
+      } else {
+        return { ok: false, error: `La page ${input.page} n'a pas de capture R2 pré-enregistrée.` };
+      }
+    } else if (input?.visualIndex && input.visualIndex >= 1) {
+      chosen = visuals.find((v) => v.visualIndex === input.visualIndex) || visuals[0];
+    }
+    if (!chosen.r2Key.startsWith(safeOwnerPrefix)) {
+      return { ok: false, error: "Accès refusé (isolation stricte par compte)." };
+    }
+    return {
+      ok: true,
+      r2Key: chosen.r2Key,
+      mimeType: chosen.mimeType || "image/jpeg",
+      label: chosen.label,
+      pageNumber: chosen.pageNumber,
+      visualIndex: chosen.visualIndex,
+      fileId: targetRow.file_id,
+      fileName: targetRow.file_name,
+    };
+  }
+
+  @callable()
   async setPriorityFile(input: { fileId: string }): Promise<{ ok: boolean; files: CreationFileSummary[]; priorityFileId: string | null }> {
     this.ensureTables();
     const fileId = String(input?.fileId || "").trim();
@@ -2037,7 +2126,10 @@ RÈGLES DE CONVERSATION ET DE QUALITÉ :
      \`{"title":"Courbe de f(x)","subtitle":"Domaine [-5, 5]","chartType":"line","xKey":"x","xLabel":"x","yLabel":"f(x)","data":[{"x":-2,"y":4},{"x":0,"y":0},{"x":2,"y":4}]}\`
      (\`chartType\` : \`"line"\` pour courbes, \`"bar"\` pour bâtons, \`"area"\` pour aires, \`"pie"\` pour secteurs).
    - **Schémas vectoriels colorés (\`\`\`svg)** : SVG propre avec \`viewBox="0 0 640 340"\`, fond sombre \`#0f172a\`, couleurs contrastées (\`#f97316\`, \`#38bdf8\`, \`#34d399\`, \`#facc15\`, \`#f8fafc\`), textes lisibles (\`font-size >= 13\`), flèches et légendes claires.
-   - **Animations & Simulateurs interactifs (\`\`\`interactive)** : lorsque l'utilisateur demande une animation, un simulateur, un schéma animé interactif ou qu'un phénomène dynamique (circuit électrique avec courant animé et curseurs $U, R$, onde sinusoïdale, parabole $ax^2+bx+c$ interactive, mouvement mécanique, cycle biologique/chimique) mérite d'être manipulé en direct, génère un mini-widget HTML + CSS + SVG/Canvas + JS **100 % autonome** (zéro CDN externe, zéro appel réseau, thème sombre harmonisé \`#0c101b\` + orange \`#f97316\` + cyan \`#38bdf8\`, responsive mobile/PC, hauteur ~360-500px, curseurs/boutons réellement fonctionnels) dans un bloc \`\`\`interactive ... \`\`\`.${voiceModeDirective}
+   - **Animations & Simulateurs interactifs (\`\`\`interactive)** : lorsque l'utilisateur demande une animation, un simulateur, un schéma animé interactif ou qu'un phénomène dynamique (circuit électrique avec courant animé et curseurs $U, R$, onde sinusoïdale, parabole $ax^2+bx+c$ interactive, mouvement mécanique, cycle biologique/chimique) mérite d'être manipulé en direct, génère un mini-widget HTML + CSS + SVG/Canvas + JS **100 % autonome** (zéro CDN externe, zéro appel réseau, thème sombre harmonisé \`#0c101b\` + orange \`#f97316\` + cyan \`#38bdf8\`, responsive mobile/PC, hauteur ~360-500px, curseurs/boutons réellement fonctionnels) dans un bloc \`\`\`interactive ... \`\`\`.
+   - **Affichage direct de la vraie page du document (\`\`\`page-preview)** : DÈS que tu expliques un exercice, un schéma, un tableau ou une partie située sur une page précise du document de l'étudiant (PDF, diapositive PowerPoint, schéma Word ou image — notamment après \`read_document_pages\`, \`inspect_visual_page\` ou \`search_conversation_files\`, ou quand l'élève demande « explique la page X / l'exercice X / ce schéma »), affiche en haut de ton explication un bloc \`\`\`page-preview contenant un JSON strict :
+     \`{"fileId":"id_exact_du_fichier","fileName":"nom_du_fichier.pdf","page":14,"title":"Exercice 2 — Circuit RLC (Page 14)","highlight":"texte court exact présent sur cette page pour le surligner en couleur"}\`
+     (Tu peux ajouter \`"visualIndex":1\` si tu montres un schéma Word/PowerPoint/image). Ainsi, l'étudiant voit immédiatement la vraie page de son cours surlignée juste au-dessus de ton explication !${voiceModeDirective}
 
 GESTION INTELLIGENTE DES FICHIERS DE LA CONVERSATION (NUMÉROTÉS #1, #2, #3...) :
 ${catalogLines}

@@ -70,16 +70,24 @@ function runTests() {
   // 4. Wiring & extraction order invariants
   const root = process.cwd();
   const agentSrc = fs.readFileSync(path.join(root, "dkd-studio-sandbox/src/creationAgent.ts"), "utf8");
+  const sandboxIdxSrc = fs.readFileSync(path.join(root, "dkd-studio-sandbox/src/index.ts"), "utf8");
   const chatSrc = fs.readFileSync(path.join(root, "src/components/AssistantChat.tsx"), "utf8");
+  const previewSrc = fs.readFileSync(path.join(root, "src/components/ChatPagePreviewCard.tsx"), "utf8");
 
   assert.ok(agentSrc.includes("evaluate_calculation: tool("), "CreationAgent must expose evaluate_calculation tool");
   assert.ok(agentSrc.includes("evaluate_calculation: coreTools.evaluate_calculation"), "evaluate_calculation must be available in chat toolsets");
+  assert.ok(agentSrc.includes("async resolveVisualR2Key("), "CreationAgent must expose owner-scoped resolveVisualR2Key");
+  assert.ok(sandboxIdxSrc.includes('subPath === "/visuals/image"'), "Sandbox worker must expose authenticated /visuals/image route");
+  assert.ok(sandboxIdxSrc.includes("!String(resolved.r2Key).startsWith(safeOwnerPrefix)"), "Sandbox /visuals/image must double-check owner R2 prefix");
+  assert.ok(previewSrc.includes("paintPdfHighlightOnCanvas"), "ChatPagePreviewCard must support automatic PDF text highlighting");
+  assert.ok(previewSrc.includes("handleDownloadAnnotatedPng"), "ChatPagePreviewCard must support interactive drawing & PNG export");
   const idxRich = chatSrc.indexOf("extractRichVisualBlocks(textWithoutQuestions)");
   const idxSvg = chatSrc.indexOf("extractSvgBlocks(textWithoutRich)");
   const idxClean = chatSrc.indexOf("cleaned = cleanChatText(cleaned)");
-  assert.ok(idxRich > 0 && idxSvg > idxRich && idxClean > idxSvg, "Rich visual blocks MUST be extracted BEFORE SVG blocks and BEFORE cleanChatText");
+  assert.ok(idxRich > 0 && idxSvg > idxRich && idxClean > idxSvg, "Rich visual blocks (including page-preview) MUST be extracted BEFORE SVG blocks and BEFORE cleanChatText");
+  assert.ok(chatSrc.includes("__STUDYCLOUD_PAGE_PREVIEW_BLOCK_"), "AssistantChat must render page-preview blocks");
 
-  console.log("PASS: All 4 math engine, interactive sandbox security, and chat visual wiring tests passed!");
+  console.log("PASS: All 5 math engine, interactive sandbox security, and page-preview wiring tests passed!");
 }
 
 runTests();

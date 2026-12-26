@@ -61,6 +61,7 @@ import {
 import { useStudyLanguage, tStudy } from '../utils/studyTranslations';
 import { sanitizeSvg } from '../utils/sanitizeHtml';
 import { ChatInteractiveChartCard, ChatInteractiveVisualCard } from './ChatVisualBlocks';
+import { ChatPagePreviewCard, type ChatPagePreviewContext } from './ChatPagePreviewCard';
 
 // Helpers robustes et infaillibles de stockage local pour l'AssistantChat (garantis sans ReferenceError)
 const safeGetItem = (key: string, fallback: string = ''): string => {
@@ -1498,9 +1499,11 @@ function extractRichVisualBlocks(content: string): {
   cleanText: string;
   chartBlocks: string[];
   interactiveBlocks: string[];
+  pagePreviewBlocks: string[];
 } {
   const chartBlocks: string[] = [];
   const interactiveBlocks: string[] = [];
+  const pagePreviewBlocks: string[] = [];
   let cleanText = content;
 
   // 1. Extraire D'ABORD les blocs d'animation/simulateur interactif (avant extractSvgBlocks pour ne pas découper les <svg> internes !)
@@ -1512,7 +1515,16 @@ function extractRichVisualBlocks(content: string): {
     }
   );
 
-  // 2. Extraire les blocs courbes/graphiques Recharts (```chart ou ```graph)
+  // 2. Extraire les blocs aperçu de page réelle du document (```page-preview)
+  cleanText = cleanText.replace(
+    /```(?:page-preview|doc-page)\s*\r?\n([\s\S]*?)```/gi,
+    (_match, jsonBody) => {
+      pagePreviewBlocks.push(String(jsonBody || '').trim());
+      return `\n\n__STUDYCLOUD_PAGE_PREVIEW_BLOCK_${pagePreviewBlocks.length - 1}__\n\n`;
+    }
+  );
+
+  // 3. Extraire les blocs courbes/graphiques Recharts (```chart ou ```graph)
   cleanText = cleanText.replace(
     /```(?:chart|graph)\s*\r?\n([\s\S]*?)```/gi,
     (_match, jsonBody) => {
@@ -1521,17 +1533,21 @@ function extractRichVisualBlocks(content: string): {
     }
   );
 
-  // 3. Pendant le streaming, masquer les blocs non encore refermés pour éviter de flasher du JSON/HTML brut
+  // 4. Pendant le streaming, masquer les blocs non encore refermés pour éviter de flasher du JSON/HTML brut
   cleanText = cleanText.replace(
     /```(?:interactive|animation|visual|html-widget|widget)\s*\r?\n[\s\S]*$/i,
     '\n\n__STUDYCLOUD_STREAMING_INTERACTIVE__\n\n'
+  );
+  cleanText = cleanText.replace(
+    /```(?:page-preview|doc-page)\s*\r?\n[\s\S]*$/i,
+    '\n\n__STUDYCLOUD_STREAMING_PAGE_PREVIEW__\n\n'
   );
   cleanText = cleanText.replace(
     /```(?:chart|graph)\s*\r?\n[\s\S]*$/i,
     '\n\n__STUDYCLOUD_STREAMING_CHART__\n\n'
   );
 
-  return { cleanText, chartBlocks, interactiveBlocks };
+  return { cleanText, chartBlocks, interactiveBlocks, pagePreviewBlocks };
 }
 
 function extractSvgBlocks(content: string): { cleanText: string; svgBlocks: string[] } {
@@ -3323,12 +3339,14 @@ const ChatMessageText = ({
   text,
   isUser,
   isStreaming,
-  onSelectSuggestion
+  onSelectSuggestion,
+  pagePreviewContext,
 }: {
   text: string;
   isUser: boolean;
   isStreaming?: boolean;
   onSelectSuggestion?: (question: string) => void;
+  pagePreviewContext?: ChatPagePreviewContext;
 }) => {
   const { t: tStudy, lang: chatLanguage } = useStudyLanguage();
   const [expanded, setExpanded] = useState(false);
@@ -3363,15 +3381,16 @@ const ChatMessageText = ({
     return { textWithoutQuestions: res.cleanText, suggestedQuestions: res.questions };
   }, [displayText, isUser]);
 
-  const { textWithoutRich, chartBlocks, interactiveBlocks } = useMemo(() => {
+  const { textWithoutRich, chartBlocks, interactiveBlocks, pagePreviewBlocks } = useMemo(() => {
     if (isUser || !textWithoutQuestions) {
-      return { textWithoutRich: textWithoutQuestions, chartBlocks: [], interactiveBlocks: [] };
+      return { textWithoutRich: textWithoutQuestions, chartBlocks: [], interactiveBlocks: [], pagePreviewBlocks: [] };
     }
     const res = extractRichVisualBlocks(textWithoutQuestions);
     return {
       textWithoutRich: res.cleanText,
       chartBlocks: res.chartBlocks,
       interactiveBlocks: res.interactiveBlocks,
+      pagePreviewBlocks: res.pagePreviewBlocks,
     };
   }, [textWithoutQuestions, isUser]);
 
@@ -3469,6 +3488,26 @@ const ChatMessageText = ({
           // Espacement aéré pour les lignes vides (évite que tout soit groupé)
           if (!trimmed) {
             return <div key={idx} className="h-2.5 sm:h-3 w-full" aria-hidden="true" />;
+          }
+
+          // Détection d'un aperçu visuel direct d'une page du document (PDF surligné / visuel R2 privé + stylo)
+          if (trimmed === '__STUDYCLOUD_STREAMING_PAGE_PREVIEW__') {
+            return <ChatPagePreviewCard key={idx} rawContent="" isStreaming={true} context={pagePreviewContext} />;
+          }
+          const pagePreviewMatch = trimmed.match(/^__STUDYCLOUD_PAGE_PREVIEW_BLOCK_(\d+)__$/);
+          if (pagePreviewMatch) {
+            const pvIndex = parseInt(pagePreviewMatch[1], 10);
+            if (pagePreviewBlocks[pvIndex]) {
+              return (
+                <ChatPagePreviewCard
+                  key={idx}
+                  rawContent={pagePreviewBlocks[pvIndex]}
+                  isStreaming={false}
+                  context={pagePreviewContext}
+                />
+              );
+            }
+            return null;
           }
 
           // Détection d'un graphique/courbe interactif (Recharts)
@@ -4565,6 +4604,18 @@ export function AssistantChat({
   // Mémoire de session documentaire (NotebookLM-style, persistée D1 + R2)
   const [sessionDocs, setSessionDocs] = useState<ClientSessionDocument[]>(() =>
     getSessionDocumentsSnapshot(currentConversationId).documents
+  );
+
+  const chatPagePreviewContext = useMemo<ChatPagePreviewContext>(
+    () => ({
+      conversationId: currentConversationId,
+      activeItem: resolvedActiveItem,
+      attachedResources,
+      studyMenuFiles,
+      sessionDocs,
+      onOpenInViewer: onPreviewFile,
+    }),
+    [currentConversationId, resolvedActiveItem, attachedResources, studyMenuFiles, sessionDocs, onPreviewFile]
   );
 
   useEffect(() => {
@@ -11415,7 +11466,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       </div>
                     ) : (
                       <div className="text-[15px] sm:text-[16px] md:text-[17px] leading-[1.8] font-normal text-zinc-100 pl-1 select-text chat-selectable cursor-text">
-                        <ChatMessageText text={msg.text} isUser={false} isStreaming={msg.isStreaming} onSelectSuggestion={(q) => { if (!isAiBusy) sendMessage(q); }} />
+                        <ChatMessageText
+                          text={msg.text}
+                          isUser={false}
+                          isStreaming={msg.isStreaming}
+                          onSelectSuggestion={(q) => { if (!isAiBusy) sendMessage(q); }}
+                          pagePreviewContext={chatPagePreviewContext}
+                        />
                       </div>
                     )}
 

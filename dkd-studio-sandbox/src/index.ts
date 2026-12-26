@@ -2177,6 +2177,46 @@ export default {
         return json({ success: true, ...res }, 200, cors);
       }
 
+      // GET /api/creation-agent/:conversationId/visuals -> liste des visuels/schémas privés de cette conversation
+      if (subPath === "/visuals" && request.method === "GET") {
+        const visuals = await stub.listAllVisuals();
+        return json({ success: true, conversationId: safeConvId, visuals }, 200, cors);
+      }
+
+      // GET /api/creation-agent/:conversationId/visuals/image -> sert de manière STRICTEMENT isolée une page/schéma R2 du compte authentifié
+      if (subPath === "/visuals/image" && request.method === "GET") {
+        const fileIdParam = (url.searchParams.get("fileId") || "").trim().slice(0, 160);
+        const fileNameParam = (url.searchParams.get("fileName") || "").trim().slice(0, 200);
+        const pageParam = Number(url.searchParams.get("page") || 0) || undefined;
+        const visualIndexParam = Number(url.searchParams.get("visualIndex") || 0) || undefined;
+        const resolved = await stub.resolveVisualR2Key({
+          fileId: fileIdParam || undefined,
+          fileName: fileNameParam || undefined,
+          page: pageParam,
+          visualIndex: visualIndexParam,
+        });
+        if (!resolved.ok || !resolved.r2Key) {
+          return json({ success: false, error: resolved.error || "Visuel introuvable." }, 404, cors);
+        }
+        // Double verrouillage cryptographique propriétaire avant toute lecture R2
+        const safeOwnerPrefix = `users/${auth.userId.replace(/[^a-zA-Z0-9._-]/g, "_")}/`;
+        if (!String(resolved.r2Key).startsWith(safeOwnerPrefix) || !env.BUCKET) {
+          return json({ success: false, error: "Accès refusé (isolation stricte par compte)." }, 403, cors);
+        }
+        const r2Obj = await env.BUCKET.get(resolved.r2Key);
+        if (!r2Obj) {
+          return json({ success: false, error: "Image source introuvable dans le stockage privé." }, 404, cors);
+        }
+        const headers = new Headers(cors);
+        headers.set("Content-Type", resolved.mimeType || r2Obj.httpMetadata?.contentType || "image/jpeg");
+        headers.set("Cache-Control", "private, max-age=300");
+        headers.set("X-Content-Type-Options", "nosniff");
+        headers.set("X-Visual-Page", String(resolved.pageNumber || ""));
+        headers.set("X-Visual-Label", encodeURIComponent(String(resolved.label || "")));
+        headers.set("Access-Control-Expose-Headers", "X-Visual-Page, X-Visual-Label");
+        return new Response(r2Obj.body, { status: 200, headers });
+      }
+
       // DELETE /api/creation-agent/:conversationId/files/:fileId -> retirer un fichier individuel
       const delFileMatch = subPath.match(/^\/files\/([^/]+)$/);
       if (delFileMatch && request.method === "DELETE") {
