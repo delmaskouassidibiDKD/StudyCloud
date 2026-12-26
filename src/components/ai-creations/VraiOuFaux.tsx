@@ -16,9 +16,18 @@ import {
   ChevronRight,
   Keyboard,
   Download,
-  Loader2
+  Loader2,
+  Clock
 } from 'lucide-react';
 import { exportHtmlElementToPdf } from '../../utils/exportStudyPdf';
+import {
+  computeStableDeckKey,
+  getFsrsDeckStats,
+  loadFsrsDeckStore,
+  rateFsrsCardInStore,
+  saveFsrsDeckStore,
+  type FsrsDeckStore
+} from '../../utils/fsrsStudyEngine';
 import { AffirmationVraiFaux } from './types';
 import { MathText } from '../MathText';
 
@@ -182,6 +191,18 @@ export default function VraiOuFaux({ data }: { data?: any }) {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [downloadedPdf, setDownloadedPdf] = useState(false);
 
+  const fsrsDeckKey = useMemo(
+    () =>
+      allAffirmations.length > 0
+        ? computeStableDeckKey(
+            'vf',
+            allAffirmations.map((a) => ({ id: a.id, text: a.statement }))
+          )
+        : '',
+    [allAffirmations]
+  );
+  const [fsrsStore, setFsrsStore] = useState<FsrsDeckStore>({});
+
   const isDark = theme === 'dark';
 
   const handleDownloadPdf = useCallback(async () => {
@@ -223,7 +244,13 @@ export default function VraiOuFaux({ data }: { data?: any }) {
     setStreak(0);
     setBestStreak(0);
     setCompleted(false);
-  }, [data]);
+    setFsrsStore(fsrsDeckKey ? loadFsrsDeckStore(fsrsDeckKey) : {});
+  }, [data, fsrsDeckKey]);
+
+  const fsrsStats = useMemo(
+    () => getFsrsDeckStats(fsrsStore, allAffirmations.map((a) => a.id)),
+    [fsrsStore, allAffirmations]
+  );
 
   const affirmations: AffirmationVraiFaux[] = useMemo(() => {
     if (!activeIds) return allAffirmations;
@@ -239,7 +266,13 @@ export default function VraiOuFaux({ data }: { data?: any }) {
       if (!current || userChoice !== null || completed) return;
       setUserChoice(choice);
       setAnswersMap((prev) => ({ ...prev, [current.id]: choice }));
-      if (choice === current.isTrue) {
+      const isCorrect = choice === current.isTrue;
+      const { nextStore } = rateFsrsCardInStore(fsrsStore, current.id, isCorrect ? 3 : 1);
+      setFsrsStore(nextStore);
+      if (fsrsDeckKey) {
+        saveFsrsDeckStore(fsrsDeckKey, nextStore);
+      }
+      if (isCorrect) {
         setScore((s) => s + 1);
         setStreak((s) => {
           const next = s + 1;
@@ -250,7 +283,7 @@ export default function VraiOuFaux({ data }: { data?: any }) {
         setStreak(0);
       }
     },
-    [current, userChoice, completed]
+    [current, userChoice, completed, fsrsStore, fsrsDeckKey]
   );
 
   const handleNext = useCallback(() => {
@@ -293,6 +326,18 @@ export default function VraiOuFaux({ data }: { data?: any }) {
     setBestStreak(0);
     setCompleted(false);
   }, [missedAffirmations]);
+
+  const handleReviewDueFsrs = useCallback(() => {
+    if (fsrsStats.dueCardIds.length === 0) return;
+    setActiveIds(fsrsStats.dueCardIds);
+    setCurrentIndex(0);
+    setUserChoice(null);
+    setAnswersMap({});
+    setScore(0);
+    setStreak(0);
+    setBestStreak(0);
+    setCompleted(false);
+  }, [fsrsStats.dueCardIds]);
 
   // Raccourcis clavier sécurisés (V / ← = Vrai, F / → = Faux, Entrée / Espace = Suivant)
   useEffect(() => {
@@ -635,6 +680,25 @@ export default function VraiOuFaux({ data }: { data?: any }) {
                 : `${missedAffirmations.length} affirmation${missedAffirmations.length > 1 ? 's' : ''} mérite${missedAffirmations.length > 1 ? 'nt' : ''} un second passage ciblé.`}
             </p>
 
+            {fsrsStats.reviewedCount > 0 && (
+              <div
+                className={`max-w-lg mx-auto rounded-lg border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                  isDark
+                    ? 'bg-[#121726] border-sky-500/30 text-slate-200'
+                    : 'bg-sky-50/70 border-sky-200 text-stone-700'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 font-bold text-sky-400">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Suivi mémoire espacé</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-3 font-semibold">
+                  <span>Rétention : <strong className="text-emerald-400">{fsrsStats.avgRetentionPercent}%</strong></span>
+                  <span>À consolider : <strong className="text-amber-400">{fsrsStats.dueCount}</strong></span>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
               {missedAffirmations.length > 0 && (
                 <button
@@ -645,6 +709,17 @@ export default function VraiOuFaux({ data }: { data?: any }) {
                 >
                   <AlertTriangle className="w-4 h-4" />
                   <span>Rejouer les pièges ratés ({missedAffirmations.length})</span>
+                </button>
+              )}
+
+              {fsrsStats.reviewedCount > 0 && fsrsStats.dueCount > 0 && missedAffirmations.length === 0 && fsrsStats.dueCount < allAffirmations.length && (
+                <button
+                  type="button"
+                  onClick={handleReviewDueFsrs}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold shadow-md shadow-sky-600/20 transition-all active:scale-95 cursor-pointer"
+                >
+                  <Clock className="w-4 h-4" />
+                  <span>Réviser les notions à consolider ({fsrsStats.dueCount})</span>
                 </button>
               )}
 

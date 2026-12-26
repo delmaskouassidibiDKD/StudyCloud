@@ -15,9 +15,18 @@ import {
   Keyboard,
   Download,
   Check,
-  Loader2
+  Loader2,
+  Clock
 } from 'lucide-react';
 import { exportHtmlElementToPdf } from '../../utils/exportStudyPdf';
+import {
+  computeStableDeckKey,
+  getFsrsDeckStats,
+  loadFsrsDeckStore,
+  rateFsrsCardInStore,
+  saveFsrsDeckStore,
+  type FsrsDeckStore
+} from '../../utils/fsrsStudyEngine';
 import { QuestionQCM } from './types';
 import { MathText } from '../MathText';
 import {
@@ -287,6 +296,18 @@ export default function Questionnaire({ data }: { data?: any }) {
   const [bestStreak, setBestStreak] = useState(0);
   const [isFinished, setIsFinished] = useState(false);
 
+  const fsrsDeckKey = useMemo(
+    () =>
+      allQuestions.length > 0
+        ? computeStableDeckKey(
+            'qcm',
+            allQuestions.map((q) => ({ id: q.id, text: q.question }))
+          )
+        : '',
+    [allQuestions]
+  );
+  const [fsrsStore, setFsrsStore] = useState<FsrsDeckStore>({});
+
   const isDark = theme === 'dark';
 
   const toggleTheme = useCallback(() => {
@@ -309,7 +330,13 @@ export default function Questionnaire({ data }: { data?: any }) {
     setStreak(0);
     setBestStreak(0);
     setIsFinished(false);
-  }, [data]);
+    setFsrsStore(fsrsDeckKey ? loadFsrsDeckStore(fsrsDeckKey) : {});
+  }, [data, fsrsDeckKey]);
+
+  const fsrsStats = useMemo(
+    () => getFsrsDeckStats(fsrsStore, allQuestions.map((q) => q.id)),
+    [fsrsStore, allQuestions]
+  );
 
   const questions: QuestionQCM[] = useMemo(() => {
     if (!activeIds) return allQuestions;
@@ -327,7 +354,13 @@ export default function Questionnaire({ data }: { data?: any }) {
       setSelectedOption(index);
       setShowResult(true);
       setAnswersMap((prev) => ({ ...prev, [currentQ.id]: index }));
-      if (index === currentQ.correctIndex) {
+      const isCorrect = index === currentQ.correctIndex;
+      const { nextStore } = rateFsrsCardInStore(fsrsStore, currentQ.id, isCorrect ? 3 : 1);
+      setFsrsStore(nextStore);
+      if (fsrsDeckKey) {
+        saveFsrsDeckStore(fsrsDeckKey, nextStore);
+      }
+      if (isCorrect) {
         setScore((prev) => prev + 1);
         setStreak((prev) => {
           const next = prev + 1;
@@ -338,7 +371,7 @@ export default function Questionnaire({ data }: { data?: any }) {
         setStreak(0);
       }
     },
-    [currentQ, selectedOption, isFinished]
+    [currentQ, selectedOption, isFinished, fsrsStore, fsrsDeckKey]
   );
 
   const handleNext = useCallback(() => {
@@ -384,6 +417,19 @@ export default function Questionnaire({ data }: { data?: any }) {
     setBestStreak(0);
     setIsFinished(false);
   }, [missedQuestions]);
+
+  const handleReviewDueFsrs = useCallback(() => {
+    if (fsrsStats.dueCardIds.length === 0) return;
+    setActiveIds(fsrsStats.dueCardIds);
+    setCurrentIndex(0);
+    setSelectedOption(null);
+    setShowResult(false);
+    setAnswersMap({});
+    setScore(0);
+    setStreak(0);
+    setBestStreak(0);
+    setIsFinished(false);
+  }, [fsrsStats.dueCardIds]);
 
   // Raccourcis clavier sécurisés (ignorés si le focus est dans un champ texte / chat)
   useEffect(() => {
@@ -744,6 +790,26 @@ export default function Questionnaire({ data }: { data?: any }) {
                 : `Vous avez ${missedQuestions.length} erreur${missedQuestions.length > 1 ? 's' : ''} à retravailler ci-dessous pour viser 100 %.`}
             </p>
 
+            {/* Suivi de rétention mémoire espacée */}
+            {fsrsStats.reviewedCount > 0 && (
+              <div
+                className={`max-w-lg mx-auto rounded-lg border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                  isDark
+                    ? 'bg-[#121726] border-sky-500/30 text-slate-200'
+                    : 'bg-sky-50/70 border-sky-200 text-stone-700'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 font-bold text-sky-400">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Suivi mémoire espacé</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-3 font-semibold">
+                  <span>Rétention : <strong className="text-emerald-400">{fsrsStats.avgRetentionPercent}%</strong></span>
+                  <span>À consolider : <strong className="text-amber-400">{fsrsStats.dueCount}</strong></span>
+                </div>
+              </div>
+            )}
+
             {/* Boutons d'action */}
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
               {missedQuestions.length > 0 && (
@@ -755,6 +821,17 @@ export default function Questionnaire({ data }: { data?: any }) {
                 >
                   <AlertTriangle className="w-4 h-4" />
                   <span>Refaire uniquement mes erreurs ({missedQuestions.length})</span>
+                </button>
+              )}
+
+              {fsrsStats.reviewedCount > 0 && fsrsStats.dueCount > 0 && missedQuestions.length === 0 && fsrsStats.dueCount < allQuestions.length && (
+                <button
+                  type="button"
+                  onClick={handleReviewDueFsrs}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold shadow-md shadow-sky-600/20 transition-all active:scale-95 cursor-pointer"
+                >
+                  <Clock className="w-4 h-4" />
+                  <span>Réviser les notions à consolider ({fsrsStats.dueCount})</span>
                 </button>
               )}
 

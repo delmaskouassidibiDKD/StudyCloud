@@ -21,9 +21,21 @@ import {
   Tag,
   Keyboard,
   Download,
-  Loader2
+  Loader2,
+  Clock
 } from 'lucide-react';
 import { exportHtmlElementToPdf } from '../../utils/exportStudyPdf';
+import {
+  computeStableDeckKey,
+  getFsrsDeckStats,
+  loadFsrsDeckStore,
+  previewFsrsCardIntervals,
+  rateFsrsCardInStore,
+  resetFsrsDeck,
+  saveFsrsDeckStore,
+  type FsrsDeckStore,
+  type FsrsGrade
+} from '../../utils/fsrsStudyEngine';
 import { Flashcard } from './types';
 import { MathText } from '../MathText';
 
@@ -121,6 +133,16 @@ function normalizeCards(input: any): Flashcard[] {
 export default function CarteMemoire({ data }: { data?: any }) {
   const cards = useMemo(() => normalizeCards(data), [data]);
   const storageKey = useMemo(() => (cards.length > 0 ? hashDeckKey(cards) : ''), [cards]);
+  const fsrsDeckKey = useMemo(
+    () =>
+      cards.length > 0
+        ? computeStableDeckKey(
+            'flashcards',
+            cards.map((c) => ({ id: c.id, text: c.front }))
+          )
+        : '',
+    [cards]
+  );
 
   // Tous les hooks déclarés en haut du composant (respect strict des Rules of Hooks)
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -132,11 +154,12 @@ export default function CarteMemoire({ data }: { data?: any }) {
   });
 
   const [cardLevels, setCardLevels] = useState<Record<string, MasteryLevel>>({});
+  const [fsrsStore, setFsrsStore] = useState<FsrsDeckStore>({});
   const [selectedTag, setSelectedTag] = useState<string>('ALL');
   const [studyQueue, setStudyQueue] = useState<string[]>([]);
   const [queueIndex, setQueueIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
-  const [requeueToast, setRequeueToast] = useState(false);
+  const [requeueToast, setRequeueToast] = useState<string | null>(null);
 
   // État du Mode Quiz
   const [isTesting, setIsTesting] = useState(false);
@@ -211,6 +234,7 @@ export default function CarteMemoire({ data }: { data?: any }) {
 
     if (!storageKey || cards.length === 0) {
       setCardLevels({});
+      setFsrsStore({});
       setStudyQueue([]);
       return;
     }
@@ -232,8 +256,9 @@ export default function CarteMemoire({ data }: { data?: any }) {
     } catch {}
 
     setCardLevels(restored);
+    setFsrsStore(fsrsDeckKey ? loadFsrsDeckStore(fsrsDeckKey) : {});
     setStudyQueue(cards.map((c) => c.id));
-  }, [storageKey, cards]);
+  }, [storageKey, fsrsDeckKey, cards]);
 
   // Sauvegarde automatique dans localStorage à chaque évaluation
   useEffect(() => {
@@ -243,14 +268,22 @@ export default function CarteMemoire({ data }: { data?: any }) {
     } catch {}
   }, [storageKey, cardLevels, cards.length]);
 
-  // Reconstruire la file lors d'un changement de filtre tag / À revoir
+  const fsrsStats = useMemo(
+    () => getFsrsDeckStats(fsrsStore, cards.map((c) => c.id)),
+    [fsrsStore, cards]
+  );
+
+  // Reconstruire la file lors d'un changement de filtre tag / À revoir / À réviser (FSRS)
   const applyFilter = useCallback(
     (tagValue: string) => {
       setSelectedTag(tagValue);
       setIsFlipped(false);
       setQueueIndex(0);
       let matching: Flashcard[] = cards;
-      if (tagValue === 'TO_REVIEW') {
+      if (tagValue === 'DUE_NOW') {
+        const dueSet = new Set(fsrsStats.dueCardIds);
+        matching = cards.filter((c) => dueSet.has(c.id));
+      } else if (tagValue === 'TO_REVIEW') {
         matching = cards.filter((c) => cardLevels[c.id] !== 'mastered');
       } else if (tagValue !== 'ALL') {
         matching = cards.filter((c) => c.tag === tagValue);
@@ -258,13 +291,21 @@ export default function CarteMemoire({ data }: { data?: any }) {
       if (matching.length === 0) matching = cards;
       setStudyQueue(matching.map((c) => c.id));
     },
-    [cards, cardLevels]
+    [cards, cardLevels, fsrsStats.dueCardIds]
   );
 
   const activeQueue = studyQueue.length > 0 ? studyQueue : cards.map((c) => c.id);
   const safeQueueIndex = activeQueue.length > 0 ? Math.min(queueIndex, activeQueue.length - 1) : 0;
   const currentCardId = activeQueue[safeQueueIndex];
   const current = (currentCardId ? cardsById.get(currentCardId) : cards[0]) || cards[0];
+
+  const currentIntervals = useMemo(
+    () =>
+      current
+        ? previewFsrsCardIntervals(fsrsStore, current.id)
+        : { 1: '< 1 min', 2: '6 min', 3: '10 min', 4: '4 j' },
+    [fsrsStore, current]
+  );
 
   const stats = useMemo(() => {
     let mastered = 0;
@@ -306,6 +347,7 @@ export default function CarteMemoire({ data }: { data?: any }) {
 
   const handleResetProgress = useCallback(() => {
     setCardLevels({});
+    setFsrsStore({});
     setSelectedTag('ALL');
     setStudyQueue(cards.map((c) => c.id));
     setQueueIndex(0);
@@ -315,34 +357,47 @@ export default function CarteMemoire({ data }: { data?: any }) {
         window.localStorage.removeItem(storageKey);
       } catch {}
     }
-  }, [cards, storageKey]);
+    if (fsrsDeckKey) {
+      resetFsrsDeck(fsrsDeckKey);
+    }
+  }, [cards, storageKey, fsrsDeckKey]);
 
-  // Moteur de répétition espacée à 3 niveaux : "hard" réinjecte la carte 2-3 crans plus loin !
+  // Moteur scientifique de répétition espacée FSRS (4 niveaux : À revoir / Difficile / Bien / Facile)
   const rateCard = useCallback(
-    (level: MasteryLevel) => {
+    (grade: FsrsGrade) => {
       if (!current) return;
-      setCardLevels((prev) => ({ ...prev, [current.id]: level }));
+      const mappedLevel: MasteryLevel =
+        grade === 1 ? 'hard' : grade === 2 ? 'medium' : 'mastered';
+      setCardLevels((prev) => ({ ...prev, [current.id]: mappedLevel }));
+
+      const { nextStore, nextIntervalLabel } = rateFsrsCardInStore(fsrsStore, current.id, grade);
+      setFsrsStore(nextStore);
+      if (fsrsDeckKey) {
+        saveFsrsDeckStore(fsrsDeckKey, nextStore);
+      }
+
       setIsFlipped(false);
 
-      if (level === 'hard' && activeQueue.length >= 2) {
+      if (grade === 1 && activeQueue.length >= 2) {
         setStudyQueue((prev) => {
           const base = prev.length > 0 ? [...prev] : cards.map((c) => c.id);
           const insertAt = Math.min(safeQueueIndex + 3, base.length);
-          // Éviter d'empiler la même carte si elle est déjà programmée juste après
           const soonSlice = base.slice(safeQueueIndex + 1, insertAt + 1);
           if (!soonSlice.includes(current.id)) {
             base.splice(insertAt, 0, current.id);
           }
           return base;
         });
-        setRequeueToast(true);
-        window.setTimeout(() => setRequeueToast(false), 1800);
+        setRequeueToast(`Carte reprogrammée dans 2 cartes (prochain rappel : ${nextIntervalLabel})`);
+        window.setTimeout(() => setRequeueToast(null), 2100);
         setQueueIndex((prev) => prev + 1);
       } else {
+        setRequeueToast(`Prochaine révision planifiée : ${nextIntervalLabel}`);
+        window.setTimeout(() => setRequeueToast(null), 1600);
         setQueueIndex((prev) => (prev + 1) % Math.max(1, activeQueue.length));
       }
     },
-    [current, activeQueue.length, cards, safeQueueIndex]
+    [current, fsrsStore, fsrsDeckKey, activeQueue.length, cards, safeQueueIndex]
   );
 
   // Lancement du Mode Quiz (accessible à tout moment, 4 options max garanties !)
@@ -466,13 +521,16 @@ export default function CarteMemoire({ data }: { data?: any }) {
         handlePrev();
       } else if (e.key === '1') {
         e.preventDefault();
-        rateCard('hard');
+        rateCard(1);
       } else if (e.key === '2') {
         e.preventDefault();
-        rateCard('medium');
+        rateCard(2);
       } else if (e.key === '3') {
         e.preventDefault();
-        rateCard('mastered');
+        rateCard(3);
+      } else if (e.key === '4') {
+        e.preventDefault();
+        rateCard(4);
       }
     };
 
@@ -927,7 +985,21 @@ export default function CarteMemoire({ data }: { data?: any }) {
                   : 'bg-rose-50 border-rose-200 text-rose-800'
               }`}
             >
-              {stats.hard} difficile{stats.hard > 1 ? 's' : ''}
+              {stats.hard} à revoir
+            </span>
+          )}
+
+          {fsrsStats.reviewedCount > 0 && (
+            <span
+              title="Taux de mémorisation estimé selon votre historique de révision"
+              className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full border ${
+                isDark
+                  ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                  : 'bg-sky-50 border-sky-200 text-sky-800'
+              }`}
+            >
+              <Clock className="w-3 h-3" />
+              <span>Rétention {fsrsStats.avgRetentionPercent}%</span>
             </span>
           )}
         </div>
@@ -1031,13 +1103,13 @@ export default function CarteMemoire({ data }: { data?: any }) {
         )}
       </div>
 
-      {/* Filtres par thèmes / À revoir */}
-      {(uniqueTags.length > 1 || (stats.mastered > 0 && stats.mastered < cards.length)) && (
+      {/* Filtres par thèmes / À réviser / À revoir */}
+      {(uniqueTags.length > 1 || fsrsStats.reviewedCount > 0 || (stats.mastered > 0 && stats.mastered < cards.length)) && (
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => applyFilter('ALL')}
-            className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
               selectedTag === 'ALL'
                 ? 'bg-orange-500 border-orange-400 text-white'
                 : isDark
@@ -1048,11 +1120,28 @@ export default function CarteMemoire({ data }: { data?: any }) {
             <span>Toutes ({cards.length})</span>
           </button>
 
+          {fsrsStats.reviewedCount > 0 && fsrsStats.dueCount > 0 && fsrsStats.dueCount < cards.length && (
+            <button
+              type="button"
+              onClick={() => applyFilter('DUE_NOW')}
+              className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                selectedTag === 'DUE_NOW'
+                  ? 'bg-sky-600 border-sky-400 text-white'
+                  : isDark
+                  ? 'bg-[#141824] border-sky-500/40 text-sky-300 hover:bg-sky-500/10'
+                  : 'bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100'
+              }`}
+            >
+              <Clock className="w-3 h-3" />
+              <span>À réviser aujourd’hui ({fsrsStats.dueCount})</span>
+            </button>
+          )}
+
           {stats.mastered > 0 && stats.mastered < cards.length && (
             <button
               type="button"
               onClick={() => applyFilter('TO_REVIEW')}
-              className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
                 selectedTag === 'TO_REVIEW'
                   ? 'bg-rose-500 border-rose-400 text-white'
                   : isDark
@@ -1277,69 +1366,87 @@ export default function CarteMemoire({ data }: { data?: any }) {
           </motion.div>
         </div>
 
-        {/* Notification discrète de réinjection espacée */}
+        {/* Notification discrète de planification de rappel espacé */}
         {requeueToast && (
           <motion.div
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
-            className={`text-xs font-semibold px-3 py-1 rounded-full border ${
+            className={`text-xs font-semibold px-3 py-1 rounded-lg border ${
               isDark
-                ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
+                ? 'bg-sky-500/15 border-sky-500/35 text-sky-200'
+                : 'bg-sky-50 border-sky-200 text-sky-800'
             }`}
           >
-            Carte difficile reprogrammée dans 2 cartes pour ancrage actif
+            {requeueToast}
           </motion.div>
         )}
 
-        {/* Boutons d'auto-évaluation 3 niveaux + Retourner */}
+        {/* Boutons d'auto-évaluation scientifique à 4 niveaux avec intervalle de révision calculé */}
         <div
           id="flashcard-evaluation-row"
-          className="grid grid-cols-3 gap-2.5 sm:gap-3 w-full max-w-2xl"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5 w-full max-w-2xl"
         >
           <button
-            id="btn-card-hard"
+            id="btn-card-again"
             type="button"
-            onClick={() => rateCard('hard')}
-            className={`py-3 px-3 sm:px-4 rounded-xl border text-xs sm:text-sm font-bold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+            onClick={() => rateCard(1)}
+            className={`py-2.5 px-3 rounded-lg border text-xs sm:text-sm font-bold flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer ${
               isDark
                 ? 'border-rose-500/45 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200'
                 : 'border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800'
             }`}
-            title="Raccourci : touche 1 (reprogramme la carte juste après)"
+            title="Raccourci : touche 1 (reprogramme immédiatement)"
           >
-            <span>Difficile</span>
-            <span className="text-[10px] opacity-75 font-normal">(revoir vite)</span>
+            <span>À revoir</span>
+            <span className="text-[10px] opacity-80 font-medium">{currentIntervals[1]}</span>
           </button>
 
           <button
-            id="btn-card-medium"
+            id="btn-card-hard"
             type="button"
-            onClick={() => rateCard('medium')}
-            className={`py-3 px-3 sm:px-4 rounded-xl border text-xs sm:text-sm font-bold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+            onClick={() => rateCard(2)}
+            className={`py-2.5 px-3 rounded-lg border text-xs sm:text-sm font-bold flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer ${
               isDark
                 ? 'border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200'
                 : 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800'
             }`}
             title="Raccourci : touche 2"
           >
-            <span>Moyen</span>
-            <span className="text-[10px] opacity-75 font-normal">(hésitant)</span>
+            <span>Difficile</span>
+            <span className="text-[10px] opacity-80 font-medium">{currentIntervals[2]}</span>
+          </button>
+
+          <button
+            id="btn-card-good"
+            type="button"
+            onClick={() => rateCard(3)}
+            className={`py-2.5 px-3 rounded-lg border text-xs sm:text-sm font-bold flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer ${
+              isDark
+                ? 'border-sky-500/50 bg-sky-600/90 hover:bg-sky-500 text-white shadow-sm shadow-sky-600/20'
+                : 'border-sky-600 bg-sky-600 hover:bg-sky-700 text-white shadow-xs'
+            }`}
+            title="Raccourci : touche 3"
+          >
+            <span>Bien</span>
+            <span className="text-[10px] opacity-90 font-medium">{currentIntervals[3]}</span>
           </button>
 
           <button
             id="btn-card-mastered"
             type="button"
-            onClick={() => rateCard('mastered')}
-            className={`py-3 px-3 sm:px-4 rounded-xl border text-xs sm:text-sm font-bold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+            onClick={() => rateCard(4)}
+            className={`py-2.5 px-3 rounded-lg border text-xs sm:text-sm font-bold flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer ${
               isDark
                 ? 'border-emerald-500/50 bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm shadow-emerald-600/20'
                 : 'border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
             }`}
-            title="Raccourci : touche 3"
+            title="Raccourci : touche 4"
           >
-            <Check className="w-4 h-4 hidden sm:inline" />
-            <span>Maîtrisé</span>
+            <span className="inline-flex items-center gap-1">
+              <Check className="w-3.5 h-3.5 hidden sm:inline" />
+              <span>Facile</span>
+            </span>
+            <span className="text-[10px] opacity-90 font-medium">{currentIntervals[4]}</span>
           </button>
         </div>
 
@@ -1394,7 +1501,7 @@ export default function CarteMemoire({ data }: { data?: any }) {
           }`}
         >
           <Keyboard className="w-3.5 h-3.5" />
-          <span>Espace : retourner • ← → : naviguer • 1 Difficile • 2 Moyen • 3 Maîtrisé</span>
+          <span>Espace : retourner • ← → : naviguer • 1 À revoir • 2 Difficile • 3 Bien • 4 Facile</span>
         </div>
       </div>
 

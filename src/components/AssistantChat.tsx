@@ -1,10 +1,12 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Upload, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye, AudioLines, Mic, MicOff, Wand2, Undo2, FolderOpen } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
 import { FileIconBadge } from './FileIconBadge';
 import { SkeletonWaveBox } from './SkeletonWave';
 import { MathText, stripAiReasoningScratchpad } from './MathText';
+
+const LazyChatMermaidCard = lazy(() => import('./ChatMermaidCard'));
 import { sendChatMessageToAi, saveAiReaction, removeAiAttachment, StudyCloudAPI, getGeminiApiKey, safeJsonParse, getWorkerApiUrl, getActiveTokensPerCredit, convertTokensToCredits, formatConsumedCreditsDisplay, getAiBillingConfig, getUserAiCreditsLive, computeEffectiveAiCreditBalance } from '../services/api';
 import { getCurrentUserId } from '../services/userSync';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
@@ -1583,6 +1585,10 @@ function extractRichVisualBlocks(content: string): {
   cleanText = cleanText.replace(
     /```(?:chart|graph)\s*\r?\n[\s\S]*$/i,
     '\n\n__STUDYCLOUD_STREAMING_CHART__\n\n'
+  );
+  cleanText = cleanText.replace(
+    /```mermaid\s*\r?\n[\s\S]*$/i,
+    '\n\n__STUDYCLOUD_STREAMING_MERMAID__\n\n'
   );
 
   return { cleanText, chartBlocks, interactiveBlocks, pagePreviewBlocks };
@@ -3200,163 +3206,18 @@ function ChatTableCard({ headers, rows }: { headers: string[]; rows: string[][];
   );
 }
 
-function MermaidDiagramCard({ content }: { content: string; key?: any }) {
-  const [copied, setCopied] = useState(false);
-
-  const parsed = useMemo(() => {
-    const rawLines = content.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
-    const first = (rawLines[0] || '').trim().toLowerCase();
-
-    // 1. Mindmap tree
-    if (first.startsWith('mindmap')) {
-      const items = rawLines.slice(1).map((line) => {
-        const indent = line.search(/\S/);
-        const cleanLabel = line.trim().replace(/^root\(\((.*)\)\)$/i, '$1').replace(/^[\(\[\{\"]+/, '').replace(/[\)\]\}\"]+$/, '').trim();
-        return { indent: Math.max(0, indent), label: cleanLabel };
-      }).filter((it) => it.label.length > 0);
-      if (items.length > 0) {
-        const minIndent = Math.min(...items.map((it) => it.indent));
-        return { kind: 'mindmap' as const, items: items.map((it) => ({ ...it, depth: Math.min(4, Math.floor((it.indent - minIndent) / 2)) })) };
-      }
-    }
-
-    // 2. Flowchart / Graph nodes & edges
-    const isHorizontal = /\b(lr|rl)\b/i.test(first);
-    const nodesMap = new Map<string, { id: string; label: string; shape: 'rect' | 'round' | 'diamond' }>();
-    const edges: Array<{ from: string; to: string; label?: string }> = [];
-
-    const parseNodeToken = (tok: string) => {
-      const clean = tok.trim();
-      const mRect = clean.match(/^([A-Za-z0-9_]+)\s*\[([^\]]+)\]$/);
-      if (mRect) return { id: mRect[1], label: mRect[2].replace(/^"|"$/g, '').trim(), shape: 'rect' as const };
-      const mRound = clean.match(/^([A-Za-z0-9_]+)\s*\(([^)]+)\)$/);
-      if (mRound) return { id: mRound[1], label: mRound[2].replace(/^"|"$/g, '').trim(), shape: 'round' as const };
-      const mDiamond = clean.match(/^([A-Za-z0-9_]+)\s*\{([^}]+)\}$/);
-      if (mDiamond) return { id: mDiamond[1], label: mDiamond[2].replace(/^"|"$/g, '').trim(), shape: 'diamond' as const };
-      const mBare = clean.match(/^([A-Za-z0-9_]+)$/);
-      if (mBare) return { id: mBare[1], label: mBare[1], shape: 'rect' as const };
-      return null;
-    };
-
-    for (const line of rawLines.slice(1)) {
-      const t = line.trim();
-      if (!t || t.startsWith('%%') || t.startsWith('style ') || t.startsWith('classDef ') || t.startsWith('subgraph') || t === 'end') continue;
-      const arrowMatch = t.match(/^(.+?)\s*(?:--+>|==+>|\.\-+>)\s*(?:\|([^|]+)\|\s*)?(.+)$/);
-      if (arrowMatch) {
-        const fromNode = parseNodeToken(arrowMatch[1]);
-        const edgeLabel = arrowMatch[2]?.trim();
-        const toNode = parseNodeToken(arrowMatch[3]);
-        if (fromNode && toNode) {
-          if (!nodesMap.has(fromNode.id) || fromNode.label !== fromNode.id) nodesMap.set(fromNode.id, fromNode);
-          if (!nodesMap.has(toNode.id) || toNode.label !== toNode.id) nodesMap.set(toNode.id, toNode);
-          edges.push({ from: fromNode.id, to: toNode.id, label: edgeLabel });
-        }
-      } else {
-        const solo = parseNodeToken(t);
-        if (solo && solo.label !== solo.id) {
-          nodesMap.set(solo.id, solo);
-        }
-      }
-    }
-
-    if (edges.length > 0 && nodesMap.size >= 2) {
-      return { kind: 'flow' as const, isHorizontal, nodes: nodesMap, edges };
-    }
-
-    return { kind: 'raw' as const };
-  }, [content]);
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(content).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  };
-
-  const depthColors = [
-    'bg-orange-500/20 border-orange-400/60 text-orange-100 font-extrabold',
-    'bg-sky-500/15 border-sky-400/50 text-sky-100 font-bold',
-    'bg-emerald-500/15 border-emerald-400/45 text-emerald-100 font-semibold',
-    'bg-violet-500/15 border-violet-400/40 text-violet-100 font-medium',
-    'bg-zinc-800/80 border-zinc-600/50 text-zinc-200',
-  ];
-
+function MermaidDiagramCard({ content, isStreaming = false }: { content: string; isStreaming?: boolean; key?: any }) {
   return (
-    <div className="my-4 rounded-2xl bg-[#0e111a] border border-sky-500/35 shadow-xl overflow-hidden w-full">
-      <div className="flex items-center justify-between px-3.5 py-2 bg-[#161a26] border-b border-zinc-800 text-[11px]">
-        <div className="flex items-center gap-2">
-          <Palette className="w-3.5 h-3.5 text-sky-400" />
-          <span className="font-bold text-white tracking-wide">Schéma structuré</span>
+    <Suspense
+      fallback={
+        <div className="my-4 rounded-xl bg-[#0e111a] border border-slate-700/80 p-5 flex items-center justify-center gap-2.5 text-xs text-slate-400">
+          <Loader2 className="w-4 h-4 animate-spin text-orange-400" />
+          <span>Construction du schéma vectoriel...</span>
         </div>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
-        >
-          {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-          <span>{copied ? 'Copié' : 'Copier'}</span>
-        </button>
-      </div>
-
-      {parsed.kind === 'mindmap' ? (
-        <div className="p-4 space-y-2 overflow-x-auto custom-scrollbar">
-          {parsed.items.map((item, idx) => (
-            <div
-              key={idx}
-              style={{ marginLeft: `${item.depth * 20}px` }}
-              className="flex items-center gap-2"
-            >
-              {item.depth > 0 && <span className="text-zinc-500 font-mono text-xs select-none">└─</span>}
-              <div className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm ${depthColors[item.depth] || depthColors[4]}`}>
-                <MathText text={item.label} inline={true} />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : parsed.kind === 'flow' ? (
-        <div className="p-4 overflow-x-auto custom-scrollbar">
-          <div className={`flex ${parsed.isHorizontal ? 'flex-row flex-wrap items-center' : 'flex-col'} gap-2.5`}>
-            {parsed.edges.map((edge, eIdx) => {
-              const fromN = parsed.nodes.get(edge.from);
-              const toN = parsed.nodes.get(edge.to);
-              return (
-                <div
-                  key={eIdx}
-                  className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-white/[0.025] border border-zinc-800/80"
-                >
-                  <span className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-semibold ${
-                    fromN?.shape === 'diamond'
-                      ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
-                      : 'bg-orange-500/15 border-orange-400/50 text-orange-100'
-                  }`}>
-                    <MathText text={fromN?.label || edge.from} inline={true} />
-                  </span>
-                  <div className="flex items-center gap-1.5 text-sky-400 text-xs font-bold shrink-0">
-                    <span className="h-[2px] w-4 bg-sky-400/70 rounded-full" />
-                    {edge.label && (
-                      <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-200 text-[10px]">
-                        {edge.label}
-                      </span>
-                    )}
-                    <span>➜</span>
-                  </div>
-                  <span className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-semibold ${
-                    toN?.shape === 'diamond'
-                      ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
-                      : 'bg-sky-500/15 border-sky-400/45 text-sky-100'
-                  }`}>
-                    <MathText text={toN?.label || edge.to} inline={true} />
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : (
-        <pre className="p-4 overflow-x-auto custom-scrollbar font-mono text-xs sm:text-[13px] leading-relaxed text-sky-100 whitespace-pre">
-          {content}
-        </pre>
-      )}
-    </div>
+      }
+    >
+      <LazyChatMermaidCard code={content} isStreaming={isStreaming} />
+    </Suspense>
   );
 }
 
@@ -3570,6 +3431,9 @@ const ChatMessageText = ({
           }
 
           // Détection d'un graphique/courbe interactif (Recharts)
+          if (trimmed === '__STUDYCLOUD_STREAMING_MERMAID__') {
+            return <MermaidDiagramCard key={idx} content="" isStreaming={true} />;
+          }
           if (trimmed === '__STUDYCLOUD_STREAMING_CHART__') {
             return <ChatInteractiveChartCard key={idx} rawContent="" isStreaming={true} />;
           }

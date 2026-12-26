@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { Suspense, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -13,6 +13,8 @@ import {
   sanitizeLatexInput,
   latexToReadableUnicode,
 } from '../utils/latexRepair';
+
+const LazyChatMermaidCard = React.lazy(() => import('./ChatMermaidCard'));
 
 export {
   repairCommonLatexTypos,
@@ -99,8 +101,16 @@ function isSafeHref(href?: string): boolean {
  * - Promote \frac -> \dfrac dans les expressions mathématiques pour une lisibilité scolaire optimale
  */
 function prepareMarkdownForAst(sourceText: string, inline: boolean): string {
-  const sanitized = sanitizeLatexInput(sourceText, inline);
-  return sanitized.replace(/(\$\$[\s\S]+?\$\$|\$[^\$\n\r]+?\$)/g, (block) => {
+  // Protéger les blocs de code clôturés (ex: ```mermaid, ```python) contre la réécriture mathématique
+  const preservedFences: string[] = [];
+  const withoutFences = sourceText.replace(/```[\s\S]*?```/g, (block) => {
+    const idx = preservedFences.length;
+    preservedFences.push(block);
+    return `___SC_FENCE_KEEP_${idx}___`;
+  });
+
+  const sanitized = sanitizeLatexInput(withoutFences, inline);
+  const mathReady = sanitized.replace(/(\$\$[\s\S]+?\$\$|\$[^\$\n\r]+?\$)/g, (block) => {
     const isDisplay = block.startsWith('$$') && block.endsWith('$$') && block.length > 4;
     const inner = (isDisplay ? block.slice(2, -2) : block.slice(1, -1)).trim();
     if (!inner) return '';
@@ -116,6 +126,9 @@ function prepareMarkdownForAst(sourceText: string, inline: boolean): string {
     const normalized = inner.replace(/\\frac\b/g, '\\dfrac');
     return isDisplay ? (inline ? `$${normalized}$` : `\n\n$$\n${normalized}\n$$\n\n`) : `$${normalized}$`;
   });
+
+  if (preservedFences.length === 0) return mathReady;
+  return mathReady.replace(/___SC_FENCE_KEEP_(\d+)___/g, (_m, idxStr) => preservedFences[Number(idxStr)] || '');
 }
 
 const INLINE_MD_COMPONENTS: Record<string, React.ComponentType<any>> = {
@@ -146,8 +159,24 @@ const BLOCK_MD_COMPONENTS: Record<string, React.ComponentType<any>> = {
   blockquote: ({ children }) => (
     <blockquote className="my-2 pl-3 border-l-2 border-orange-500/80 opacity-90 italic">{children}</blockquote>
   ),
+  pre: ({ children }) => <>{children}</>,
   code: ({ className, children }) => {
-    const isBlock = Boolean(className && /language-/.test(className));
+    const langMatch = String(className || '').match(/language-([a-z0-9_-]+)/i);
+    if (langMatch && langMatch[1].toLowerCase() === 'mermaid') {
+      const mermaidSource = String(children || '').replace(/\n$/, '');
+      return (
+        <Suspense
+          fallback={
+            <div className="my-3 rounded-xl border border-slate-700/70 bg-slate-900/60 px-4 py-3 text-xs text-slate-400">
+              Construction du schéma vectoriel...
+            </div>
+          }
+        >
+          <LazyChatMermaidCard code={mermaidSource} />
+        </Suspense>
+      );
+    }
+    const isBlock = Boolean(langMatch);
     if (isBlock) {
       return (
         <pre className="my-2 p-3 rounded-lg bg-slate-950/90 text-slate-100 border border-slate-700/80 overflow-x-auto text-xs font-mono leading-relaxed">

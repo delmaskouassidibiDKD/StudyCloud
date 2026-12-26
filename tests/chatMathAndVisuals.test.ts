@@ -9,6 +9,13 @@ import katex from "katex";
 import dagre from "@dagrejs/dagre";
 import { Transformer, builtInPlugins } from "markmap-lib";
 import { sanitizeAndWrapInteractiveWidget } from "../src/components/ChatVisualBlocks";
+import { sanitizeMermaidSource, scrubMermaidSvg } from "../src/components/ChatMermaidCard";
+import {
+  previewFsrsCardIntervals,
+  rateFsrsCardInStore,
+  getFsrsDeckStats,
+  formatFsrsIntervalFr,
+} from "../src/utils/fsrsStudyEngine";
 import {
   repairCommonLatexTypos,
   sanitizeLatexInput,
@@ -210,7 +217,53 @@ function runTests() {
   const mmRes = mmTf.transform("# Neutre Non Raccordé\n## Tensions\n### Phase R\n## Courants");
   assert.ok(mmRes.root && Array.isArray(mmRes.root.children) && mmRes.root.children.length === 2, "Markmap Transformer must parse hierarchical mindmap branches");
 
-  console.log("PASS: All 10 Pack A open-source engine, KaTeX, HTML export, concept/mindmap, and mobile profile tests passed!");
+  // 11. Pack B open-source engines runtime & security tests (Mermaid strict + ts-fsrs Anki engine)
+  const repairedMermaid = sanitizeMermaidSource(
+    "```mermaid\nflowchart TD\nA[Tension (230V)] --> B{Neutre coupé ?}\nclick A \"javascript:alert(1)\"\n```",
+    true
+  );
+  assert.ok(repairedMermaid.includes('A["Tension (230V)"]'), `Mermaid repair must quote labels with parentheses: ${repairedMermaid}`);
+  assert.ok(!repairedMermaid.includes("javascript:"), "Mermaid sanitizer must strip dangerous click javascript: directives");
+
+  const scrubbedSvg = scrubMermaidSvg(
+    '<svg><script>alert(1)</script><g onload="evil()"><a xlink:href="javascript:alert(2)"><text>OK</text></a></g></svg>'
+  );
+  assert.ok(!scrubbedSvg.includes("<script") && !scrubbedSvg.includes("onload=") && !scrubbedSvg.includes("javascript:"), "scrubMermaidSvg must neutralize scripts, event handlers & javascript: URIs");
+
+  // Runtime ts-fsrs scientific spaced repetition check
+  const t0 = new Date("2026-06-01T10:00:00Z");
+  const initialPreview = previewFsrsCardIntervals({}, "card_1", t0);
+  assert.ok(initialPreview[1] && initialPreview[2] && initialPreview[3] && initialPreview[4], "FSRS must compute all 4 interval previews");
+  const againRes = rateFsrsCardInStore({}, "card_1", 1, t0);
+  const goodRes = rateFsrsCardInStore({}, "card_2", 3, t0);
+  const easyRes = rateFsrsCardInStore({}, "card_3", 4, t0);
+  const dueAgain = new Date(againRes.nextCard.due).getTime();
+  const dueGood = new Date(goodRes.nextCard.due).getTime();
+  const dueEasy = new Date(easyRes.nextCard.due).getTime();
+  assert.ok(dueEasy > dueGood && dueGood > dueAgain, `FSRS intervals must be strictly ordered (Easy > Good > Again): again=${againRes.nextIntervalLabel}, good=${goodRes.nextIntervalLabel}, easy=${easyRes.nextIntervalLabel}`);
+  const mergedStore = { ...againRes.nextStore, ...goodRes.nextStore, ...easyRes.nextStore };
+  const deckStats = getFsrsDeckStats(mergedStore, ["card_1", "card_2", "card_3", "card_4"], t0);
+  assert.equal(deckStats.reviewedCount, 3, "FSRS stats must track 3 reviewed cards");
+  assert.equal(deckStats.newCount, 1, "FSRS stats must track 1 unseen card");
+  assert.ok(deckStats.avgRetentionPercent > 0 && deckStats.avgRetentionPercent <= 100, `FSRS retention must be valid %: ${deckStats.avgRetentionPercent}`);
+  assert.equal(formatFsrsIntervalFr(new Date(t0.getTime() + 4 * 86400000), t0), "4 j");
+
+  // Static wiring checks for Pack B across Mermaid + FSRS + Vite chunking + Backend prompts
+  const mermaidCardSrc = fs.readFileSync(path.join(root, "src/components/ChatMermaidCard.tsx"), "utf8");
+  const flashcardSrc = fs.readFileSync(path.join(root, "src/components/ai-creations/CarteMemoire.tsx"), "utf8");
+  const qcmSrc = fs.readFileSync(path.join(root, "src/components/ai-creations/Questionnaire.tsx"), "utf8");
+  const vfSrc = fs.readFileSync(path.join(root, "src/components/ai-creations/VraiOuFaux.tsx"), "utf8");
+  const viteSrc = fs.readFileSync(path.join(root, "vite.config.ts"), "utf8");
+  const promptsSrc = fs.readFileSync(path.join(root, "cloudflare-os/packages/workshop-backend/src/creations/prompts.ts"), "utf8");
+  assert.ok(mermaidCardSrc.includes("/vendor/mermaid.min.js") && mermaidCardSrc.includes("securityLevel: 'strict'"), "ChatMermaidCard must lazy-load same-origin /vendor/mermaid.min.js with securityLevel: 'strict'");
+  assert.ok(mathTextSrc.includes("LazyChatMermaidCard") && mathTextSrc.includes("___SC_FENCE_KEEP_"), "MathText must lazy-render Mermaid diagrams and protect fenced code blocks");
+  assert.ok(chatSrc.includes("LazyChatMermaidCard") && chatSrc.includes("__STUDYCLOUD_STREAMING_MERMAID__"), "AssistantChat must lazy-render Mermaid diagrams and mask streaming Mermaid blocks");
+  assert.ok(flashcardSrc.includes("previewFsrsCardIntervals") && flashcardSrc.includes("rateFsrsCardInStore"), "CarteMemoire must use ts-fsrs engine");
+  assert.ok(qcmSrc.includes("rateFsrsCardInStore") && vfSrc.includes("rateFsrsCardInStore"), "Questionnaire and VraiOuFaux must record reviews in ts-fsrs");
+  assert.ok(viteSrc.includes("mermaid.min.js") && viteSrc.includes("diagrams|mermaid"), "vite.config.ts must stage same-origin vendor/mermaid.min.js and exclude heavy diagram engines from mobile SW precache");
+  assert.ok(agentSrc.includes("mermaid") && agentSrc.includes("flowchart TD") && promptsSrc.includes("mermaid") && promptsSrc.includes("flowchart TD"), "Backend AI prompts must guide Mermaid diagrams");
+
+  console.log("PASS: All 11 Pack A & Pack B open-source engine (KaTeX, React Flow, Markmap, Mermaid, ts-fsrs), HTML export & mobile tests passed!");
 }
 
 runTests();

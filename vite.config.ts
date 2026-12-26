@@ -5,13 +5,36 @@ import fs from 'fs';
 import { defineConfig } from 'vite';
 
 function swVersionPlugin(currentBuildId: string) {
+  const mermaidDistSrc = path.resolve(__dirname, 'node_modules/mermaid/dist/mermaid.min.js');
   return {
     name: 'sw-version-plugin',
+    configureServer(server: any) {
+      server.middlewares.use('/vendor/mermaid.min.js', (_req: any, res: any, next: any) => {
+        if (fs.existsSync(mermaidDistSrc)) {
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          fs.createReadStream(mermaidDistSrc).pipe(res);
+          return;
+        }
+        next();
+      });
+    },
     closeBundle() {
-      // 1. Extraire automatiquement les assets critiques (JS/CSS/polices) de dist/index.html
-      // pour que le Service Worker les pré-cache DÈS l'installation -> ouverture 100 % hors-ligne garantie !
+      // 0. Copier le moteur pré-compilé officiel Mermaid vers dist/vendor/mermaid.min.js (chargé à la demande, 100 % same-origin)
       const distDir = path.resolve(__dirname, 'dist');
       if (!fs.existsSync(distDir)) return;
+      try {
+        if (fs.existsSync(mermaidDistSrc)) {
+          const vendorDir = path.resolve(distDir, 'vendor');
+          if (!fs.existsSync(vendorDir)) fs.mkdirSync(vendorDir, { recursive: true });
+          fs.copyFileSync(mermaidDistSrc, path.resolve(vendorDir, 'mermaid.min.js'));
+        }
+      } catch (err) {
+        console.warn('[Mermaid] Copie vendor/mermaid.min.js ignorée:', err);
+      }
+
+      // 1. Extraire automatiquement les assets critiques (JS/CSS/polices) de dist/index.html
+      // pour que le Service Worker les pré-cache DÈS l'installation -> ouverture 100 % hors-ligne garantie !
       const indexHtmlPath = path.resolve(distDir, 'index.html');
       const precacheBundleAssets = new Set<string>();
 
@@ -41,8 +64,8 @@ function swVersionPlugin(currentBuildId: string) {
             } else if (/\.(js|css)$/.test(file)) {
               const fullPath = path.join(assetsDir, file);
               const sizeBytes = fs.statSync(fullPath).size;
-              // Ne PAS pré-cacher en arrière-plan sur mobile les gros moteurs à la demande (CodeMirror, xterm, Agents SDK, Silero VAD, PDF, Office, Math, Charts, Diagrams)
-              const isHeavyOnDemandVendor = /^vendor-(?:codemirror|xterm|agents|vad|pdf|office|math|charts|diagrams)-/.test(file);
+              // Ne PAS pré-cacher en arrière-plan sur mobile les gros moteurs à la demande (CodeMirror, xterm, Agents SDK, Silero VAD, PDF, Office, Math, Charts, Diagrams, Mermaid)
+              const isHeavyOnDemandVendor = /^vendor-(?:codemirror|xterm|agents|vad|pdf|office|math|charts|diagrams|mermaid)-/.test(file);
               if (!isHeavyOnDemandVendor && sizeBytes < 650 * 1024 && !precacheBundleAssets.has(`/assets/${file}`)) {
                 secondaryBundleAssets.add(`/assets/${file}`);
               }
@@ -171,6 +194,17 @@ export default defineConfig(({ command }) => {
               id.includes('node_modules/markmap-')
             ) {
               return 'vendor-diagrams';
+            }
+            if (
+              id.includes('node_modules/mermaid') ||
+              id.includes('node_modules/cytoscape') ||
+              id.includes('node_modules/dagre-d3-es') ||
+              id.includes('node_modules/elkjs') ||
+              id.includes('node_modules/khroma') ||
+              id.includes('node_modules/chevrotain') ||
+              id.includes('node_modules/langium')
+            ) {
+              return 'vendor-mermaid';
             }
             if (id.includes('node_modules/recharts') || id.includes('node_modules/d3')) {
               return 'vendor-charts';
