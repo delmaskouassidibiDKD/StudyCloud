@@ -1524,7 +1524,6 @@ export default function App() {
     setShowClearConfirmModal(false);
     setItemsToDelete(null);
   }, 'app-clear-confirm-modal');
-  useBackHandler(Boolean(activeLongPressItem), () => setActiveLongPressItem(null), 'app-long-press-menu');
   useBackHandler(Boolean(shareIncompatibleAlert), () => setShareIncompatibleAlert(null), 'app-share-incompatible-alert');
   useBackHandler(globalNotificationsModal.open, () => {
     setGlobalNotificationsModal({ open: false, section: 'all' });
@@ -1680,6 +1679,7 @@ export default function App() {
 
   const [shareToast, setShareToast] = useState(false);
   const [activeLongPressItem, setActiveLongPressItem] = useState<{ id: string; name: string; size: number; type: string; url?: string; isImage?: boolean } | null>(null);
+  useBackHandler(Boolean(activeLongPressItem), () => setActiveLongPressItem(null), 'app-long-press-menu');
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [replacingItemId, setReplacingItemId] = useState<string | null>(null);
 
