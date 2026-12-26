@@ -1038,6 +1038,36 @@ async function executeGemini20Flash(_params: any): Promise<string> {
   throw new Error("Modèle Gemini désactivé");
 }
 
+let cachedD1CfAiToken = "";
+let cachedD1CfAiTokenAt = 0;
+
+async function resolveCloudflareAiToken(env: any, db: any): Promise<string> {
+  const envTok = String((env as any)?.CF_AI_TOKEN || (env as any)?.CLOUDFLARE_API_TOKEN || "").trim();
+  if (envTok) return envTok;
+
+  const now = Date.now();
+  if (cachedD1CfAiToken && now - cachedD1CfAiTokenAt < 60_000) {
+    return cachedD1CfAiToken;
+  }
+
+  if (db) {
+    try {
+      const row: any = await db
+        .prepare("SELECT cf_ai_token FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1")
+        .first()
+        .catch(() => null);
+      const d1Tok = String(row?.cf_ai_token || "").trim();
+      if (d1Tok) {
+        cachedD1CfAiToken = d1Tok;
+        cachedD1CfAiTokenAt = now;
+        return d1Tok;
+      }
+    } catch {}
+  }
+
+  return cachedD1CfAiToken || "";
+}
+
 async function runCloudflareVisionAnalysis(params: {
   targetImage: string;
   docName?: string;
@@ -1896,7 +1926,7 @@ export default {
         }
         const safeDocumentImages = Array.isArray(body.documentImages) ? body.documentImages.slice(0, 20) : [];
         const accountId = String((env as any).CF_ACCOUNT_ID || "c80164ed977e6535efd1b67a54741ed6").trim();
-        const cfToken = String((env as any).CF_AI_TOKEN || (env as any).CLOUDFLARE_API_TOKEN || "").trim();
+        const cfToken = await resolveCloudflareAiToken(env, db);
         const result = await ingestSessionDocument({
           db,
           bucket,
@@ -2781,7 +2811,7 @@ export default {
             });
           };
           const accountId = String((env as any).CF_ACCOUNT_ID || "c80164ed977e6535efd1b67a54741ed6").trim();
-          const cfToken = String((env as any).CF_AI_TOKEN || (env as any).CLOUDFLARE_API_TOKEN || "").trim();
+          const cfToken = await resolveCloudflareAiToken(env, db);
           const skipPreExtractionForOpenRouter =
             useOpenRouterPowerPath && orGlobalCfg.enable_native_multimodal === 1;
 

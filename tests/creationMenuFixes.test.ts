@@ -346,4 +346,12 @@ test('6. Gardes statiques : LeftMenu ne purge plus l extraction à la désélect
 
   // CreationAgent DO privilégie le dernier fichier envoyé (files[files.length - 1])
   assert.ok(agentSrc.includes('files[files.length - 1]'));
+
+  // workshop-backend lit le token Cloudflare AI depuis env OU robot_rouge_global_config (D1)
+  const serverSrc = fs.readFileSync(
+    path.join(root, 'cloudflare-os', 'packages', 'workshop-backend', 'src', 'server.ts'),
+    'utf8'
+  );
+  assert.ok(serverSrc.includes('async function resolveCloudflareAiToken'));
+  assert.ok(serverSrc.includes("SELECT cf_ai_token FROM robot_rouge_global_config"));
 });
