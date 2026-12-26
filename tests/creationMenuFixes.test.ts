@@ -355,15 +355,13 @@ test('6. Gardes statiques : LeftMenu ne purge plus l extraction à la désélect
   assert.ok(serverSrc.includes('async function resolveCloudflareAiToken'));
   assert.ok(serverSrc.includes("SELECT cf_ai_token FROM robot_rouge_global_config"));
 
-  // Lot 1 Carte Mentale : dépliée par défaut jusqu'à 52 nœuds, vue Plan hiérarchique sans éjection et focus préservé
+  // Pack A Carte Mentale (Markmap) & Carte Conceptuelle (React Flow + Dagre) : dépliées par défaut + vue Plan
   const mmSrc = fs.readFileSync(path.join(root, 'src', 'components', 'ai-creations', 'CarteMentale.tsx'), 'utf8');
   const mm2Src = fs.readFileSync(
     path.join(root, 'src', 'components', 'ai-creations', 'CarteMentaleConceptuelle.tsx'),
     'utf8'
   );
-  assert.ok(mmSrc.includes('nodeList.length <= 52'));
-  assert.ok(mmSrc.includes('pendingFocusNodeIdRef'));
-  assert.ok(mmSrc.includes('scrollToOutlinePillar'));
-  assert.ok(mmSrc.includes('renderOutlinePillar'));
-  assert.ok(mm2Src.includes('pendingFocusCardIdRef'));
+  assert.ok(mmSrc.includes('useState<number>(-1)') && mmSrc.includes('initialExpandLevel: expandLevel'));
+  assert.ok(mmSrc.includes('renderOutlineNode') && mmSrc.includes('Markmap.create'));
+  assert.ok(mm2Src.includes('ReactFlowProvider') && mm2Src.includes('layoutWithDagre'));
 });

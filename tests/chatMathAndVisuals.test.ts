@@ -6,6 +6,8 @@ import {
   sampleMathFunction,
 } from "../dkd-studio-sandbox/src/safeMathEngine";
 import katex from "katex";
+import dagre from "@dagrejs/dagre";
+import { Transformer, builtInPlugins } from "markmap-lib";
 import { sanitizeAndWrapInteractiveWidget } from "../src/components/ChatVisualBlocks";
 import {
   repairCommonLatexTypos,
@@ -172,7 +174,43 @@ function runTests() {
   assert.ok(settingsSrc.includes("h-[calc(7rem+env(safe-area-inset-bottom,0px))] shrink-0 md:hidden"), "SettingsView must include explicit mobile bottom scroll spacer");
   assert.ok(userSettingsSrc.includes("fixed inset-0 md:left-64 z-50"), "UserSettingsView must use fixed full-viewport overlay on mobile so bottom buttons scroll cleanly");
 
-  console.log("PASS: All 9 math/KaTeX, HTML export, concept map, agent dispatch, exam layout, and mobile profile tests passed!");
+  // 10. Pack A open-source engines runtime & wiring tests (react-markdown + rehype-katex, @xyflow/react + dagre, markmap)
+  const mathTextSrc = fs.readFileSync(path.join(root, "src/components/MathText.tsx"), "utf8");
+  const mindMapSrc = fs.readFileSync(path.join(root, "src/components/ai-creations/CarteMentale.tsx"), "utf8");
+  assert.ok(
+    mathTextSrc.includes("react-markdown") && mathTextSrc.includes("remark-math") && mathTextSrc.includes("rehype-katex"),
+    "MathText must be powered by react-markdown + remark-math + rehype-katex"
+  );
+  assert.ok(
+    conceptSrc.includes("@xyflow/react") && conceptSrc.includes("@dagrejs/dagre"),
+    "CarteMentaleConceptuelle must be powered by @xyflow/react + @dagrejs/dagre"
+  );
+  assert.ok(
+    mindMapSrc.includes("markmap-lib") && mindMapSrc.includes("markmap-view"),
+    "CarteMentale must be powered by markmap-lib + markmap-view"
+  );
+
+  // Runtime Dagre layout check: 3 sibling nodes must receive distinct non-overlapping X positions
+  const g = new dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
+  g.setGraph({ rankdir: "TB", nodesep: 38, ranksep: 76 });
+  g.setNode("root", { width: 320, height: 80 });
+  g.setNode("c1", { width: 280, height: 120 });
+  g.setNode("c2", { width: 280, height: 120 });
+  g.setEdge("root", "c1");
+  g.setEdge("root", "c2");
+  dagre.layout(g);
+  const pRoot = g.node("root");
+  const pC1 = g.node("c1");
+  const pC2 = g.node("c2");
+  assert.ok(pC1.y > pRoot.y && pC2.y > pRoot.y, "Dagre TB must rank children below root");
+  assert.ok(Math.abs(pC1.x - pC2.x) >= 280, "Dagre must prevent horizontal overlap between sibling cards");
+
+  // Runtime Markmap Transformer check (local KaTeX plugin filtered out cleanly)
+  const mmTf = new Transformer(builtInPlugins.filter((p) => p.name !== "katex"));
+  const mmRes = mmTf.transform("# Neutre Non Raccordé\n## Tensions\n### Phase R\n## Courants");
+  assert.ok(mmRes.root && Array.isArray(mmRes.root.children) && mmRes.root.children.length === 2, "Markmap Transformer must parse hierarchical mindmap branches");
+
+  console.log("PASS: All 10 Pack A open-source engine, KaTeX, HTML export, concept/mindmap, and mobile profile tests passed!");
 }
 
 runTests();

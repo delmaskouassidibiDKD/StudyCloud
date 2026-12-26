@@ -41,8 +41,8 @@ function swVersionPlugin(currentBuildId: string) {
             } else if (/\.(js|css)$/.test(file)) {
               const fullPath = path.join(assetsDir, file);
               const sizeBytes = fs.statSync(fullPath).size;
-              // Ne PAS pré-cacher en arrière-plan sur mobile les gros moteurs à la demande (CodeMirror, xterm, Agents SDK, Silero VAD, PDF, Office, Math, Charts)
-              const isHeavyOnDemandVendor = /^vendor-(?:codemirror|xterm|agents|vad|pdf|office|math|charts)-/.test(file);
+              // Ne PAS pré-cacher en arrière-plan sur mobile les gros moteurs à la demande (CodeMirror, xterm, Agents SDK, Silero VAD, PDF, Office, Math, Charts, Diagrams)
+              const isHeavyOnDemandVendor = /^vendor-(?:codemirror|xterm|agents|vad|pdf|office|math|charts|diagrams)-/.test(file);
               if (!isHeavyOnDemandVendor && sizeBytes < 650 * 1024 && !precacheBundleAssets.has(`/assets/${file}`)) {
                 secondaryBundleAssets.add(`/assets/${file}`);
               }
@@ -165,13 +165,30 @@ export default defineConfig(({ command }) => {
             if (id.includes('node_modules/xlsx') || id.includes('node_modules/mammoth')) {
               return 'vendor-office';
             }
+            if (
+              id.includes('node_modules/@xyflow') ||
+              id.includes('node_modules/@dagrejs') ||
+              id.includes('node_modules/markmap-')
+            ) {
+              return 'vendor-diagrams';
+            }
             if (id.includes('node_modules/recharts') || id.includes('node_modules/d3')) {
               return 'vendor-charts';
             }
             if (id.includes('node_modules/@fullcalendar')) {
               return 'vendor-calendar';
             }
-            if (id.includes('node_modules/katex') || id.includes('node_modules/mathjs')) {
+            if (
+              id.includes('node_modules/katex') ||
+              id.includes('node_modules/mathjs') ||
+              id.includes('node_modules/react-markdown') ||
+              id.includes('node_modules/remark-') ||
+              id.includes('node_modules/rehype-') ||
+              id.includes('node_modules/unified') ||
+              id.includes('node_modules/micromark') ||
+              id.includes('node_modules/mdast-') ||
+              id.includes('node_modules/hast-')
+            ) {
               return 'vendor-math';
             }
             if (id.includes('node_modules/@codemirror') || id.includes('node_modules/@uiw/react-codemirror') || id.includes('node_modules/@replit/codemirror-indentation-markers') || id.includes('node_modules/@lezer')) {

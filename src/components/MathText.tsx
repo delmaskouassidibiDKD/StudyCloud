@@ -1,4 +1,8 @@
 import React, { useMemo } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import {
@@ -25,20 +29,29 @@ interface MathTextProps {
   inline?: boolean;
 }
 
+const REMARK_PLUGINS: any[] = [remarkGfm, [remarkMath, { singleDollarTextMath: true }]];
+const REHYPE_PLUGINS: any[] = [
+  [
+    rehypeKatex,
+    {
+      strict: false,
+      throwOnError: false,
+      errorColor: 'inherit',
+      output: 'htmlAndMathml',
+    },
+  ],
+];
+
 /**
- * Tentative de rendu KaTeX avec réparation automatique si la formule comporte une erreur de syntaxe mineure
+ * Tentative de rendu KaTeX direct avec réparation automatique (utilisé pour le chemin rapide mono-formule)
  */
 export function renderKaTeXSafe(mathExpr: string, displayMode: boolean): string | null {
   let trimmed = repairCommonLatexTypos(mathExpr.trim(), true);
   if (!trimmed) return '';
 
-  // 1. Éliminer impérativement tout dollar résiduel '$' qui se serait glissé À L'INTÉRIEUR de l'expression mathématique
   trimmed = trimmed.replace(/(?<!\\)\$/g, '').trim();
-
-  // 2. Forcer \dfrac pour que la barre horizontale soit toujours bien nette
   trimmed = trimmed.replace(/\\frac\b/g, '\\dfrac');
 
-  // 3. Réparation de l'équilibre des accolades { ... }
   let openBraces = (trimmed.match(/\{/g) || []).length;
   let closeBraces = (trimmed.match(/\}/g) || []).length;
   while (closeBraces > openBraces && trimmed.endsWith('}')) {
@@ -73,6 +86,106 @@ export function renderKaTeXSafe(mathExpr: string, displayMode: boolean): string 
   }
 }
 
+function isSafeHref(href?: string): boolean {
+  if (!href) return false;
+  const trimmed = href.trim().toLowerCase();
+  return trimmed.startsWith('https://') || trimmed.startsWith('http://') || trimmed.startsWith('mailto:') || trimmed.startsWith('#');
+}
+
+/**
+ * Prépare le texte pour remark-math :
+ * - Répare les corruptions LaTeX/JSON via sanitizeLatexInput
+ * - Évite que remark-math ne parse une phrase de prose entourée par erreur de $...$
+ * - Promote \frac -> \dfrac dans les expressions mathématiques pour une lisibilité scolaire optimale
+ */
+function prepareMarkdownForAst(sourceText: string, inline: boolean): string {
+  const sanitized = sanitizeLatexInput(sourceText, inline);
+  return sanitized.replace(/(\$\$[\s\S]+?\$\$|\$[^\$\n\r]+?\$)/g, (block) => {
+    const isDisplay = block.startsWith('$$') && block.endsWith('$$') && block.length > 4;
+    const inner = (isDisplay ? block.slice(2, -2) : block.slice(1, -1)).trim();
+    if (!inner) return '';
+    if (!isDisplay && containsNaturalLanguageProse(inner)) {
+      const splitIdx = inner.search(/[:=]\s*\\?[a-zA-Z0-9]/);
+      if (splitIdx > 0) {
+        const prosePart = inner.slice(0, splitIdx + 1);
+        const formulaPart = inner.slice(splitIdx + 1).trim().replace(/\\frac\b/g, '\\dfrac');
+        return `${prosePart} $${formulaPart}$`;
+      }
+      return inner;
+    }
+    const normalized = inner.replace(/\\frac\b/g, '\\dfrac');
+    return isDisplay ? (inline ? `$${normalized}$` : `\n\n$$\n${normalized}\n$$\n\n`) : `$${normalized}$`;
+  });
+}
+
+const INLINE_MD_COMPONENTS: Record<string, React.ComponentType<any>> = {
+  p: ({ children }) => <>{children}</>,
+  div: ({ children }) => <span>{children}</span>,
+  strong: ({ children }) => <strong className="font-bold text-inherit">{children}</strong>,
+  em: ({ children }) => <em className="italic text-inherit">{children}</em>,
+  code: ({ children }) => (
+    <code className="px-1 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-[0.9em]">{children}</code>
+  ),
+  a: ({ href, children }) =>
+    isSafeHref(href) ? (
+      <a href={href} target="_blank" rel="noopener noreferrer" className="underline decoration-orange-500/70 hover:text-orange-400">
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
+};
+
+const BLOCK_MD_COMPONENTS: Record<string, React.ComponentType<any>> = {
+  p: ({ children }) => <p className="my-1.5 first:mt-0 last:mb-0 leading-relaxed break-words">{children}</p>,
+  strong: ({ children }) => <strong className="font-bold text-inherit">{children}</strong>,
+  em: ({ children }) => <em className="italic text-inherit">{children}</em>,
+  ul: ({ children }) => <ul className="my-2 pl-5 list-disc space-y-1">{children}</ul>,
+  ol: ({ children }) => <ol className="my-2 pl-5 list-decimal space-y-1">{children}</ol>,
+  li: ({ children }) => <li className="leading-relaxed break-words">{children}</li>,
+  blockquote: ({ children }) => (
+    <blockquote className="my-2 pl-3 border-l-2 border-orange-500/80 opacity-90 italic">{children}</blockquote>
+  ),
+  code: ({ className, children }) => {
+    const isBlock = Boolean(className && /language-/.test(className));
+    if (isBlock) {
+      return (
+        <pre className="my-2 p-3 rounded-lg bg-slate-950/90 text-slate-100 border border-slate-700/80 overflow-x-auto text-xs font-mono leading-relaxed">
+          <code>{children}</code>
+        </pre>
+      );
+    }
+    return (
+      <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-[0.88em]">{children}</code>
+    );
+  },
+  table: ({ children }) => (
+    <div className="my-2.5 w-full overflow-x-auto rounded-lg border border-stone-300/80 dark:border-slate-700/80">
+      <table className="w-full text-left border-collapse text-xs sm:text-sm">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => (
+    <thead className="bg-stone-100/90 dark:bg-slate-800/80 font-bold border-b border-stone-300 dark:border-slate-700">
+      {children}
+    </thead>
+  ),
+  th: ({ children }) => <th className="px-3 py-2 border-r last:border-r-0 border-stone-200 dark:border-slate-700/70">{children}</th>,
+  td: ({ children }) => (
+    <td className="px-3 py-1.5 border-t border-r last:border-r-0 border-stone-200 dark:border-slate-700/60 align-top">
+      {children}
+    </td>
+  ),
+  hr: () => <hr className="my-3 border-stone-300/70 dark:border-slate-700/70" />,
+  a: ({ href, children }) =>
+    isSafeHref(href) ? (
+      <a href={href} target="_blank" rel="noopener noreferrer" className="underline decoration-orange-500/70 hover:text-orange-400">
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
+};
+
 export const MathText: React.FC<MathTextProps> = ({
   text,
   content,
@@ -81,121 +194,56 @@ export const MathText: React.FC<MathTextProps> = ({
 }) => {
   const sourceText = text ?? content ?? '';
 
-  const renderedContent = useMemo(() => {
+  const fastPureMath = useMemo(() => {
     if (!sourceText || typeof sourceText !== 'string') return null;
-
     const trimmed = sourceText.trim();
-
-    if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) {
-      const pureMath = trimmed.slice(2, -2).trim();
-      const isBlock = !inline;
-      const html = renderKaTeXSafe(pureMath, isBlock);
-      if (html) {
-        return (
-          <span
-            className={isBlock ? "my-3 block overflow-x-auto custom-scrollbar text-center py-1 select-text text-[1.18em]" : "inline-math mx-1.5 inline-block align-middle select-text text-[1.12em]"}
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
-        );
-      }
+    if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4 && !trimmed.slice(2, -2).includes('$$')) {
+      const html = renderKaTeXSafe(trimmed.slice(2, -2), !inline);
+      if (html) return { html, isBlock: !inline };
     }
-
     if (trimmed.startsWith('$') && trimmed.endsWith('$') && trimmed.length > 2 && !trimmed.slice(1, -1).includes('$')) {
-      const pureMath = trimmed.slice(1, -1).trim();
-      const html = renderKaTeXSafe(pureMath, false);
-      if (html) {
-        return (
-          <span
-            className="inline-math mx-1.5 inline-block align-middle select-text text-[1.12em]"
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
-        );
-      }
+      const html = renderKaTeXSafe(trimmed.slice(1, -1), false);
+      if (html) return { html, isBlock: false };
     }
-
-    const sanitized = sanitizeLatexInput(sourceText, inline);
-    const regex = /(\$\$[\s\S]+?\$\$|\$[^\$\n\r]+?\$)/g;
-    const parts = sanitized.split(regex);
-
-    return parts.map((part, idx) => {
-      if (part.startsWith('$$') && part.endsWith('$$') && part.length > 4) {
-        const math = part.slice(2, -2).trim();
-        const isBlock = !inline;
-        const html = renderKaTeXSafe(math, isBlock);
-        if (html) {
-          return (
-            <span
-              key={idx}
-              className={isBlock ? "my-3 block overflow-x-auto custom-scrollbar text-center py-1 select-text text-[1.15em]" : "inline-math mx-1.5 inline-block align-middle select-text text-[1.12em]"}
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
-          );
-        }
-        return <span key={idx} className="font-semibold text-inherit select-text">{latexToReadableUnicode(math)}</span>;
-      }
-
-      if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
-        const math = part.slice(1, -1).trim();
-
-        if (containsNaturalLanguageProse(math)) {
-          const splitIdx = math.search(/[:=]\s*\\?[a-zA-Z0-9]/);
-          if (splitIdx > 0) {
-            const prosePart = math.slice(0, splitIdx + 1);
-            const formulaPart = math.slice(splitIdx + 1).trim();
-            const formulaHtml = renderKaTeXSafe(formulaPart, false);
-            return (
-              <span key={idx}>
-                <span>{prosePart} </span>
-                {formulaHtml ? (
-                  <span
-                    className="inline-math mx-1.5 inline-block align-middle select-text text-[1.12em]"
-                    dangerouslySetInnerHTML={{ __html: formulaHtml }}
-                  />
-                ) : (
-                  <span className="font-mono text-inherit opacity-85">{formulaPart}</span>
-                )}
-              </span>
-            );
-          }
-          return <span key={idx}> {math} </span>;
-        }
-
-        const html = renderKaTeXSafe(math, false);
-        if (html) {
-          return (
-            <span
-              key={idx}
-              className="inline-math mx-1.5 inline-block align-middle select-text text-[1.12em]"
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
-          );
-        }
-        return <span key={idx} className="font-mono text-inherit opacity-85">{part}</span>;
-      }
-
-      const subParts = part.split(/(\*\*[^*]+\*\*)/g);
-      return (
-        <span key={idx}>
-          {subParts.map((sub, sIdx) => {
-            if (sub.startsWith('**') && sub.endsWith('**') && sub.length > 4) {
-              return (
-                <strong key={sIdx} className="font-bold text-inherit">
-                  {sub.slice(2, -2)}
-                </strong>
-              );
-            }
-            return sub;
-          })}
-        </span>
-      );
-    });
+    return null;
   }, [sourceText, inline]);
 
-  if (inline) {
-    return <span className={className}>{renderedContent}</span>;
+  const preparedMarkdown = useMemo(() => {
+    if (!sourceText || typeof sourceText !== 'string' || fastPureMath) return '';
+    return prepareMarkdownForAst(sourceText, inline);
+  }, [sourceText, inline, fastPureMath]);
+
+  if (!sourceText || typeof sourceText !== 'string') return null;
+
+  if (fastPureMath) {
+    const innerSpan = (
+      <span
+        className={
+          fastPureMath.isBlock
+            ? 'my-3 block overflow-x-auto custom-scrollbar text-center py-1 select-text text-[1.15em]'
+            : 'inline-math mx-1 inline-block align-middle select-text text-[1.1em]'
+        }
+        dangerouslySetInnerHTML={{ __html: fastPureMath.html }}
+      />
+    );
+    return inline ? <span className={className}>{innerSpan}</span> : <div className={className}>{innerSpan}</div>;
   }
 
-  return <div className={className}>{renderedContent}</div>;
+  const mdTree = (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      components={inline ? INLINE_MD_COMPONENTS : BLOCK_MD_COMPONENTS}
+    >
+      {preparedMarkdown}
+    </ReactMarkdown>
+  );
+
+  if (inline) {
+    return <span className={`studycloud-math-inline ${className}`}>{mdTree}</span>;
+  }
+
+  return <div className={`studycloud-math-block select-text ${className}`}>{mdTree}</div>;
 };
 
 export const MathRenderer: React.FC<MathTextProps> = (props) => {

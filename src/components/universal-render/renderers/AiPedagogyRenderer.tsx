@@ -5,13 +5,21 @@ import QuestionnaireTest from '../../ai-creations/QuestionnaireTest';
 import VraiOuFaux from '../../ai-creations/VraiOuFaux';
 import VraiOuFauxTest from '../../ai-creations/VraiOuFauxTest';
 import Resume from '../../ai-creations/Resume';
-import CarteMentale from '../../ai-creations/CarteMentale';
-import CarteMentaleConceptuelle from '../../ai-creations/CarteMentaleConceptuelle';
 import CarteMemoire from '../../ai-creations/CarteMemoire';
 import PdfCreation from '../../ai-creations/Pdf';
 import Infographie from '../../ai-creations/Infographie';
 import ExercicesEcrits from '../../ai-creations/ExercicesEcrits';
 import DevoirComplet from '../../ai-creations/DevoirComplet';
+
+const CarteMentale = React.lazy(() => import('../../ai-creations/CarteMentale'));
+const CarteMentaleConceptuelle = React.lazy(() => import('../../ai-creations/CarteMentaleConceptuelle'));
+
+const DiagramLoadingFallback: React.FC = () => (
+  <div className="w-full h-full min-h-[360px] flex flex-col items-center justify-center gap-3 bg-[#0D1017] text-slate-300 p-6">
+    <Loader2 className="w-6 h-6 animate-spin text-orange-500" />
+    <span className="text-xs font-medium tracking-wide">Chargement du moteur interactif…</span>
+  </div>
+);
 
 interface AiPedagogyRendererProps {
   type: string;
@@ -106,7 +114,9 @@ export function AiPedagogyRenderer({ type, data, title, sourceFileName }: AiPeda
 
   return (
     <div className="w-full h-full overflow-y-auto custom-scrollbar">
-      {renderComponent()}
+      <React.Suspense fallback={<DiagramLoadingFallback />}>
+        {renderComponent()}
+      </React.Suspense>
     </div>
   );
 }
