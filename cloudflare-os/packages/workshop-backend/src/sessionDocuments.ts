@@ -77,11 +77,18 @@ export interface IngestSessionDocumentParams {
   onR2Stored?: (storedBytes: number) => Promise<void>;
 }
 
+export interface SessionIngestModelCall {
+  modelId: string;
+  promptTokens: number;
+  completionTokens: number;
+}
+
 export interface SessionIngestAiUsage {
   visionCalls: number;
   whisperCalls: number;
   promptTokens: number;
   completionTokens: number;
+  modelCalls: SessionIngestModelCall[];
 }
 
 export interface IngestSessionDocumentResult {
@@ -314,10 +321,10 @@ async function runSessionVisionOcr(params: {
   mimeType?: string;
   cfAccountId: string;
   cfToken: string;
-}): Promise<{ text: string; promptTokens: number; completionTokens: number }> {
+}): Promise<{ text: string; modelId: string; promptTokens: number; completionTokens: number }> {
   const { targetImage, docName, mimeType, cfAccountId, cfToken } = params;
   if (!targetImage || targetImage.length < 50 || !cfAccountId || !cfToken) {
-    return { text: "", promptTokens: 0, completionTokens: 0 };
+    return { text: "", modelId: "", promptTokens: 0, completionTokens: 0 };
   }
 
   const cleanB64 = targetImage.includes("base64,")
@@ -380,7 +387,7 @@ Ne rajoute aucun commentaire méta et n'invente rien qui ne soit visible.`;
           if (text.length >= 15 && !isInvalidOcrRefusal(text)) {
             const pTok = Math.max(1200, Number(data?.usage?.prompt_tokens || 0));
             const cTok = Math.max(Math.ceil(text.length / 3.8), Number(data?.usage?.completion_tokens || 0));
-            return { text, promptTokens: pTok, completionTokens: cTok };
+            return { text, modelId: step.model, promptTokens: pTok, completionTokens: cTok };
           }
         }
       } finally {
@@ -390,7 +397,7 @@ Ne rajoute aucun commentaire méta et n'invente rien qui ne soit visible.`;
       // Essaie le modèle vision de secours
     }
   }
-  return { text: "", promptTokens: 0, completionTokens: 0 };
+  return { text: "", modelId: "", promptTokens: 0, completionTokens: 0 };
 }
 
 function rowToMeta(row: any): SessionDocumentMeta {
@@ -458,6 +465,7 @@ export async function ingestSessionDocument(
     whisperCalls: 0,
     promptTokens: 0,
     completionTokens: 0,
+    modelCalls: [],
   };
   let aiBlockedByCredits = false;
 
@@ -616,9 +624,15 @@ export async function ingestSessionDocument(
           transcript = String(wRes?.content || "").trim();
         }
         if (transcript && transcript.length >= 10 && !isInvalidOcrRefusal(transcript)) {
+          const wComp = Math.max(50, Math.ceil(transcript.length / 3.8));
           aiUsage.whisperCalls += 1;
           aiUsage.promptTokens += 600;
-          aiUsage.completionTokens += Math.max(50, Math.ceil(transcript.length / 3.8));
+          aiUsage.completionTokens += wComp;
+          aiUsage.modelCalls.push({
+            modelId: "@cf/openai/whisper-large-v3-turbo",
+            promptTokens: 600,
+            completionTokens: wComp,
+          });
           parts.push(`[TRANSCRIPTION AUDIO — ${cleanFileName}]\n${transcript}`);
         }
       } catch (wErr) {
@@ -632,9 +646,15 @@ export async function ingestSessionDocument(
     if (visionRunner) {
       const out = String(await visionRunner({ targetImage: targetImg, docName: label, mimeType: imgMime })).trim();
       if (out && !isInvalidOcrRefusal(out)) {
+        const cTok = Math.max(50, Math.ceil(out.length / 3.8));
         aiUsage.visionCalls += 1;
         aiUsage.promptTokens += 1200;
-        aiUsage.completionTokens += Math.max(50, Math.ceil(out.length / 3.8));
+        aiUsage.completionTokens += cTok;
+        aiUsage.modelCalls.push({
+          modelId: OPTION_B_MODELS.FALLBACK_MULTIMODAL,
+          promptTokens: 1200,
+          completionTokens: cTok,
+        });
         return out;
       }
       return "";
@@ -650,6 +670,11 @@ export async function ingestSessionDocument(
       aiUsage.visionCalls += 1;
       aiUsage.promptTokens += vRes.promptTokens;
       aiUsage.completionTokens += vRes.completionTokens;
+      aiUsage.modelCalls.push({
+        modelId: vRes.modelId || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
+        promptTokens: vRes.promptTokens,
+        completionTokens: vRes.completionTokens,
+      });
     }
     return vRes.text;
   };

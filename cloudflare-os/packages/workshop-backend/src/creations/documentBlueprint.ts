@@ -99,11 +99,18 @@ function computeFastDocHash(docName: string, docContent: string): string {
   return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}_${docContent.length}`;
 }
 
+export interface BlueprintModelCallUsage {
+  modelId: string;
+  promptTokens: number;
+  completionTokens: number;
+}
+
 export interface DocumentBlueprintUsage {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
   apiCalls: number;
+  modelCalls: BlueprintModelCallUsage[];
 }
 
 const ZERO_BLUEPRINT_USAGE: DocumentBlueprintUsage = {
@@ -111,6 +118,7 @@ const ZERO_BLUEPRINT_USAGE: DocumentBlueprintUsage = {
   completionTokens: 0,
   totalTokens: 0,
   apiCalls: 0,
+  modelCalls: [],
 };
 
 /**
@@ -186,8 +194,9 @@ export async function getOrCreateDocumentBlueprint(params: {
     completionTokens: 0,
     totalTokens: 0,
     apiCalls: 0,
+    modelCalls: [],
   };
-  const recordCallUsage = (data: any, fallbackPromptChars: number, fallbackOutChars: number) => {
+  const recordCallUsage = (modelId: string, data: any, fallbackPromptChars: number, fallbackOutChars: number) => {
     const pTok = Math.max(
       Number(data?.usage?.prompt_tokens || 0),
       Math.ceil(Math.max(1, fallbackPromptChars) / 3.8)
@@ -201,6 +210,7 @@ export async function getOrCreateDocumentBlueprint(params: {
     usageAcc.completionTokens += cTok;
     usageAcc.totalTokens += tTok;
     usageAcc.apiCalls += 1;
+    usageAcc.modelCalls.push({ modelId, promptTokens: pTok, completionTokens: cTok });
   };
 
   // 2. Extraction profonde ultra-rapide (calibrée sur benchmark live Cloudflare Workers AI) :
@@ -267,7 +277,7 @@ export async function getOrCreateDocumentBlueprint(params: {
             if (!res.ok) return "";
             const data: any = await res.json();
             const digest = String(data?.choices?.[0]?.message?.content || "").trim();
-            recordCallUsage(data, batch.text.length + 500, digest.length);
+            recordCallUsage(mapModel, data, batch.text.length + 500, digest.length);
             return digest ? `=== SYNTHÈSE COMPLÈTE LOT ${batch.batchIndex}/${batches.length} (${batch.pageRangeLabel}) ===\n${digest}` : "";
           } catch {
             clearTimeout(timer);
@@ -358,7 +368,7 @@ SCHÉMA JSON EXACT :
       if (!res.ok) continue;
       const data: any = await res.json();
       const raw = data?.choices?.[0]?.message?.content || "";
-      recordCallUsage(data, systemPrompt.length + userMsg.length, String(raw).length);
+      recordCallUsage(model, data, systemPrompt.length + userMsg.length, String(raw).length);
       const parsed = safeJsonParse(raw);
 
       if (

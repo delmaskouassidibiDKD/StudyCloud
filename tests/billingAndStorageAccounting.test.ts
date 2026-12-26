@@ -118,10 +118,15 @@ async function runTests() {
   assert.ok(agentSrc.includes("checkUserStudyCloudStorageQuota(this.env.DB, ownerUserId, incomingBytes)"), "CreationAgent must check storage quota before R2 visual put");
   assert.ok(agentSrc.includes("creation_vision_ocr"), "CreationAgent.upsertFile must reserve/settle AI credits for Vision OCR");
   assert.ok(agentSrc.includes("decrementUserR2StorageDelta"), "CreationAgent must decrement storage quota on visual deletion");
+  assert.ok(agentSrc.includes("computeDynamicVisionCredits"), "CreationAgent must compute Vision credits dynamically from D1 rules");
+  assert.ok(!agentSrc.includes("extraToolCredits += 0.35"), "CreationAgent must not hardcode 0.35 credit for visual inspection");
   assert.ok(bpSrc.includes("usageAcc.promptTokens +="), "Blueprint Map-Reduce must accumulate real tokens");
-  assert.ok(serverSrc.includes("auxAiUsage.blueprintTokens"), "server.ts must include Blueprint Map-Reduce tokens in user credit billing");
-  assert.ok(serverSrc.includes("visionFloorCredits"), "server.ts must bill Vision calls to user credits");
+  assert.ok(bpSrc.includes("usageAcc.modelCalls.push"), "Blueprint Map-Reduce must track per-model calls for D1 pricing");
+  assert.ok(serverSrc.includes("computeAuxAiCreditsFromD1"), "server.ts must price Vision/Whisper/Map-Reduce strictly from D1 rules");
+  assert.ok(serverSrc.includes("nativeR2VisualImagesForOpenRouter"), "server.ts must pass R2 visuals natively to multimodal OpenRouter models");
+  assert.ok(serverSrc.includes("needsBlueprintForOpenRouter"), "server.ts must support Map-Reduce on huge docs for OpenRouter");
   assert.ok(serverSrc.includes("authorizeIngestAiCost"), "server.ts session ingest must gate Whisper/Vision behind atomic credit reservation");
+  assert.ok(paidImgRes.aiUsage && paidImgRes.aiUsage.modelCalls.length === 1, "sessionDocuments must record modelCalls for D1 pricing");
 
   console.log("PASS: All 5 billing, storage quota & isolation accounting tests passed!");
 }

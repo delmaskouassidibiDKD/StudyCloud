@@ -1072,12 +1072,19 @@ async function resolveCloudflareAiToken(env: any, db: any): Promise<string> {
   return cachedD1CfAiToken || "";
 }
 
+interface AuxAiModelCall {
+  modelId: string;
+  promptTokens: number;
+  completionTokens: number;
+}
+
 interface AuxAiUsageTracker {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
   visionCalls: number;
   blueprintTokens?: number;
+  modelCalls: AuxAiModelCall[];
 }
 
 function formatWorkshopStorageBytes(bytes: number): string {
@@ -1366,6 +1373,11 @@ Donne une observation fidèle et exhaustive sans inventer.`;
                 params.usageOut.completionTokens += cTok;
                 params.usageOut.totalTokens += Math.max(Number(visionData?.usage?.total_tokens || 0), pTok + cTok);
                 params.usageOut.visionCalls += 1;
+                params.usageOut.modelCalls.push({
+                  modelId: step.model,
+                  promptTokens: pTok,
+                  completionTokens: cTok,
+                });
               }
               return stripAiReasoningScratchpad(cleanTechnicalMediaJargon(visionText));
             }
@@ -1617,6 +1629,96 @@ export default {
       } catch {
         return null;
       }
+    }
+
+    /**
+     * Calcule le coût exact en crédits IA des appels auxiliaires (Vision, Whisper, Blueprint Map-Reduce)
+     * UNIQUEMENT à partir des tarifs définis par l'administrateur dans D1 :
+     *   1. `ai_app_model_assignments` (`creation-ia` / `assistant-delmas`)
+     *   2. `robot_rouge_models` (règle du modèle Workers AI exact)
+     *   3. `ai_billing_config` (tarif global D1 de repli)
+     * Zéro tarif fixe codé en dur.
+     */
+    async function computeAuxAiCreditsFromD1(
+      db: D1Database | null,
+      modelCalls: AuxAiModelCall[],
+      globalBillingCfg?: { tokens_per_credit?: number; min_deduction_credit?: number } | null
+    ): Promise<number> {
+      if (!Array.isArray(modelCalls) || modelCalls.length === 0) return 0;
+      const cfg = globalBillingCfg || (db ? await getAiBillingConfig(db).catch(() => null) : null);
+      const globalTpc = Math.max(1, Number(cfg?.tokens_per_credit || 1000));
+      const globalMin = Math.max(0.01, Number((cfg as any)?.min_deduction_credit || 0.01));
+
+      let totalCredits = 0;
+      const ruleCache = new Map<string, any>();
+
+      for (const call of modelCalls) {
+        const mid = String(call.modelId || "").trim();
+        const pTok = Math.max(0, Number(call.promptTokens || 0));
+        const cTok = Math.max(0, Number(call.completionTokens || 0));
+        if (pTok + cTok <= 0 && !mid) continue;
+
+        let resolvedRule = ruleCache.get(mid);
+        if (resolvedRule === undefined) {
+          const [wRule, appAssign]: any[] = db && mid
+            ? await Promise.all([
+                getWorkersAiModelBillingRule(db, mid),
+                db
+                  .prepare(
+                    `SELECT custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits
+                     FROM ai_app_model_assignments
+                     WHERE app_id IN ('creation-ia', 'assistant-delmas') AND model_id = ?
+                     ORDER BY CASE app_id WHEN 'creation-ia' THEN 0 ELSE 1 END
+                     LIMIT 1`
+                  )
+                  .bind(mid)
+                  .first()
+                  .catch(() => null),
+              ])
+            : [null, null];
+
+          const merged = {
+            billing_mode: String(appAssign?.custom_billing_mode || wRule?.billing_mode || "sum_tokens").trim(),
+            tokens_per_credit:
+              Number(appAssign?.custom_tokens_per_credit) >= 1
+                ? Number(appAssign.custom_tokens_per_credit)
+                : wRule && wRule.tokens_per_credit > 0
+                ? wRule.tokens_per_credit
+                : globalTpc,
+            input_token_weight: wRule ? wRule.input_token_weight : 1.0,
+            output_token_weight: wRule ? wRule.output_token_weight : 1.0,
+            min_credits_per_call:
+              Number(appAssign?.custom_min_credits) > 0
+                ? Number(appAssign.custom_min_credits)
+                : wRule
+                ? wRule.min_credits_per_call
+                : globalMin,
+            fixed_credits_per_call:
+              Number(appAssign?.custom_fixed_credits) > 0
+                ? Number(appAssign.custom_fixed_credits)
+                : wRule
+                ? wRule.fixed_credits_per_call
+                : 0,
+          };
+          ruleCache.set(mid, merged);
+          resolvedRule = merged;
+        }
+
+        const tpc = Math.max(1, Number(resolvedRule.tokens_per_credit || globalTpc));
+        const minCr = Math.max(0.01, Number(resolvedRule.min_credits_per_call || globalMin));
+        let callCr = 0;
+        if (resolvedRule.billing_mode === "fixed_per_call" && resolvedRule.fixed_credits_per_call > 0) {
+          callCr = Math.max(minCr, Number(resolvedRule.fixed_credits_per_call));
+        } else if (resolvedRule.billing_mode === "weighted_tokens") {
+          const weighted = pTok * resolvedRule.input_token_weight + cTok * resolvedRule.output_token_weight;
+          callCr = Math.max(minCr, weighted / tpc);
+        } else {
+          callCr = Math.max(minCr, (pTok + cTok) / tpc);
+        }
+        totalCredits += callCr;
+      }
+
+      return Number(totalCredits.toFixed(2));
     }
 
     async function getUserAiCredits(db: D1Database | null, userId: string, config: any) {
@@ -2196,20 +2298,21 @@ export default {
           const cTok = Number(result.aiUsage?.completionTokens || 0);
           if (result.success && vCalls + wCalls > 0) {
             const totalTok = pTok + cTok;
-            const actualCost = Number(
-              Math.max(vCalls * 0.25 + wCalls * 0.15, totalTok / 1500).toFixed(2)
-            );
+            const d1Calls: AuxAiModelCall[] = Array.isArray(result.aiUsage?.modelCalls) && result.aiUsage!.modelCalls.length > 0
+              ? result.aiUsage!.modelCalls
+              : [{ modelId: vCalls > 0 ? OPTION_B_MODELS.FALLBACK_MULTIMODAL : "@cf/openai/whisper-large-v3-turbo", promptTokens: pTok, completionTokens: cTok }];
+            const actualCost = await computeAuxAiCreditsFromD1(db, d1Calls);
             const settled = await settleCreditReservation({
               db,
               reservation: ingestReservation,
-              actualCredits: actualCost,
+              actualCredits: Math.max(0.01, actualCost),
               totalTokens: totalTok,
               promptTokens: pTok,
               completionTokens: cTok,
               actionType: vCalls > 0 ? "session_ingest_vision" : "session_ingest_whisper",
               modelLabel: vCalls > 0 ? "Agent Delmas Vision" : "Agent Delmas Whisper",
             }).catch(() => null);
-            ingestCreditsDeducted = settled?.actualCredits ?? actualCost;
+            ingestCreditsDeducted = settled?.actualCredits ?? Math.max(0.01, actualCost);
             if (settled) ingestRemainingCredits = settled.remainingCredits;
           } else {
             await refundCreditReservation(
@@ -3104,6 +3207,7 @@ export default {
             totalTokens: 0,
             visionCalls: 0,
             blueprintTokens: 0,
+            modelCalls: [],
           };
 
           // En Mode Puissant multimodal natif (ex: Gemini 4 Neon), on court-circuite Whisper & Llama Vision
@@ -3124,6 +3228,11 @@ export default {
                 auxAiUsage.promptTokens += 600;
                 auxAiUsage.completionTokens += wComp;
                 auxAiUsage.totalTokens += 600 + wComp;
+                auxAiUsage.modelCalls.push({
+                  modelId: "@cf/openai/whisper-large-v3-turbo",
+                  promptTokens: 600,
+                  completionTokens: wComp,
+                });
               }
             } catch (wErr) {
               logger.warn("Whisper audio transcription failed", { event: "whisper_error", error: wErr });
@@ -3484,15 +3593,24 @@ ${combinedTeacherFileContent}
           const parsedSourceSections = parseDocumentIntoSections(combinedSourceForRouting, docName);
           const userScopeFocus = extractUserScopeFocus(effectivePrompt, parsedSourceSections, 36_000);
 
-          // Yeux visuels à la demande pour les Agents de Création (lecture R2 strictement isolée par compte propriétaire)
+          // Yeux visuels à la demande pour les Agents de Création (lecture R2 strictement isolée par compte propriétaire) :
+          // - Si un modèle OpenRouter multimodal natif est actif -> on lui transmet directement les vraies images R2 (0 perte OCR, facturation OpenRouter D1).
+          // - Sinon -> analyse visuelle Workers AI facturée selon les règles D1 du modèle Vision.
+          const nativeR2VisualImagesForOpenRouter: Array<{ base64: string; mimeType?: string; name?: string }> = [];
+          const canPassR2VisualsNativelyToOpenRouter = Boolean(
+            useOpenRouterPowerPath &&
+              orModelCfg &&
+              orGlobalCfg.enable_native_multimodal === 1 &&
+              appModelDirectFileMode &&
+              orModelCfg.supports_vision !== 0
+          );
           if (
             isAgentCreationTask &&
             !isTeacherGradebook &&
             !isSellerCenter &&
             userScopeFocus.wantsVisualInspection &&
             !extractedVisionReport &&
-            cfToken &&
-            accountId &&
+            (canPassR2VisualsNativelyToOpenRouter || (cfToken && accountId)) &&
             userId &&
             userId !== "default-user" &&
             convId
@@ -3509,12 +3627,13 @@ ${combinedTeacherFileContent}
                   : [];
                 if (visualObjs.length > 0) {
                   const reqPage = userScopeFocus.requestedVisualPageNumber;
+                  const maxVisuals = canPassR2VisualsNativelyToOpenRouter ? 3 : 2;
                   const chosenObjs = reqPage
                     ? [
                         ...visualObjs.filter((o: any) => String(o?.customMetadata?.pageNumber || "") === String(reqPage)),
-                        ...visualObjs.slice(0, 2),
-                      ].slice(0, 2)
-                    : visualObjs.slice(0, 2);
+                        ...visualObjs.slice(0, maxVisuals),
+                      ].slice(0, maxVisuals)
+                    : visualObjs.slice(0, maxVisuals);
                   const seenKeys = new Set<string>();
                   const visualDescs: string[] = [];
                   for (const vo of chosenObjs) {
@@ -3530,16 +3649,24 @@ ${combinedTeacherFileContent}
                     const vMime = obj.httpMetadata?.contentType || "image/jpeg";
                     const vB64 = `data:${vMime};base64,${btoa(bin)}`;
                     const pageTag = vo.customMetadata?.pageNumber ? `Page/Diapo ${vo.customMetadata.pageNumber}` : "Schéma";
-                    const rep = await runCloudflareVisionAnalysis({
-                      targetImage: vB64,
-                      docName: `${docName || "Document"} (${pageTag})`,
-                      mimeType: vMime,
-                      assistantContext,
-                      cfToken,
-                      accountId,
-                      usageOut: auxAiUsage,
-                    });
-                    if (rep) visualDescs.push(`[👁️ SCHÉMA ANALYSÉ — ${pageTag}]\n${rep}`);
+                    if (canPassR2VisualsNativelyToOpenRouter) {
+                      nativeR2VisualImagesForOpenRouter.push({
+                        base64: vB64,
+                        mimeType: vMime,
+                        name: `${docName || "Document"} (${pageTag})`,
+                      });
+                    } else if (cfToken && accountId) {
+                      const rep = await runCloudflareVisionAnalysis({
+                        targetImage: vB64,
+                        docName: `${docName || "Document"} (${pageTag})`,
+                        mimeType: vMime,
+                        assistantContext,
+                        cfToken,
+                        accountId,
+                        usageOut: auxAiUsage,
+                      });
+                      if (rep) visualDescs.push(`[👁️ SCHÉMA ANALYSÉ — ${pageTag}]\n${rep}`);
+                    }
                   }
                   if (visualDescs.length > 0) {
                     extractedVisionReport = visualDescs.join("\n\n");
@@ -3648,20 +3775,35 @@ ${combinedTeacherFileContent}
           let resolvedBlueprint: DocumentBlueprint | null = null;
 
           // Pipeline Création Profonde (Étape 1 Blueprint D1 + Routeur Option B) pour le Menu de Création
-          if (isAgentCreationTask && !isTeacherGradebook && !isSellerCenter && !useOpenRouterPowerPath) {
-            const creationRoute = routeAgentDelmasModel({
-              roleConfig: delmasRoleConfig,
-              userPrompt: effectivePrompt,
-              docName,
-              docContent: combinedSourceForRouting,
-              hasImageOrVisual: Boolean((imageBase64 && imageBase64.length > 50) || documentImages.length > 0 || videoFrames.length > 0),
-              isAgentCreationTask: true,
-              requestedType: body.requested_type || requestedType,
-            });
-            targetModel = creationRoute.primaryModel;
-            actualBackendModel = creationRoute.primaryModel;
-            routedCandidateModels = creationRoute.fallbackChain;
-            routedMaxCtxChars = creationRoute.maxContextChars;
+          // S'active pour Cloudflare ET aussi pour OpenRouter lorsque le cours dépasse sa fenêtre `max_context_chars` (Map-Reduce 100 % couverture) !
+          const orMaxContextCap = Math.min(Math.max(80_000, Number(orGlobalCfg?.max_context_chars || 80_000)), 220_000);
+          const needsBlueprintForOpenRouter =
+            useOpenRouterPowerPath &&
+            combinedSourceForRouting.length > orMaxContextCap &&
+            !userScopeFocus.scoped &&
+            Boolean(cfToken && accountId);
+
+          if (
+            isAgentCreationTask &&
+            !isTeacherGradebook &&
+            !isSellerCenter &&
+            (!useOpenRouterPowerPath || needsBlueprintForOpenRouter)
+          ) {
+            if (!useOpenRouterPowerPath) {
+              const creationRoute = routeAgentDelmasModel({
+                roleConfig: delmasRoleConfig,
+                userPrompt: effectivePrompt,
+                docName,
+                docContent: combinedSourceForRouting,
+                hasImageOrVisual: Boolean((imageBase64 && imageBase64.length > 50) || documentImages.length > 0 || videoFrames.length > 0),
+                isAgentCreationTask: true,
+                requestedType: body.requested_type || requestedType,
+              });
+              targetModel = creationRoute.primaryModel;
+              actualBackendModel = creationRoute.primaryModel;
+              routedCandidateModels = creationRoute.fallbackChain;
+              routedMaxCtxChars = creationRoute.maxContextChars;
+            }
 
             // Si l'utilisateur a ciblé une petite plage de pages ou une partie précise (< 36K car.),
             // inutile de générer un Blueprint global sur les autres pages hors portée (plus rapide, plus précis et moins cher !).
@@ -3683,6 +3825,9 @@ ${combinedTeacherFileContent}
                   auxAiUsage.completionTokens += bpRes.usage.completionTokens;
                   auxAiUsage.totalTokens += bpRes.usage.totalTokens;
                   auxAiUsage.blueprintTokens = (auxAiUsage.blueprintTokens || 0) + bpRes.usage.totalTokens;
+                  if (Array.isArray(bpRes.usage.modelCalls)) {
+                    auxAiUsage.modelCalls.push(...bpRes.usage.modelCalls);
+                  }
                 }
                 if (bpRes.blueprint) {
                   resolvedBlueprint = bpRes.blueprint;
@@ -3691,8 +3836,7 @@ ${combinedTeacherFileContent}
                     await emitAsyncStage(2, "Étape 2/4 • Carte Maîtresse récupérée du cache (instantané)");
                   }
                   systemPrompt += `\n\n${formatBlueprintForPrompt(bpRes.blueprint)}`;
-                  // Avec Blueprint + découpage stratifié Début/Milieu/Fin, 42K chars offrent une couverture quasi totale sans saturer les tokens
-                  if (combinedSourceForRouting.length > 38000) {
+                  if (!useOpenRouterPowerPath && combinedSourceForRouting.length > 38000) {
                     routedMaxCtxChars = Math.min(routedMaxCtxChars, 42000);
                   }
                 }
@@ -3816,19 +3960,29 @@ CONSIGNES STRICTES DE CONTINUATION :
                 supportsPowerLevels: appModelSupportsPowerLevels,
               });
 
-              const maxCtxChars = orGlobalCfg.max_context_chars || 80000;
+              const maxCtxChars = Math.min(Math.max(80_000, orGlobalCfg.max_context_chars || 80_000), 220_000);
               const safeSystemPrompt =
                 systemPrompt.length > maxCtxChars + 18000
                   ? systemPrompt.slice(0, maxCtxChars + 18000)
                   : systemPrompt;
 
-              // Lot 2 — CRITIQUE : en Mode Puissant OpenRouter (notamment sur créations DOCX/PPTX/TXT/PDF texte/Audio),
-              // toujours injecter le contenu réel du document (découpé de façon stratifiée) s'il n'est pas déjà dans safeSystemPrompt !
+              // Exploite toute la fenêtre OpenRouter configurée dans le Tableau de bord (jusqu'à 220 000 car. / ~100+ pages en 1 passe)
               const orDocSource = combinedSourceForRouting.trim()
-                ? buildStratifiedDocumentExcerpt(combinedSourceForRouting, Math.min(maxCtxChars, 60000))
+                ? buildStratifiedDocumentExcerpt(combinedSourceForRouting, maxCtxChars)
                 : "";
               const orDocAlreadyInSystem =
                 orDocSource.length >= 60 && safeSystemPrompt.includes(orDocSource.slice(0, 80));
+
+              const mergedOrDocImages = [
+                ...nativeR2VisualImagesForOpenRouter,
+                ...(documentImages.length > 0
+                  ? documentImages
+                  : videoFrames.slice(0, 4).map((f: any, idx: number) => ({
+                      base64: f.base64,
+                      mimeType: f.mimeType || "image/jpeg",
+                      name: `Frame ${idx + 1}`,
+                    }))),
+              ].slice(0, 6);
 
               const orConversationMessages: Array<{ role: "user" | "assistant"; content: string | any[] }> = [];
               for (let i = 0; i < simpleMessages.length; i++) {
@@ -3844,14 +3998,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                     docName,
                     imageBase64,
                     mimeType,
-                    documentImages:
-                      documentImages.length > 0
-                        ? documentImages
-                        : videoFrames.slice(0, 4).map((f: any, idx: number) => ({
-                            base64: f.base64,
-                            mimeType: f.mimeType || "image/jpeg",
-                            name: `Frame ${idx + 1}`,
-                          })),
+                    documentImages: mergedOrDocImages,
                     documentBase64,
                     documentMimeType,
                     audioBase64,
@@ -4955,28 +5102,23 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           let loggedPromptTokens = Math.max(10, Math.ceil((userPrompt || "").length / 3.8));
           let loggedCompletionTokens = Math.max(10, Math.ceil((answerText || "").length / 3.8));
 
+          const auxCreditsFromD1 =
+            auxAiUsage.modelCalls.length > 0
+              ? await computeAuxAiCreditsFromD1(db, auxAiUsage.modelCalls, billingConfig)
+              : 0;
+
           if (usedOpenRouterPower && orModelCfg) {
             const orBilling = computeOpenRouterUserCredits({
               modelCfg: orModelCfg,
               globalCfg: orGlobalCfg,
               usage: orUsageAcc,
             });
-            const auxGlobalTpc = Math.max(1, billingConfig?.tokens_per_credit || 1000);
-            const auxCreditsOnOr =
-              auxAiUsage.totalTokens > 0 || auxAiUsage.visionCalls > 0
-                ? Number(
-                    Math.max(
-                      auxAiUsage.visionCalls * 0.25,
-                      auxAiUsage.totalTokens / auxGlobalTpc
-                    ).toFixed(2)
-                  )
-                : 0;
             calculatedTokens = Math.max(
               orUsageAcc.totalTokens || orBilling.effectiveTokens,
               orUsageAcc.promptTokens + orUsageAcc.completionTokens,
               90
             ) + auxAiUsage.totalTokens;
-            creditsDeducted = Number((orBilling.creditsDeducted + auxCreditsOnOr).toFixed(2));
+            creditsDeducted = Number((orBilling.creditsDeducted + auxCreditsFromD1).toFixed(2));
             loggedPromptTokens = Math.max(1, orUsageAcc.promptTokens || loggedPromptTokens) + auxAiUsage.promptTokens;
             loggedCompletionTokens = Math.max(1, orUsageAcc.completionTokens || loggedCompletionTokens) + auxAiUsage.completionTokens;
 
@@ -5012,38 +5154,41 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               (docContent || "").slice(0, 4000).length +
               (extractedVisionReport || "").slice(0, 4000).length;
             const estTotalTokens = Math.max(90, Math.ceil(totalChars / 3.8));
-            if (cfUsagePromptTokens > 0 || cfUsageCompletionTokens > 0) {
-              loggedPromptTokens = Math.max(1, cfUsagePromptTokens || loggedPromptTokens) + auxAiUsage.promptTokens;
-              loggedCompletionTokens = Math.max(1, cfUsageCompletionTokens || loggedCompletionTokens) + auxAiUsage.completionTokens;
-              calculatedTokens =
-                Math.max(90, cfUsageTotalTokens || (cfUsagePromptTokens + cfUsageCompletionTokens)) +
-                auxAiUsage.totalTokens;
-            } else {
-              loggedPromptTokens = loggedPromptTokens + auxAiUsage.promptTokens;
-              loggedCompletionTokens = loggedCompletionTokens + auxAiUsage.completionTokens;
-              calculatedTokens = estTotalTokens + auxAiUsage.totalTokens;
-            }
+            const primaryPromptTokens =
+              cfUsagePromptTokens > 0 || cfUsageCompletionTokens > 0
+                ? Math.max(1, cfUsagePromptTokens || loggedPromptTokens)
+                : loggedPromptTokens;
+            const primaryCompletionTokens =
+              cfUsagePromptTokens > 0 || cfUsageCompletionTokens > 0
+                ? Math.max(1, cfUsageCompletionTokens || loggedCompletionTokens)
+                : loggedCompletionTokens;
+            const primaryTotalTokens =
+              cfUsagePromptTokens > 0 || cfUsageCompletionTokens > 0
+                ? Math.max(90, cfUsageTotalTokens || (primaryPromptTokens + primaryCompletionTokens))
+                : estTotalTokens;
+
+            loggedPromptTokens = primaryPromptTokens + auxAiUsage.promptTokens;
+            loggedCompletionTokens = primaryCompletionTokens + auxAiUsage.completionTokens;
+            calculatedTokens = primaryTotalTokens + auxAiUsage.totalTokens;
 
             const globalTpc = Math.max(1, billingConfig?.tokens_per_credit || 1000);
             const modelTpc = workersRule && workersRule.tokens_per_credit > 0 ? workersRule.tokens_per_credit : globalTpc;
             const minCr = workersRule ? Math.max(0.01, workersRule.min_credits_per_call) : 0.01;
-            const visionFloorCredits = Number((auxAiUsage.visionCalls * 0.25).toFixed(2));
-            const blueprintFixedExtra = Number(((auxAiUsage.blueprintTokens || 0) / modelTpc).toFixed(2));
 
+            let primaryCredits = minCr;
             if (workersRule && workersRule.billing_mode === "fixed_per_call" && workersRule.fixed_credits_per_call > 0) {
-              creditsDeducted = Math.max(
-                minCr,
-                +(workersRule.fixed_credits_per_call + visionFloorCredits + blueprintFixedExtra).toFixed(2)
-              );
+              primaryCredits = Math.max(minCr, +workersRule.fixed_credits_per_call.toFixed(2));
             } else if (workersRule && workersRule.billing_mode === "weighted_tokens") {
               const weightedTokens =
-                loggedPromptTokens * workersRule.input_token_weight +
-                loggedCompletionTokens * workersRule.output_token_weight;
-              creditsDeducted = Math.max(minCr + visionFloorCredits, +(weightedTokens / modelTpc).toFixed(2));
+                primaryPromptTokens * workersRule.input_token_weight +
+                primaryCompletionTokens * workersRule.output_token_weight;
+              primaryCredits = Math.max(minCr, +(weightedTokens / modelTpc).toFixed(2));
             } else {
-              const rawCreditsDeducted = calculatedTokens / modelTpc;
-              creditsDeducted = Math.max(minCr + visionFloorCredits, +rawCreditsDeducted.toFixed(2));
+              primaryCredits = Math.max(minCr, +(primaryTotalTokens / modelTpc).toFixed(2));
             }
+
+            // Total 100 % piloté par les tarifs D1 : modèle principal + chaque modèle auxiliaire (Vision / Whisper / Map-Reduce)
+            creditsDeducted = Number((primaryCredits + auxCreditsFromD1).toFixed(2));
           }
 
           // Règlement atomique des crédits :

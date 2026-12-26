@@ -549,7 +549,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     fileName: string;
     imageDataUrls: string[];
     focusQuestion?: string;
-  }): Promise<{ text: string; analyzedBy?: string; promptTokens: number; completionTokens: number; error?: string }> {
+  }): Promise<{ text: string; analyzedBy?: string; modelId?: string; promptTokens: number; completionTokens: number; error?: string }> {
     const validImages = params.imageDataUrls.slice(0, 4);
     if (validImages.length === 0) {
       return { text: "", promptTokens: 0, completionTokens: 0, error: "Aucune image exploitable reçue." };
@@ -564,7 +564,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
 3. ÉLÉMENTS VISUELS & SCHÉMAS : décris avec rigueur pédagogique chaque schéma, circuit, courbe, graphique, flèche, organe ou composant visible, les relations entre éléments et leur signification exacte.
 Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
 
-    const candidates: Array<{ label: string; model: any; timeoutMs: number }> = [];
+    const candidates: Array<{ label: string; modelId: string; model: any; timeoutMs: number }> = [];
     try {
       const active = await resolveStudioLanguageModel(this.env, this.state.activeModelId || "auto", {
         sessionAffinity: this.sessionAffinity,
@@ -575,6 +575,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
       if (active?.model && active.config.supportsVision !== false) {
         candidates.push({
           label: active.displayName || active.config.modelId,
+          modelId: active.config.modelId,
           model: active.model,
           timeoutMs: 24_000,
         });
@@ -582,6 +583,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
       if (active?.fallbackModel && active.fallbackConfig?.supportsVision) {
         candidates.push({
           label: active.fallbackConfig.name || "Vision Secours",
+          modelId: active.fallbackConfig.modelId,
           model: active.fallbackModel,
           timeoutMs: 18_000,
         });
@@ -610,7 +612,12 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
             },
             { sessionAffinity: this.sessionAffinity }
           );
-          candidates.push({ label: "Agent Delmas Vision", model: cfVision, timeoutMs: 18_000 });
+          candidates.push({
+            label: "Agent Delmas Vision",
+            modelId: WORKERS_AI_MODELS.TUTOR_VISION,
+            model: cfVision,
+            timeoutMs: 18_000,
+          });
         } catch {}
       }
     }
@@ -640,7 +647,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
           const rawOut = Number((res as any)?.usage?.outputTokens || (res as any)?.usage?.completionTokens || 0);
           const promptTokens = Math.max(1000 * validImages.length, rawIn);
           const completionTokens = Math.max(Math.ceil(out.length / 4), rawOut);
-          return { text: out, analyzedBy: cand.label, promptTokens, completionTokens };
+          return { text: out, analyzedBy: cand.label, modelId: cand.modelId, promptTokens, completionTokens };
         }
         lastErr = "Réponse visuelle vide.";
       } catch (err: any) {
@@ -965,6 +972,32 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
    * LES YEUX SUR LE DOCUMENT : inspecte visuellement une page/schéma précis depuis le R2 privé du compte,
    * met en cache la description dans le DO isolé du compte (0 partage inter-comptes).
    */
+  /**
+   * Calcule le coût exact en crédits IA d'un appel Vision en lisant UNIQUEMENT
+   * les règles de tarification configurées par l'administrateur dans D1
+   * (`ai_app_model_assignments` -> `robot_rouge_models` / `openrouter_models_config` -> `ai_billing_config`).
+   * Aucun tarif fixe codé en dur.
+   */
+  private async computeDynamicVisionCredits(params: {
+    modelId?: string;
+    promptTokens: number;
+    completionTokens: number;
+  }): Promise<number> {
+    const modelId = String(params.modelId || WORKERS_AI_MODELS.TUTOR_VISION).trim();
+    const rule = await resolveModelBillingRule(this.env.DB, {
+      appId: "creation-ia",
+      fallbackAppIds: ["assistant-delmas"],
+      modelId,
+      defaultBillingMode: "sum_tokens",
+      defaultTokensPerCredit: 1000,
+      defaultMinCredits: 0.01,
+    });
+    return computeCreditsFromRule(rule, {
+      promptTokens: params.promptTokens,
+      completionTokens: params.completionTokens,
+    });
+  }
+
   private async inspectStoredVisual(params: {
     fileId: string;
     fileName: string;
@@ -976,6 +1009,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     pageNumber?: number | null;
     description?: string;
     fromCache?: boolean;
+    modelId?: string;
     promptTokens?: number;
     completionTokens?: number;
     error?: string;
@@ -1041,6 +1075,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         pageNumber: chosen.pageNumber,
         description: visionRes.text,
         fromCache: false,
+        modelId: visionRes.modelId,
         promptTokens: visionRes.promptTokens,
         completionTokens: visionRes.completionTokens,
       };
@@ -1158,9 +1193,11 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         fullText = `[CONTENU VISUEL ANALYSÉ — ${fileName}]\n${visionRes.text}`.slice(0, 350_000);
         analyzedBy = visionRes.analyzedBy;
         const totalOcrTokens = (visionRes.promptTokens || 0) + (visionRes.completionTokens || 0);
-        const ocrCost = Number(
-          Math.max(0.25 * visualDataUrls.length, totalOcrTokens / 1500).toFixed(2)
-        );
+        const ocrCost = await this.computeDynamicVisionCredits({
+          modelId: visionRes.modelId,
+          promptTokens: visionRes.promptTokens || 0,
+          completionTokens: visionRes.completionTokens || 0,
+        });
         const settled = await settleCreditReservation({
           db: this.env.DB,
           reservation: ocrResv.reservation,
@@ -1846,9 +1883,12 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
           });
           if (vis.ok && vis.description) {
             if (!vis.fromCache) {
-              extraToolCredits += 0.35;
-              totalInputTokens += Number(vis.promptTokens || 0);
-              totalOutputTokens += Number(vis.completionTokens || 0);
+              const visCredits = await this.computeDynamicVisionCredits({
+                modelId: vis.modelId,
+                promptTokens: Number(vis.promptTokens || 0),
+                completionTokens: Number(vis.completionTokens || 0),
+              });
+              extraToolCredits += visCredits;
             }
             activeVisualAnalysisBlock = `\n\n[👁️ INSPECTION VISUELLE DIRECTE DU SCHÉMA (${vis.label || "Page visuelle"})] :\n${vis.description}`;
           }
@@ -1877,9 +1917,12 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
           });
           if (vis.ok && vis.description) {
             if (!vis.fromCache) {
-              extraToolCredits += 0.35;
-              totalInputTokens += Number(vis.promptTokens || 0);
-              totalOutputTokens += Number(vis.completionTokens || 0);
+              const visCredits = await this.computeDynamicVisionCredits({
+                modelId: vis.modelId,
+                promptTokens: Number(vis.promptTokens || 0),
+                completionTokens: Number(vis.completionTokens || 0),
+              });
+              extraToolCredits += visCredits;
             }
             activeVisualAnalysisBlock = `\n\n[👁️ INSPECTION VISUELLE DIRECTE DU SCHÉMA (${vis.label || "Page visuelle"})] :\n${vis.description}`;
           }
@@ -2175,9 +2218,12 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
               question,
             });
             if (res.ok && !res.fromCache) {
-              extraToolCredits += 0.35;
-              totalInputTokens += Number(res.promptTokens || 0);
-              totalOutputTokens += Number(res.completionTokens || 0);
+              const visCredits = await this.computeDynamicVisionCredits({
+                modelId: res.modelId,
+                promptTokens: Number(res.promptTokens || 0),
+                completionTokens: Number(res.completionTokens || 0),
+              });
+              extraToolCredits += visCredits;
             }
             return res;
           },
