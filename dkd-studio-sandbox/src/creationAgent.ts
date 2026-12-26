@@ -2700,32 +2700,44 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
 
         create_exercises: tool({
           description:
-            "Crée une série d'Exercices Écrits ('exercices-ecrits') ou un Devoir Complet noté ('devoir-complet') avec corrigés détaillés dans Mes Créations.",
+            "Crée une véritable épreuve d'Exercices Écrits d'application ('exercices-ecrits') ou un Devoir Complet noté ('devoir-complet') sur 20 points avec mise en situation complète, 5 à 8 questions progressives et corrigés démontrés pas à pas dans Mes Créations. RÈGLE KATEX STRICTE : toujours entourer toute formule de $...$ ou $$...$$ avec accolades propres (ex: $\\vec{V}_N = 60 \\angle -20^\\circ\\text{ V}$, $230\\text{ V}$, \\dfrac{a}{b}), jamais de \\vecV_N ni 230/\\text{V}.",
           inputSchema: z.object({
             mode: z.enum(["exercices-ecrits", "devoir-complet"]).default("exercices-ecrits"),
-            title: z.string().min(2).max(140),
+            title: z.string().min(4).max(140),
+            discipline: z.string().optional().describe("Discipline réelle du sujet (ex: Électrotechnique, Physique, Mathématiques)"),
+            duree: z.string().optional().describe("Durée conseillée (ex: 1h00)"),
+            context: z
+              .string()
+              .min(40)
+              .describe("Mise en situation concrète complète avec hypothèses, système étudié et toutes les données numériques en français"),
+            donnees: z.array(z.string()).optional().describe("Liste synthétique des données numériques clés (ex: 'Tension simple : $V = 230\\text{ V}$')"),
             sourceFileName: z.string().optional(),
             exercises: z
               .array(
                 z.object({
-                  title: z.string(),
+                  title: z.string().min(3),
                   difficulty: z.enum(["Facile", "Moyen", "Avancé"]).default("Moyen"),
                   points: z.number().optional(),
-                  statement: z.string().min(8),
-                  sampleAnswer: z.string().min(8),
+                  statement: z.string().min(12),
+                  sampleAnswer: z.string().min(20),
                   tips: z.array(z.string()).default([]),
                 })
               )
-              .min(2)
+              .min(5)
               .max(8),
+            correctionSteps: z.string().optional().describe("Synthèse méthodologique globale de résolution"),
+            correctionExamples: z.array(z.string()).optional().describe("Pièges classiques d'examen et vérifications rapides"),
           }),
-          execute: async ({ mode, title, sourceFileName, exercises }) => {
+          execute: async ({ mode, title, discipline, duree, context, donnees, sourceFileName, exercises, correctionSteps, correctionExamples }) => {
+            const count = Math.max(1, exercises.length);
+            const defaultPts = Math.round((20 / count) * 2) / 2;
             const mapped = exercises.map((ex, idx) => ({
-              id: `ex_${idx + 1}`,
+              id: `q_${idx + 1}`,
               number: idx + 1,
-              points: ex.points || 4,
+              points: ex.points && ex.points > 0 ? ex.points : defaultPts,
               title: ex.title,
               difficulty: ex.difficulty,
+              text: ex.statement,
               statement: ex.statement,
               question: ex.statement,
               sampleAnswer: ex.sampleAnswer,
@@ -2733,10 +2745,22 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
               hint: ex.tips?.[0] || "",
               keywords: [],
             }));
-            const content =
-              mode === "devoir-complet"
-                ? { title, questions: mapped, exercises: mapped }
-                : { title, exercises: mapped };
+            const correction = {
+              steps:
+                correctionSteps ||
+                mapped.map((m) => `**Question ${m.number} — ${m.title} :**\n${m.sampleAnswer}`).join("\n\n"),
+              examples: Array.isArray(correctionExamples) ? correctionExamples.filter(Boolean) : [],
+            };
+            const content = {
+              title,
+              discipline: discipline || undefined,
+              duree: duree || (count >= 6 ? "1h00" : "45 min"),
+              context,
+              donnees: Array.isArray(donnees) ? donnees.filter(Boolean) : [],
+              questions: mapped,
+              exercises: mapped,
+              correction,
+            };
             const artifact = this.recordCreationArtifact(mode, title, content, sourceFileName || defaultSourceName);
             return { ok: true, creationId: artifact.id, toolType: mode, title: artifact.title, count: mapped.length };
           },

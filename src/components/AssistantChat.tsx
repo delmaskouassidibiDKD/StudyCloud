@@ -2376,7 +2376,7 @@ RÈGLES CRUCIALES POUR LE QUESTIONNAIRE QCM :
 /**
  * Regex exhaustive des outils et supports d'apprentissage avec frontières Unicode
  */
-const CREATION_TOOLS_REGEX = /(?<![\p{L}\p{N}])(?:cartes?\s*mentales?|cartes?\s*conceptuelles?|mind\s*-?maps?|mind\s*maps?|qcms?|q\.?c\.?m\.?s?|quizz?|quizzes|questionnaires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|questions?\s+de\s+(?:r[eé]visions?|quizz?|test)|flash\s*-?cards?|cartes?\s*m[eé]moires?|r[eé]sum[eé]s?|synth[eè]ses?|fiches?\s+de\s+r[eé]visions?|fiches?\s+de\s+synth[eè]ses?|fiches?\s+synth[eè]ses?|fiches?\s+r[eé]visions?|exercices?\s+[eé]crits?|s[eé]ries?\s+d['’]exercices?|devoirs?\s+complets?|sujets?\s+d['’]examens?|examens?\s+blancs?|infographies?|fiches?\s+visuelles?|vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux|documents?\s+pdf|polycopi[eé]s?)(?![\p{L}\p{N}])/iu;
+const CREATION_TOOLS_REGEX = /(?<![\p{L}\p{N}])(?:cartes?\s*mentales?|cartes?\s*conceptuelles?|mind\s*-?maps?|mind\s*maps?|qcms?|q\.?c\.?m\.?s?|quizz?|quizzes|questionnaires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|questions?\s+de\s+(?:r[eé]visions?|quizz?|test)|flash\s*-?cards?|cartes?\s*m[eé]moires?|r[eé]sum[eé]s?|synth[eè]ses?|fiches?\s+de\s+r[eé]visions?|fiches?\s+de\s+synth[eè]ses?|fiches?\s+synth[eè]ses?|fiches?\s+r[eé]visions?|exercices?\s+[eé]crits?|exercices?\s+d['’]applications?|exercices?\s+(?:de\s+)?calculs?|exercices?\s+corrig[eé]s?|exercices?\s+pratiques?|s[eé]ries?\s+d['’]exercices?|(?:un|une|des|quelques|\d+)\s+(?:exercices?|exos?)(?:\s+(?:avec|de|sur|d['’]))?|devoirs?\s+complets?|sujets?\s+d['’]examens?|examens?\s+blancs?|infographies?|fiches?\s+visuelles?|vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux|documents?\s+pdf|polycopi[eé]s?)(?![\p{L}\p{N}])/iu;
 
 /**
  * Détermine si le message de l'étudiant exprime une véritable INTENTION de créer un support,
@@ -2388,9 +2388,9 @@ export function hasExplicitCreationIntent(userText: string): boolean {
   if (!t) return false;
 
   // 1. Verbes et mots d'action impératifs ou déclaratifs de création explicite
-  // Inclut aussi les formulations naturelles courantes ("tu peux me faire...", "est-ce que tu peux créer...", "réalise...")
-  const hasStrongCreationCommand = /(?<![\p{L}\p{N}])(?:cr[eé][eé]r?|cr[eé]es?|cr[eé]ez|cr[eé]ations?|g[eé]n[eé]r(?:er|e|es|ez)?|g[eé]n[eé]rations?|fais(?:-moi)?|fait(?:-moi)?|faites(?:-moi)?|fass(?:e|es)|con[çc]ois|conception|construi[st]|construisez|fabrique|fabriquer|produi[st]|produisez|pr[eé]pare(?:-moi)?|pr[eé]parez(?:-moi)?|lance(?:-moi)?|lancer|lancez(?:-moi)?|r[eé]dige(?:-moi)?|r[eé]digez(?:-moi)?|r[eé]alise(?:-moi)?|r[eé]aliser|[ée]labore(?:-moi)?|[ée]laborer|dresse(?:-moi)?|donne(?:-moi)?|propose(?:-moi)?|ponds(?:-moi)?|sort(?:-moi)?)(?![\p{L}\p{N}])/iu.test(t) ||
-    /\b(?:peux-tu|pourrais-tu|tu\s+peux|tu\s+pourrais|est-ce\s+que\s+tu\s+(?:peux|pourrais)|merci\s+de|stp|s['’]il\s+te\s+pla[îi]t)\s+(?:me\s+|nous\s+)?(?:faire|cr[eé]er|g[eé]n[eé]rer|pr[eé]parer|concevoir|construire|fabriquer|produire|lancer|r[eé]aliser|[ée]laborer|sortir|pondre|donner)\b/i.test(t) ||
+  // Inclut aussi les formulations naturelles courantes ("tu peux me faire...", "tu n'as qu'à faire...", "est-ce que tu peux créer...", "réalise...")
+  const hasStrongCreationCommand = /(?<![\p{L}\p{N}])(?:cr[eé][eé]r?|cr[eé]es?|cr[eé]ez|cr[eé]ations?|g[eé]n[eé]r(?:er|e|es|ez)?|g[eé]n[eé]rations?|fais(?:-moi|-nous|-en)?|fait(?:-moi)?|faites(?:-moi)?|fass(?:e|es)|con[çc]ois|conception|construi[st]|construisez|fabrique|fabriquer|produi[st]|produisez|pr[eé]pare(?:-moi)?|pr[eé]parez(?:-moi)?|lance(?:-moi|-le|-la)?|lancer|lancez(?:-moi)?|r[eé]dige(?:-moi)?|r[eé]digez(?:-moi)?|r[eé]alise(?:-moi)?|r[eé]aliser|[ée]labore(?:-moi)?|[ée]laborer|dresse(?:-moi)?|donne(?:-moi)?|propose(?:-moi)?|ponds(?:-moi)?|sort(?:-moi)?)(?![\p{L}\p{N}])/iu.test(t) ||
+    /\b(?:n['’]a(?:s)?\s+qu['’][àa]|peux-tu|pourrais-tu|tu\s+peux|tu\s+pourrais|est-ce\s+que\s+tu\s+(?:peux|pourrais)|merci\s+de|stp|s['’]il\s+te\s+pla[îi]t)\s+(?:me\s+|nous\s+)?(?:faire|cr[eé]er|g[eé]n[eé]rer|pr[eé]parer|concevoir|construire|fabriquer|produire|lancer|r[eé]aliser|[ée]laborer|sortir|pondre|donner)\b/i.test(t) ||
     /\b(?:je\s+(?:veux|voudrais|souhaite|aimerais)|besoin\s+d['’]?(?:un|une|des|de)?)\s+(?:(?:que\s+tu\s+)?(?:cr[eé]es?|cr[eé]er|g[eé]n[eé]res?|g[eé]n[eé]rer|fasses?|faire|lances?|lancer|avoir)\s+)?(?:un|une|des|\d+)?\b/i.test(t);
 
   // 2. Détection de questions explicatives / discussions / métas / salutations (JAMAIS une création sauf commande forte sur un outil précis)
@@ -2398,6 +2398,7 @@ export function hasExplicitCreationIntent(userText: string): boolean {
     /\b(?:parle(?:-moi)?\s+de|lis\s+(?:la|le)|corrige\s+(?:la|le|mon|ton)|avis\s+sur|que\s+veut\s+dire|signifie|o[uù]\s+est|retrouver|afficher|voir\s+(?:la|le|mon|ton))\b/i.test(t) ||
     /\b(?:j['’]ai\s+une\s+question|ma\s+question|cette\s+question|la\s+question\s+\d+|r[eé]ponds?\s+[àa]\s+(?:la|ma|cette|aux)\s+questions?)\b/i.test(t) ||
     /\b(?:dans\s+le|dans\s+la)\s+(?:qcm|carte|question|exercice|r[eé]sum[eé])\b/i.test(t) ||
+    /\b(?:explique(?:-moi)?|r[eé]sous|corrige)\s+(?:l['’]|cet\s+|ce\s+)?(?:exercice|exo)\s*\d*\b/i.test(t) ||
     /\b(?:pourquoi\s+la\s+r[eé]ponse|quelle\s+est\s+la\s+r[eé]ponse|est-ce\s+(?:vrai|faux|juste|correct))\b/i.test(t) ||
     /^(?:explique|expliquer)\s+(?:la|le|les|ce|cette|ces|mon|ton|notre)\b/i.test(t) ||
     /^(?:merci|ok|d['’]?accord|super|merci\s+beaucoup|mercii+|tr[eè]s\s+bien|parfait|cool|yes|oui)\s*[!.?]*$/i.test(t);
@@ -2407,8 +2408,8 @@ export function hasExplicitCreationIntent(userText: string): boolean {
     return false;
   }
 
-  // 3. Commande explicite de création + mention d'au moins un support
-  if (hasStrongCreationCommand && CREATION_TOOLS_REGEX.test(t)) {
+  // 3. Commande explicite de création + mention d'au moins un support (y compris "un exercice", "des exercices")
+  if (hasStrongCreationCommand && (CREATION_TOOLS_REGEX.test(t) || (/(?<![\p{L}\p{N}])(?:exercices?|exos?)(?![\p{L}\p{N}])/iu.test(t) && !/\b(?:l['’]|cet|ce|dans\s+l['’])\s*(?:exercice|exo)\s*\d*\b/i.test(t)))) {
     return true;
   }
 
@@ -2437,9 +2438,9 @@ export function detectAllCreationFormats(
   const hasIntent = hasExplicitCreationIntent(userText);
 
   // Si l'utilisateur n'a pas formulé d'intention de création directe dans ce message,
-  // on vérifie STRICTEMENT s'il répond à une clarification immédiate de l'IA (choix de document ou synthèse globale)
+  // on vérifie s'il répond à une clarification OU s'il confirme une création proposée par l'IA dans le message précédent
   if (!hasIntent) {
-    if (Array.isArray(conversationMessages) && conversationMessages.length >= 2) {
+    if (Array.isArray(conversationMessages) && conversationMessages.length >= 1) {
       const nonEmptyMsgs = conversationMessages.filter(m => {
         const txt = String((m as any)?.text || (m as any)?.content || '').trim();
         return txt.length > 0 && !(m as any)?.isError;
@@ -2454,7 +2455,7 @@ export function detectAllCreationFormats(
       const isAwaitingDocClarification = lastAiText &&
         /\?|quel(?:le)?s?\s+(?:sujet|cours|chapitre|fichier|document|th[èe]me|mat[iî]ère|partie)|pr[eé]cis(?:er|ez)|joindre|s[eé]lectionner|sur\s+quoi|QUESTIONS_SUGG[EÉ]R[EÉ]ES/i.test(lastAiText);
 
-      // L'utilisateur répond spécifiquement par un choix de document ou synthèse globale
+      // Cas A : L'utilisateur répond spécifiquement par un choix de document ou synthèse globale
       const isClarificationChoice = /^(?:document|doc|chapitre|partie|option|synth[eè]se|tout|l['’]ensemble)\b/i.test(t) ||
         /^(?:1|2|3|le\s+premier|le\s+deuxi[eè]me|les\s+deux|les\s+trois)$/i.test(t);
 
@@ -2470,6 +2471,26 @@ export function detectAllCreationFormats(
               return prevFormats;
             }
           }
+        }
+      }
+
+      // Cas B : L'IA vient de proposer dans son dernier message de créer/lancer un support (ex: exercices écrits, QCM, résumé...)
+      // et l'étudiant accepte ("oui vas-y", "ok lance", "d'accord fais-le avec des calculs", "il n'a qu'à lancer")
+      const lastAiProposedCreation =
+        lastAiText &&
+        /(?:veux-tu|voulez-vous|souhaites-tu|je\s+peux\s+(?:te\s+|vous\s+)?(?:cr[eé]er|g[eé]n[eé]rer|pr[eé]parer|lancer|faire)|je\s+(?:te|vous)\s+propose\s+de\s+(?:cr[eé]er|lancer|faire)|lancer\s+une\s+cr[eé]ation|tu\s+veux\s+que\s+je\s+(?:te\s+)?(?:cr[eé]e|fasse|pr[eé]pare|lance))/i.test(lastAiText);
+      const userConfirmsProposal =
+        !/\b(?:non|pas\s+besoin|pas\s+maintenant|laisse\s+tomber|annule|jamais)\b/i.test(t) &&
+        (/^(?:oui|ouais|ok|okay|d['’]?accord|vas-y|go|parfait|super|bien\s+s[uû]r|volontiers)\b/i.test(t) ||
+          /\b(?:lance(?:-le|-la)?|fais(?:-le|-la|-ça)|cr[eé]e(?:-le|-la)?|vas-y|n['’]a(?:s)?\s+qu['’][àa]\s+(?:lancer|faire|cr[eé]er))\b/i.test(t)) &&
+        !/^(?:merci|ok\s+merci|oui\s+merci|j['’]ai\s+compris)\s*[!.?]*$/i.test(t);
+
+      if (lastAiProposedCreation && userConfirmsProposal) {
+        // Extraire le format proposé dans la dernière phrase / proposition de l'IA
+        const tailProposal = lastAiText.slice(-600);
+        const proposedFormats = detectAllCreationFormats(`crée ${tailProposal}`, undefined, undefined);
+        if (proposedFormats.length > 0) {
+          return [proposedFormats[0]];
         }
       }
     }
@@ -7369,6 +7390,49 @@ export function AssistantChat({
         '';
     }
 
+    // Extraction live ciblée si la création porte sur une page précise (mentionnée dans la demande ou dans l'échange chat juste avant)
+    try {
+      const promptPageMatch = String(params.userText || '').match(
+        /\b(?:pages?|p\.|diapositives?|diapos?|slides?)\s*(?:n[°o]\s*)?(\d{1,3})\b/i
+      );
+      const recentHistoryJoined = Array.isArray(params.messages)
+        ? params.messages
+            .slice(-5, -1)
+            .map((m) => String((m as any)?.text || (m as any)?.content || ''))
+            .join('\n')
+        : '';
+      const historyPageMatch = !promptPageMatch
+        ? recentHistoryJoined.match(/\b(?:pages?|p\.|diapositives?|diapos?|slides?)\s*(?:n[°o]\s*)?(\d{1,3})\b/i)
+        : null;
+      const targetCreationPageNum = Number(promptPageMatch?.[1] || historyPageMatch?.[1] || 0);
+      if (targetCreationPageNum >= 1 && targetCreationPageNum <= 5000) {
+        const rawCandidate =
+          params.resolvedActiveItem ||
+          (Array.isArray(params.allDocs) ? params.allDocs[0] : null) ||
+          primaryLinkedConversationFile ||
+          null;
+        const matchedStudyCandidate = rawCandidate
+          ? (studyMenuFiles || []).find(
+              (f: any) =>
+                String(f?.id || '') === String(resolveItemStableFileId(rawCandidate) || (rawCandidate as any)?.fileId || (rawCandidate as any)?.id || '') ||
+                String(f?.name || '').toLowerCase() === String((rawCandidate as any)?.name || (rawCandidate as any)?.fileName || '').toLowerCase()
+            )
+          : null;
+        const pageCandidate = matchedStudyCandidate || rawCandidate;
+        if (pageCandidate) {
+          const livePage = await extractSinglePdfPageOnDemand(pageCandidate, targetCreationPageNum, {
+            includeImage: false,
+          }).catch(() => null);
+          if (livePage?.text && livePage.text.trim().length >= 20) {
+            const pageHeader = `[🎯 CONTENU EXACT DE LA PAGE ${livePage.page}/${livePage.totalPages} CIBLÉE PAR L'ÉTUDIANT — CONCENTRE LE SUJET ET LES CALCULS SUR CETTE PAGE]\n[--- Page ${livePage.page} ---]\n${livePage.text.trim().slice(0, 22_000)}`;
+            resolvedAttachedText = resolvedAttachedText
+              ? `${pageHeader}\n\n${resolvedAttachedText}`.slice(0, 130_000)
+              : pageHeader;
+          }
+        }
+      }
+    } catch {}
+
     // --- Créations IMAGE / INFOGRAPHIE-IMAGE / RETOUCHE PHOTO ---
     // Même circuit agent que les autres créations (même tâche en arrière-plan,
     // même enregistrement lié compte+conversation, même ID de tâche pour que
@@ -8954,6 +9018,32 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
             (chosenTargetDoc.name && primaryDoc.name && chosenTargetDoc.name === primaryDoc.name))
         );
 
+        // Ancrage contextuel : si l'étudiant fait référence à la partie/page discutée dans le chat
+        // ("sur cette partie", "avec des calculs", "oui vas-y", "lance-le"), transmettre le contexte récent à l'agent spécialisé !
+        let effectiveAgentPrompt = userText;
+        const refersToChatContext =
+          /\b(?:cette\s+partie|ce\s+sujet|ce\s+chapitre|cette\s+page|l[àa]-dessus|dessus|avec\s+des\s+calculs|oui|ok|d['’]?accord|vas-y|lance(?:-le|-la)?|fais(?:-le|-la|-ça))\b/i.test(
+            userText
+          ) && !/\b(?:pages?|p\.)\s*\d{1,3}\b/i.test(userText);
+        if (refersToChatContext && Array.isArray(updatedMessages) && updatedMessages.length >= 2) {
+          const recentExchange = updatedMessages
+            .slice(-5, -1)
+            .map((m) => {
+              const raw = String((m as any)?.text || (m as any)?.content || '')
+                .replace(/```[\s\S]*?```/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (!raw) return '';
+              const roleLabel = m.sender === 'user' ? 'Étudiant' : 'Assistant';
+              return `${roleLabel}: ${raw.slice(0, 320)}`;
+            })
+            .filter(Boolean)
+            .join('\n');
+          if (recentExchange) {
+            effectiveAgentPrompt = `${userText}\n\n[PORTÉE EXACTE DISCUTÉE JUSTE AVANT DANS LE CHAT — CONCENTRE 100 % DU SUJET, DES DONNÉES ET DES CALCULS SUR CETTE PARTIE PRÉCISE]\n${recentExchange}`;
+          }
+        }
+
         for (let idx = 0; idx < uniqueFormats.length; idx++) {
           const fmt = uniqueFormats[idx];
           const formatTitle = CREATION_NAME_MAP[fmt] || CREATION_FORMAT_LABELS[fmt] || "Support d'apprentissage";
@@ -8984,11 +9074,11 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
             creationId: currentCreationId,
             title: cTitle,
             toolType: fmt,
-            prompt: userText,
+            prompt: effectiveAgentPrompt,
             mainDocName: effectiveTargetDocName || undefined,
           }, async () => {
             return await executeCreationApiCall({
-              userText,
+              userText: effectiveAgentPrompt,
               targetConvId,
               targetUserId,
               explicitToolType: fmt,

@@ -5,7 +5,13 @@ import {
   evaluateMathExpression,
   sampleMathFunction,
 } from "../dkd-studio-sandbox/src/safeMathEngine";
+import katex from "katex";
 import { sanitizeAndWrapInteractiveWidget } from "../src/components/ChatVisualBlocks";
+import {
+  repairCommonLatexTypos,
+  sanitizeLatexInput,
+  latexToReadableUnicode,
+} from "../src/utils/latexRepair";
 
 function runTests() {
   // 1. Exact numeric & scientific calculations (French decimals, implicit multiplication, Ohm's law, Pythagoras)
@@ -101,7 +107,51 @@ function runTests() {
   assert.ok(serverSrc.includes("body.focusedPageContext"), "workshop-backend must consume focusedPageContext live page text");
   assert.ok(serverSrc.includes("\\`\\`\\`page-preview\\n${JSON.stringify(previewPayload)}"), "workshop-backend must deterministically prepend page-preview block");
 
-  console.log("PASS: All 6 math engine, interactive sandbox security, cleanChatText protection, and deterministic page-preview tests passed!");
+  // 6. Electrotechnics / Vector / Unit KaTeX repair (exact broken strings from user screenshots!)
+  const brokenPhoto1 =
+    "Un neutre est coupé dans un système triphasé ($\\dfrac{230}{textV}$). On mesure une tension de déplacement du neutre \\vecV_N = 60 \\angle -20^\\circ \\ V . Les tensions de phase sont \\vecV_R = 230 \\angle 0^\\circ , \\vecV_S = 230 \\angle -120^\\circ et \\vecV_T = 230 \\angle 120^\\circ . Calculez les tensions réelles $vecV'_R$, $vecV'_S$, $vecV'_T$ et analysez les risques.";
+  const sanitizedPhoto1 = sanitizeLatexInput(brokenPhoto1, false);
+  assert.ok(!sanitizedPhoto1.includes("\\vecV_"), "Must repair \\vecV_N into \\vec{V}_N");
+  assert.ok(!sanitizedPhoto1.includes("textV"), "Must repair \\dfrac{230}{textV} into 230\\text{ V}");
+  assert.ok(!sanitizedPhoto1.includes("$vecV'"), "Must repair $vecV'_R$ into $\\vec{V}'_R$");
+  assert.ok(sanitizedPhoto1.includes("\\vec{V}_N = 60 \\angle -20^\\circ \\text{ V}"), "Must wrap full phasor equation cleanly");
+  assert.ok(sanitizedPhoto1.includes("\\vec{V}'_R"), "Must restore vector arrow on V'_R");
+
+  // Validate every $...$ block in sanitizedPhoto1 renders with ZERO katex-error!
+  const mathBlocks1 = [...sanitizedPhoto1.matchAll(/\$([^$]+)\$/g)].map((m) => m[1]);
+  assert.ok(mathBlocks1.length >= 7, `Expected >=7 math blocks in Photo 1, got ${mathBlocks1.length}: ${sanitizedPhoto1}`);
+  for (const expr of mathBlocks1) {
+    const rendered = katex.renderToString(expr, { displayMode: false, throwOnError: false, strict: false });
+    assert.ok(!rendered.includes("katex-error"), `KaTeX error on expression: ${expr}`);
+  }
+
+  const brokenPhoto2 =
+    "Calculez le module du courant circulant dans le neutre $vecI_N$ si les courants de phase sont : \\vecI_1 = 10 \\angle 0^\\circ \\ A\n\\vecI_2 = 10 \\angle -120^\\circ \\ A\n\\vecI_3 = 5 \\angle 120^\\circ \\ A";
+  const sanitizedPhoto2 = sanitizeLatexInput(brokenPhoto2, false);
+  assert.ok(!sanitizedPhoto2.includes("\\vecI_"), "Must repair \\vecI_1 into \\vec{I}_1");
+  assert.ok(sanitizedPhoto2.includes("$\\vec{I}_N$"), "Must repair $vecI_N$ into $\\vec{I}_N$");
+  const mathBlocks2 = [...sanitizedPhoto2.matchAll(/\$\$?([^$]+)\$\$?/g)].map((m) => m[1]);
+  assert.ok(mathBlocks2.length >= 4, `Expected >=4 math blocks in Photo 2, got ${mathBlocks2.length}: ${sanitizedPhoto2}`);
+  for (const expr of mathBlocks2) {
+    const rendered = katex.renderToString(expr, { displayMode: false, throwOnError: false, strict: false });
+    assert.ok(!rendered.includes("katex-error"), `KaTeX error on expression: ${expr}`);
+  }
+
+  // JSON-corrupted \t (\text{V}) and 230/\text{V} repair + Unicode fallback
+  const jsonTabCorrupted = "Système (230/\text{V}) et (230/textV)".replace("\t", "\t");
+  const repairedTab = repairCommonLatexTypos(jsonTabCorrupted, false);
+  assert.ok(!repairedTab.includes("textV") && repairedTab.includes("230\\text{ V}"), `Tab/unit repair failed: ${repairedTab}`);
+  assert.ok(latexToReadableUnicode("\\vec{V}_N = 60 \\angle -20^\\circ \\text{ V}").includes("∠"), "Unicode fallback must render angle symbol cleanly");
+
+  // 7. Written exercise exam layout + agent dispatch invariants
+  const exViewSrc = fs.readFileSync(path.join(root, "src/components/ai-creations/ExercicesEcrits.tsx"), "utf8");
+  assert.ok(exViewSrc.includes("I. Énoncé, Mise en situation"), "ExercicesEcrits must render official Part I statement box");
+  assert.ok(exViewSrc.includes("II. Travail demandé"), "ExercicesEcrits must render official Part II structured questions");
+  assert.ok(exViewSrc.includes("Rédaction — Question"), "ExercicesEcrits must render framed exam answer zone");
+  assert.ok(chatSrc.includes("lastAiProposedCreation && userConfirmsProposal"), "AssistantChat must dispatch real specialized Creation Agents on conversational confirmation");
+  assert.ok(agentSrc.includes(".min(5)"), "CreationAgent create_exercises fallback must enforce >=5 questions with context");
+
+  console.log("PASS: All 7 math engine, KaTeX electrotechnics repair, interactive sandbox, agent dispatch, and exam layout tests passed!");
 }
 
 runTests();

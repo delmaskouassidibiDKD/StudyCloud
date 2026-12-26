@@ -478,28 +478,42 @@ RÈGLE FORMAT : ÉPREUVE D'EXERCICES ÉCRITS D'APPLICATION ('exercices-ecrits')
      * Question 7 (2.5 pts) : Interprétation qualitative ou quantitative approfondie.
      * Question 8 (2.5 pts) : Synthèse critique, conclusion méthodologique et ouverture.
 
-4. CORRIGÉ OFFICIEL PAS-À-PAS MODÈLE DANS 'sampleAnswer' :
+4. RÈGLE KATEX / MATHÉMATIQUES STRICTEMENT PROPRE (ZÉRO CARACTÈRE CORROMPU) :
+   - TOUTE expression mathématique, grandeur vectorielle, phaseur ou unité en formule DOIT être entourée de $...$ (en ligne) ou $$...$$ (centré).
+   - UTILISE TOUJOURS DES ACCOLADES ET DES ESPACES PROPRES : $\\\\vec{V}_N = 60 \\\\angle -20^\\\\circ\\\\text{ V}$, $\\\\vec{I}_1 = 10 \\\\angle 0^\\\\circ\\\\text{ A}$, $230\\\\text{ V}$, $\\\\dfrac{U}{R}$.
+   - INTERDICTION ABSOLUE d'écrire \\vecV_N, \\vecI_1, vecV'_R, 230/\\text{V}, \\ V ou des commandes LaTeX nues hors des délimiteurs $...$ !
+   - Double-échappe systématiquement chaque antislash dans le JSON (\\\\vec{V}, \\\\dfrac{}{}, \\\\text{ V}, \\\\Omega, \\\\angle, ^\\\\circ, \\\\boxed{}).
+
+5. CORRIGÉ OFFICIEL PAS-À-PAS MODÈLE DANS 'sampleAnswer' :
    - Pour CHAQUE question, rédige la solution complète démontrée pas à pas :
      * Rappel du théorème ou de la formule appliquée,
-     * Développement littéral complet avec vraies fractions verticales \\dfrac{num}{den},
-     * Calculs numériques intermédiaires,
-     * Résultat final encadré avec \\boxed{...}.
+     * Développement littéral complet avec vraies fractions verticales \\\\dfrac{num}{den},
+     * Calculs numériques intermédiaires exacts,
+     * Résultat final encadré avec $$ \\\\boxed{...} $$ et unité physique.
 
-5. SYNTHÈSE MÉTHODOLOGIQUE DANS 'correction' :
+6. SYNTHÈSE MÉTHODOLOGIQUE DANS 'correction' :
    - 'steps' : Méthode générale de résolution et grille d'évaluation pas à pas.
    - 'examples' : Deux astuces ou pièges classiques d'examen à éviter.
 
 - Format JSON strict dans 'creation_data' :
 {
-  "title": "Thème académique du cours (ex: Thermodynamique, Génétique, Droit des Contrats)",
-  "context": "Mise en situation concrète du problème : présentation du système, composants, hypothèses physiques et données numériques complètes en français.",
+  "title": "Thème académique du cours (ex: Défaut de neutre en régime triphasé, Thermodynamique, Droit des Contrats)",
+  "discipline": "Discipline exacte du document (ex: Électrotechnique, Physique, Mathématiques)",
+  "duree": "1h00",
+  "context": "Mise en situation concrète du problème : présentation du système, composants, hypothèses physiques et données numériques complètes en français (avec formules propres entre $...$).",
+  "donnees": [
+    "Donnée numérique 1 (ex: Tension simple nominale : $V = 230\\\\text{ V}$)",
+    "Donnée numérique 2 (ex: Fréquence réseau : $f = 50\\\\text{ Hz}$)"
+  ],
   "questions": [
     {
       "id": "q1",
       "number": 1,
-      "text": "1. Énoncé précis et complet de la question 1 avec formules KaTeX ($...$)",
+      "title": "Titre court de l'étape (ex: Analyse du schéma et hypothèses)",
+      "difficulty": "Facile",
+      "text": "Énoncé précis et complet de la question 1 avec formules KaTeX propres ($...$)",
       "points": 2.5,
-      "sampleAnswer": "Correction exhaustive pas-à-pas avec théorèmes, fractions verticales \\\\dfrac{}{}, calcul numérique et résultat encadré $$ \\\\boxed{...} $$"
+      "sampleAnswer": "Correction exhaustive pas-à-pas avec théorèmes, fractions verticales \\\\dfrac{}{}, calcul numérique exact et résultat encadré $$ \\\\boxed{...} $$"
     }
   ],
   "correction": {
