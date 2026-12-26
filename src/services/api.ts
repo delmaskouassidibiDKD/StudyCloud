@@ -1856,6 +1856,7 @@ export const StudyCloudAPI = {
     email: string;
     password: string;
     referralCode?: string;
+    turnstileToken?: string;
   }) {
     return requestAuth('/api/auth/register', { method: 'POST', body: JSON.stringify(data) });
   },
@@ -1898,11 +1899,11 @@ export const StudyCloudAPI = {
     return requestAuth('/api/auth/login', { method: 'POST', body: JSON.stringify(data) });
   },
 
-  async requestPasswordReset(email: string) {
+  async requestPasswordReset(email: string, turnstileToken?: string) {
     return requestAuth('/api/auth/forgot-password/request', {
       method: 'POST',
       cache: 'no-store',
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, turnstileToken }),
     });
   },
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Eye, EyeOff, ArrowLeft, AlertCircle, CheckCircle2, X, ChevronRight, ChevronUp, Clock, Fingerprint } from 'lucide-react';
 import { StudyCloudAPI, getLegalPortalUrl } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -9,6 +9,7 @@ import { PhonePushNotification } from './PhonePushNotification';
 import { ForgotPasswordFlow, readStoredFpActiveSession, FP_ACTIVE_SESSION_KEY } from './ForgotPasswordFlow';
 import { GmailBrandLogo, GoogleBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock, AuthSecurityShield } from './AuthBrandIcons';
 import { isPasskeySupported, authenticateWithBrowserPasskey, mapWebAuthnErrorToFrench } from '../../utils/webauthn';
+import { TurnstileGuard, type TurnstileGuardHandle } from './TurnstileGuard';
 
 const LOGIN_LOCKOUT_STORAGE_KEY = 'sc_login_lockout';
 
@@ -118,6 +119,7 @@ export function validatePasswordRules(pwd: string): {
 export function AuthPage({ onBack }: AuthPageProps) {
   useAuthViewportLock();
   const { loginWithToken } = useAuth();
+  const registerTurnstileRef = useRef<TurnstileGuardHandle | null>(null);
 
   // Mode direct : 'login' par défaut pour afficher la connexion immédiatement, ou 'register' si redirection
   const [mode, setMode] = useState<AuthMode>(() => {
@@ -374,15 +376,26 @@ export function AuthPage({ onBack }: AuthPageProps) {
     }
 
     setIsLoading(true);
+    let registerSucceeded = false;
     try {
       let res: any;
       if (mode === 'register') {
+        const turnstileToken = (await registerTurnstileRef.current?.getToken(9000)) || '';
+        if (!turnstileToken) {
+          setError('Vérification de sécurité en cours ou connexion instable. Veuillez patienter une seconde puis réessayer.');
+          registerTurnstileRef.current?.reset();
+          return;
+        }
         try { localStorage.setItem('sc_pwa_post_signup_pending', '1'); } catch {}
         res = await StudyCloudAPI.register({
           name: name.trim(),
           email: email.trim(),
           password,
+          turnstileToken,
         });
+        if (res?.success || res?.requiresVerification) {
+          registerSucceeded = true;
+        }
       } else {
         res = await StudyCloudAPI.login({ email: email.trim(), password });
       }
@@ -506,6 +519,9 @@ export function AuthPage({ onBack }: AuthPageProps) {
         setError(err.message || 'Impossible de joindre le serveur. Réessayez.');
       }
     } finally {
+      if (mode === 'register' && !registerSucceeded) {
+        registerTurnstileRef.current?.reset();
+      }
       setIsLoading(false);
     }
   };
@@ -1337,6 +1353,11 @@ export function AuthPage({ onBack }: AuthPageProps) {
                               {' '}de StudyCloud. <span className="text-orange-400">*</span>
                             </span>
                           </label>
+                        )}
+
+                        {/* Protection anti-bot silencieuse (invisible pour les utilisateurs normaux) */}
+                        {mode === 'register' && showRegisterEmailForm && (
+                          <TurnstileGuard ref={registerTurnstileRef} action="register" className="!mt-0" />
                         )}
 
                         {/* Submit */}

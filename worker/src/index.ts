@@ -192,6 +192,7 @@ export interface Env {
   RESEND_WEBHOOK_SECRET?: string;
   STUDYCLOUD_PAYSTACK_SECRET_KEY?: string;
   ADMIN_API_SECRET?: string;
+  TURNSTILE_SECRET_KEY?: string;
   [key: string]: any;
 }
 
@@ -312,6 +313,60 @@ function isDisposableEmailAddress(email: string): boolean {
     if (domain.endsWith('.' + blocked)) return true;
   }
   return false;
+}
+
+const TURNSTILE_ALLOWED_HOSTNAMES = new Set<string>([
+  'studycloud.dkd-technologies.com',
+  'studycloud.delmaskouassidibi.workers.dev',
+  'localhost',
+  '127.0.0.1',
+]);
+
+async function verifyTurnstileToken(params: {
+  token: unknown;
+  remoteIp: string;
+  expectedAction: 'register' | 'password_reset';
+  secretKey?: string;
+}): Promise<{ ok: boolean; reason?: string }> {
+  const secret = String(params.secretKey || '').trim();
+  if (!secret) {
+    return { ok: false, reason: 'missing_secret' };
+  }
+  const rawToken = typeof params.token === 'string' ? params.token.trim() : '';
+  if (!rawToken || rawToken.length < 20 || rawToken.length > 2048) {
+    return { ok: false, reason: 'missing_token' };
+  }
+  try {
+    const form = new URLSearchParams();
+    form.set('secret', secret);
+    form.set('response', rawToken);
+    if (params.remoteIp && params.remoteIp !== 'unknown') {
+      form.set('remoteip', params.remoteIp);
+    }
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) {
+      return { ok: false, reason: `http_${res.status}` };
+    }
+    const data: any = await res.json().catch(() => null);
+    if (!data || data.success !== true) {
+      const codes = Array.isArray(data?.['error-codes']) ? data['error-codes'].join(',') : 'invalid';
+      return { ok: false, reason: codes || 'invalid' };
+    }
+    if (data.hostname && !TURNSTILE_ALLOWED_HOSTNAMES.has(String(data.hostname).toLowerCase())) {
+      return { ok: false, reason: 'hostname_mismatch' };
+    }
+    if (data.action && String(data.action) !== params.expectedAction) {
+      return { ok: false, reason: 'action_mismatch' };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, reason: String(err?.name || 'network_error') };
+  }
 }
 
 function generateSecureHexToken(byteLen = 32): string {
@@ -10216,6 +10271,7 @@ a:hover{transform:translateY(-2px)}
           email,
           password,
           referralCode,
+          turnstileToken,
         } = body;
         if (!name || !email || !password) return errorResponse('Nom, email et mot de passe requis', 400, origin);
         if (!isValidEmail(email)) return errorResponse('Format d\'adresse email invalide (ex: exemple@gmail.com)', 400, origin);
@@ -10230,6 +10286,26 @@ a:hover{transform:translateY(-2px)}
           return errorResponse(
             "Les adresses email temporaires ou jetables ne sont pas autorisées. Veuillez utiliser une adresse email personnelle ou professionnelle valide.",
             400,
+            origin
+          );
+        }
+
+        // Protection anti-bot silencieuse Cloudflare Turnstile (serveur-à-serveur siteverify)
+        const tsCheck = await verifyTurnstileToken({
+          token: turnstileToken,
+          remoteIp: regIp,
+          expectedAction: 'register',
+          secretKey: env.TURNSTILE_SECRET_KEY,
+        });
+        if (!tsCheck.ok) {
+          logSecurityEvent('auth_turnstile_rejected', {
+            ip: regIp,
+            email: cleanEmail,
+            reason: `register:${tsCheck.reason || 'failed'}`,
+          });
+          return errorResponse(
+            'La vérification de sécurité n’a pas pu aboutir. Veuillez patienter une seconde puis réessayer.',
+            403,
             origin
           );
         }
@@ -11305,6 +11381,26 @@ a:hover{transform:translateY(-2px)}
             retryAfterSec,
             error: `Un code de vérification est déjà en cours de validité. Veuillez attendre la fin du délai (${formatWaitDurationFr(pairCooldownState.remainingMs)}) avant de demander un nouveau code.`,
           }, 429, origin);
+        }
+
+        // 4. Protection anti-bot silencieuse Cloudflare Turnstile (empêche les bots de déclencher des envois OTP en masse)
+        const fpTsCheck = await verifyTurnstileToken({
+          token: body?.turnstileToken,
+          remoteIp: reqIp,
+          expectedAction: 'password_reset',
+          secretKey: env.TURNSTILE_SECRET_KEY,
+        });
+        if (!fpTsCheck.ok) {
+          logSecurityEvent('auth_turnstile_rejected', {
+            ip: reqIp,
+            email: cleanEmail,
+            reason: `password_reset:${fpTsCheck.reason || 'failed'}`,
+          });
+          return errorResponse(
+            'La vérification de sécurité n’a pas pu aboutir. Veuillez patienter une seconde puis réessayer.',
+            403,
+            origin
+          );
         }
 
         const genericSuccessResponse = (expiresAtIsoValue: string) => {

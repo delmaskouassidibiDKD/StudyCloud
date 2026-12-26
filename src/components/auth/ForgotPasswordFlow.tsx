@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ArrowLeft,
   AlertTriangle,
@@ -15,6 +15,7 @@ import { StudyCloudAPI } from '../../services/api';
 import { DnaLogo } from '../DnaLogo';
 import { validatePasswordRules } from './AuthPage';
 import { GmailBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock, AuthSecurityShield } from './AuthBrandIcons';
+import { TurnstileGuard, type TurnstileGuardHandle } from './TurnstileGuard';
 
 interface ForgotPasswordFlowProps {
   initialEmail?: string;
@@ -158,6 +159,7 @@ export function ForgotPasswordFlow({
   );
 
   const [blockedUntilMs, setBlockedUntilMs] = useState<number>(() => readStoredFpBlockedUntil());
+  const turnstileRef = useRef<TurnstileGuardHandle | null>(null);
 
   // Nettoyer une session expirée ou réactiver le verrouillage de persistance si session active
   useEffect(() => {
@@ -246,7 +248,13 @@ export function ForgotPasswordFlow({
     setInfoNotice(null);
 
     try {
-      const res: any = await StudyCloudAPI.requestPasswordReset(cleanEmail);
+      const turnstileToken = (await turnstileRef.current?.getToken(9000)) || '';
+      if (!turnstileToken) {
+        setError('Vérification de sécurité en cours ou connexion instable. Veuillez patienter une seconde puis réessayer.');
+        turnstileRef.current?.reset();
+        return;
+      }
+      const res: any = await StudyCloudAPI.requestPasswordReset(cleanEmail, turnstileToken);
       const validSec = Number(res?.expiresInSeconds) > 0 ? Number(res.expiresInSeconds) : CODE_VALIDITY_SEC;
       const now = Date.now();
       const parsedExpMs = res?.expiresAt ? Date.parse(res.expiresAt) : NaN;
@@ -309,6 +317,7 @@ export function ForgotPasswordFlow({
       }
       setError(err?.message || 'Impossible de contacter le serveur. Veuillez réessayer.');
     } finally {
+      turnstileRef.current?.reset();
       setIsLoading(false);
       setIsResending(false);
     }
@@ -929,6 +938,11 @@ export function ForgotPasswordFlow({
                     </div>
                   </form>
                 </div>
+              )}
+
+              {/* Protection anti-bot silencieuse (invisible pour les utilisateurs normaux) */}
+              {step !== 'success' && (
+                <TurnstileGuard ref={turnstileRef} action="password_reset" />
               )}
 
               {/* ── ÉTAPE 3 : CONFIRMATION FINALE ── */}
