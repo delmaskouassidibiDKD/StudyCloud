@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Eye, EyeOff, ArrowLeft, AlertCircle, CheckCircle2, X, ChevronRight, ChevronUp, Clock } from 'lucide-react';
+import { Eye, EyeOff, ArrowLeft, AlertCircle, CheckCircle2, X, ChevronRight, ChevronUp, Clock, Fingerprint } from 'lucide-react';
 import { StudyCloudAPI, getLegalPortalUrl } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { DnaLogo } from '../DnaLogo';
@@ -8,6 +8,7 @@ import { EmailPendingVerification } from './EmailPendingVerification';
 import { PhonePushNotification } from './PhonePushNotification';
 import { ForgotPasswordFlow, readStoredFpActiveSession, FP_ACTIVE_SESSION_KEY } from './ForgotPasswordFlow';
 import { GmailBrandLogo, GoogleBrandLogo, AUTH_CANVAS_STYLE, useAuthViewportLock, AuthSecurityShield } from './AuthBrandIcons';
+import { isPasskeySupported, authenticateWithBrowserPasskey, mapWebAuthnErrorToFrench } from '../../utils/webauthn';
 
 const LOGIN_LOCKOUT_STORAGE_KEY = 'sc_login_lockout';
 
@@ -149,6 +150,8 @@ export function AuthPage({ onBack }: AuthPageProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [isPasskeyLoading, setIsPasskeyLoading] = useState(false);
+  const passkeyAvailable = React.useMemo(() => isPasskeySupported(), []);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   // Message informatif professionnel si compte non trouvé lors d'une tentative de connexion (Email ou Google)
@@ -529,6 +532,42 @@ export function AuthPage({ onBack }: AuthPageProps) {
     const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=${responseType}&scope=${encodeURIComponent(scope)}&state=${encodeURIComponent(state)}&prompt=select_account`;
 
     window.location.href = authUrl;
+  };
+
+  // ─── Passkey / Empreinte / Face ID (WebAuthn FIDO2) ──────────────────────────
+
+  const handlePasskeySignIn = async () => {
+    if (isPasskeyLoading) return;
+    setIsPasskeyLoading(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const optRes: any = await StudyCloudAPI.getPasskeyLoginOptions();
+      if (!optRes?.success || !optRes?.options) {
+        throw new Error(optRes?.error || 'Impossible de lancer la connexion par clé d’accès.');
+      }
+      const credential = await authenticateWithBrowserPasskey(optRes.options);
+      const verifyRes: any = await StudyCloudAPI.verifyPasskeyLogin(credential);
+      if (verifyRes?.accountBlocked || verifyRes?.code === 'ACCOUNT_BLOCKED') {
+        setError(null);
+        return;
+      }
+      if (verifyRes?.success && verifyRes?.token && verifyRes?.user) {
+        setLoginLockout(null);
+        saveStoredLoginLockout(null);
+        loginWithToken(verifyRes.token, verifyRes.user);
+        return;
+      }
+      setError(verifyRes?.error || 'Impossible de vérifier votre clé d’accès.');
+    } catch (err: any) {
+      if (err?.accountBlocked || err?.code === 'ACCOUNT_BLOCKED' || err?.data?.accountBlocked) {
+        setError(null);
+      } else {
+        setError(mapWebAuthnErrorToFrench(err));
+      }
+    } finally {
+      setIsPasskeyLoading(false);
+    }
   };
 
   // ─── Si mot de passe oublié est ouvert ────────────────────────────────────────
@@ -1335,6 +1374,32 @@ export function AuthPage({ onBack }: AuthPageProps) {
                           </>
                         )}
                       </button>
+
+                      {/* Connexion rapide par Empreinte / Face ID (Passkey) — mode connexion uniquement */}
+                      {mode === 'login' && passkeyAvailable && (
+                        <button
+                          id="auth-passkey-btn"
+                          type="button"
+                          disabled={isPasskeyLoading}
+                          onClick={handlePasskeySignIn}
+                          className="mt-2.5 w-full h-11 px-4 rounded-[4px] font-semibold text-sm text-white bg-white/[0.10] hover:bg-white/[0.16] border border-white/25 flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          {isPasskeyLoading ? (
+                            <span className="flex items-center gap-2">
+                              <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                              </svg>
+                              <span>Vérification biométrique...</span>
+                            </span>
+                          ) : (
+                            <>
+                              <Fingerprint className="w-4 h-4 text-orange-400 shrink-0" />
+                              <span>Empreinte / Face ID (Clé d’accès)</span>
+                            </>
+                          )}
+                        </button>
+                      )}
                     </div>
                   )}
 

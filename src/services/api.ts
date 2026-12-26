@@ -1922,6 +1922,30 @@ export const StudyCloudAPI = {
     return requestAuth('/api/auth/google', { method: 'POST', body: JSON.stringify(data) });
   },
 
+  async getPasskeyRegisterOptions(token: string) {
+    return requestAuth('/api/auth/passkey/register/options', { method: 'POST', cache: 'no-store', body: JSON.stringify({}) }, token);
+  },
+
+  async verifyPasskeyRegister(token: string, payload: { credential: any; deviceName?: string }) {
+    return requestAuth('/api/auth/passkey/register/verify', { method: 'POST', cache: 'no-store', body: JSON.stringify(payload) }, token);
+  },
+
+  async getPasskeyLoginOptions() {
+    return requestAuth('/api/auth/passkey/login/options', { method: 'POST', cache: 'no-store', body: JSON.stringify({}) });
+  },
+
+  async verifyPasskeyLogin(credential: any) {
+    return requestAuth('/api/auth/passkey/login/verify', { method: 'POST', cache: 'no-store', body: JSON.stringify({ credential }) });
+  },
+
+  async listPasskeys(token: string) {
+    return requestAuth('/api/auth/passkeys', { method: 'GET', cache: 'no-store' }, token);
+  },
+
+  async deletePasskey(token: string, passkeyId: string) {
+    return requestAuth(`/api/auth/passkeys/${encodeURIComponent(passkeyId)}`, { method: 'DELETE', cache: 'no-store' }, token);
+  },
+
   async logout(token: string) {
     return requestAuth('/api/auth/logout', { method: 'POST' }, token);
   },

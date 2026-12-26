@@ -27,6 +27,12 @@ import {
 } from './drivePro';
 import { handleEdgeAiRoutes } from './edgeAiPipeline';
 import {
+  base64UrlEncode,
+  generateWebAuthnChallenge,
+  verifyPasskeyRegistration,
+  verifyPasskeyAssertion,
+} from './webauthn';
+import {
   SERVER_MAX_UPLOAD_BYTES,
   computeSharePasswordFingerprint,
   createMediaSignedToken,
@@ -11562,6 +11568,389 @@ a:hover{transform:translateY(-2px)}
           user: safeUser,
           requiresOnboarding: !isUserFullyRegisteredInDb(user),
         }, 200, origin, buildSessionCookie(token));
+      }
+
+      // ======================================================================
+      // PASSKEYS / WEBAUTHN (Empreinte digitale, Face ID, Windows Hello — FIDO2)
+      // Lié cryptographiquement au domaine officiel (résiste au phishing & clones)
+      // ======================================================================
+      const ensureWebAuthnTables = async (db: D1Database) => {
+        const g: any = globalThis as any;
+        if (g.__scWebAuthnTablesReady) return;
+        await db.prepare(`
+          CREATE TABLE IF NOT EXISTS user_passkeys (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            credential_id TEXT NOT NULL UNIQUE,
+            public_key_spki_b64 TEXT NOT NULL,
+            public_key_alg INTEGER NOT NULL DEFAULT -7,
+            sign_count INTEGER NOT NULL DEFAULT 0,
+            transports TEXT DEFAULT '',
+            device_name TEXT DEFAULT 'Appareil personnel',
+            rp_id TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            last_used_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )
+        `).run();
+        await db.prepare('CREATE INDEX IF NOT EXISTS idx_user_passkeys_user_id ON user_passkeys(user_id)').run();
+        await db.prepare('CREATE INDEX IF NOT EXISTS idx_user_passkeys_cred_id ON user_passkeys(credential_id)').run();
+        await db.prepare(`
+          CREATE TABLE IF NOT EXISTS webauthn_challenges (
+            challenge TEXT PRIMARY KEY,
+            purpose TEXT NOT NULL,
+            user_id TEXT,
+            rp_id TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )
+        `).run();
+        g.__scWebAuthnTablesReady = true;
+      };
+
+      const resolveWebAuthnRp = (): { rpId: string; expectedOrigin: string } | null => {
+        if (!origin || !isTrustedOrigin(origin)) return null;
+        try {
+          const parsed = new URL(origin);
+          if (parsed.protocol !== 'https:' && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
+            return null;
+          }
+          return { rpId: parsed.hostname.toLowerCase(), expectedOrigin: parsed.origin };
+        } catch {
+          return null;
+        }
+      };
+
+      // POST /api/auth/passkey/register/options — Démarre l'enregistrement d'une Passkey (session connectée requise)
+      if (path === '/api/auth/passkey/register/options' && method === 'POST') {
+        const rp = resolveWebAuthnRp();
+        if (!rp) return errorResponse('Origine non autorisée pour les clés d’accès.', 403, origin);
+
+        const authPayload = await getAuthUser(request);
+        if (!authPayload?.userId) return errorResponse('Connexion requise pour ajouter une clé d’accès.', 401, origin);
+
+        await ensureWebAuthnTables(env.DB);
+        const user: any = await env.DB.prepare('SELECT id, name, email, is_blocked FROM users WHERE id = ? LIMIT 1')
+          .bind(authPayload.userId)
+          .first();
+        if (!user) return errorResponse('Compte introuvable.', 404, origin);
+        if (Number(user.is_blocked) === 1 || (await isEmailOrUserBlocked(env.DB, user.email, user.id))) {
+          return errorResponse(BLOCKED_ACCOUNT_MESSAGE, 403, origin);
+        }
+
+        const existingKeys: any = await env.DB.prepare(
+          'SELECT credential_id, transports FROM user_passkeys WHERE user_id = ? AND rp_id = ? LIMIT 20'
+        ).bind(user.id, rp.rpId).all();
+        const existingList = existingKeys?.results || [];
+        if (existingList.length >= 10) {
+          return errorResponse('Nombre maximum de clés d’accès atteint sur ce compte (10). Supprimez-en une ancienne pour en ajouter une nouvelle.', 400, origin);
+        }
+
+        const challenge = generateWebAuthnChallenge();
+        const now = Date.now();
+        await env.DB.prepare('DELETE FROM webauthn_challenges WHERE expires_at_ms <= ?').bind(now).run().catch(() => {});
+        await env.DB.prepare(`
+          INSERT INTO webauthn_challenges (challenge, purpose, user_id, rp_id, origin, expires_at_ms, used)
+          VALUES (?, 'register', ?, ?, ?, ?, 0)
+        `).bind(challenge, user.id, rp.rpId, rp.expectedOrigin, now + 5 * 60 * 1000).run();
+
+        const userHandleB64 = base64UrlEncode(new TextEncoder().encode(String(user.id)));
+        const resp = jsonResponse({
+          success: true,
+          options: {
+            challenge,
+            rp: { name: 'StudyCloud', id: rp.rpId },
+            user: {
+              id: userHandleB64,
+              name: String(user.email || user.id),
+              displayName: String(user.name || user.email || 'Utilisateur StudyCloud'),
+            },
+            pubKeyCredParams: [
+              { type: 'public-key', alg: -7 },
+              { type: 'public-key', alg: -257 },
+            ],
+            timeout: 300000,
+            attestation: 'none',
+            authenticatorSelection: {
+              residentKey: 'required',
+              requireResidentKey: true,
+              userVerification: 'required',
+            },
+            excludeCredentials: existingList.map((k: any) => ({
+              id: String(k.credential_id),
+              type: 'public-key',
+              ...(k.transports ? { transports: String(k.transports).split(',').filter(Boolean) } : {}),
+            })),
+          },
+        }, 200, origin);
+        resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        return resp;
+      }
+
+      // POST /api/auth/passkey/register/verify — Vérifie l'attestation WebAuthn et enregistre la clé publique SPKI
+      if (path === '/api/auth/passkey/register/verify' && method === 'POST') {
+        const rp = resolveWebAuthnRp();
+        if (!rp) return errorResponse('Origine non autorisée pour les clés d’accès.', 403, origin);
+
+        const authPayload = await getAuthUser(request);
+        if (!authPayload?.userId) return errorResponse('Connexion requise.', 401, origin);
+
+        await ensureWebAuthnTables(env.DB);
+        const body: any = await request.json().catch(() => ({}));
+        const cred = body?.credential;
+        const deviceName = String(body?.deviceName || 'Appareil personnel').trim().slice(0, 80) || 'Appareil personnel';
+        if (!cred?.response?.clientDataJSON || !cred?.response?.attestationObject) {
+          return errorResponse('Données de clé d’accès incomplètes.', 400, origin);
+        }
+
+        let parsedChallenge = '';
+        try {
+          const cdRaw = atob(String(cred.response.clientDataJSON).replace(/-/g, '+').replace(/_/g, '/'));
+          const cdObj = JSON.parse(cdRaw);
+          parsedChallenge = String(cdObj?.challenge || '');
+        } catch {
+          return errorResponse('Format de vérification invalide.', 400, origin);
+        }
+
+        const now = Date.now();
+        const chRow: any = await env.DB.prepare(`
+          UPDATE webauthn_challenges
+          SET used = 1
+          WHERE challenge = ? AND purpose = 'register' AND user_id = ? AND used = 0 AND expires_at_ms > ?
+          RETURNING challenge, rp_id, origin
+        `).bind(parsedChallenge, authPayload.userId, now).first();
+
+        if (!chRow) {
+          return errorResponse('Défi de sécurité expiré ou déjà utilisé. Veuillez réessayer.', 400, origin);
+        }
+
+        try {
+          const verified = await verifyPasskeyRegistration({
+            clientDataJSONB64: String(cred.response.clientDataJSON),
+            attestationObjectB64: String(cred.response.attestationObject),
+            expectedChallenge: String(chRow.challenge),
+            expectedOrigin: String(chRow.origin),
+            expectedRpId: String(chRow.rp_id),
+          });
+
+          const transports = Array.isArray(cred.response.transports)
+            ? cred.response.transports.map((t: any) => String(t).slice(0, 24)).slice(0, 6).join(',')
+            : '';
+          const passkeyRowId = generateId();
+
+          await env.DB.prepare(`
+            INSERT INTO user_passkeys (
+              id, user_id, credential_id, public_key_spki_b64, public_key_alg, sign_count, transports, device_name, rp_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).bind(
+            passkeyRowId,
+            authPayload.userId,
+            verified.credentialId,
+            verified.publicKeySpkiB64,
+            verified.publicKeyAlg,
+            verified.signCount,
+            transports,
+            deviceName,
+            String(chRow.rp_id)
+          ).run();
+
+          const resp = jsonResponse({
+            success: true,
+            passkey: {
+              id: passkeyRowId,
+              device_name: deviceName,
+              transports,
+              created_at: new Date().toISOString(),
+              last_used_at: new Date().toISOString(),
+            },
+            message: 'Clé d’accès activée avec succès sur cet appareil.',
+          }, 201, origin);
+          resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+          return resp;
+        } catch (err: any) {
+          const msg = String(err?.message || '');
+          if (msg.includes('UNIQUE')) {
+            return errorResponse('Cette clé d’accès est déjà enregistrée.', 409, origin);
+          }
+          return errorResponse('Impossible de valider la clé d’accès sur cet appareil.', 400, origin);
+        }
+      }
+
+      // POST /api/auth/passkey/login/options — Génère un défi anti-énumération (connexion 1 clic sans mot de passe)
+      if (path === '/api/auth/passkey/login/options' && method === 'POST') {
+        const rp = resolveWebAuthnRp();
+        if (!rp) return errorResponse('Origine non autorisée pour les clés d’accès.', 403, origin);
+
+        const reqIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const pkIpKey = `pk_login_ip_${reqIp}`;
+        if (await isRateLimitedD1(env.DB, pkIpKey, 25)) {
+          return errorResponse('Action temporairement limitée. Veuillez patienter quelques minutes.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, pkIpKey, 15 * 60 * 1000);
+
+        await ensureWebAuthnTables(env.DB);
+        const challenge = generateWebAuthnChallenge();
+        const now = Date.now();
+        await env.DB.prepare('DELETE FROM webauthn_challenges WHERE expires_at_ms <= ?').bind(now).run().catch(() => {});
+        await env.DB.prepare(`
+          INSERT INTO webauthn_challenges (challenge, purpose, user_id, rp_id, origin, expires_at_ms, used)
+          VALUES (?, 'login', NULL, ?, ?, ?, 0)
+        `).bind(challenge, rp.rpId, rp.expectedOrigin, now + 5 * 60 * 1000).run();
+
+        const resp = jsonResponse({
+          success: true,
+          options: {
+            challenge,
+            rpId: rp.rpId,
+            timeout: 300000,
+            userVerification: 'required',
+          },
+        }, 200, origin);
+        resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        return resp;
+      }
+
+      // POST /api/auth/passkey/login/verify — Vérifie cryptographiquement la signature ES256/RS256 & ouvre la session
+      if (path === '/api/auth/passkey/login/verify' && method === 'POST') {
+        const rp = resolveWebAuthnRp();
+        if (!rp) return errorResponse('Origine non autorisée pour les clés d’accès.', 403, origin);
+
+        const reqIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const pkIpKey = `pk_login_verify_ip_${reqIp}`;
+        if (await isRateLimitedD1(env.DB, pkIpKey, 25)) {
+          return errorResponse('Action temporairement limitée. Veuillez patienter quelques minutes.', 429, origin);
+        }
+        await recordRateLimitHitD1(env.DB, pkIpKey, 15 * 60 * 1000);
+
+        await ensureWebAuthnTables(env.DB);
+        const body: any = await request.json().catch(() => ({}));
+        const cred = body?.credential;
+        const credentialId = String(cred?.id || cred?.rawId || '').trim();
+        if (!credentialId || !cred?.response?.clientDataJSON || !cred?.response?.authenticatorData || !cred?.response?.signature) {
+          return errorResponse('Vérification biométrique incomplète.', 400, origin);
+        }
+
+        let parsedChallenge = '';
+        try {
+          const cdRaw = atob(String(cred.response.clientDataJSON).replace(/-/g, '+').replace(/_/g, '/'));
+          const cdObj = JSON.parse(cdRaw);
+          parsedChallenge = String(cdObj?.challenge || '');
+        } catch {
+          return errorResponse('Format de vérification invalide.', 400, origin);
+        }
+
+        const now = Date.now();
+        const chRow: any = await env.DB.prepare(`
+          UPDATE webauthn_challenges
+          SET used = 1
+          WHERE challenge = ? AND purpose = 'login' AND used = 0 AND expires_at_ms > ?
+          RETURNING challenge, rp_id, origin
+        `).bind(parsedChallenge, now).first();
+
+        if (!chRow) {
+          return errorResponse('Session de vérification expirée. Veuillez réessayer.', 400, origin);
+        }
+
+        const passkeyRow: any = await env.DB.prepare(
+          'SELECT * FROM user_passkeys WHERE credential_id = ? AND rp_id = ? LIMIT 1'
+        ).bind(credentialId, String(chRow.rp_id)).first();
+
+        if (!passkeyRow) {
+          return errorResponse('Aucune clé d’accès valide reconnue pour cet appareil.', 401, origin);
+        }
+
+        const user: any = await env.DB.prepare('SELECT * FROM users WHERE id = ? LIMIT 1')
+          .bind(passkeyRow.user_id)
+          .first();
+        if (!user) {
+          return errorResponse('Compte introuvable.', 401, origin);
+        }
+        if (Number(user.is_blocked) === 1 || (await isEmailOrUserBlocked(env.DB, user.email, user.id))) {
+          return jsonResponse({
+            success: false,
+            accountBlocked: true,
+            code: 'ACCOUNT_BLOCKED',
+            error: BLOCKED_ACCOUNT_MESSAGE,
+          }, 403, origin);
+        }
+
+        try {
+          const assertRes = await verifyPasskeyAssertion({
+            clientDataJSONB64: String(cred.response.clientDataJSON),
+            authenticatorDataB64: String(cred.response.authenticatorData),
+            signatureB64: String(cred.response.signature),
+            expectedChallenge: String(chRow.challenge),
+            expectedOrigin: String(chRow.origin),
+            expectedRpId: String(chRow.rp_id),
+            storedPublicKeySpkiB64: String(passkeyRow.public_key_spki_b64),
+            storedPublicKeyAlg: Number(passkeyRow.public_key_alg || -7),
+            storedSignCount: Number(passkeyRow.sign_count || 0),
+          });
+
+          if (!assertRes.verified) {
+            return errorResponse('Signature de la clé d’accès invalide.', 401, origin);
+          }
+
+          await env.DB.prepare(
+            'UPDATE user_passkeys SET sign_count = ?, last_used_at = CURRENT_TIMESTAMP WHERE id = ?'
+          ).bind(assertRes.newSignCount, passkeyRow.id).run();
+
+          // Lever un éventuel blocage mot de passe sur cet email puisque l'identité matérielle est prouvée
+          await ensureLoginLockoutsTable(env.DB);
+          await env.DB.prepare('DELETE FROM login_lockouts WHERE email = ?')
+            .bind(String(user.email || '').toLowerCase().trim())
+            .run()
+            .catch(() => {});
+
+          await env.DB.prepare('UPDATE users SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?').bind(user.id).run();
+
+          const token = await createJWT({ userId: user.id, email: user.email, name: user.name });
+          const tokenHash = await hashToken(token);
+          const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+          await upsertAuthSession(env.DB, user.id, tokenHash, sessionExpiresAt);
+
+          const safeUser = sanitizeUser(user);
+          const resp = jsonResponse({
+            success: true,
+            token,
+            user: safeUser,
+            requiresOnboarding: !isUserFullyRegisteredInDb(user),
+          }, 200, origin, buildSessionCookie(token));
+          resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+          return resp;
+        } catch {
+          return errorResponse('Vérification de la clé d’accès refusée.', 401, origin);
+        }
+      }
+
+      // GET /api/auth/passkeys — Liste les clés d'accès enregistrées pour l'utilisateur connecté
+      if (path === '/api/auth/passkeys' && method === 'GET') {
+        const authPayload = await getAuthUser(request);
+        if (!authPayload?.userId) return errorResponse('Connexion requise.', 401, origin);
+        await ensureWebAuthnTables(env.DB);
+        const rows: any = await env.DB.prepare(
+          'SELECT id, device_name, transports, created_at, last_used_at FROM user_passkeys WHERE user_id = ? ORDER BY created_at DESC LIMIT 20'
+        ).bind(authPayload.userId).all();
+        const resp = jsonResponse({
+          success: true,
+          passkeys: rows?.results || [],
+        }, 200, origin);
+        resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        return resp;
+      }
+
+      // DELETE /api/auth/passkeys/:id — Supprime une clé d'accès appartenant à l'utilisateur connecté
+      if (path.startsWith('/api/auth/passkeys/') && method === 'DELETE') {
+        const authPayload = await getAuthUser(request);
+        if (!authPayload?.userId) return errorResponse('Connexion requise.', 401, origin);
+        const passkeyId = decodeURIComponent(path.slice('/api/auth/passkeys/'.length)).trim();
+        if (!passkeyId) return errorResponse('Identifiant de clé requis.', 400, origin);
+        await ensureWebAuthnTables(env.DB);
+        await env.DB.prepare('DELETE FROM user_passkeys WHERE id = ? AND user_id = ?')
+          .bind(passkeyId, authPayload.userId)
+          .run();
+        return jsonResponse({ success: true, deleted: true }, 200, origin);
       }
 
       // POST /api/auth/logout — Invalidation du token et du cookie HttpOnly

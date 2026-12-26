@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   ArrowLeft,
   User,
@@ -19,6 +19,8 @@ import {
   AlertTriangle,
   Copy,
   Loader2,
+  Fingerprint,
+  Plus,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { StudyCloudAPI } from '../services/api';
@@ -27,13 +29,92 @@ import { buildAvatarKey } from '../services/storageUtils';
 import studentLogo from '../assets/student-logo.jpg';
 import proLogo from '../assets/pro-logo.jpg';
 import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
+import {
+  isPasskeySupported,
+  createBrowserPasskey,
+  detectFriendlyDeviceLabel,
+  mapWebAuthnErrorToFrench,
+} from '../utils/webauthn';
 
 interface UserSettingsViewProps {
   onBack: () => void;
 }
 
 export const UserSettingsView: React.FC<UserSettingsViewProps> = ({ onBack }) => {
-  const { user, updateProfile, logout } = useAuth();
+  const { user, token, updateProfile, logout } = useAuth();
+
+  // Clés d'accès biométriques (Passkeys — Empreinte / Face ID / Windows Hello)
+  const passkeySupported = React.useMemo(() => isPasskeySupported(), []);
+  const [passkeys, setPasskeys] = useState<Array<{ id: string; device_name: string; created_at?: string; last_used_at?: string }>>([]);
+  const [isLoadingPasskeys, setIsLoadingPasskeys] = useState(false);
+  const [isAddingPasskey, setIsAddingPasskey] = useState(false);
+  const [deletingPasskeyId, setDeletingPasskeyId] = useState<string | null>(null);
+  const [passkeyNotice, setPasskeyNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!token || !passkeySupported) return;
+    let active = true;
+    setIsLoadingPasskeys(true);
+    StudyCloudAPI.listPasskeys(token)
+      .then((res: any) => {
+        if (active && res?.success && Array.isArray(res.passkeys)) {
+          setPasskeys(res.passkeys);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsLoadingPasskeys(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, passkeySupported]);
+
+  const handleAddPasskey = async () => {
+    if (!token || isAddingPasskey) return;
+    setIsAddingPasskey(true);
+    setPasskeyNotice(null);
+    try {
+      const optRes: any = await StudyCloudAPI.getPasskeyRegisterOptions(token);
+      if (!optRes?.success || !optRes?.options) {
+        throw new Error(optRes?.error || 'Impossible de préparer la clé d’accès.');
+      }
+      const credential = await createBrowserPasskey(optRes.options);
+      const deviceName = detectFriendlyDeviceLabel();
+      const verifyRes: any = await StudyCloudAPI.verifyPasskeyRegister(token, {
+        credential,
+        deviceName,
+      });
+      if (verifyRes?.success && verifyRes?.passkey) {
+        setPasskeys((prev) => [verifyRes.passkey, ...prev]);
+        setPasskeyNotice({
+          type: 'success',
+          text: 'Clé d’accès activée sur cet appareil. Vous pouvez désormais vous connecter par empreinte ou Face ID.',
+        });
+      } else {
+        throw new Error(verifyRes?.error || 'Impossible d’enregistrer cette clé d’accès.');
+      }
+    } catch (err: any) {
+      setPasskeyNotice({ type: 'error', text: mapWebAuthnErrorToFrench(err) });
+    } finally {
+      setIsAddingPasskey(false);
+    }
+  };
+
+  const handleDeletePasskey = async (passkeyId: string) => {
+    if (!token || deletingPasskeyId) return;
+    setDeletingPasskeyId(passkeyId);
+    setPasskeyNotice(null);
+    try {
+      await StudyCloudAPI.deletePasskey(token, passkeyId);
+      setPasskeys((prev) => prev.filter((p) => p.id !== passkeyId));
+      setPasskeyNotice({ type: 'success', text: 'Clé d’accès supprimée de votre compte.' });
+    } catch (err: any) {
+      setPasskeyNotice({ type: 'error', text: err?.message || 'Impossible de supprimer cette clé d’accès.' });
+    } finally {
+      setDeletingPasskeyId(null);
+    }
+  };
 
   const [name, setName] = useState(() => user?.name || localStorage.getItem('unifolder_user_name') || 'Alexandre Kouassi');
   const [school, setSchool] = useState(() => user?.school || localStorage.getItem('unifolder_user_school') || 'CME');
@@ -540,6 +621,108 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({ onBack }) =>
             </div>
           </div>
         </div>
+
+        {/* Sécurité : Clé d'accès biométrique (Passkey — Empreinte / Face ID / Windows Hello) */}
+        {passkeySupported && (
+          <div className="p-4 md:p-5 bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-[#1e293b] rounded-xl md:rounded-2xl space-y-3.5 text-left">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <div className="w-9 h-9 rounded-lg bg-orange-500/15 border border-orange-500/30 flex items-center justify-center text-orange-600 dark:text-orange-400 shrink-0">
+                  <Fingerprint className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-xs md:text-sm font-bold text-stone-900 dark:text-white">
+                    Clé d’accès biométrique (Passkey)
+                  </h3>
+                  <p className="text-[11px] md:text-xs text-stone-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                    Connectez-vous en un geste avec votre empreinte digitale, Face ID ou code PIN. Votre clé reste enfermée sur votre appareil et protège contre les faux sites.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddPasskey}
+                disabled={isAddingPasskey}
+                className="h-9 px-3.5 rounded-lg font-bold text-xs text-white bg-[#EA580C] hover:bg-[#D94E07] transition-colors inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {isAddingPasskey ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Activation...</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Activer sur cet appareil</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {passkeyNotice && (
+              <div
+                className={`p-2.5 rounded-lg text-xs font-medium flex items-start gap-2 border ${
+                  passkeyNotice.type === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-red-500/10 border-red-500/35 text-red-700 dark:text-red-300'
+                }`}
+              >
+                {passkeyNotice.type === 'success' ? (
+                  <Check className="w-4 h-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
+                <span className="leading-relaxed">{passkeyNotice.text}</span>
+              </div>
+            )}
+
+            {isLoadingPasskeys ? (
+              <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-slate-400 py-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Chargement de vos clés d’accès...</span>
+              </div>
+            ) : passkeys.length > 0 ? (
+              <div className="divide-y divide-stone-200 dark:divide-[#1e293b] border border-stone-200 dark:border-[#1e293b] rounded-lg overflow-hidden">
+                {passkeys.map((pk) => (
+                  <div
+                    key={pk.id}
+                    className="px-3 py-2.5 bg-stone-50/70 dark:bg-[#0b0f19] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-stone-900 dark:text-white truncate">
+                        {pk.device_name || 'Appareil personnel'}
+                      </p>
+                      <p className="text-[11px] text-stone-500 dark:text-slate-400">
+                        {pk.created_at
+                          ? `Ajoutée le ${new Date(pk.created_at.includes('T') ? pk.created_at : pk.created_at.replace(' ', 'T') + 'Z').toLocaleDateString('fr-FR')}`
+                          : 'Clé active'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePasskey(pk.id)}
+                      disabled={deletingPasskeyId === pk.id}
+                      className="h-8 px-2.5 rounded-md text-[11px] font-semibold text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                      title="Supprimer cette clé d'accès"
+                    >
+                      {deletingPasskeyId === pk.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3 h-3" />
+                      )}
+                      <span>Retirer</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-stone-500 dark:text-slate-400">
+                Aucune clé d’accès enregistrée pour le moment.
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Additional Actions */}
         <div className="space-y-2.5 md:space-y-4">
