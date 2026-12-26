@@ -396,7 +396,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({ onBack }) =>
   };
 
   return (
-    <div className="absolute inset-x-0 bottom-0 top-0 md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-[#FDFBF7] dark:bg-[#0b0f19] text-stone-900 dark:text-white flex flex-col overflow-hidden animate-fadeIn">
+    <div className="fixed inset-0 md:left-64 z-50 w-full md:w-[calc(100%-16rem)] h-dvh max-h-dvh bg-[#FDFBF7] dark:bg-[#0b0f19] text-stone-900 dark:text-white flex flex-col overflow-hidden animate-fadeIn">
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[9999999] bg-stone-900 dark:bg-[#1e293b] text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-lg border border-stone-700 dark:border-[#334155] flex items-center gap-2 animate-fadeIn">
@@ -813,13 +813,13 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({ onBack }) =>
               <span className="text-stone-400 dark:text-slate-400 text-xs">→</span>
             </button>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-2.5 pt-1">
+            <div className="grid grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-2.5 pt-1">
               <button
                 onClick={() => setShowLogoutConfirm(true)}
-                className="flex items-center justify-center gap-2 py-2.5 px-3 bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300 font-bold text-xs rounded-xl border border-stone-300 dark:border-stone-700 transition-colors cursor-pointer"
+                className="flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-2.5 sm:px-3 bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300 font-bold text-[11.5px] sm:text-xs rounded-xl border border-stone-300 dark:border-stone-700 transition-colors cursor-pointer"
               >
                 <LogOut className="w-4 h-4 text-stone-500 dark:text-stone-400 shrink-0" />
-                <span>Se déconnecter</span>
+                <span className="truncate">Se déconnecter</span>
               </button>
 
               <button
@@ -828,14 +828,16 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({ onBack }) =>
                   setConfirmNameInput('');
                   setShowDeleteAccountModal(true);
                 }}
-                className="flex items-center justify-center gap-2 py-2.5 px-3 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl shadow-[2px_2px_0px_0px_#1c1917] transition-all active:translate-x-0.5 active:translate-y-0.5 cursor-pointer"
+                className="flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-2.5 sm:px-3 bg-red-600 hover:bg-red-700 text-white font-bold text-[11.5px] sm:text-xs rounded-xl shadow-[2px_2px_0px_0px_#1c1917] transition-all active:translate-x-0.5 active:translate-y-0.5 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4 text-white shrink-0" />
-                <span>Supprimer le compte</span>
+                <span className="truncate">Supprimer le compte</span>
               </button>
             </div>
           </section>
         </div>
+        {/* Espaceur bas garanti sur téléphone pour défiler totalement au-dessus des barres système */}
+        <div className="w-full h-[calc(5.5rem+env(safe-area-inset-bottom,0px))] shrink-0 lg:hidden" aria-hidden="true" />
       </div>
 
       {/* Edit Field Modal / Popup */}

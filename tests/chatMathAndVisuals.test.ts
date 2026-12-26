@@ -151,7 +151,28 @@ function runTests() {
   assert.ok(chatSrc.includes("lastAiProposedCreation && userConfirmsProposal"), "AssistantChat must dispatch real specialized Creation Agents on conversational confirmation");
   assert.ok(agentSrc.includes(".min(5)"), "CreationAgent create_exercises fallback must enforce >=5 questions with context");
 
-  console.log("PASS: All 7 math engine, KaTeX electrotechnics repair, interactive sandbox, agent dispatch, and exam layout tests passed!");
+  // 8. Concept map underscore preservation, prose-in-math separation, % comment escape & HTML KaTeX export
+  const proseInsideMath = sanitizeLatexInput("$V_3(t) = \\hat{V}\\sin(\\omega t + 120^\\circ) (valable seulement avec neutre connecté)$", false);
+  assert.ok(proseInsideMath.includes("\\text{ (valable seulement avec neutre connecté)}"), `Prose parenthetical inside $...$ must be wrapped in \\text{...}: ${proseInsideMath}`);
+  const pctBug = sanitizeLatexInput("Le module $|I_N|$ reste identique si $\\cos\\varphi_% = \\cos\\varphi_' = \\cos\\varphi$.", false);
+  assert.ok(!pctBug.includes("\\varphi_%"), `Must repair KaTeX % comment trap: ${pctBug}`);
+  for (const m of [...pctBug.matchAll(/\$([^$]+)\$/g)]) {
+    const h = katex.renderToString(m[1], { displayMode: false, throwOnError: false, strict: false });
+    assert.ok(!h.includes("katex-error"), `KaTeX error on % expression: ${m[1]}`);
+  }
+  const conceptSrc = fs.readFileSync(path.join(root, "src/components/ai-creations/CarteMentaleConceptuelle.tsx"), "utf8");
+  assert.ok(!conceptSrc.includes(".replace(/[*_#`]/g, '')"), "CarteMentaleConceptuelle MUST NOT strip underscores '_' from math subscripts!");
+  const downloaderSrc = fs.readFileSync(path.join(root, "src/utils/creationDownloader.ts"), "utf8");
+  assert.ok(downloaderSrc.includes("katex.renderToString(") && downloaderSrc.includes("renderMathTextToHtml"), "creationDownloader MUST render KaTeX formulas in exported HTML files");
+
+  // 9. Mobile Profile menu 2-column grid + bottom scroll clearance
+  const settingsSrc = fs.readFileSync(path.join(root, "src/components/SettingsView.tsx"), "utf8");
+  const userSettingsSrc = fs.readFileSync(path.join(root, "src/components/UserSettingsView.tsx"), "utf8");
+  assert.ok(settingsSrc.includes("grid grid-cols-2 gap-2.5"), "SettingsView must show 2 buttons per row on mobile");
+  assert.ok(settingsSrc.includes("h-[calc(7rem+env(safe-area-inset-bottom,0px))] shrink-0 md:hidden"), "SettingsView must include explicit mobile bottom scroll spacer");
+  assert.ok(userSettingsSrc.includes("fixed inset-0 md:left-64 z-50"), "UserSettingsView must use fixed full-viewport overlay on mobile so bottom buttons scroll cleanly");
+
+  console.log("PASS: All 9 math/KaTeX, HTML export, concept map, agent dispatch, exam layout, and mobile profile tests passed!");
 }
 
 runTests();

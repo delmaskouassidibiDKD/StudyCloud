@@ -78,7 +78,12 @@ function cleanConceptText(text: any): string {
   if (/^voici\s+(?:votre\s+)?(?:carte|synthèse|schéma)/i.test(cleaned)) {
     return '';
   }
-  return cleaned.replace(/^[\s*#\-–—]+/, '').replace(/[*_#`]/g, '').trim();
+  // IMPORTANT : NE JAMAIS supprimer les underscores "_" car ils servent aux indices mathématiques (I_N, V_1, \varphi_1) !
+  return cleaned
+    .replace(/^[\s*#\-–—]+/, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/[*#`]/g, '')
+    .trim();
 }
 
 export function computeConceptCardHeight(
@@ -340,10 +345,25 @@ function buildConceptMapDataset(data: any, fallbackTitle?: string): ConceptMapDa
           : item.description || item.desc || item.body || item.details || item.content || item.title || item.label || '';
       let cardDesc = cleanConceptText(rawItemDesc);
       const itemFormula =
-        typeof item === 'object' ? item.formula || item.formule || item.math || item.equation || '' : '';
+        typeof item === 'object' ? String(item.formula || item.formule || item.math || item.equation || '').trim() : '';
       if (itemFormula) {
-        const cleanFormula = itemFormula.startsWith('$') ? itemFormula : `$${itemFormula}$`;
-        cardDesc = cardDesc ? `${cardDesc} : ${cleanFormula}` : cleanFormula;
+        // Éviter de dupliquer une formule déjà présente dans la description
+        const normDesc = cardDesc.replace(/[\s$]+/g, '');
+        const normFormula = itemFormula.replace(/[\s$]+/g, '');
+        const alreadyInDesc = normFormula.length >= 6 && normDesc.includes(normFormula.slice(0, 16));
+        if (!alreadyInDesc) {
+          // Ne jamais enfermer une note en français "(valable seulement...)" à l'intérieur des $...$ !
+          const trailingNoteMatch = itemFormula.match(/^(.*?)(\s*\([a-zA-ZÀ-ÿ]{3,}(?:\s+[a-zA-ZÀ-ÿ'’]{2,})+\)\s*)$/);
+          let cleanFormula = '';
+          if (itemFormula.includes('$')) {
+            cleanFormula = itemFormula;
+          } else if (trailingNoteMatch && trailingNoteMatch[1].trim().length >= 3) {
+            cleanFormula = `$${trailingNoteMatch[1].trim()}$ ${trailingNoteMatch[2].trim()}`;
+          } else {
+            cleanFormula = `$${itemFormula}$`;
+          }
+          cardDesc = cardDesc ? `${cardDesc}\n${cleanFormula}` : cleanFormula;
+        }
       }
 
       if (typeof item === 'object' && Array.isArray(item.children) && item.children.length > 0) {

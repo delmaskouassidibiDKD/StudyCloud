@@ -60,17 +60,28 @@ export function repairCommonLatexTypos(input: string, insideMath = false): strin
       '\\text{ $1}'
     );
 
-  // 3. Réparer textV / textA nu en mode math ou juste après un nombre
+  // 3. Réparer textV / textA nu, piège '%' commentaire KaTeX, et parenthèses de prose française collées dans le mode math
   if (insideMath) {
     res = res
       .replace(/(?<!\\)\btext(V|A|W|Hz|kHz|MHz|kV|mV|mA|kW|MW|VA|kVA|var|kvar|dB)\b/g, '\\text{ $1}')
       .replace(/(?<!\\)\bangle\b/g, '\\angle')
-      .replace(/(?<!\\)\bcirc\b/g, '\\circ');
+      .replace(/(?<!\\)\bcirc\b/g, '\\circ')
+      // Empêcher les indices illégaux KaTeX issus de polices PDF legacy (_% commentaire, _' prime en indice, _( nu)
+      .replace(/(?<!\\)_%/g, '_1')
+      .replace(/(?<!\\)_'/g, '_2')
+      .replace(/(?<!\\)_\((?=\s*[=,)\\]|$)/g, '_3')
+      .replace(/(?<!\\)%/g, '\\%')
+      // Réparer les notes explicatives françaises piégées entre parenthèses dans $...$ (ex: (valable seulement avec neutre connecté))
+      .replace(/\(\s*([a-zA-ZÀ-ÿ]{3,}(?:\s+[a-zA-ZÀ-ÿ'’]{2,}){1,})\s*\)/g, '\\text{ ($1)}');
   } else {
-    res = res.replace(
-      /(\d+(?:[.,]\d+)?)\s*\btext(V|A|W|Hz|kHz|MHz|kV|mV|mA|kW|MW|VA|kVA|var|kvar|dB)\b/g,
-      '$1\\text{ $2}'
-    );
+    res = res
+      .replace(
+        /(\d+(?:[.,]\d+)?)\s*\btext(V|A|W|Hz|kHz|MHz|kV|mV|mA|kW|MW|VA|kVA|var|kvar|dB)\b/g,
+        '$1\\text{ $2}'
+      )
+      .replace(/(?<!\\)_%/g, '_1')
+      .replace(/(?<!\\)_'/g, '_2')
+      .replace(/(?<!\\)_\((?=\s*[=,)\\]|$)/g, '_3');
   }
 
   return res;
