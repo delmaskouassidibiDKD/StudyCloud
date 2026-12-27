@@ -2216,36 +2216,15 @@ export async function transcribeAudioBlobWithCloudflare(
         };
       }
     } catch (err: any) {
-      // Ne jamais contourner un refus de crédits ou de compte bloqué
-      if (err?.message && /crédits ia insuffisants|désactivée|bloqué/i.test(String(err.message))) {
+      // Ne jamais masquer un refus de crédits, de compte bloqué ou une erreur explicite du moteur vocal
+      if (err?.message && /crédits|acheté|payant|désactivée|bloqué|session/i.test(String(err.message))) {
         throw err;
       }
-      // Bascule transparente sur le worker StudyCloud principal uniquement en cas de panne réseau
+      throw new Error(err?.message || 'Service de transcription vocale temporairement indisponible.');
     }
   }
 
-  // 2. Repli sur le Worker principal StudyCloud
-  const headers = getAuthHeaders() as Record<string, string>;
-  delete headers['Content-Type'];
-  const workerUrl = getWorkerApiUrl();
-  const res = await fetch(`${workerUrl}/api/ai/transcribe`, {
-    method: 'POST',
-    headers,
-    body: buildForm(),
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data?.text) {
-    throw new Error(data?.error || 'Impossible de transcrire la voix.');
-  }
-  const text = String(data.text || '').trim();
-  const rawLang = typeof data?.language === 'string' && data.language.trim()
-    ? normalizeVoiceLanguageCode(data.language)
-    : null;
-  return {
-    text,
-    detectedLanguage: rawLang && rawLang !== 'auto' ? rawLang : null,
-    model: data?.model,
-  };
+  throw new Error('Service de transcription vocale non disponible sur cette session.');
 }
 
 /**

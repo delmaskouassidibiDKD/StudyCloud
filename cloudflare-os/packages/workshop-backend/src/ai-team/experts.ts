@@ -116,7 +116,8 @@ export async function callWhisperExpert(
   }
 }
 
-// Cache en mémoire des extractions OCR pour accélérer les tours de conversation suivants
+// Cache en mémoire borné (max 64 entrées) STRICTEMENT isolé par userId + empreinte multi-zones Base64
+const MAX_VISION_OCR_CACHE = 64;
 const visionOcrCache = new Map<string, string>();
 
 /**
@@ -129,7 +130,8 @@ export async function callVisionExpert(
   accountId: string,
   userPrompt?: string,
   visionModelOverride?: string,
-  fallbackVisionModel?: string
+  fallbackVisionModel?: string,
+  ownerUserId?: string
 ): Promise<ExpertReport> {
   try {
     const rawB64 = imageBase64.includes("base64,")
@@ -153,8 +155,12 @@ export async function callVisionExpert(
     const dataUrl = `data:${detectedMime};base64,${rawB64}`;
 
     const studentDemand = (userPrompt || "").trim();
-    const cacheKey = `${rawB64.length}_${rawB64.slice(0, 80)}_${studentDemand.slice(0, 40)}`;
-    if (visionOcrCache.has(cacheKey)) {
+    const safeUid = String(ownerUserId || "").trim();
+    const midStart = Math.max(0, Math.floor(rawB64.length / 2) - 48);
+    const cacheKey = safeUid
+      ? `${safeUid}:${rawB64.length}:${rawB64.slice(0, 64)}:${rawB64.slice(midStart, midStart + 96)}:${rawB64.slice(-64)}:${studentDemand.slice(0, 64)}`
+      : "";
+    if (cacheKey && visionOcrCache.has(cacheKey)) {
       const cachedContent = visionOcrCache.get(cacheKey)!;
       return {
         expert: "gemma-vision",
@@ -220,12 +226,21 @@ DIRECTIVES STRICTES :
             const data: any = await res.json();
             const runContent = String(data?.choices?.[0]?.message?.content || "").trim();
             if (runContent.length > 10 && !refusalRx.test(runContent)) {
-              visionOcrCache.set(cacheKey, runContent);
+              if (cacheKey) {
+                if (visionOcrCache.size >= MAX_VISION_OCR_CACHE) {
+                  const oldestKey = visionOcrCache.keys().next().value;
+                  if (oldestKey) visionOcrCache.delete(oldestKey);
+                }
+                visionOcrCache.set(cacheKey, runContent);
+              }
               return {
                 expert: "gemma-vision",
                 status: "success",
                 summary: `Analyse visuelle réussie (${model})`,
                 content: runContent,
+                promptTokens: Number(data?.usage?.prompt_tokens || Math.ceil((promptVision.length + 1200) / 4)),
+                completionTokens: Number(data?.usage?.completion_tokens || Math.ceil(runContent.length / 4)),
+                modelUsed: model,
               };
             }
           }

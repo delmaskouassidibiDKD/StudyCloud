@@ -284,6 +284,7 @@ export async function updateAsyncCreationStage(params: {
           stage_key = excluded.stage_key,
           progress_text = excluded.progress_text,
           updated_at = excluded.updated_at
+        WHERE ai_creation_runs.user_id = excluded.user_id
       `)
       .bind(
         creationId,
@@ -393,6 +394,7 @@ export async function recordAiCreationRun(params: {
           stage_key = excluded.stage_key,
           progress_text = excluded.progress_text,
           updated_at = excluded.updated_at
+        WHERE ai_creation_runs.user_id = excluded.user_id
       `)
       .bind(
         runId,

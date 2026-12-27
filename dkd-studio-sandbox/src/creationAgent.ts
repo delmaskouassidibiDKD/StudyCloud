@@ -1088,6 +1088,33 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
     }
   }
 
+  /**
+   * Initialise le propriétaire vérifié et l'ID de conversation sur un DO à froid
+   * (appelé par les routes REST `/api/creation-agent/:convId/*` avant toute connexion WebSocket).
+   * Refuse silencieusement d'écraser un `owner_user_id` existant différent.
+   */
+  @callable()
+  async ensureOwnerContext(ownerUserId: string, conversationId: string): Promise<{ ok: boolean }> {
+    this.ensureTables();
+    const cleanUid = String(ownerUserId || "").trim().slice(0, 128);
+    const cleanConv = String(conversationId || "").trim().slice(0, 128);
+    if (!cleanUid) return { ok: false };
+    const existingOwner = this.getMeta("owner_user_id");
+    if (existingOwner && existingOwner !== cleanUid) {
+      return { ok: false };
+    }
+    if (!existingOwner) {
+      this.setMeta("owner_user_id", cleanUid);
+    }
+    if (cleanConv && !this.getMeta("conversation_id")) {
+      this.setMeta("conversation_id", cleanConv);
+    }
+    if (cleanConv && !this.state.conversationId) {
+      this.patchState({ conversationId: cleanConv });
+    }
+    return { ok: true };
+  }
+
   @callable()
   async upsertFile(input: {
     fileId: string;
@@ -1796,6 +1823,8 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
       strictDashboardOnly: true,
       powerLevel,
     });
+    let billingModelConfig = resolvedModel.config;
+    let billingModelLabel = resolvedModel.displayName;
 
     const turnPaidOnly = Boolean(resolvedModel.config.paidCreditsOnly);
     const turnHold = turnPaidOnly ? 2.0 : 1.0;
@@ -1838,21 +1867,21 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         const computedCredits = computeStudioTurnCredits({
           inputTokens: effectiveInputTokens,
           outputTokens: effectiveOutputTokens,
-          tokensPerCredit: resolvedModel.config.tokensPerCredit || 1000,
-          provider: resolvedModel.config.provider,
+          tokensPerCredit: billingModelConfig.tokensPerCredit || 1000,
+          provider: billingModelConfig.provider,
           extraToolCredits,
-          billingMode: resolvedModel.config.billingMode,
-          fixedCreditsPerCall: resolvedModel.config.fixedCreditsPerCall,
-          minCreditsPerCall: resolvedModel.config.minCreditsPerCall,
-          inputTokenWeight: resolvedModel.config.inputTokenWeight,
-          outputTokenWeight: resolvedModel.config.outputTokenWeight,
-          providerInputPricePer1m: resolvedModel.config.providerInputPricePer1m,
-          providerOutputPricePer1m: resolvedModel.config.providerOutputPricePer1m,
-          costMarginMultiplier: resolvedModel.config.costMarginMultiplier,
-          usdToFcfaRate: resolvedModel.config.usdToFcfaRate,
-          fcfaPerCreditValue: resolvedModel.config.fcfaPerCreditValue,
+          billingMode: billingModelConfig.billingMode,
+          fixedCreditsPerCall: billingModelConfig.fixedCreditsPerCall,
+          minCreditsPerCall: billingModelConfig.minCreditsPerCall,
+          inputTokenWeight: billingModelConfig.inputTokenWeight,
+          outputTokenWeight: billingModelConfig.outputTokenWeight,
+          providerInputPricePer1m: billingModelConfig.providerInputPricePer1m,
+          providerOutputPricePer1m: billingModelConfig.providerOutputPricePer1m,
+          costMarginMultiplier: billingModelConfig.costMarginMultiplier,
+          usdToFcfaRate: billingModelConfig.usdToFcfaRate,
+          fcfaPerCreditValue: billingModelConfig.fcfaPerCreditValue,
         });
-        const minCharge = Math.max(0.01, resolvedModel.config.minCreditsPerCall ?? 0.05);
+        const minCharge = Math.max(0.01, billingModelConfig.minCreditsPerCall ?? 0.05);
         const finalCharge = Math.max(minCharge, computedCredits);
         const settled = await settleCreditReservation({
           db: this.env.DB,
@@ -1861,7 +1890,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
           totalTokens: effectiveInputTokens + effectiveOutputTokens,
           promptTokens: effectiveInputTokens,
           completionTokens: effectiveOutputTokens,
-          modelLabel: resolvedModel.displayName,
+          modelLabel: billingModelLabel,
         });
         const nextSpent = Number(((this.state.creditsSpentSession || 0) + (settled?.actualCredits ?? finalCharge)).toFixed(2));
         this.patchState({
@@ -3277,7 +3306,13 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
         );
       };
 
-      const attemptChain: Array<{ label: string; model: any; tools?: ToolSet; supportsVision: boolean }> = [];
+      const attemptChain: Array<{
+        label: string;
+        model: any;
+        tools?: ToolSet;
+        supportsVision: boolean;
+        billingConfig: typeof resolvedModel.config;
+      }> = [];
 
       attemptChain.push({
         label: resolvedModel.displayName,
@@ -3287,37 +3322,16 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
           resolvedModel.config.directFileMode !== undefined
             ? Boolean(resolvedModel.config.directFileMode)
             : resolvedModel.config.supportsVision !== false,
+        billingConfig: resolvedModel.config,
       });
-      if (resolvedModel.fallbackModel) {
+      if (resolvedModel.fallbackModel && resolvedModel.fallbackConfig) {
         attemptChain.push({
-          label: resolvedModel.fallbackConfig?.name || "Agent Delmas",
+          label: resolvedModel.fallbackConfig.name || "Agent Delmas",
           model: resolvedModel.fallbackModel,
           tools: activeToolsForTurn,
-          supportsVision: Boolean(resolvedModel.fallbackConfig?.supportsVision),
+          supportsVision: Boolean(resolvedModel.fallbackConfig.supportsVision),
+          billingConfig: resolvedModel.fallbackConfig,
         });
-      } else if (cfGemmaFallbackModel && resolvedModel.config.modelId !== WORKERS_AI_MODELS.TUTOR_VISION) {
-        attemptChain.push({
-          label: "Agent Delmas",
-          model: cfGemmaFallbackModel,
-          tools: activeToolsForTurn,
-          supportsVision: true,
-        });
-      }
-      if (cfFastFallbackModel) {
-        attemptChain.push({
-          label: "Agent Delmas",
-          model: cfFastFallbackModel,
-          tools: wantsCreation ? activeToolsForTurn : undefined,
-          supportsVision: false,
-        });
-        if (wantsCreation) {
-          attemptChain.push({
-            label: "Agent Delmas",
-            model: cfFastFallbackModel,
-            tools: undefined,
-            supportsVision: false,
-          });
-        }
       }
 
       const initialCreationsCount = this.state.creationsCount || 0;
@@ -3331,6 +3345,8 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
 
           for (let idx = 0; idx < attemptChain.length; idx++) {
             const attempt = attemptChain[idx];
+            billingModelConfig = attempt.billingConfig;
+            billingModelLabel = attempt.label;
             if (options?.abortSignal?.aborted) break;
 
             let emittedText = "";

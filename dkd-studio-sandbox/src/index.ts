@@ -1406,7 +1406,7 @@ export default {
             ? imgRule
             : await resolveModelBillingRule(env.DB, {
                 appId: "creation-ia",
-                fallbackAppId: "assistant-delmas",
+                fallbackAppIds: ["images-ia", "assistant-delmas"],
                 modelId: params.billingModelId,
                 defaultBillingMode: "fixed_per_call",
                 defaultFixedCredits: params.fallbackDefaultCredits,
@@ -1835,22 +1835,9 @@ export default {
         );
       }
 
-      // Recherche internet multi-sources en direct (DuckDuckGo, Google Actualités, Open-Meteo, Wikipédia)
-      // déclenchée automatiquement dès que l'utilisateur pose une question web/actu/météo/prix/score.
+      // Recherche internet multi-sources déclenchée UNIQUEMENT APRÈS vérification & pré-réservation atomique des crédits
+      // (empêche tout appel payant Tavily/Brave à 0 crédit).
       const wantsWebSearch = promptNeedsWebSearch(message);
-      if (wantsWebSearch) {
-        try {
-          const webRes = await performLiveWebSearch(message, {
-            language: langCode,
-            maxResults: 5,
-            tavilyApiKey: env.TAVILY_API_KEY,
-            braveApiKey: env.BRAVE_SEARCH_API_KEY,
-          });
-          if (webRes.formattedContext) {
-            systemParts.push(`\n${webRes.formattedContext}`);
-          }
-        } catch {}
-      }
 
       const aiMessages = [
         { role: "system", content: systemParts.join("\n") },
@@ -1948,6 +1935,19 @@ export default {
       }
 
       try {
+        if (wantsWebSearch) {
+          try {
+            const webRes = await performLiveWebSearch(message, {
+              language: langCode,
+              maxResults: 5,
+              tavilyApiKey: env.TAVILY_API_KEY,
+              braveApiKey: env.BRAVE_SEARCH_API_KEY,
+            });
+            if (webRes.formattedContext) {
+              systemParts.push(`\n${webRes.formattedContext}`);
+            }
+          } catch {}
+        }
         const voiceSystemPrompt = systemParts.join("\n");
         const voiceConversationMsgs = [
           ...historyMsgs,
@@ -2183,6 +2183,8 @@ export default {
       const scopedDoName = `${auth.userId}__${safeConvId}`;
       const doId = env.CREATION_AGENT.idFromName(scopedDoName);
       const stub = env.CREATION_AGENT.get(doId);
+      // Initialisation garantie sur DO à froid (évite 422 OCR & `{ stored: 0 }` R2 avant ouverture WebSocket)
+      await stub.ensureOwnerContext(auth.userId, safeConvId);
 
       // DELETE /api/creation-agent/:conversationId -> purge complète de la mémoire DO
       if (subPath === "" && request.method === "DELETE") {

@@ -11,10 +11,14 @@ export interface ExpertReport {
   status: "success" | "skipped" | "failed";
   summary: string;
   content: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  modelUsed?: string;
 }
 
 export interface OrchestrationInput {
   targetModel: string;
+  userId?: string;
   userPrompt: string;
   messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
   systemPrompt: string;

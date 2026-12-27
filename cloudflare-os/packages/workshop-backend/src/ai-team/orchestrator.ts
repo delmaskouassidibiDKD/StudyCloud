@@ -130,6 +130,8 @@ export async function orchestrateMultiAgentTeam(
   let audioTranscript = "";
   let extraVisionText = "";
   const expertsUsed: string[] = [];
+  let extraPromptTokens = 0;
+  let extraCompletionTokens = 0;
 
   const mediaTasks: Array<Promise<void>> = [];
 
@@ -139,6 +141,8 @@ export async function orchestrateMultiAgentTeam(
         if (res.status === "success" && res.content) {
           audioTranscript = res.content;
           expertsUsed.push("whisper-audio");
+          extraPromptTokens += Number(res.promptTokens || Math.max(150, Math.ceil((audioBase64?.length || 0) / 800)));
+          extraCompletionTokens += Number(res.completionTokens || Math.max(30, Math.ceil(res.content.length / 4)));
         }
       })
     );
@@ -155,9 +159,12 @@ export async function orchestrateMultiAgentTeam(
         accountId,
         `${userPrompt}\n[Page analysée : ${pageLabel}]`,
         roleConfig.role_vision_model,
-        roleConfig.role_fallback_model
+        roleConfig.role_fallback_model,
+        input.userId
       );
       if (res.status === "success" && res.content) {
+        extraPromptTokens += Number(res.promptTokens || 600);
+        extraCompletionTokens += Number(res.completionTokens || Math.ceil(res.content.length / 4));
         return `[${pageLabel}]\n${res.content}`;
       }
       return "";
@@ -313,10 +320,13 @@ ${conciseness.mode === "detailed" ? decision.pedagogicalDirective : ""}${adminEx
           accountId,
           userPrompt,
           roleConfig.role_vision_model,
-          roleConfig.role_fallback_model
+          roleConfig.role_fallback_model,
+          input.userId
         );
         if (vRes.status === "success" && vRes.content) {
           visionExtractedForTextFallback = vRes.content;
+          extraPromptTokens += Number(vRes.promptTokens || 600);
+          extraCompletionTokens += Number(vRes.completionTokens || Math.ceil(vRes.content.length / 4));
         }
       }
 
@@ -362,10 +372,14 @@ ${conciseness.mode === "detailed" ? decision.pedagogicalDirective : ""}${adminEx
       }
 
       const cfData: any = await res.json();
+      const attemptPromptTok = Number(cfData?.usage?.prompt_tokens || 0);
+      const attemptCompTok = Number(cfData?.usage?.completion_tokens || 0);
       const msg = cfData?.choices?.[0]?.message;
       // Ne JAMAIS exposer msg.reasoning_content (brouillon de pensée interne) si msg.content est vide !
       const rawAns = typeof msg?.content === "string" && msg.content.trim() ? msg.content : "";
       if (!rawAns) {
+        extraPromptTokens += attemptPromptTok;
+        extraCompletionTokens += attemptCompTok;
         lastErrorText = `${candidateModel} réponse finale vide`;
         continue;
       }
@@ -375,11 +389,15 @@ ${conciseness.mode === "detailed" ? decision.pedagogicalDirective : ""}${adminEx
           rawAns
         )
       ) {
+        extraPromptTokens += attemptPromptTok;
+        extraCompletionTokens += attemptCompTok;
         lastErrorText = `${candidateModel} refus vision alors qu'une image est jointe`;
         continue;
       }
 
       const sanitizedAns = sanitizePedagogicalOutput(String(rawAns), hasPriorAssistantTurn);
+      const finalPromptTokens = attemptPromptTok + extraPromptTokens;
+      const finalCompletionTokens = attemptCompTok + extraCompletionTokens;
       return {
         isOrchestrated: true,
         expertsUsed: [...expertsUsed, candidateModel],
@@ -387,9 +405,9 @@ ${conciseness.mode === "detailed" ? decision.pedagogicalDirective : ""}${adminEx
         effectiveModelUsed: AGENT_DELMAS_PUBLIC_NAME,
         actualBackendModel: candidateModel,
         routingReason: decision.reason,
-        promptTokens: Number(cfData?.usage?.prompt_tokens || 0),
-        completionTokens: Number(cfData?.usage?.completion_tokens || 0),
-        totalTokens: Number(cfData?.usage?.total_tokens || 0),
+        promptTokens: finalPromptTokens,
+        completionTokens: finalCompletionTokens,
+        totalTokens: finalPromptTokens + finalCompletionTokens,
       };
     } catch (err: any) {
       lastErrorText = `${candidateModel}: ${err?.message || "erreur réseau"}`;

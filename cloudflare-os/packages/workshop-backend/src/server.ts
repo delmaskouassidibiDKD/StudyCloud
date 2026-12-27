@@ -104,6 +104,7 @@ import {
 import { createCloudflareOpenAiRequester, type AgentToolTraceEntry } from "./agent-loop/toolLoopCore";
 import { runTeacherDelmasAgentLoop, type DelmasActionItem } from "./agent-loop/teacherDelmasAgent";
 import { auditCreationQuality, runCreationStudioAgentLoop } from "./agent-loop/creationStudioAgent";
+import { handleGradeExamRequest, handleListUserCertificates } from "./creations/examGrader";
 import {
   DEFAULT_GLOBAL_CONFIG,
   DEFAULT_OPENROUTER_MODEL_ID,
@@ -1580,7 +1581,11 @@ export default {
       };
     }
 
-    async function getWorkersAiModelBillingRule(db: D1Database | null, targetModelId: string) {
+    async function getWorkersAiModelBillingRule(
+      db: D1Database | null,
+      targetModelId: string,
+      appIdHint?: string
+    ) {
       if (!db || !targetModelId) return null;
       try {
         if (!_ensuredWorkersAiColsDbs.has(db as unknown as object)) {
@@ -1599,10 +1604,31 @@ export default {
             await db.prepare(sql).run().catch(() => {});
           }
         }
+        const candidateApps =
+          appIdHint === "creation-ia"
+            ? ["creation-ia", "assistant-delmas"]
+            : appIdHint
+            ? [appIdHint]
+            : ["creation-ia", "assistant-delmas"];
+        let appAssignRow: any = null;
+        for (const candApp of candidateApps) {
+          appAssignRow = await db
+            .prepare(`
+              SELECT custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits
+              FROM ai_app_model_assignments
+              WHERE app_id = ? AND model_id = ? AND is_enabled = 1
+              LIMIT 1
+            `)
+            .bind(candApp, targetModelId)
+            .first()
+            .catch(() => null);
+          if (appAssignRow) break;
+        }
         const row: any = await db
           .prepare(`
             SELECT id, model_id, name, nickname, billing_mode, tokens_per_credit,
-                   input_token_weight, output_token_weight, min_credits_per_call, fixed_credits_per_call
+                   input_token_weight, output_token_weight, min_credits_per_call, fixed_credits_per_call,
+                   provider_input_price_per_1m, provider_output_price_per_1m
             FROM robot_rouge_models
             WHERE model_id = ? OR id = ?
             LIMIT 1
@@ -1610,21 +1636,29 @@ export default {
           .bind(targetModelId, targetModelId)
           .first()
           .catch(() => null);
-        if (!row) return null;
-        const bmRaw = String(row.billing_mode || "sum_tokens").trim();
+        if (!row && !appAssignRow) return null;
+        const customBm = String(appAssignRow?.custom_billing_mode || "").trim();
+        const bmRaw = customBm || String(row?.billing_mode || "sum_tokens").trim();
         const billing_mode =
-          bmRaw === "weighted_tokens" || bmRaw === "fixed_per_call" ? bmRaw : "sum_tokens";
-        const displayName = String(row.nickname || row.name || "").trim();
+          bmRaw === "weighted_tokens" || bmRaw === "fixed_per_call" || bmRaw === "cost_multiplier"
+            ? bmRaw
+            : "sum_tokens";
+        const displayName = String(row?.nickname || row?.name || "").trim();
+        const customTpc = Number(appAssignRow?.custom_tokens_per_credit || 0);
+        const customMin = Number(appAssignRow?.custom_min_credits || 0);
+        const customFixed = Number(appAssignRow?.custom_fixed_credits || 0);
         return {
-          id: String(row.id || targetModelId),
-          model_id: String(row.model_id || targetModelId),
+          id: String(row?.id || targetModelId),
+          model_id: String(row?.model_id || targetModelId),
           displayName,
           billing_mode,
-          tokens_per_credit: Math.max(1, Number(row.tokens_per_credit || 0)),
-          input_token_weight: Math.max(0, Number(row.input_token_weight ?? 1.0)),
-          output_token_weight: Math.max(0, Number(row.output_token_weight ?? 1.0)),
-          min_credits_per_call: Math.max(0.01, Number(row.min_credits_per_call ?? 0.01)),
-          fixed_credits_per_call: Math.max(0, Number(row.fixed_credits_per_call ?? 0.0)),
+          tokens_per_credit: Math.max(1, customTpc > 0 ? customTpc : Number(row?.tokens_per_credit || 0)),
+          input_token_weight: Math.max(0, Number(row?.input_token_weight ?? 1.0)),
+          output_token_weight: Math.max(0, Number(row?.output_token_weight ?? 1.0)),
+          min_credits_per_call: Math.max(0.01, customMin > 0 ? customMin : Number(row?.min_credits_per_call ?? 0.01)),
+          fixed_credits_per_call: Math.max(0, customFixed > 0 ? customFixed : Number(row?.fixed_credits_per_call ?? 0.0)),
+          provider_input_price_per_1m: Math.max(0, Number(row?.provider_input_price_per_1m ?? 0.293)),
+          provider_output_price_per_1m: Math.max(0, Number(row?.provider_output_price_per_1m ?? 2.253)),
         };
       } catch {
         return null;
@@ -1763,25 +1797,32 @@ export default {
         };
       }
 
-      // Renouvellement journalier automatique si activé
+      // Renouvellement journalier automatique ATOMIQUE (verrou WHERE last_daily_grant_date != ? anti-double crédit concurrent)
       if (config.is_daily_renewal_active === 1 && (config.daily_free_credits || 0) > 0) {
         if (userRow.last_daily_grant_date !== todayStr) {
           const addedDaily = Number(config.daily_free_credits) || 0;
-          const newBal = +(Number(userRow.credits_balance || 0) + addedDaily).toFixed(2);
-          const curGift = userRow.gift_remaining !== null && userRow.gift_remaining !== undefined
-            ? Number(userRow.gift_remaining)
-            : Number(userRow.credits_balance || 0);
-          const newGift = +(curGift + addedDaily).toFixed(2);
-          await db.prepare(`
+          const dailyRes: any = await db.prepare(`
             UPDATE user_ai_credits
-            SET credits_balance = ?, remaining_credits = ?, gift_remaining = ?, reference_credits = ?, last_daily_grant_date = ?, updated_at = datetime('now')
+            SET gift_remaining = ROUND(MAX(COALESCE(gift_remaining, 0), ?), 2),
+                credits_balance = ROUND(MAX(COALESCE(gift_remaining, 0), ?) + COALESCE(purchased_remaining, 0), 2),
+                remaining_credits = ROUND(MAX(COALESCE(gift_remaining, 0), ?) + COALESCE(purchased_remaining, 0), 2),
+                reference_credits = MAX(COALESCE(reference_credits, 0), ROUND(MAX(COALESCE(gift_remaining, 0), ?) + COALESCE(purchased_remaining, 0), 2)),
+                last_daily_grant_date = ?,
+                updated_at = datetime('now')
             WHERE user_id = ?
-          `).bind(newBal, newBal, newGift, newBal, todayStr, userId).run().catch(() => { });
+              AND COALESCE(last_daily_grant_date, '') != ?
+          `).bind(addedDaily, addedDaily, addedDaily, addedDaily, todayStr, userId, todayStr).run().catch(() => null);
 
-          userRow.credits_balance = newBal;
-          userRow.gift_remaining = newGift;
-          userRow.reference_credits = newBal;
-          userRow.last_daily_grant_date = todayStr;
+          if (Number(dailyRes?.meta?.changes || 0) > 0) {
+            const curGift = Math.max(0, Number(userRow.gift_remaining ?? 0));
+            const curPaid = Math.max(0, Number(userRow.purchased_remaining ?? 0));
+            const nextGift = +Math.max(curGift, addedDaily).toFixed(2);
+            const nextBal = +(nextGift + curPaid).toFixed(2);
+            userRow.credits_balance = nextBal;
+            userRow.gift_remaining = nextGift;
+            userRow.reference_credits = Math.max(Number(userRow.reference_credits || 0), nextBal);
+            userRow.last_daily_grant_date = todayStr;
+          }
         }
       }
 
@@ -2265,29 +2306,38 @@ export default {
           return true;
         };
 
-        const result = await ingestSessionDocument({
-          db,
-          bucket,
-          cfAccountId: accountId,
-          cfToken,
-          userId,
-          conversationId,
-          fileId,
-          fileName,
-          mimeType: String(body.mimeType || "").trim().slice(0, 120),
-          r2Key: rawR2Key,
-          extractedText: safeExtractedText,
-          imageBase64: safeImageBase64,
-          documentImages: safeDocumentImages,
-          audioBase64: safeAudioBase64,
-          audioMimeType: String(body.audioMimeType || "").trim().slice(0, 120),
-          pageCount: Math.max(0, Math.min(Number(body.pageCount || 0) || 0, 2000)),
-          isSelected: body.isSelected !== false,
-          authorizeAiCost: authorizeIngestAiCost,
-          checkStorageQuota: (incomingBytes) =>
-            checkUserStorageQuotaForWorkshop(db, userId, incomingBytes),
-          onR2Stored: (storedBytes) => recordWorkshopR2Delta(db, userId, storedBytes),
-        });
+        let result: Awaited<ReturnType<typeof ingestSessionDocument>>;
+        try {
+          result = await ingestSessionDocument({
+            db,
+            bucket,
+            cfAccountId: accountId,
+            cfToken,
+            userId,
+            conversationId,
+            fileId,
+            fileName,
+            mimeType: String(body.mimeType || "").trim().slice(0, 120),
+            r2Key: rawR2Key,
+            extractedText: safeExtractedText,
+            imageBase64: safeImageBase64,
+            documentImages: safeDocumentImages,
+            audioBase64: safeAudioBase64,
+            audioMimeType: String(body.audioMimeType || "").trim().slice(0, 120),
+            pageCount: Math.max(0, Math.min(Number(body.pageCount || 0) || 0, 2000)),
+            isSelected: body.isSelected !== false,
+            authorizeAiCost: authorizeIngestAiCost,
+            checkStorageQuota: (incomingBytes) =>
+              checkUserStorageQuotaForWorkshop(db, userId, incomingBytes),
+            onR2Stored: (storedBytes) => recordWorkshopR2Delta(db, userId, storedBytes),
+          });
+        } catch (ingestEx) {
+          if (ingestReservation && db) {
+            await refundCreditReservation(db, ingestReservation, "session_ingest_exception").catch(() => {});
+            ingestReservation = null;
+          }
+          throw ingestEx;
+        }
 
         let ingestCreditsDeducted = 0;
         let ingestRemainingCredits: number | undefined;
@@ -4125,7 +4175,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                   maxTokens: orGlobalCfg.max_output_tokens,
                   fastToolFinish: orGlobalCfg.enable_fast_tool_finish === 1,
                   db: getD1Database(),
-                  userId: String(body.userId || req.headers.get("x-user-id") || "").trim(),
+                  userId,
                   requester: orRequester,
                   stripReasoning: stripAiReasoningScratchpad,
                 });
@@ -4291,6 +4341,7 @@ CONSIGNES STRICTES DE CONTINUATION :
             try {
               const orchResult = await orchestrateMultiAgentTeam({
                 targetModel,
+                userId,
                 userPrompt: effectivePrompt,
                 messages: simpleMessages,
                 systemPrompt,
@@ -4571,7 +4622,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                       maxTokens: 6144,
                       fastToolFinish: orGlobalCfg.enable_fast_tool_finish === 1,
                       db: getD1Database(),
-                      userId: String(body.userId || req.headers.get("x-user-id") || "").trim(),
+                      userId,
                       requester: createCloudflareOpenAiRequester({ accountId, apiToken: cfToken }),
                       stripReasoning: stripAiReasoningScratchpad,
                     });
@@ -4586,6 +4637,14 @@ CONSIGNES STRICTES DE CONTINUATION :
                         (delmasLoop.structuredActions.length > 0
                           ? "Les modifications ont été appliquées dans votre tableau."
                           : "");
+                      if (delmasLoop.totalTokens > 0 || delmasLoop.promptTokens > 0 || delmasLoop.completionTokens > 0) {
+                        cfUsagePromptTokens += Number(delmasLoop.promptTokens || 0);
+                        cfUsageCompletionTokens += Number(delmasLoop.completionTokens || 0);
+                        cfUsageTotalTokens += Number(delmasLoop.totalTokens || (Number(delmasLoop.promptTokens || 0) + Number(delmasLoop.completionTokens || 0)));
+                      }
+                      if (delmasLoop.modelUsed) {
+                        actualBackendModel = delmasLoop.modelUsed;
+                      }
                       effectiveModelUsed =
                         friendlyNameMap[delmasLoop.modelUsed || targetModel] ||
                         friendlyNameMap[targetModel] ||
@@ -5081,6 +5140,14 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                   if (!rRes.ok) continue;
                   const rData: any = await rRes.json();
                   const rRaw = rData?.choices?.[0]?.message?.content || "";
+                  if (rData?.usage) {
+                    const rp = Number(rData.usage.prompt_tokens || 0);
+                    const rc = Number(rData.usage.completion_tokens || 0);
+                    auxAiUsage.promptTokens += rp;
+                    auxAiUsage.completionTokens += rc;
+                    auxAiUsage.totalTokens += rp + rc;
+                    auxAiUsage.modelCalls.push({ modelId: rModel, promptTokens: rp, completionTokens: rc });
+                  }
                   if (!rRaw) continue;
                   const repaired = validateAndFormatCreation(
                     stripAiReasoningScratchpad(rRaw),
@@ -5199,6 +5266,14 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                     );
                     if (repairRes.ok) {
                       const repairData: any = await repairRes.json();
+                      if (repairData?.usage) {
+                        const gp = Number(repairData.usage.prompt_tokens || 0);
+                        const gc = Number(repairData.usage.completion_tokens || 0);
+                        auxAiUsage.promptTokens += gp;
+                        auxAiUsage.completionTokens += gc;
+                        auxAiUsage.totalTokens += gp + gc;
+                        auxAiUsage.modelCalls.push({ modelId: OPTION_B_MODELS.LEGACY_SAFE_BACKUP, promptTokens: gp, completionTokens: gc });
+                      }
                       const repairText = stripAiReasoningScratchpad(String(repairData?.choices?.[0]?.message?.content || "").trim());
                       if (repairText.length > 80) {
                         const reparsed = validateAndFormatCreation(repairText, targetCreationTypeForGate, creationTitle);
@@ -5288,8 +5363,46 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               : 0;
 
           if (usedOpenRouterPower && orModelCfg) {
+            // Appliquer les surcharges tarifaires par application (`ai_app_model_assignments`) si définies dans le Tableau de Bord
+            let effectiveOrModelCfg = orModelCfg;
+            if (db) {
+              try {
+                const appsToLookup =
+                  resolvedAppIdForFlags === "creation-ia"
+                    ? ["creation-ia", "assistant-delmas"]
+                    : [resolvedAppIdForFlags];
+                for (const candApp of appsToLookup) {
+                  const orOv: any = await db
+                    .prepare(
+                      `SELECT custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits
+                       FROM ai_app_model_assignments
+                       WHERE app_id = ? AND model_id = ? AND is_enabled = 1
+                       LIMIT 1`
+                    )
+                    .bind(candApp, orModelCfg.model_id)
+                    .first()
+                    .catch(() => null);
+                  if (orOv) {
+                    const ovBm = String(orOv.custom_billing_mode || "").trim();
+                    const ovTpc = Number(orOv.custom_tokens_per_credit || 0);
+                    const ovMin = Number(orOv.custom_min_credits || 0);
+                    const ovFixed = Number(orOv.custom_fixed_credits || 0);
+                    effectiveOrModelCfg = {
+                      ...orModelCfg,
+                      ...(ovBm === "sum_tokens" || ovBm === "weighted_tokens" || ovBm === "cost_multiplier" || ovBm === "fixed_per_call"
+                        ? { billing_mode: ovBm as any }
+                        : {}),
+                      ...(ovTpc > 0 ? { tokens_per_credit: ovTpc } : {}),
+                      ...(ovMin > 0 ? { min_credits_per_call: ovMin } : {}),
+                      ...(ovFixed > 0 ? { fixed_credits_per_call: ovFixed } : {}),
+                    };
+                    break;
+                  }
+                }
+              } catch {}
+            }
             const orBilling = computeOpenRouterUserCredits({
-              modelCfg: orModelCfg,
+              modelCfg: effectiveOrModelCfg,
               globalCfg: orGlobalCfg,
               usage: orUsageAcc,
             });
@@ -5320,7 +5433,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             });
           } else {
             const billingModelId = actualBackendModel || targetModel;
-            const workersRule = await getWorkersAiModelBillingRule(db, billingModelId);
+            const workersRule = await getWorkersAiModelBillingRule(db, billingModelId, resolvedAppIdForFlags);
             if (!isTeacherGradebook && !isSellerCenter) {
               effectiveModelUsed = AGENT_DELMAS_PUBLIC_NAME;
             } else if (workersRule?.displayName && (!effectiveModelUsed || effectiveModelUsed === billingModelId || effectiveModelUsed.startsWith("@cf/"))) {
@@ -5358,6 +5471,13 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             let primaryCredits = minCr;
             if (workersRule && workersRule.billing_mode === "fixed_per_call" && workersRule.fixed_credits_per_call > 0) {
               primaryCredits = Math.max(minCr, +workersRule.fixed_credits_per_call.toFixed(2));
+            } else if (workersRule && workersRule.billing_mode === "cost_multiplier") {
+              const costUsd =
+                (primaryPromptTokens / 1_000_000) * (workersRule.provider_input_price_per_1m || 0.293) +
+                (primaryCompletionTokens / 1_000_000) * (workersRule.provider_output_price_per_1m || 2.253);
+              const usdRate = Math.max(1, Number(orGlobalCfg?.usd_to_fcfa_rate || 610));
+              const fcfaPerCr = Math.max(0.1, Number(orGlobalCfg?.fcfa_per_credit_value || 10));
+              primaryCredits = Math.max(minCr, +((costUsd * 3.0 * usdRate) / fcfaPerCr).toFixed(2));
             } else if (workersRule && workersRule.billing_mode === "weighted_tokens") {
               const weightedTokens =
                 primaryPromptTokens * workersRule.input_token_weight +
@@ -5466,7 +5586,25 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           let persistedToCloud = false;
 
           // 1. Persistance historique chat (conversations + messages), ignorée si skipChatHistory = true
-          if (convId && !body.skipChatHistory) {
+          let canWriteToConv = true;
+          if (convId) {
+            const dbCheck = getD1Database();
+            if (dbCheck) {
+              try {
+                await ensureConversationsSchema(dbCheck);
+                const convOwnerRow: any = await dbCheck
+                  .prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1")
+                  .bind(convId)
+                  .first()
+                  .catch(() => null);
+                if (convOwnerRow && String(convOwnerRow.user_id || "") !== userId) {
+                  canWriteToConv = false;
+                }
+              } catch {}
+            }
+          }
+
+          if (convId && canWriteToConv && !body.skipChatHistory) {
             const db = getD1Database();
             if (db) {
               try {
@@ -5499,6 +5637,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                   INSERT INTO messages (id, conversation_id, role, content, metadata, created_at)
                   VALUES (?, ?, 'assistant', ?, ?, ?)
                   ON CONFLICT(id) DO UPDATE SET content = excluded.content, metadata = excluded.metadata
+                  WHERE messages.conversation_id = excluded.conversation_id
                 `).bind(
                     aiMsgId,
                     convId,
@@ -5516,10 +5655,10 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                   ).run().catch(() => { });
                 }
 
-                // Mettre à jour l'horodatage de la conversation parente
+                // Mettre à jour l'horodatage de la conversation parente (isolé par user_id)
                 await db.prepare(`
-                UPDATE conversations SET updated_at = datetime('now') WHERE id = ?
-              `).bind(convId).run().catch(() => { });
+                UPDATE conversations SET updated_at = datetime('now') WHERE id = ? AND user_id = ?
+              `).bind(convId, userId).run().catch(() => { });
               } catch (autoSaveErr) {
                 logger.warn("Erreur auto-save D1 chat", { event: "d1_autosave_warning", error: autoSaveErr });
               }
@@ -5532,11 +5671,12 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             if (db) {
               try {
                 await ensureConversationsSchema(db);
-                if (convId) {
+                if (convId && canWriteToConv) {
                   await db.prepare(`
                   INSERT INTO ai_creations (id, conversation_id, message_id, type, title, content, created_at)
                   VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
                   ON CONFLICT(id) DO UPDATE SET content = excluded.content, title = excluded.title
+                  WHERE ai_creations.conversation_id = excluded.conversation_id
                 `).bind(
                     creationId,
                     convId,
@@ -6045,7 +6185,13 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         const userId = authCheck.userId;
         if (db) {
           const ownerRow: any = await db.prepare("SELECT user_id, LENGTH(COALESCE(title, '')) AS tLen FROM conversations WHERE id = ? LIMIT 1").bind(id).first().catch(() => null);
-          if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== userId) {
+          if (!ownerRow) {
+            return new Response(JSON.stringify({ success: true, message: "Conversation déjà supprimée ou introuvable" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            });
+          }
+          if (!ownerRow.user_id || String(ownerRow.user_id) !== userId) {
             return new Response(JSON.stringify({ success: false, error: "Non autorisé à supprimer cette conversation." }), {
               status: 403,
               headers: { "Content-Type": "application/json", ...corsHeaders },
@@ -6107,7 +6253,13 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         if (!authCheck.ok) return authCheck.response;
         await ensureConversationsSchema(db);
         const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
-        if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== authCheck.userId) {
+        if (!ownerRow) {
+          return new Response(JSON.stringify({ success: true, data: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        if (!ownerRow.user_id || String(ownerRow.user_id) !== authCheck.userId) {
           return new Response(JSON.stringify({ success: false, error: "Accès refusé à cette discussion.", data: [] }), {
             status: 403,
             headers: { "Content-Type": "application/json", ...corsHeaders },
@@ -6159,7 +6311,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         if (db) {
           await ensureConversationsSchema(db);
           const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
-          if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== userId) {
+          if (ownerRow && (!ownerRow.user_id || String(ownerRow.user_id) !== userId)) {
             return new Response(JSON.stringify({ success: false, error: "Accès refusé à cette conversation." }), {
               status: 403,
               headers: { "Content-Type": "application/json", ...corsHeaders },
@@ -6188,6 +6340,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               INSERT INTO messages (id, conversation_id, role, content, metadata, created_at)
               VALUES (?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET content = excluded.content, metadata = excluded.metadata
+              WHERE messages.conversation_id = excluded.conversation_id
             `).bind(id, conversationId, role, content, metadata, createdAt),
             db.prepare(
               "UPDATE conversations SET updated_at = datetime('now') WHERE id = ? AND user_id = ?"
@@ -6357,7 +6510,13 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         if (!authCheck.ok) return authCheck.response;
         await ensureConversationsSchema(db);
         const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
-        if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== authCheck.userId) {
+        if (!ownerRow) {
+          return new Response(JSON.stringify({ success: true, data: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        if (!ownerRow.user_id || String(ownerRow.user_id) !== authCheck.userId) {
           return new Response(JSON.stringify({ success: false, error: "Accès refusé.", data: [] }), {
             status: 403,
             headers: { "Content-Type": "application/json", ...corsHeaders },
@@ -6408,7 +6567,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         if (db) {
           await ensureConversationsSchema(db);
           const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
-          if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== userId) {
+          if (ownerRow && (!ownerRow.user_id || String(ownerRow.user_id) !== userId)) {
             return new Response(JSON.stringify({ success: false, error: "Accès refusé à cette conversation." }), {
               status: 403,
               headers: { "Content-Type": "application/json", ...corsHeaders },
@@ -6433,6 +6592,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             INSERT INTO ai_creations (id, conversation_id, message_id, type, title, content, created_at)
             VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
             ON CONFLICT(id) DO UPDATE SET content = excluded.content, title = excluded.title
+            WHERE ai_creations.conversation_id = excluded.conversation_id
           `).bind(id, conversationId, messageId, type, title, content).run();
           await bumpUserD1StorageDelta(db, userId, incomingBytes);
         }
@@ -6636,12 +6796,29 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
 
         let newBalance = currentCredits.credits_balance;
         let purchasedAdd = 0;
+        const curPaidRem = Math.max(0, Number(currentCredits.purchased_remaining || 0));
+        const curGiftRem = Math.max(0, Number(currentCredits.gift_remaining ?? Math.max(0, currentCredits.credits_balance - curPaidRem)));
+        let nextPaidRem = curPaidRem;
+        let nextGiftRem = curGiftRem;
 
         if (action === "set") {
-          newBalance = Math.max(0, amount);
+          newBalance = Math.max(0, +amount.toFixed(2));
+          // Respecte gift_remaining si le nouveau solde le couvre, le surplus va en purchased_remaining
+          nextGiftRem = Math.min(curGiftRem, newBalance);
+          nextPaidRem = Math.max(0, +(newBalance - nextGiftRem).toFixed(2));
         } else {
           newBalance = Math.max(0, +(currentCredits.credits_balance + amount).toFixed(2));
-          if (amount > 0) purchasedAdd = amount;
+          if (amount > 0) {
+            purchasedAdd = amount;
+            nextPaidRem = +(curPaidRem + amount).toFixed(2);
+          } else if (amount < 0) {
+            const toRemove = Math.abs(amount);
+            const fromPaid = Math.min(curPaidRem, toRemove);
+            nextPaidRem = +(curPaidRem - fromPaid).toFixed(2);
+            const remAfterPaid = +(toRemove - fromPaid).toFixed(2);
+            nextGiftRem = Math.max(0, +(curGiftRem - remAfterPaid).toFixed(2));
+          }
+          newBalance = +(nextGiftRem + nextPaidRem).toFixed(2);
         }
 
         const newRef = (amount > 0 || action === "set") ? newBalance : Math.min(newBalance, Number(currentCredits.reference_credits || newBalance));
@@ -6650,11 +6827,14 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           UPDATE user_ai_credits
           SET 
             credits_balance = ?,
+            remaining_credits = ?,
+            purchased_remaining = ?,
+            gift_remaining = ?,
             reference_credits = ?,
             total_credits_purchased = ROUND(total_credits_purchased + ?, 2),
             updated_at = datetime('now')
           WHERE user_id = ?
-        `).bind(newBalance, newRef, purchasedAdd, targetUserId).run();
+        `).bind(newBalance, newBalance, nextPaidRem, nextGiftRem, newRef, purchasedAdd, targetUserId).run();
 
         // Enregistrer la transaction dans le journal
         const logId = `tx-admin-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
@@ -6842,6 +7022,37 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           headers: { "Content-Type": "application/json", ...corsHeaders },
         }
       );
+    }
+
+    // 8. Correction IA réelle et facturée des Exercices Écrits & Devoirs Complets (/api/ai/grade-exam)
+    if (url.pathname === "/api/ai/grade-exam" && req.method === "POST") {
+      const db = getD1Database();
+      const body: any = await req.json().catch(() => ({}));
+      const authCheck = await requireVerifiedAiUser(req, db, body?.userId);
+      if (!authCheck.ok) return authCheck.response;
+      const accountId = String((env as any).CF_ACCOUNT_ID || "c80164ed977e6535efd1b67a54741ed6").trim();
+      const cfToken = await resolveCloudflareAiToken(env, db);
+      return await handleGradeExamRequest({
+        db,
+        env: env as any,
+        userId: authCheck.userId,
+        body,
+        cfToken,
+        accountId,
+        corsHeaders,
+      });
+    }
+
+    // 9. Liste des certificats d'excellence délivrés à l'utilisateur connecté (/api/ai/certificates)
+    if (url.pathname === "/api/ai/certificates" && req.method === "GET") {
+      const db = getD1Database();
+      const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
+      if (!authCheck.ok) return authCheck.response;
+      return await handleListUserCertificates({
+        db,
+        userId: authCheck.userId,
+        corsHeaders,
+      });
     }
 
     if (url.pathname === SITE_LOGO_PATH) {

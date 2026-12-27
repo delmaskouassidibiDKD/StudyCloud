@@ -2904,14 +2904,15 @@ function SvgDiagramCard({ svgContent }: { svgContent: string; key?: any }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(svgContent);
+    navigator.clipboard.writeText(sanitizeSvg(svgContent));
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
   const handleDownload = () => {
     try {
-      const blob = new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' });
+      const safeSvg = sanitizeSvg(svgContent);
+      const blob = new Blob([safeSvg], { type: 'image/svg+xml;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
