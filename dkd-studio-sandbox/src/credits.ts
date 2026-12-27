@@ -11,6 +11,7 @@ export interface CreditReservation {
   heldCredits: number;
   heldFromGift: number;
   heldFromPurchased: number;
+  purchasedOnly?: boolean;
   settled: boolean;
 }
 
@@ -33,6 +34,7 @@ export interface ModelBillingRule {
   modelId: string;
   appId: string;
   enabled: boolean;
+  paidCreditsOnly: boolean;
   billingMode: "fixed_per_call" | "sum_tokens" | "weighted_tokens" | "cost_multiplier";
   fixedCreditsPerCall: number;
   tokensPerCredit: number;
@@ -86,6 +88,7 @@ export async function resolveModelBillingRule(
     modelId,
     appId,
     enabled: true,
+    paidCreditsOnly: false,
     billingMode: defaultBillingMode,
     fixedCreditsPerCall: round2(defaultFixedCredits),
     tokensPerCredit: Math.max(100, Math.round(defaultTokensPerCredit)),
@@ -113,7 +116,7 @@ export async function resolveModelBillingRule(
         candidateApps.map((candAppId) =>
           db
             .prepare(
-              `SELECT is_enabled, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits
+              `SELECT is_enabled, paid_credits_only, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits
                FROM ai_app_model_assignments
                WHERE app_id = ? AND model_id = ?
                LIMIT 1`
@@ -214,6 +217,9 @@ export async function resolveModelBillingRule(
     }
 
     if (effectiveAssign) {
+      if (effectiveAssign.paid_credits_only !== undefined && effectiveAssign.paid_credits_only !== null) {
+        baseRule.paidCreditsOnly = Number(effectiveAssign.paid_credits_only || 0) === 1;
+      }
       const aMode = String(effectiveAssign.custom_billing_mode || "").trim();
       if (aMode === "fixed_per_call" || aMode === "sum_tokens" || aMode === "weighted_tokens" || aMode === "cost_multiplier") {
         baseRule.billingMode = aMode;
@@ -665,6 +671,7 @@ export async function reserveCreditsAtomically(params: {
           heldCredits: actualHold,
           heldFromGift: holdFromGift,
           heldFromPurchased: holdFromPurchased,
+          purchasedOnly,
           settled: false,
         },
       };
@@ -751,8 +758,11 @@ export async function settleCreditReservation(params: {
         .catch(() => null);
       const curGift = round2(Number(freshRow?.gift_remaining || 0));
       const curPaid = round2(Number(freshRow?.purchased_remaining || 0));
-      const extraGift = curGift >= delta ? delta : curGift;
-      const extraPaid = curGift >= delta ? 0 : round2(Math.min(round2(delta - curGift), curPaid));
+      const isPurchasedOnly = Boolean(reservation.purchasedOnly);
+      const extraGift = isPurchasedOnly ? 0 : (curGift >= delta ? delta : curGift);
+      const extraPaid = isPurchasedOnly
+        ? round2(Math.min(delta, curPaid))
+        : (curGift >= delta ? 0 : round2(Math.min(round2(delta - curGift), curPaid)));
       effectiveConsumed = round2(reservation.heldCredits + extraGift + extraPaid);
 
       const debitRes: any = await db

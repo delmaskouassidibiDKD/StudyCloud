@@ -268,10 +268,22 @@ export default {
         actionType: "voice_transcribe",
         targetHold: expectedCredits,
         minRequiredBalance: expectedCredits,
+        purchasedOnly: Boolean(transcribeRule.paidCreditsOnly),
       });
       if (!reserve.ok || !reserve.reservation) {
         if (reserve.reason === "DB_UNAVAILABLE") {
           return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        if (reserve.reason === "PURCHASED_CREDITS_REQUIRED") {
+          return json(
+            {
+              success: false,
+              code: "PAID_CREDITS_REQUIRED",
+              error: "La transcription vocale IA est réservée aux crédits achetés.",
+            },
+            402,
+            cors
+          );
         }
         return insufficientCreditsResponse(reserve.remainingBalance || 0, expectedCredits, cors);
       }
@@ -442,10 +454,22 @@ export default {
         actionType: "voice_proofread",
         targetHold: estCredits,
         minRequiredBalance: Math.min(estCredits, proofRule.minCreditsPerCall),
+        purchasedOnly: Boolean(proofRule.paidCreditsOnly),
       });
       if (!reserve.ok || !reserve.reservation) {
         if (reserve.reason === "DB_UNAVAILABLE") {
           return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        if (reserve.reason === "PURCHASED_CREDITS_REQUIRED") {
+          return json(
+            {
+              success: false,
+              code: "PAID_CREDITS_REQUIRED",
+              error: "Le correcteur IA est réservé aux crédits achetés.",
+            },
+            402,
+            cors
+          );
         }
         return insufficientCreditsResponse(reserve.remainingBalance || 0, estCredits, cors);
       }
@@ -835,16 +859,35 @@ export default {
       const holdCredits = Math.max(...candidateCosts);
       const minNeeded = Math.min(...candidateCosts);
 
+      const activeCandidateRules = [
+        ...(canUseMelo ? [meloRule] : []),
+        ...(canUseAura ? [auraRule] : []),
+        ...(canUseOpenAI ? [openaiRule] : []),
+        ...(canUseGemini ? [geminiRule] : []),
+      ];
+      const speakPaidOnly = activeCandidateRules.length > 0 && activeCandidateRules.every((r) => Boolean(r.paidCreditsOnly));
       const reserve = await reserveCreditsAtomically({
         db: env.DB,
         userId: auth.userId,
         actionType: "voice_speak",
         targetHold: holdCredits,
         minRequiredBalance: minNeeded,
+        purchasedOnly: speakPaidOnly,
       });
       if (!reserve.ok || !reserve.reservation) {
         if (reserve.reason === "DB_UNAVAILABLE") {
           return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        if (reserve.reason === "PURCHASED_CREDITS_REQUIRED") {
+          return json(
+            {
+              success: false,
+              code: "PAID_CREDITS_REQUIRED",
+              error: "La synthèse vocale IA est réservée aux crédits achetés.",
+            },
+            402,
+            cors
+          );
         }
         return insufficientCreditsResponse(reserve.remainingBalance || 0, minNeeded, cors);
       }
@@ -1282,10 +1325,22 @@ export default {
         actionType,
         targetHold: expectedCredits,
         minRequiredBalance: expectedCredits,
+        purchasedOnly: Boolean(imgRule.paidCreditsOnly),
       });
       if (!reserve.ok || !reserve.reservation) {
         if (reserve.reason === "DB_UNAVAILABLE") {
           return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        if (reserve.reason === "PURCHASED_CREDITS_REQUIRED") {
+          return json(
+            {
+              success: false,
+              code: "PAID_CREDITS_REQUIRED",
+              error: "Ce service de génération visuelle est réservé aux crédits achetés.",
+            },
+            402,
+            cors
+          );
         }
         return insufficientCreditsResponse(reserve.remainingBalance || 0, expectedCredits, cors);
       }
@@ -1864,6 +1919,7 @@ export default {
       });
       const minNeeded = Math.max(0.05, voiceChatRule.minCreditsPerCall);
 
+      const voicePaidOnly = Boolean(resolvedVoiceModel.config.paidCreditsOnly || voiceChatRule.paidCreditsOnly);
       const reserve = await reserveCreditsAtomically({
         db: env.DB,
         userId: auth.userId,
@@ -1871,10 +1927,22 @@ export default {
         actionType: "voice_chat",
         targetHold: holdCredits,
         minRequiredBalance: minNeeded,
+        purchasedOnly: voicePaidOnly,
       });
       if (!reserve.ok || !reserve.reservation) {
         if (reserve.reason === "DB_UNAVAILABLE") {
           return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        if (reserve.reason === "PURCHASED_CREDITS_REQUIRED") {
+          return json(
+            {
+              success: false,
+              code: "PAID_CREDITS_REQUIRED",
+              error: `Le modèle « ${resolvedVoiceModel.displayName} » est réservé aux crédits payants.`,
+            },
+            402,
+            cors
+          );
         }
         return insufficientCreditsResponse(reserve.remainingBalance || 0, minNeeded, cors);
       }

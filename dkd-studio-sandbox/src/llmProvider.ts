@@ -533,9 +533,10 @@ export async function resolveStudioCatalog(
     }
   }
 
+  // FAIL-CLOSED : dès que le Tableau de Bord impose des assignations explicites (ou strictDashboardOnly),
+  // ne JAMAIS réinjecter de modèles de secours codés en dur même si l'administrateur a tout désactivé.
   const respectExplicitSelection = Boolean(
-    (d1Data?.hasExplicitAssignments && models.length > 0) ||
-    (options?.strictDashboardOnly && models.length > 0)
+    d1Data?.hasExplicitAssignments || options?.strictDashboardOnly
   );
 
   if (!respectExplicitSelection && env.OPENROUTER_API_KEY) {

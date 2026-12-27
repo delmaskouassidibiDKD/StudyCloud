@@ -157,6 +157,9 @@ export async function resolveStudioLanguageModel(
   }
 
   if (!selected) {
+    if (options?.strictDashboardOnly) {
+      throw new Error("NO_ENABLED_MODEL_IN_DASHBOARD: Aucun modèle IA n'est actuellement activé dans le tableau de bord pour ce menu.");
+    }
     selected = {
       id: WORKERS_AI_MODELS.REASONING_CODE,
       modelId: WORKERS_AI_MODELS.REASONING_CODE,
@@ -176,7 +179,7 @@ export async function resolveStudioLanguageModel(
 
   const fallbackConfig =
     usable.find((m) => m.id !== selected!.id && m.provider === "cloudflare") ||
-    (selected.provider !== "cloudflare"
+    (!options?.strictDashboardOnly && selected.provider !== "cloudflare"
       ? {
           id: WORKERS_AI_MODELS.TUTOR_VISION,
           modelId: WORKERS_AI_MODELS.TUTOR_VISION,

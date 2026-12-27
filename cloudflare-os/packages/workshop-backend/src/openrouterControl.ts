@@ -343,7 +343,13 @@ export async function getOpenRouterModelConfig(
       .bind(targetId)
       .first();
     if (!row) {
-      return { ...DEFAULT_GEMINI_4_NEON_MODEL, model_id: targetId, display_name: targetId };
+      // FAIL-CLOSED : tout modèle OpenRouter non configuré explicitement en D1 est désactivé par défaut
+      return {
+        ...DEFAULT_GEMINI_4_NEON_MODEL,
+        model_id: targetId,
+        display_name: targetId,
+        is_enabled: 0,
+      };
     }
     const bm = String(row.billing_mode || "weighted_tokens");
     const validBillingMode: OpenRouterBillingMode =

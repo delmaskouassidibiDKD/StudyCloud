@@ -2754,8 +2754,48 @@ export default {
           }
         }
 
+        // Vérification blocage abonnement/facturation (`active_subscriptions.status = 'blocked'`) avant toute inférence IA
+        if (db && userId && userId !== "default-user") {
+          try {
+            const blockedSubRow: any = await db
+              .prepare(
+                `SELECT id, plan_name, product_type, block_scope
+                 FROM active_subscriptions
+                 WHERE user_id = ?
+                   AND status = 'blocked'
+                   AND (product_type = 'ai' OR COALESCE(block_scope, '') = 'full_account')
+                 LIMIT 1`
+              )
+              .bind(userId)
+              .first()
+              .catch(() => null);
+            if (blockedSubRow) {
+              return new Response(
+                JSON.stringify({
+                  success: false,
+                  code: "SUBSCRIPTION_BLOCKED",
+                  error:
+                    "Votre accès IA est temporairement suspendu suite à un abonnement expiré ou impayé. Régularisez votre abonnement dans « Mes abonnements ».",
+                }),
+                {
+                  status: 402,
+                  headers: { "Content-Type": "application/json", ...corsHeaders },
+                }
+              );
+            }
+          } catch {}
+        }
+
         // Préparation OpenRouter & Garde-fous Mode Puissant (AVANT toute insertion async ou appel IA)
         let orGlobalCfg: OpenRouterGlobalConfig = { ...DEFAULT_GLOBAL_CONFIG };
+        let orGlobalCfgLoaded = false;
+        const ensureOrGlobalCfgLoaded = async () => {
+          if (!orGlobalCfgLoaded && db) {
+            orGlobalCfg = await getOpenRouterGlobalConfig(db);
+            orGlobalCfgLoaded = true;
+          }
+          return orGlobalCfg;
+        };
         let orModelCfg: OpenRouterModelConfig | null = null;
         let useOpenRouterPowerPath = false;
         let powerModeFallbackReason: string | undefined = undefined;
@@ -2766,7 +2806,7 @@ export default {
           String(body.selectedModel || body.modelId || body.model || "").trim()
         );
         if (isTeacherGradebookTop || isSellerCenterTop || delmasModeRequested === "standard" || isOpenRouterRequested) {
-          orGlobalCfg = await getOpenRouterGlobalConfig(db);
+          await ensureOrGlobalCfgLoaded();
           if ((isTeacherGradebookTop || isSellerCenterTop) && !isOpenRouterRequested && !hasExplicitClientModel && orGlobalCfg.standard_model_id) {
             targetModel = orGlobalCfg.standard_model_id;
           }
@@ -2788,15 +2828,14 @@ export default {
           "seller-center",
           "maintpro",
           "axio-hr",
-          "studio",
         ]);
         const requestedAppIdClean = String(body.appId || body.app_id || "").trim().toLowerCase();
-        const resolvedAppIdForFlags = ALLOWED_FLAG_APP_IDS.has(requestedAppIdClean)
-          ? requestedAppIdClean
-          : isTeacherGradebookTop
+        const resolvedAppIdForFlags = isTeacherGradebookTop
           ? "moyennes"
           : isSellerCenterTop
           ? "seller-center"
+          : ALLOWED_FLAG_APP_IDS.has(requestedAppIdClean) && requestedAppIdClean !== "moyennes" && requestedAppIdClean !== "seller-center"
+          ? requestedAppIdClean
           : "creation-ia";
         let appModelSupportsPowerLevels = false;
         let appModelDirectFileMode = true;
@@ -2825,9 +2864,6 @@ export default {
               }
             }
           } catch {}
-          if (modelIdToCheck.toLowerCase().endsWith(":free")) {
-            appModelPaidCreditsOnly = false;
-          }
           return { matched: false };
         };
 
@@ -2884,9 +2920,7 @@ export default {
               .catch(() => null);
             const assignedModelId = String(assignedCreationRow?.model_id || "").trim();
             if (assignedModelId) {
-              if (!orGlobalCfg || orGlobalCfg === DEFAULT_GLOBAL_CONFIG) {
-                orGlobalCfg = await getOpenRouterGlobalConfig(db);
-              }
+              await ensureOrGlobalCfgLoaded();
               const assignedOrCfg = await getOpenRouterModelConfig(db, assignedModelId);
               if (assignedOrCfg && assignedOrCfg.is_enabled) {
                 appModelSupportsPowerLevels = Number(assignedCreationRow?.supports_power_levels || 0) === 1;
@@ -2957,19 +2991,25 @@ export default {
         }
 
         if (isOpenRouterRequested) {
+          await ensureOrGlobalCfgLoaded();
           const desiredOrModelId = isExplicitOpenRouterModel
             ? targetModel
             : orGlobalCfg.active_power_model_id || DEFAULT_OPENROUTER_MODEL_ID;
           const flagRes = await readAppAssignmentFlags(resolvedAppIdForFlags, desiredOrModelId);
 
-          // SÉCURITÉ : Si des modèles explicites sont assignés à cette application dans le Tableau de Bord,
-          // refuser toute tentative d'appel d'un modèle OpenRouter non autorisé pour ce menu.
-          if (isExplicitOpenRouterModel && db && !flagRes.matched) {
+          // SÉCURITÉ FAIL-CLOSED : exiger une assignation explicite dans le Tableau de Bord dès que des modèles
+          // sont configurés pour ce menu (couvre aussi `delmasMode: "powerful"` et les modèles inconnus).
+          if (db && !flagRes.matched) {
+            const appsToCheck =
+              resolvedAppIdForFlags === "creation-ia"
+                ? ["creation-ia", "assistant-delmas"]
+                : [resolvedAppIdForFlags];
+            const placeholders = appsToCheck.map(() => "?").join(", ");
             const explicitCountRow: any = await db
               .prepare(
-                `SELECT COUNT(*) AS cnt FROM ai_app_model_assignments WHERE app_id = ? AND is_enabled = 1`
+                `SELECT COUNT(*) AS cnt FROM ai_app_model_assignments WHERE app_id IN (${placeholders})`
               )
-              .bind(resolvedAppIdForFlags)
+              .bind(...appsToCheck)
               .first()
               .catch(() => null);
             if (Number(explicitCountRow?.cnt || 0) > 0) {
@@ -2989,11 +3029,10 @@ export default {
 
           orModelCfg = await getOpenRouterModelConfig(db, desiredOrModelId);
           const { userPaidCredits, userGiftCredits } = computeUserCreditsBreakdown();
-          const isFreeOpenRouterModel = desiredOrModelId.toLowerCase().endsWith(":free");
           const effectivePaidOnlyForGuard =
             appModelPaidCreditsOnly !== undefined
               ? appModelPaidCreditsOnly
-              : !isFreeOpenRouterModel;
+              : true;
           const guardCheck = await checkOpenRouterGuardrails({
             db,
             env: env as any,
@@ -6777,12 +6816,22 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       );
     }
 
-    // 7. Télémétrie LIVE de la clé OpenRouter (appelé par worker-tableaux-de-bord, jamais de secret exposé !)
+    // 7. Télémétrie LIVE de la clé OpenRouter (STRICTEMENT RÉSERVÉ AUX ADMINISTRATEURS — jamais public !)
     if (url.pathname === "/api/ai/openrouter/live-telemetry" && req.method === "GET") {
       const db = getD1Database();
+      if (!(await verifyWorkshopAdminAuth(req, db))) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Accès administrateur requis." }),
+          { status: 403, headers: { "Content-Type": "application/json", ...corsHeaders } }
+        );
+      }
       await ensureOpenRouterTables(db);
-      const secretParam = url.searchParams.get("secret") || undefined;
-      const telemetry = await fetchLiveOpenRouterKeyTelemetry(env as any, secretParam);
+      const rawSecretParam = String(url.searchParams.get("secret") || "").trim();
+      const safeSecretParam =
+        rawSecretParam && /^[A-Z0-9_]{3,64}$/.test(rawSecretParam) && /OPENROUTER/i.test(rawSecretParam)
+          ? rawSecretParam
+          : undefined;
+      const telemetry = await fetchLiveOpenRouterKeyTelemetry(env as any, safeSecretParam);
       return new Response(
         JSON.stringify({
           success: true,

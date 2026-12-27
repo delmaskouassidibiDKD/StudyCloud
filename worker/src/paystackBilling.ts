@@ -865,13 +865,13 @@ export async function ensurePaystackBillingTables(db: any): Promise<void> {
   if (!db) return;
   if (ensuredDbSet.has(db)) return;
 
-  // 1. Configuration passerelle de paiement (interrupteur Paystack + bouton Payer manuellement)
+  // 1. Configuration passerelle de paiement (Paystack exclusif ; paiements manuels par reçu désactivés)
   await db.prepare(`
     CREATE TABLE IF NOT EXISTS payment_gateway_config (
       id TEXT PRIMARY KEY DEFAULT 'default',
       provider TEXT DEFAULT 'paystack',
       paystack_enabled INTEGER DEFAULT 1,
-      manual_receipt_enabled INTEGER DEFAULT 1,
+      manual_receipt_enabled INTEGER DEFAULT 0,
       default_currency TEXT DEFAULT 'XOF',
       callback_url TEXT DEFAULT 'https://studycloud.dkd-technologies.com/?payment=paystack-return',
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -881,7 +881,7 @@ export async function ensurePaystackBillingTables(db: any): Promise<void> {
   await db.prepare(`
     INSERT OR IGNORE INTO payment_gateway_config (
       id, provider, paystack_enabled, manual_receipt_enabled, default_currency, callback_url
-    ) VALUES ('default', 'paystack', 1, 1, 'XOF', ?)
+    ) VALUES ('default', 'paystack', 1, 0, 'XOF', ?)
   `).bind(DEFAULT_CALLBACK_URL).run().catch(() => {});
 
   // 2. S'assurer que storage_subscription_plans & ai_subscription_plans existent + nouvelles colonnes billing_mode / duration_days / paystack_plan_code
@@ -1977,7 +1977,7 @@ export async function readPaymentGatewayConfig(
   return {
     provider: row?.provider || 'paystack',
     paystackEnabled: row ? Number(row.paystack_enabled) !== 0 : true,
-    manualReceiptEnabled: row ? Number(row.manual_receipt_enabled) !== 0 : true,
+    manualReceiptEnabled: false,
     defaultCurrency: String(row?.default_currency || 'XOF').toUpperCase(),
     callbackUrl: String(row?.callback_url || DEFAULT_CALLBACK_URL).trim() || DEFAULT_CALLBACK_URL,
     mode: detectPaystackMode(secretKey),
@@ -3364,7 +3364,19 @@ async function fulfillPaidTransaction(
       ? Math.ceil(rawGatewayFeesMinor / 100)
       : 0;
 
-  // VERROU ATOMIQUE D1 : seul l'appel qui fait passer status de 'pending'/'failed' -> 'paid' livre la marchandise !
+  // ANTI-REJEU POST-REMBOURSEMENT / LITIGE : une transaction remboursée, contestée, annulée ou révoquée ne peut JAMAIS être re-livrée
+  const currentTxStatus = String(txRow.status || '').toLowerCase().trim();
+  if (['refunded', 'disputed', 'cancelled', 'revoked'].includes(currentTxStatus)) {
+    const bundle = await loadSubscriptionBundleForTx(db, txRow);
+    return {
+      alreadyFulfilled: true,
+      transaction: txRow,
+      deliverySummary: `Transaction déjà clôturée (${currentTxStatus}) — livraison refusée.`,
+      ...bundle,
+    };
+  }
+
+  // VERROU ATOMIQUE D1 : seul l'appel qui fait passer status de 'pending'/'initialized' -> 'paid' (avec fulfilled_at IS NULL) livre la marchandise !
   const lockRes = await db
     .prepare(
       `UPDATE payment_transactions
@@ -3381,7 +3393,7 @@ async function fulfillPaidTransaction(
            fulfilled_at = ?,
            raw_verify_json = ?,
            updated_at = CURRENT_TIMESTAMP
-       WHERE reference = ? AND status != 'paid'`
+       WHERE reference = ? AND status IN ('pending', 'initialized') AND fulfilled_at IS NULL`
     )
     .bind(
       paidMajor,
@@ -3708,45 +3720,34 @@ async function fulfillPaidTransaction(
     resolvedAppName = 'Crédits IA StudyCloud';
     grantedAiCredits = Math.max(0, Number(plan?.credits_count || txRow.granted_ai_credits || 0));
 
-    const existingCredits: any = await db
-      .prepare('SELECT * FROM user_ai_credits WHERE user_id = ? LIMIT 1')
+    // LIVRAISON ATOMIQUE D1 : garantit l'absence de lost update concurrent et préserve gift_remaining (y compris comptes legacy NULL)
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO user_ai_credits (
+           user_id, credits_balance, remaining_credits, gift_remaining, gift_initial,
+           gift_type, purchased_remaining, total_credits_purchased, plan_tier, updated_at
+         ) VALUES (?, 50, 50, 50, 50, 'welcome', 0, 0, 'payant', CURRENT_TIMESTAMP)`
+      )
       .bind(userId)
-      .first()
-      .catch(() => null);
+      .run();
 
-    if (!existingCredits) {
-      const welcome = 50;
-      const totalBal = +(welcome + grantedAiCredits).toFixed(2);
-      await db
-        .prepare(
-          `INSERT INTO user_ai_credits (
-             user_id, credits_balance, remaining_credits, gift_remaining, gift_initial,
-             gift_type, purchased_remaining, total_credits_purchased, plan_tier, updated_at
-           ) VALUES (?, ?, ?, ?, ?, 'welcome', ?, ?, 'payant', CURRENT_TIMESTAMP)`
-        )
-        .bind(userId, totalBal, totalBal, welcome, welcome, grantedAiCredits, grantedAiCredits)
-        .run()
-        .catch(() => {});
-    } else {
-      const nextPurchased = +(Number(existingCredits.purchased_remaining || 0) + grantedAiCredits).toFixed(2);
-      const giftRem = Math.max(0, Number(existingCredits.gift_remaining ?? 0));
-      const nextBalance = +(giftRem + nextPurchased).toFixed(2);
-      const nextTotalPurchased = +(Number(existingCredits.total_credits_purchased || 0) + grantedAiCredits).toFixed(2);
+    const creditUpdateRes = await db
+      .prepare(
+        `UPDATE user_ai_credits
+         SET gift_remaining = ROUND(MAX(0, COALESCE(gift_remaining, MAX(0, COALESCE(credits_balance, 0) - COALESCE(purchased_remaining, 0)))), 2),
+             purchased_remaining = ROUND(COALESCE(purchased_remaining, 0) + ?, 2),
+             credits_balance = ROUND(MAX(0, COALESCE(gift_remaining, MAX(0, COALESCE(credits_balance, 0) - COALESCE(purchased_remaining, 0)))) + COALESCE(purchased_remaining, 0) + ?, 2),
+             remaining_credits = ROUND(MAX(0, COALESCE(gift_remaining, MAX(0, COALESCE(credits_balance, 0) - COALESCE(purchased_remaining, 0)))) + COALESCE(purchased_remaining, 0) + ?, 2),
+             total_credits_purchased = ROUND(COALESCE(total_credits_purchased, 0) + ?, 2),
+             plan_tier = 'payant',
+             updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = ?`
+      )
+      .bind(grantedAiCredits, grantedAiCredits, grantedAiCredits, grantedAiCredits, userId)
+      .run();
 
-      await db
-        .prepare(
-          `UPDATE user_ai_credits
-           SET credits_balance = ?,
-               remaining_credits = ?,
-               purchased_remaining = ?,
-               total_credits_purchased = ?,
-               plan_tier = 'payant',
-               updated_at = CURRENT_TIMESTAMP
-           WHERE user_id = ?`
-        )
-        .bind(nextBalance, nextBalance, nextPurchased, nextTotalPurchased, userId)
-        .run()
-        .catch(() => {});
+    if (Number(creditUpdateRes?.meta?.changes || 0) === 0) {
+      throw new Error(`Échec de la livraison atomique des crédits IA pour ${userId}`);
     }
 
     entitlementExpiresAt = computeEntitlementExpiration(billingMode, durationDays, null);
@@ -4360,12 +4361,22 @@ function validatePaystackVerificationPayload(
     };
   }
 
-  const paidCurr = String(paystackData?.currency || '').toUpperCase();
-  const expectedCurr = String(txRow.currency || 'XOF').toUpperCase();
-  if (paidCurr && expectedCurr && paidCurr !== expectedCurr) {
+  const paidCurr = String(paystackData?.currency || '').trim().toUpperCase();
+  const expectedCurr = String(txRow.currency || 'XOF').trim().toUpperCase();
+  if (!paidCurr || (expectedCurr && paidCurr !== expectedCurr)) {
     return {
       ok: false,
-      reason: `Devise incohérente (${paidCurr} ≠ ${expectedCurr}).`,
+      reason: `Devise manquante ou incohérente (${paidCurr || 'NONE'} ≠ ${expectedCurr}).`,
+      newStatus: 'failed',
+    };
+  }
+
+  const paidRef = String(paystackData?.reference || '').trim();
+  const expectedRef = String(txRow.reference || '').trim();
+  if (paidRef && expectedRef && paidRef !== expectedRef) {
+    return {
+      ok: false,
+      reason: `Référence Paystack incohérente (${paidRef} ≠ ${expectedRef}).`,
       newStatus: 'failed',
     };
   }
@@ -5506,6 +5517,20 @@ export async function handlePaystackBillingRoutes(
       return errorResponse('Transaction introuvable ou non autorisée.', 404, origin);
     }
 
+    const txStatusLower = String(txRow.status || '').toLowerCase().trim();
+    if (['refunded', 'disputed', 'cancelled', 'revoked'].includes(txStatusLower)) {
+      return jsonResponse(
+        {
+          success: false,
+          verified: false,
+          status: txStatusLower,
+          error: 'Cette transaction a été remboursée, contestée ou annulée et ne peut plus être appliquée.',
+        },
+        200,
+        origin
+      );
+    }
+
     if (txRow.status === 'paid' && txRow.fulfilled_at) {
       const bundle = await loadSubscriptionBundleForTx(db, txRow);
       return jsonResponse(
@@ -5655,24 +5680,73 @@ export async function handlePaystackBillingRoutes(
 
       // Cas d'un renouvellement automatique récurrent Paystack (nouvelle référence générée par Paystack pour une souscription existante !)
       if (!txRow && data?.plan?.plan_code) {
-        const subCode = String(data.subscription_code || '');
+        const planCode = String(data.plan.plan_code || '').trim();
+        const subCode = String(data.subscription_code || '').trim();
         const customerEmail = String(data?.customer?.email || '').trim().toLowerCase();
-        const prevTx: any = await db
-          .prepare(
-            `SELECT * FROM payment_transactions
-             WHERE (paystack_subscription_code = ? AND ? != '')
-                OR (LOWER(user_email) = ? AND status = 'paid' AND billing_mode = 'auto')
-             ORDER BY created_at DESC LIMIT 1`
-          )
-          .bind(subCode, subCode, customerEmail)
-          .first()
-          .catch(() => null);
+
+        // Résolution stricte par plan_code D1 (jamais fallback aveugle sur le dernier paiement de l'email si plusieurs abonnements existent)
+        let resolvedPlanTable: 'storage' | 'ai' | 'app' | null = null;
+        let resolvedPlan: any = null;
+        if (planCode) {
+          resolvedPlan = await db
+            .prepare('SELECT * FROM app_subscription_plans WHERE paystack_plan_code = ? LIMIT 1')
+            .bind(planCode)
+            .first()
+            .catch(() => null);
+          if (resolvedPlan) resolvedPlanTable = 'app';
+          if (!resolvedPlan) {
+            resolvedPlan = await db
+              .prepare('SELECT * FROM ai_subscription_plans WHERE paystack_plan_code = ? LIMIT 1')
+              .bind(planCode)
+              .first()
+              .catch(() => null);
+            if (resolvedPlan) resolvedPlanTable = 'ai';
+          }
+          if (!resolvedPlan) {
+            resolvedPlan = await db
+              .prepare('SELECT * FROM storage_subscription_plans WHERE paystack_plan_code = ? LIMIT 1')
+              .bind(planCode)
+              .first()
+              .catch(() => null);
+            if (resolvedPlan) resolvedPlanTable = 'storage';
+          }
+        }
+
+        let prevTx: any = null;
+        if (subCode) {
+          prevTx = await db
+            .prepare('SELECT * FROM payment_transactions WHERE paystack_subscription_code = ? ORDER BY created_at DESC LIMIT 1')
+            .bind(subCode)
+            .first()
+            .catch(() => null);
+        }
+        if (!prevTx && customerEmail && resolvedPlan && resolvedPlanTable) {
+          prevTx = await db
+            .prepare(
+              `SELECT * FROM payment_transactions
+               WHERE LOWER(user_email) = ? AND status = 'paid' AND billing_mode = 'auto'
+                 AND product_type = ? AND product_id = ?
+               ORDER BY created_at DESC LIMIT 1`
+            )
+            .bind(customerEmail, resolvedPlanTable, String(resolvedPlan.id || ''))
+            .first()
+            .catch(() => null);
+        }
 
         if (prevTx && ref) {
           const renewId = `tx_ren_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          const paidMinor = Number(data.amount || 0);
-          const paidMajor = Math.round((paidMinor / 100) * 100) / 100;
           const isStorageRecurring = String(prevTx.product_type || '') === 'storage';
+          // Prix attendu strictement imposé côté serveur (depuis la table de plans D1 ou la transaction initiale) — jamais copié aveuglément du webhook
+          const expectedMajor = Math.max(
+            0,
+            Number(
+              resolvedPlan?.price ??
+                (isStorageRecurring ? prevTx.recurring_price_amount : prevTx.expected_amount) ??
+                prevTx.expected_amount ??
+                0
+            )
+          );
+          const expectedMinor = Math.round(expectedMajor * 100);
           await db
             .prepare(
               `INSERT OR IGNORE INTO payment_transactions (
@@ -5699,14 +5773,14 @@ export async function handlePaystackBillingRoutes(
               prevTx.app_name,
               prevTx.billing_cycle,
               prevTx.duration_days,
-              paidMajor,
-              paidMinor,
-              String(data.currency || prevTx.currency || 'XOF').toUpperCase(),
+              expectedMajor,
+              expectedMinor,
+              String(prevTx.currency || data.currency || 'XOF').toUpperCase(),
               subCode || prevTx.paystack_subscription_code || '',
               isStorageRecurring ? 0 : prevTx.granted_storage_mb || 0,
               prevTx.granted_ai_credits || 0,
               isStorageRecurring ? Number(prevTx.target_storage_mb || prevTx.granted_storage_mb || 0) : 0,
-              isStorageRecurring ? paidMajor : 0,
+              isStorageRecurring ? expectedMajor : 0,
               isStorageRecurring ? 'renew' : ''
             )
             .run()
@@ -5720,38 +5794,55 @@ export async function handlePaystackBillingRoutes(
       }
 
       if (txRow) {
-        const check = validatePaystackVerificationPayload(txRow, data);
-        if (check.ok) {
-          const res = await fulfillPaidTransaction(db, txRow, data, { rawEnv, fetchFn });
-          processingNote = res.alreadyFulfilled ? 'already_fulfilled' : `fulfilled:${res.deliverySummary}`;
+        const txSt = String(txRow.status || '').toLowerCase().trim();
+        if (['refunded', 'disputed', 'cancelled', 'revoked'].includes(txSt)) {
+          processingNote = `ignored_terminal_status:${txSt}`;
         } else {
-          processingNote = `rejected:${check.reason}`;
-          await db
-            .prepare(
-              "UPDATE payment_transactions SET status = ?, failure_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE reference = ? AND status = 'pending'"
-            )
-            .bind(check.newStatus, check.reason, txRow.reference)
-            .run()
-            .catch(() => {});
+          const check = validatePaystackVerificationPayload(txRow, data);
+          if (check.ok) {
+            const res = await fulfillPaidTransaction(db, txRow, data, { rawEnv, fetchFn });
+            processingNote = res.alreadyFulfilled ? 'already_fulfilled' : `fulfilled:${res.deliverySummary}`;
+          } else {
+            processingNote = `rejected:${check.reason}`;
+            await db
+              .prepare(
+                "UPDATE payment_transactions SET status = ?, failure_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE reference = ? AND status = 'pending'"
+              )
+              .bind(check.newStatus, check.reason, txRow.reference)
+              .run()
+              .catch(() => {});
+          }
         }
       } else {
         processingNote = 'unknown_reference';
       }
     } else if (eventType === 'subscription.create' && eventPayload?.data) {
-      const subCode = String(eventPayload.data.subscription_code || '');
-      const emailToken = String(eventPayload.data.email_token || '');
+      const subCode = String(eventPayload.data.subscription_code || '').trim();
+      const emailToken = String(eventPayload.data.email_token || '').trim();
+      const planCode = String(eventPayload.data?.plan?.plan_code || '').trim();
       const customerEmail = String(eventPayload.data?.customer?.email || '').trim().toLowerCase();
-      if (subCode && customerEmail) {
-        await db
-          .prepare(
-            `UPDATE user_app_entitlements
-             SET auto_renew = 1, paystack_subscription_code = ?, paystack_email_token = ?, updated_at = CURRENT_TIMESTAMP
-             WHERE user_id IN (SELECT id FROM users WHERE LOWER(email) = ?)`
-          )
-          .bind(subCode, emailToken, customerEmail)
-          .run()
-          .catch(() => {});
-        processingNote = `subscription_linked:${subCode}`;
+      if (subCode && customerEmail && planCode) {
+        const matchedAppPlan: any = await db
+          .prepare('SELECT app_key FROM app_subscription_plans WHERE paystack_plan_code = ? LIMIT 1')
+          .bind(planCode)
+          .first()
+          .catch(() => null);
+        const targetAppKey = String(matchedAppPlan?.app_key || '').trim();
+        if (targetAppKey) {
+          await db
+            .prepare(
+              `UPDATE user_app_entitlements
+               SET auto_renew = 1, paystack_subscription_code = ?, paystack_email_token = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE user_id IN (SELECT id FROM users WHERE LOWER(email) = ?)
+                 AND app_key = ?`
+            )
+            .bind(subCode, emailToken, customerEmail, targetAppKey)
+            .run()
+            .catch(() => {});
+          processingNote = `subscription_linked:${subCode}:${targetAppKey}`;
+        } else {
+          processingNote = `subscription_plan_unmatched:${planCode}`;
+        }
       }
     } else if (
       (eventType === 'subscription.disable' || eventType === 'subscription.not_renew') &&
@@ -5959,6 +6050,20 @@ export async function handlePaystackBillingRoutes(
       .bind(reference)
       .first();
     if (!txRow) return errorResponse('Transaction introuvable.', 404, origin);
+
+    const reverifyStatus = String(txRow.status || '').toLowerCase().trim();
+    if (['refunded', 'disputed', 'cancelled', 'revoked'].includes(reverifyStatus)) {
+      return jsonResponse(
+        {
+          success: false,
+          verified: false,
+          status: reverifyStatus,
+          reason: `Transaction clôturée (${reverifyStatus}) — impossible de re-créditer.`,
+        },
+        200,
+        origin
+      );
+    }
 
     const secretKey = getPaystackSecretKey(rawEnv);
     if (!secretKey) return errorResponse('STUDYCLOUD_PAYSTACK_SECRET_KEY manquant.', 503, origin);
@@ -6703,6 +6808,20 @@ export async function handlePaystackBillingRoutes(
       .first();
     if (!txRow) {
       return errorResponse('Transaction introuvable ou non autorisée.', 404, origin);
+    }
+
+    const txStatusLower = String(txRow.status || '').toLowerCase().trim();
+    if (['refunded', 'disputed', 'cancelled', 'revoked'].includes(txStatusLower)) {
+      return jsonResponse(
+        {
+          success: false,
+          verified: false,
+          status: txStatusLower,
+          error: 'Cette transaction a été remboursée, contestée ou annulée et ne peut plus être appliquée.',
+        },
+        200,
+        origin
+      );
     }
 
     if (txRow.status === 'paid' && txRow.fulfilled_at) {
@@ -10085,6 +10204,19 @@ export async function handlePaystackBillingRoutes(
       .bind(crId)
       .first();
     if (!cr) return errorResponse('Demande de remboursement introuvable.', 404, origin);
+
+    if (String(cr.status || '').toLowerCase().trim() === 'refunded') {
+      return jsonResponse(
+        {
+          success: false,
+          alreadyRefunded: true,
+          request: cr,
+          error: 'Cette demande a déjà été remboursée (protection anti-double remboursement).',
+        },
+        409,
+        origin
+      );
+    }
 
     const body: any = await request.json().catch(() => ({}));
     const nowIso = new Date().toISOString();

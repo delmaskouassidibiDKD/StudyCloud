@@ -1089,6 +1089,23 @@ export default {
       return new Response(null, { headers: corsHeaders, status: 204 });
     }
 
+    // SÉCURITÉ P0 : cet ancien worker non authentifié/non facturé est définitivement décommissionné.
+    // Toutes les créations et discussions IA doivent passer par workshop-backend / dkd-studio-sandbox authentifiés & facturés D1.
+    if (url.pathname === "/api/ai/health" || url.pathname === "/health") {
+      return new Response(
+        JSON.stringify({ success: true, status: "decommissioned", agent: "studycloud-agent" }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        success: false,
+        code: "ENDPOINT_DECOMMISSIONED",
+        error: "Cet ancien service IA a été désactivé. Veuillez utiliser le service officiel authentifié StudyCloud.",
+      }),
+      { status: 410, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+
     // 1b. Protection anti-abus et limitation de débit par utilisateur/IP (H-7)
     if (request.method === "POST") {
       const clientIp = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "anon";

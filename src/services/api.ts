@@ -1140,14 +1140,11 @@ export async function generateDirectAiCreation(params: {
     ...(creationAuthToken ? { Authorization: `Bearer ${creationAuthToken}` } : {}),
   };
 
-  // 1. TENTATIVE : Routes directes de création (/api/create, /api/ai/creation)
+  // 1. SÉCURITÉ & FACTURATION D1 : appels directs uniquement vers le backend authentifié et facturé
+  // (l'ancien worker non authentifié `studycloud-agent` est définitivement retiré du routage client)
   const creationEndpoints = [
     `${dedicatedAiUrl}/api/create`,
-    `${dedicatedAiUrl}/create`,
-    `${agentUrl}/api/create`,
-    `${agentUrl}/create`,
     `${dedicatedAiUrl}/api/ai/creation`,
-    `${agentUrl}/api/ai/creation`,
   ];
   for (const url of creationEndpoints) {
     try {

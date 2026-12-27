@@ -1167,6 +1167,13 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
           error: "Session utilisateur requise pour analyser visuellement ce document.",
         };
       }
+      const activeForOcr = await resolveStudioLanguageModel(this.env, this.state.activeModelId || "auto", {
+        sessionAffinity: this.sessionAffinity,
+        appId: "creation-ia",
+        fallbackAppIds: ["assistant-delmas"],
+        strictDashboardOnly: true,
+      }).catch(() => null);
+      const ocrPaidOnly = Boolean(activeForOcr?.config?.paidCreditsOnly);
       const ocrHold = Number(Math.min(2.0, Math.max(0.35, 0.35 * visualDataUrls.length)).toFixed(2));
       const ocrResv = await reserveCreditsAtomically({
         db: this.env.DB,
@@ -1175,6 +1182,7 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
         actionType: "creation_vision_ocr",
         targetHold: ocrHold,
         minRequiredBalance: 0.1,
+        purchasedOnly: ocrPaidOnly,
       }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const }));
 
       if (!ocrResv || !ocrResv.ok || !ocrResv.reservation) {
@@ -1183,7 +1191,9 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
           files: this.loadFileSummaries(),
           priorityFileId: this.state.priorityFileId,
           error:
-            ocrResv?.reason === "INSUFFICIENT_CREDITS"
+            ocrResv?.reason === "PURCHASED_CREDITS_REQUIRED"
+              ? "Ce modèle d'analyse visuelle est réservé aux crédits achetés. Achetez des crédits IA pour continuer."
+              : ocrResv?.reason === "INSUFFICIENT_CREDITS"
               ? "Crédits IA insuffisants pour lire automatiquement cette image / ce PDF scanné. Rechargez vos crédits IA pour continuer."
               : "Service de facturation IA temporairement indisponible. Réessayez dans un instant.",
         };
@@ -1787,14 +1797,16 @@ Reste 100 % factuel, sans commentaire méta et sans rien inventer.`;
       powerLevel,
     });
 
+    const turnPaidOnly = Boolean(resolvedModel.config.paidCreditsOnly);
+    const turnHold = turnPaidOnly ? 2.0 : 1.0;
     const resv = await reserveCreditsAtomically({
       db: this.env.DB,
       userId,
       projectId: conversationId,
       actionType: "creation_ia_agent",
-      targetHold: 0.5,
+      targetHold: turnHold,
       minRequiredBalance: 0.1,
-      purchasedOnly: Boolean(resolvedModel.config.paidCreditsOnly),
+      purchasedOnly: turnPaidOnly,
     }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const }));
 
     const finalizeBilling = async (status: "completed" | "error") => {
@@ -2851,12 +2863,15 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
               actionType: "creation_agent_image",
               targetHold: imgCost,
               minRequiredBalance: imgCost,
+              purchasedOnly: Boolean(imgRule.paidCreditsOnly),
             }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const }));
             if (!imgReserve.ok || !imgReserve.reservation) {
               return {
                 ok: false,
                 error:
-                  imgReserve.reason === "INSUFFICIENT_CREDITS"
+                  imgReserve.reason === "PURCHASED_CREDITS_REQUIRED"
+                    ? "La génération d'images IA est réservée aux crédits achetés."
+                    : imgReserve.reason === "INSUFFICIENT_CREDITS"
                     ? `Crédits IA insuffisants pour générer une image (${imgCost} cr requis). Rechargez votre solde StudyCloud.`
                     : "Vérification des crédits IA temporairement indisponible. Réessayez dans un instant.",
               };
@@ -2965,12 +2980,15 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
               actionType: "creation_agent_infographic",
               targetHold: infoCost,
               minRequiredBalance: infoCost,
+              purchasedOnly: Boolean(infoRule.paidCreditsOnly),
             }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const }));
             if (!infoReserve.ok || !infoReserve.reservation) {
               return {
                 ok: false,
                 error:
-                  infoReserve.reason === "INSUFFICIENT_CREDITS"
+                  infoReserve.reason === "PURCHASED_CREDITS_REQUIRED"
+                    ? "La génération d'infographies HD est réservée aux crédits achetés."
+                    : infoReserve.reason === "INSUFFICIENT_CREDITS"
                     ? `Crédits IA insuffisants pour générer une infographie HD (${infoCost} cr requis). Rechargez votre solde StudyCloud.`
                     : "Vérification des crédits IA temporairement indisponible. Réessayez dans un instant.",
               };

@@ -30395,6 +30395,9 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/user/storage/upgrade-request' && method === 'POST') {
+        return errorResponse('Les demandes manuelles de paiement/stockage par reçu sont définitivement désactivées. Utilisez le paiement sécurisé Paystack.', 410, origin);
+      }
+      if (false && path === '/api/user/storage/upgrade-request-legacy' && method === 'POST') {
         const userId = await extractRequestUserId();
         if (!userId) return errorResponse('Authentification requise.', 401, origin);
         const body: any = await request.json().catch(() => ({}));
@@ -30714,6 +30717,9 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/storage-requests/approve' && method === 'POST') {
+        return errorResponse('Les approbations manuelles de demandes de stockage sont définitivement désactivées.', 410, origin);
+      }
+      if (false && path === '/api/storage-requests/approve-legacy' && method === 'POST') {
         const adminAuth = verifyAdminApiAuth(request, rawEnv);
         if (!adminAuth.ok) return errorResponse(adminAuth.error || 'Accès administrateur refusé.', adminAuth.status || 401, origin);
         const body: any = await request.json().catch(() => ({}));
