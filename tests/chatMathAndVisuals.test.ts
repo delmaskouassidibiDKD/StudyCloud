@@ -318,7 +318,15 @@ function runTests() {
   const indexCssSrc = fs.readFileSync(path.join(root, "src/index.css"), "utf8");
   assert.ok(indexCssSrc.includes("--sc-header-h: 76px;"), "src/index.css desktop --sc-header-h default must match >=76px header height");
 
-  console.log("PASS: All 14 MindMap/ConceptMap, multi-creation, full-document QCM/visuals, KaTeX, Mermaid, ts-fsrs & dynamic header layout tests passed!");
+  // 15. GradesMenuView -> LevelMenuView direct bridge with immediate D1 flush & smart back navigation
+  const gradesSrc = fs.readFileSync(path.join(root, "src/components/GradesMenuView.tsx"), "utf8");
+  const levelSrc = fs.readFileSync(path.join(root, "src/components/LevelMenuView.tsx"), "utf8");
+  const foldersSrc = fs.readFileSync(path.join(root, "src/components/FoldersView.tsx"), "utf8");
+  assert.ok(gradesSrc.includes("onOpenLevelStats") && gradesSrc.includes("flushGradesToD1") && gradesSrc.includes("Évolution & Stats"), "GradesMenuView must flush D1 grades and expose direct Évolution & Stats button");
+  assert.ok(foldersSrc.includes("onOpenLevelStats") && foldersSrc.includes("setPreviousViewMode('grades-menu')"), "FoldersView must route GradesMenuView directly to LevelMenuView with back history");
+  assert.ok(levelSrc.includes("backLabel"), "LevelMenuView must display contextual backLabel when opened from GradesMenuView");
+
+  console.log("PASS: All 15 MindMap/ConceptMap, multi-creation, full-document QCM/visuals, KaTeX, Mermaid, ts-fsrs, layout & grades->stats bridge tests passed!");
 }
 
 runTests();

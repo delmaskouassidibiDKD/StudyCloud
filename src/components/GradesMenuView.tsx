@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useBackHandler } from '../services/backNavigation';
-import { ArrowLeft, Plus, Trash2, Edit2, Award, BookOpen, Check, X, Calculator, Sparkles } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Plus, Trash2, Edit2, Award, BookOpen, Check, X, Calculator, Sparkles, BarChart3 } from 'lucide-react';
 import { triggerDebouncedCloudBackup } from '../services/userSync';
 import { StudyCloudAPI } from '../services/api';
 
@@ -14,6 +14,7 @@ interface GradeItem {
 
 interface GradesMenuViewProps {
   onBack: () => void;
+  onOpenLevelStats?: () => void;
 }
 
 // Plus de lecture depuis localStorage - D1 est la source de vérité
@@ -21,10 +22,11 @@ const getEmptyTrimestersData = (): Record<string, GradeItem[]> => ({
   '1': [], '2': [], '3': []
 });
 
-export const GradesMenuView: React.FC<GradesMenuViewProps> = ({ onBack }) => {
+export const GradesMenuView: React.FC<GradesMenuViewProps> = ({ onBack, onOpenLevelStats }) => {
   const [activeTrimestre, setActiveTrimestre] = useState<'1' | '2' | '3'>('1');
   const [trimestersData, setTrimestersData] = useState<Record<string, GradeItem[]>>(getEmptyTrimestersData);
   const [isLoading, setIsLoading] = useState(true);
+  const [isOpeningStats, setIsOpeningStats] = useState(false);
 
   const [standardScale, setStandardScale] = useState<number>(() => {
     try {
@@ -60,37 +62,55 @@ export const GradesMenuView: React.FC<GradesMenuViewProps> = ({ onBack }) => {
   // Synchronisation des matières depuis le menu "Matière" (seulement pour compléter les sujets manquants)
   // Ne se déclenche qu'après le chargement D1 pour ne pas créer de doublons
 
-  // Sauvegarde vers D1 quand les données changent (pas de localStorage)
+  // Sauvegarde vers D1 (réutilisable en mode immédiat avant ouverture d'Évolution & Stats)
+  const flushGradesToD1 = useCallback(async () => {
+    if (isLoading) return;
+    const userId = localStorage.getItem('unifolder_user_id') || '';
+    if (!userId || userId === 'default-user') return;
+    const promises: Promise<any>[] = [];
+    Object.entries(trimestersData).forEach(([trim, items]) => {
+      if (Array.isArray(items)) {
+        items.forEach((item: any) => {
+          promises.push(
+            StudyCloudAPI.saveGrade({
+              id: item.id,
+              userId,
+              trimester: Number(trim) || 1,
+              subjectName: item.subject,
+              coefficient: item.coefficient,
+              subGradesJson: JSON.stringify(item.subGrades || []),
+              average: item.grade
+            }).catch(() => { })
+          );
+        });
+      }
+    });
+    await Promise.all(promises);
+    window.dispatchEvent(new Event('user_grades_changed'));
+  }, [trimestersData, isLoading]);
+
+  const handleOpenLevelStats = useCallback(async () => {
+    if (!onOpenLevelStats || isOpeningStats) return;
+    setIsOpeningStats(true);
+    try {
+      await flushGradesToD1();
+    } finally {
+      setIsOpeningStats(false);
+      onOpenLevelStats();
+    }
+  }, [onOpenLevelStats, isOpeningStats, flushGradesToD1]);
+
+  // Sauvegarde automatique vers D1 quand les données changent (pas de localStorage)
   useEffect(() => {
     if (isLoading) return; // Ne pas sauvegarder l'état vide initial
     const userId = localStorage.getItem('unifolder_user_id') || '';
     if (!userId || userId === 'default-user') return;
     const timer = setTimeout(() => {
-      const promises: Promise<any>[] = [];
-      Object.entries(trimestersData).forEach(([trim, items]) => {
-        if (Array.isArray(items)) {
-          items.forEach((item: any) => {
-            promises.push(
-              StudyCloudAPI.saveGrade({
-                id: item.id,
-                userId,
-                trimester: Number(trim) || 1,
-                subjectName: item.subject,
-                coefficient: item.coefficient,
-                subGradesJson: JSON.stringify(item.subGrades || []),
-                average: item.grade
-              }).catch(() => { })
-            );
-          });
-        }
-      });
-      Promise.all(promises).then(() => {
-        window.dispatchEvent(new Event('user_grades_changed'));
-      });
+      flushGradesToD1();
     }, 600);
     triggerDebouncedCloudBackup();
     return () => clearTimeout(timer);
-  }, [trimestersData, isLoading]);
+  }, [trimestersData, isLoading, flushGradesToD1]);
 
   // Chargement des notes EXCLUSIVEMENT depuis Cloudflare D1
   const loadGradesFromD1 = React.useCallback(() => {
@@ -461,21 +481,37 @@ export const GradesMenuView: React.FC<GradesMenuViewProps> = ({ onBack }) => {
         </div>
 
         {/* General Average Hero Banner */}
-        <div className="bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white py-3 px-4 sm:px-6 shadow-sm flex items-center justify-between mx-3 sm:mx-6 mt-2.5 rounded-2xl">
-          <div className="text-xl sm:text-3xl font-bold tracking-tight mx-auto flex items-center gap-2">
+        <div className="bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white py-3 px-4 sm:px-6 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mx-3 sm:mx-6 mt-2.5 rounded-2xl">
+          <div className="text-xl sm:text-3xl font-bold tracking-tight flex items-center justify-center sm:justify-start gap-2 flex-wrap">
             <span>{generalAverage !== null ? `${generalAverage.toFixed(2).replace('.', ',')} / ${standardScale}` : 'Pas de note'}</span>
             <span className="text-xs sm:text-sm font-normal uppercase tracking-wider text-blue-100">
               • Moyenne générale
             </span>
           </div>
-          <button
-            onClick={() => setShowCalcStepsModal(true)}
-            className="text-xs bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 border border-white/25 shadow-2xs font-semibold backdrop-blur-xs"
-            title="Voir la logique de calcul pas à pas"
-          >
-            <Calculator className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Étapes de calcul</span>
-          </button>
+          <div className="flex items-center justify-center sm:justify-end gap-2 shrink-0 flex-wrap">
+            {onOpenLevelStats && (
+              <button
+                type="button"
+                onClick={handleOpenLevelStats}
+                disabled={isOpeningStats}
+                className="text-xs bg-white hover:bg-indigo-50 text-indigo-700 px-3 py-1.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 border border-white/70 shadow-sm font-bold active:scale-95 disabled:opacity-70"
+                title="Ouvrir Évolution & Stats pour voir vos graphiques et statistiques"
+              >
+                <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                <span>{isOpeningStats ? 'Ouverture...' : 'Évolution & Stats'}</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowCalcStepsModal(true)}
+              className="text-xs bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 border border-white/25 shadow-2xs font-semibold backdrop-blur-xs active:scale-95"
+              title="Voir la logique de calcul pas à pas"
+            >
+              <Calculator className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Étapes de calcul</span>
+            </button>
+          </div>
         </div>
 
         {/* Trimester Tabs */}
@@ -740,9 +776,19 @@ export const GradesMenuView: React.FC<GradesMenuViewProps> = ({ onBack }) => {
 
       {/* Success Toast */}
       {successMessage && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[9999999] bg-blue-900 text-white px-5 py-3 rounded-2xl shadow-xl border border-blue-400 flex items-center gap-2.5 animate-in fade-in slide-in-from-top-4 duration-300">
+        <div className="fixed top-[calc(var(--sc-header-h)+12px)] left-1/2 -translate-x-1/2 z-[9999999] bg-blue-900 text-white px-4 py-2.5 rounded-2xl shadow-xl border border-blue-400 flex items-center gap-2.5 animate-in fade-in slide-in-from-top-4 duration-300 max-w-[92vw]">
           <Check className="w-5 h-5 text-emerald-400 shrink-0" />
           <span className="text-xs sm:text-sm font-bold">{successMessage}</span>
+          {onOpenLevelStats && (
+            <button
+              type="button"
+              onClick={handleOpenLevelStats}
+              className="ml-1 px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+            >
+              <BarChart3 className="w-3 h-3" />
+              <span>Stats</span>
+            </button>
+          )}
         </div>
       )}
 

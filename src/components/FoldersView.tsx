@@ -947,7 +947,15 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   // Gestion unifiée du bouton retour (Android + iPhone/iOS)
   useBackHandler(
     isActive && viewMode !== 'home',
-    () => setViewMode(viewMode === 'abondamment' ? (previousViewMode || 'home') : 'home'),
+    () => {
+      if (viewMode === 'abondamment' || viewMode === 'level-menu') {
+        const target = previousViewMode || 'home';
+        setPreviousViewMode('home');
+        setViewMode(target);
+      } else {
+        setViewMode('home');
+      }
+    },
     'folders-viewmode'
   );
   useBackHandler(isActive && activeModal !== 'none', () => setActiveModal('none'), 'folders-active-modal');
@@ -1296,7 +1304,10 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
       case 'level':
         label = "Évolution & Stats";
-        defaultAction = () => setViewMode('level-menu');
+        defaultAction = () => {
+          setPreviousViewMode('home');
+          setViewMode('level-menu');
+        };
         iconContent = (
           <div className="w-full h-full flex items-center justify-center">
             <svg className="w-full h-full" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -2656,11 +2667,28 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       )}
       {viewMode === 'schedule-menu' && <ScheduleMenuView onBack={() => setViewMode('home')} />}
       {viewMode === 'notes-menu' && <NotesMenuView onBack={() => setViewMode('home')} />}
-      {viewMode === 'grades-menu' && <GradesMenuView onBack={() => setViewMode('home')} />}
+      {viewMode === 'grades-menu' && (
+        <GradesMenuView
+          onBack={() => setViewMode('home')}
+          onOpenLevelStats={() => {
+            setPreviousViewMode('grades-menu');
+            setViewMode('level-menu');
+          }}
+        />
+      )}
       {viewMode === 'calendar-menu' && <CalendarMenuView onBack={() => setViewMode('home')} />}
       {viewMode === 'favorites-menu' && <HomeFavoritesMenuView onBack={() => setViewMode('home')} setActivePreviewItem={setActivePreviewItem} />}
       {viewMode === 'clock-menu' && <ClockMenuView onBack={() => setViewMode('home')} />}
-      {viewMode === 'level-menu' && <LevelMenuView onBack={() => setViewMode('home')} />}
+      {viewMode === 'level-menu' && (
+        <LevelMenuView
+          onBack={() => {
+            const target = previousViewMode === 'grades-menu' ? 'grades-menu' : 'home';
+            setPreviousViewMode('home');
+            setViewMode(target);
+          }}
+          backLabel={previousViewMode === 'grades-menu' ? 'Mes notes' : 'Retour'}
+        />
+      )}
       {viewMode === 'calculator-menu' && <CalculatorMenuView onBack={() => setViewMode('home')} />}
       {viewMode === 'teacher-classes-menu' && (
         <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[var(--sc-bottom-nav-h)] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[var(--sc-header-h)]'} overflow-hidden transition-all duration-300`}>

@@ -7,6 +7,7 @@ import { getCurrentUserId } from '../services/userSync';
 
 interface LevelMenuViewProps {
   onBack: () => void;
+  backLabel?: string;
 }
 
 export interface SubGradeDetail {
@@ -362,7 +363,7 @@ const getGlobalGradeDistribution = (scale: number, data: Record<string, any[]>) 
   ].filter(d => d.value > 0);
 };
 
-export const LevelMenuView: React.FC<LevelMenuViewProps> = ({ onBack }) => {
+export const LevelMenuView: React.FC<LevelMenuViewProps> = ({ onBack, backLabel = 'Retour' }) => {
   const [standardScale, setStandardScale] = useState<number>(() => getStandardScale());
   const [gradesData, setGradesData] = useState<Record<string, any[]>>(() => formatGradesDataFromD1([]));
   const [isRightDrawerOpen, setIsRightDrawerOpen] = useState(false);
@@ -620,7 +621,7 @@ export const LevelMenuView: React.FC<LevelMenuViewProps> = ({ onBack }) => {
             className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs rounded-xl border border-slate-300 dark:border-slate-600 shadow-2xs transition-all cursor-pointer active:scale-95"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Retour</span>
+            <span>{backLabel}</span>
           </button>
         </div>
 
