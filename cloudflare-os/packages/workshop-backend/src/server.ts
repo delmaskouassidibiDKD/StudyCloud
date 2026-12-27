@@ -4111,12 +4111,70 @@ CONSIGNES STRICTES DE CONTINUATION :
                     toolCalls: delmasOrLoop.toolTrace,
                   };
                 }
+              } else if (
+                !isTeacherGradebook &&
+                !isSellerCenter &&
+                body.useAgentToolLoop !== false &&
+                orModelCfg.supports_tools === 1 &&
+                (isAgentCreationTask || !hasMedia)
+              ) {
+                try {
+                  if (isAgentCreationTask) {
+                    await emitAsyncStage(3, "Étape 3/4 • Agent de création & contrôle qualité en cours...");
+                  }
+                  const creationOrLoop = await runCreationStudioAgentLoop({
+                    models: [orModelCfg.model_id],
+                    systemPrompt: safeSystemPrompt,
+                    conversationMessages: orConversationMessages,
+                    userPrompt: effectivePrompt,
+                    isAgentCreationTask,
+                    requestedType: body.requested_type || requestedType,
+                    creationTitle,
+                    docName,
+                    docContent: [extractedVisionReport, docContent, audioTranscript]
+                      .filter(Boolean)
+                      .join("\n\n"),
+                    requester: orRequester,
+                    stripReasoning: stripAiReasoningScratchpad,
+                  });
+
+                  if (
+                    creationOrLoop.supported &&
+                    (creationOrLoop.verifiedCreation || (!isAgentCreationTask && creationOrLoop.finalText))
+                  ) {
+                    usedOpenRouterPower = true;
+                    orToolStepsUsed = creationOrLoop.stepsUsed;
+                    verifiedLoopCreation = creationOrLoop.verifiedCreation;
+                    answerText =
+                      creationOrLoop.finalText ||
+                      creationOrLoop.verifiedCreation?.chat_response ||
+                      "";
+                    effectiveModelUsed = orModelCfg.display_name;
+                    agentLoopMeta = {
+                      enabled: true,
+                      mode: "creation_studio",
+                      steps: creationOrLoop.stepsUsed,
+                      toolCalls: creationOrLoop.toolTrace,
+                    };
+                  }
+                } catch (orCreationLoopErr) {
+                  logger.warn("OpenRouter Creation Studio tool-loop exception, falling back to direct OpenRouter call", {
+                    event: "openrouter_creation_tool_loop_fallback",
+                    modelId: orModelCfg.model_id,
+                    error: orCreationLoopErr,
+                  });
+                }
               }
 
               // Repli direct OpenRouter sans outils (si mode chat pur ou modèle sans tool_calling)
               if (!answerText) {
                 const directMsgs: any[] = [];
-                if (safeSystemPrompt) directMsgs.push({ role: "system", content: safeSystemPrompt });
+                if (safeSystemPrompt) {
+                  const directSystemContent = isAgentCreationTask
+                    ? `${safeSystemPrompt}\n\nRÈGLE FORMAT REPLI : Réponds EXCLUSIVEMENT par un objet JSON valide entouré de \`\`\`json et \`\`\` contenant "decision": "creation", "mode": "creation", "creation_type": "${body.requested_type || requestedType}", "creation_title": "${creationTitle}", "chat_response": "Création terminée", et "creation_data": { ... }.`
+                    : safeSystemPrompt;
+                  directMsgs.push({ role: "system", content: directSystemContent });
+                }
                 for (const m of orConversationMessages) directMsgs.push(m);
                 const directRes = await orRequester({
                   model: orModelCfg.model_id,

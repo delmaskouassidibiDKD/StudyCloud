@@ -884,7 +884,8 @@ export function createOpenRouterRequester(params: {
   };
 
   return async ({ model, messages, tools, toolChoice, maxTokens }) => {
-    const cappedMaxTokens = Math.min(maxTokens || 4096, globalCfg.max_output_tokens || 4096);
+    const hardCeiling = Math.max(globalCfg.max_output_tokens || 4096, 8192);
+    const cappedMaxTokens = Math.min(maxTokens || 4096, hardCeiling);
     const useCaching = globalCfg.enable_prompt_caching === 1;
     const useReasoning = Boolean(supportsPowerLevels && powerLevel) || modelCfg.supports_reasoning === 1;
 

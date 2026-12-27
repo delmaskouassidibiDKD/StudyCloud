@@ -326,7 +326,19 @@ function runTests() {
   assert.ok(foldersSrc.includes("onOpenLevelStats") && foldersSrc.includes("setPreviousViewMode('grades-menu')"), "FoldersView must route GradesMenuView directly to LevelMenuView with back history");
   assert.ok(levelSrc.includes("backLabel"), "LevelMenuView must display contextual backLabel when opened from GradesMenuView");
 
-  console.log("PASS: All 15 MindMap/ConceptMap, multi-creation, full-document QCM/visuals, KaTeX, Mermaid, ts-fsrs, layout & grades->stats bridge tests passed!");
+  // 16. OpenRouter models drive the full Creation Studio multi-step agent loop (Zod + quality audit) in workshop-backend
+  const orControlSrc = fs.readFileSync(path.join(root, "cloudflare-os/packages/workshop-backend/src/openrouterControl.ts"), "utf8");
+  assert.ok(
+    serverSrc.includes("const creationOrLoop = await runCreationStudioAgentLoop({") &&
+      serverSrc.includes("requester: orRequester"),
+    "workshop-backend OpenRouter path must run runCreationStudioAgentLoop with orRequester for creations & tools"
+  );
+  assert.ok(
+    orControlSrc.includes("Math.max(globalCfg.max_output_tokens || 4096, 8192)"),
+    "openrouterControl must not silently clip creation maxTokens (6144) down to 4096"
+  );
+
+  console.log("PASS: All 16 MindMap/ConceptMap, multi-creation, full-document QCM/visuals, KaTeX, Mermaid, ts-fsrs, layout, grades->stats & OpenRouter agent loop tests passed!");
 }
 
 runTests();
