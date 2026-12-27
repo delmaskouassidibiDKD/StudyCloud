@@ -2768,6 +2768,7 @@ export default function App() {
           {mountedCoreTabs['storage-menu'] && (
             <div className={currentTab === 'storage-menu' ? 'contents' : 'hidden'}>
               <StorageMenuView
+                isStandaloneTab={true}
                 onBack={() => handleSetTab('folders')}
                 onOpenPricing={(tab = 'storage') => handleOpenAuthenticPricing(tab as 'ai' | 'renewal' | 'storage')}
               />

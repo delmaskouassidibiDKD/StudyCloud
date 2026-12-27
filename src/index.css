@@ -13,7 +13,7 @@
 
 @media (min-width: 768px) {
   :root {
-    --sc-header-h: 74px;
+    --sc-header-h: 76px;
     --sc-bottom-nav-h: 0px;
   }
 }

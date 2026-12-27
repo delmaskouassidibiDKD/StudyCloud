@@ -3304,7 +3304,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             type="button"
             disabled={activePageIndex === 0}
             onClick={() => handleGoToPage(activePageIndex - 1)}
-            className={`hidden md:flex items-center justify-center fixed top-[70px] md:top-[74px] left-3 md:left-[calc(16rem+1.5rem)] z-30 w-10 h-10 rounded-full border-2 border-stone-800 dark:border-slate-500 bg-[#F5F1E9] dark:bg-[#1e293b] text-stone-900 dark:text-white shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-[0_2px_8px_rgba(0,0,0,0.5)] cursor-pointer hover:scale-110 active:scale-95 transition-all duration-200 select-none ${
+            className={`hidden md:flex items-center justify-center fixed top-[calc(var(--sc-header-h)+10px)] left-3 md:left-[calc(16rem+1.5rem)] z-30 w-10 h-10 rounded-full border-2 border-stone-800 dark:border-slate-500 bg-[#F5F1E9] dark:bg-[#1e293b] text-stone-900 dark:text-white shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-[0_2px_8px_rgba(0,0,0,0.5)] cursor-pointer hover:scale-110 active:scale-95 transition-all duration-200 select-none ${
               activePageIndex === 0 ? 'opacity-30 pointer-events-none' : ''
             }`}
             title="Glisser vers l'espace précédent à gauche"
@@ -3318,7 +3318,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             type="button"
             disabled={activePageIndex === maxPageIndex}
             onClick={() => handleGoToPage(activePageIndex + 1)}
-            className={`hidden md:flex items-center justify-center fixed top-[70px] md:top-[74px] right-3 md:right-6 z-30 w-10 h-10 rounded-full border-2 border-stone-800 dark:border-slate-500 bg-[#F5F1E9] dark:bg-[#1e293b] text-stone-900 dark:text-white shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-[0_2px_8px_rgba(0,0,0,0.5)] cursor-pointer hover:scale-110 active:scale-95 transition-all duration-200 select-none ${
+            className={`hidden md:flex items-center justify-center fixed top-[calc(var(--sc-header-h)+10px)] right-3 md:right-6 z-30 w-10 h-10 rounded-full border-2 border-stone-800 dark:border-slate-500 bg-[#F5F1E9] dark:bg-[#1e293b] text-stone-900 dark:text-white shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-[0_2px_8px_rgba(0,0,0,0.5)] cursor-pointer hover:scale-110 active:scale-95 transition-all duration-200 select-none ${
               activePageIndex === maxPageIndex ? 'opacity-30 pointer-events-none' : ''
             }`}
             title="Glisser vers l'espace suivant à droite"

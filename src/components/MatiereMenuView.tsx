@@ -1684,10 +1684,10 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`absolute inset-x-0 bottom-0 ${
+      className={`fixed inset-x-0 ${
         viewerExpandLevel >= 2
-          ? 'top-0 md:top-0 md:left-0 w-full md:w-full z-40'
-          : 'top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)]'
+          ? 'top-0 md:top-0 bottom-0 md:left-0 w-full md:w-full z-40'
+          : 'top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0 md:left-64 z-30 w-full md:w-[calc(100%-16rem)]'
       } ${
         viewerExpandLevel >= 2
           ? 'bg-[#04060A]'
@@ -1696,7 +1696,7 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
             : 'bg-[#C5B0A4] dark:bg-[#0b0f19]'
       } text-[#2D4A3E] dark:text-slate-100 ${
         selectedFile
-          ? `p-0 md:px-3 md:pb-3 md:pt-0 overflow-hidden flex flex-col ${viewerExpandLevel >= 2 ? 'h-screen md:h-screen' : 'h-[calc(100vh-62px)] md:h-[calc(100vh-66px)]'}`
+          ? 'p-0 md:px-3 md:pb-3 md:pt-0 overflow-hidden flex flex-col'
           : 'px-4 pb-8 pt-0 overflow-y-auto'
       } transition-colors duration-300 ${
         isDraggingOver ? 'ring-4 ring-emerald-500 ring-inset bg-emerald-50/20' : ''
@@ -1719,7 +1719,7 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
         multiple 
         onChange={handleFileChange} 
       />
-      <div className={`fixed top-[66px] md:top-[70px] left-4 right-4 md:left-[17.5rem] flex items-start justify-between z-40 pointer-events-none gap-2 ${
+      <div className={`fixed top-[calc(var(--sc-header-h)+8px)] left-4 right-4 md:left-[17.5rem] flex items-start justify-between z-40 pointer-events-none gap-2 ${
         (isViewerMaximized && selectedFile) ? 'hidden' : (selectedFile ? 'hidden md:flex' : '')
       }`}>
         <div className="flex items-center gap-1.5 md:gap-2 pointer-events-auto shrink-0">
@@ -1876,7 +1876,7 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
       </div>
 
       {isSearchOpen && (
-        <div className="fixed top-[66px] md:top-[70px] left-4 right-4 z-50 bg-white border-3 border-stone-900 px-4 py-3 flex items-center justify-center gap-3 shadow-2xl rounded-2xl max-w-xl mx-auto animate-fadeIn">
+        <div className="fixed top-[calc(var(--sc-header-h)+8px)] left-4 right-4 z-50 bg-white border-3 border-stone-900 px-4 py-3 flex items-center justify-center gap-3 shadow-2xl rounded-2xl max-w-xl mx-auto animate-fadeIn">
           <div className="relative w-full flex items-center">
             <Search className="absolute left-3 w-4 h-4 text-stone-600" />
             <input
@@ -1903,7 +1903,7 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
 
       {/* Top Selection Action Bar */}
       {isSelectionMode && !classifyFileIds && (
-        <div className="fixed top-[66px] md:top-[70px] left-2 right-2 md:left-[17.5rem] max-w-4xl mx-auto z-[99999] bg-[#FDFBF7] dark:bg-[#111a2e] border-2 border-stone-800 dark:border-[#334155] rounded-xl px-3 py-2 shadow-xl flex items-center justify-between gap-2 animate-fadeIn pointer-events-auto">
+        <div className="fixed top-[calc(var(--sc-header-h)+8px)] left-2 right-2 md:left-[17.5rem] max-w-4xl mx-auto z-[99999] bg-[#FDFBF7] dark:bg-[#111a2e] border-2 border-stone-800 dark:border-[#334155] rounded-xl px-3 py-2 shadow-xl flex items-center justify-between gap-2 animate-fadeIn pointer-events-auto">
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="bg-[#2D4A3E] text-white px-2 py-0.5 rounded-lg text-[11px] font-bold">
               {selectedFileIds.length} sélec.

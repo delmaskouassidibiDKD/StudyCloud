@@ -434,7 +434,7 @@ export const GradesMenuView: React.FC<GradesMenuViewProps> = ({ onBack }) => {
   };
 
   return (
-    <div className="absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 flex flex-col overflow-hidden">
+    <div className="fixed inset-x-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 top-[var(--sc-header-h)] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 flex flex-col overflow-hidden">
       {/* Sticky Header Group */}
       <div className="sticky top-0 z-40 flex flex-col w-full shrink-0 bg-slate-50 dark:bg-[#070a13] pb-1">
         {/* Top Navigation Bar with Back & Add */}

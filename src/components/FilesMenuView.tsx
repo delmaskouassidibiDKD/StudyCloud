@@ -2212,21 +2212,17 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`absolute inset-x-0 bottom-0 ${
+      className={`fixed inset-x-0 ${
         viewerExpandLevel >= 2
-          ? 'top-0 md:top-0 md:left-0 w-full md:w-full z-40'
-          : 'top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)]'
+          ? 'top-0 md:top-0 bottom-0 md:left-0 w-full md:w-full z-40'
+          : 'top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0 md:left-64 z-30 w-full md:w-[calc(100%-16rem)]'
       } ${
         viewerExpandLevel >= 2
           ? 'bg-[#04060A]'
           : selectedFile
             ? 'bg-[#04060A] md:bg-slate-50 md:dark:bg-[#070a13]'
             : 'bg-slate-50 dark:bg-[#070a13]'
-      } text-slate-800 dark:text-slate-100 flex flex-col overflow-hidden ${
-        viewerExpandLevel >= 2
-          ? 'h-screen md:h-screen'
-          : 'h-[calc(100vh-62px)] md:h-[calc(100vh-66px)]'
-      } transition-colors duration-300 ${
+      } text-slate-800 dark:text-slate-100 flex flex-col overflow-hidden transition-colors duration-300 ${
         isDraggingOver ? 'ring-4 ring-indigo-500 ring-inset bg-indigo-50/20' : ''
       }`}
     >

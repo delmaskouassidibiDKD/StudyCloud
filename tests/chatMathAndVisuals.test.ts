@@ -287,7 +287,38 @@ function runTests() {
   assert.equal(qcmBaseRx.test(maskMatch("crée un qcm test", qcmTestRx)), false, "Single 'qcm test' must NOT double-trigger 'questionnaire'");
   assert.equal(qcmBaseRx.test(maskMatch("crée un qcm et un qcm test", qcmTestRx)), true, "'qcm et qcm test' must trigger BOTH formats");
 
-  console.log("PASS: All 13 MindMap/ConceptMap restoration, multi-creation, full-document QCM/visuals, KaTeX, Mermaid & ts-fsrs tests passed!");
+  // 14. Dynamic header & safe-area layout guard across all 10 circled apps + sibling views (PC, Android & iPhone)
+  const dynamicHeaderViews = [
+    "src/components/FilesMenuView.tsx",
+    "src/components/Page1FilesMenuView.tsx",
+    "src/components/HomeFavoritesMenuView.tsx",
+    "src/components/ScheduleMenuView.tsx",
+    "src/components/NotesMenuView.tsx",
+    "src/components/GradesMenuView.tsx",
+    "src/components/LevelMenuView.tsx",
+    "src/components/CalendarMenuView.tsx",
+    "src/components/ClockMenuView.tsx",
+    "src/components/CalculatorMenuView.tsx",
+    "src/components/StorageMenuView.tsx",
+    "src/components/MatiereMenuView.tsx",
+    "src/components/PricingView.tsx",
+  ];
+  const staleHardcodedTopRx = /\b(?:md:)?top-\[(?:6[2468]|70|74)px\]|\b100d?vh-(?:6[2468]|70)px\b/;
+  for (const relPath of dynamicHeaderViews) {
+    const src = fs.readFileSync(path.join(root, relPath), "utf8");
+    assert.ok(!staleHardcodedTopRx.test(src), `${relPath} must NOT contain stale hardcoded header offset (top-[62..74px] / 100dvh-64..70px)`);
+    assert.ok(src.includes("var(--sc-header-h)"), `${relPath} must position below global header using var(--sc-header-h)`);
+    assert.ok(src.includes("var(--sc-bottom-nav-h)"), `${relPath} must clear mobile bottom bar using var(--sc-bottom-nav-h)`);
+  }
+  for (const relPath of ["src/components/DkdStoreView.tsx", "src/components/StudySearchView.tsx"]) {
+    const src = fs.readFileSync(path.join(root, relPath), "utf8");
+    assert.ok(!staleHardcodedTopRx.test(src), `${relPath} must NOT contain stale hardcoded 64px/68px height subtraction`);
+    assert.ok(src.includes("var(--sc-header-h)"), `${relPath} must use var(--sc-header-h)`);
+  }
+  const indexCssSrc = fs.readFileSync(path.join(root, "src/index.css"), "utf8");
+  assert.ok(indexCssSrc.includes("--sc-header-h: 76px;"), "src/index.css desktop --sc-header-h default must match >=76px header height");
+
+  console.log("PASS: All 14 MindMap/ConceptMap, multi-creation, full-document QCM/visuals, KaTeX, Mermaid, ts-fsrs & dynamic header layout tests passed!");
 }
 
 runTests();

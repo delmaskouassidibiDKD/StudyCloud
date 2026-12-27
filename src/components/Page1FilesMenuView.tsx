@@ -11701,7 +11701,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       onDrop={handleGlobalDrop}
       className={`animate-in fade-in duration-150 ${(selectedDocFile || selectedVideoFile || selectedImageFile || selectedAudioTrack || selectedDownloadFile || selectedClasseurFile || selectedCollectionFile || splitSelectedFile) ? 'max-md:bg-[#04060A] bg-[#F4F6F8] dark:bg-[#0C111D] overflow-hidden' : (activeDedicatedMenu === 'secure-folder' || activeDedicatedMenu === 'trash') ? 'max-md:bg-[#04060A] bg-[#F4F6F8] dark:bg-[#0C111D] overflow-hidden' : 'bg-[#F4F6F8] dark:bg-[#0C111D] overflow-y-auto'} text-stone-900 dark:text-slate-100 flex flex-col selection:bg-blue-600 selection:text-white ${isFullscreen
         ? 'fixed inset-0 z-[1000] w-screen h-screen'
-        : 'fixed top-[64px] md:top-[68px] bottom-0 left-0 md:left-64 right-0 z-30'
+        : 'fixed top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-30'
         }`}>
       {/* Toast Notification universel en haut au milieu */}
       {toastMessage && (

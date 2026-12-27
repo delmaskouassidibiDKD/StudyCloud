@@ -624,7 +624,7 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
           ? 'fixed inset-0 z-50 w-screen h-screen min-h-screen'
           : viewerExpandLevel === 1
             ? 'relative w-full h-dvh min-h-dvh'
-            : 'relative w-full h-[calc(100dvh-64px)] md:h-[calc(100dvh-68px)]'
+            : 'relative w-full h-[calc(100dvh-var(--sc-header-h)-var(--sc-bottom-nav-h))] md:h-[calc(100dvh-var(--sc-header-h))]'
         }`}
     >
       {/* ====================================================================== */}

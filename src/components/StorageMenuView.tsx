@@ -39,9 +39,10 @@ import {
 interface StorageMenuViewProps {
   onBack: () => void;
   onOpenPricing?: (tab?: 'storage' | 'ai' | 'renewal') => void;
+  isStandaloneTab?: boolean;
 }
 
-export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpenPricing }) => {
+export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpenPricing, isStandaloneTab = false }) => {
   const resolveStorageUserId = () => {
     let uid = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || 'default-user';
     try {
@@ -285,7 +286,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
   const strokeDashoffset = circumference - (Math.min(totalPercentage, 100) / 100) * circumference;
 
   return (
-    <div className="absolute inset-x-0 bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-[#F5F2EC] dark:bg-[#0b0f19] text-[#2D4A3E] dark:text-slate-100 overflow-y-auto overflow-x-hidden">
+    <div className={`fixed inset-x-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 ${isStandaloneTab ? 'top-0' : 'top-[var(--sc-header-h)]'} md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-[#F5F2EC] dark:bg-[#0b0f19] text-[#2D4A3E] dark:text-slate-100 overflow-y-auto overflow-x-hidden`}>
 
       {/* ======================================================================
           HERO HEADER — occupe entièrement la zone marron en haut
@@ -304,7 +305,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
         </div>
 
         {/* Contenu du header */}
-        <div className="relative z-10 px-5 md:px-8 py-4 md:py-5">
+        <div className={`relative z-10 px-5 md:px-8 ${isStandaloneTab ? 'pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-4 md:py-5' : 'py-4 md:py-5'}`}>
 
           {/* Ligne de contrôles : retour | titre | actualiser | bouton augmenter */}
           <div className="flex items-center justify-between gap-3 mb-4">

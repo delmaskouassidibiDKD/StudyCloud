@@ -558,10 +558,10 @@ export const NotesMenuView: React.FC<NotesMenuViewProps> = ({ onBack }) => {
     <>
       <div
         style={{ backgroundColor: editorColor }}
-        className={`absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 w-full md:w-[calc(100%-16rem)] text-white overflow-y-auto flex-col select-none flex ${viewMode === 'editor' ? 'opacity-100 z-30 visible' : 'opacity-0 -z-50 invisible pointer-events-none'}`}
+        className={`fixed inset-x-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 top-[var(--sc-header-h)] md:left-64 w-full md:w-[calc(100%-16rem)] text-white overflow-y-auto flex-col select-none flex ${viewMode === 'editor' ? 'opacity-100 z-30 visible' : 'opacity-0 -z-50 invisible pointer-events-none'}`}
       >
         {/* Floating Fixed Buttons Toolbar */}
-        <div className="fixed top-[66px] md:top-[70px] left-3 right-3 md:left-[17.5rem] md:right-8 flex items-center justify-between z-50 pointer-events-none">
+        <div className="fixed top-[calc(var(--sc-header-h)+8px)] left-3 right-3 md:left-[17.5rem] md:right-8 flex items-center justify-between z-50 pointer-events-none">
           <button
             onClick={handleSaveAndBack}
             className="pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white font-semibold text-xs rounded-xl border border-white/25 backdrop-blur-md shadow-sm transition-all cursor-pointer active:scale-95"
@@ -790,7 +790,7 @@ export const NotesMenuView: React.FC<NotesMenuViewProps> = ({ onBack }) => {
       {/* ---------------- RENDER MAIN NOTES LIST VIEW ---------------- */}
       <div
         ref={listContainerRef}
-        className={`absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 overflow-y-auto flex-col select-none flex ${viewMode !== 'editor' ? 'opacity-100 z-30 visible' : 'opacity-0 -z-50 invisible pointer-events-none'}`}
+        className={`fixed inset-x-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 top-[var(--sc-header-h)] md:left-64 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 overflow-y-auto flex-col select-none flex ${viewMode !== 'editor' ? 'opacity-100 z-30 visible' : 'opacity-0 -z-50 invisible pointer-events-none'}`}
       >
 
         {/* Modern Sticky Header */}

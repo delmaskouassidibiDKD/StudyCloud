@@ -595,7 +595,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
   // Écran de paiement 100 % sur mesure StudyCloud (Option 3 : Wave / Orange / MTN Charge API + Carte sécurisée)
   if (activeCustomPayment) {
     return (
-      <div className={`fixed inset-x-0 bottom-0 ${isEmbeddedInSettings ? 'top-0 md:top-0' : 'top-[64px] md:top-[68px]'} left-0 md:left-64 z-50 w-full md:w-[calc(100%-16rem)] overflow-y-auto animate-fadeIn`}>
+      <div className={`fixed inset-x-0 ${isEmbeddedInSettings ? 'top-0 md:top-0 bottom-0' : 'top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0'} left-0 md:left-64 z-50 w-full md:w-[calc(100%-16rem)] overflow-y-auto animate-fadeIn`}>
         <StudyCloudPaymentView
           target={activeCustomPayment.target}
           paymentConfig={paymentConfig}
@@ -628,7 +628,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
   // Si l'utilisateur clique sur "Payer manuellement (envoyer un reçu)", on affiche le formulaire de reçu manuel
   if (selectedPlanForSubscription) {
     return (
-      <div className={`fixed inset-x-0 bottom-0 ${isEmbeddedInSettings ? 'top-0 md:top-0' : 'top-[64px] md:top-[68px]'} left-0 md:left-64 z-50 w-full md:w-[calc(100%-16rem)] h-full bg-slate-50 dark:bg-[#0b0f19] text-slate-900 dark:text-slate-100 overflow-y-auto animate-fadeIn pb-24 transition-colors duration-300`}>
+      <div className={`fixed inset-x-0 ${isEmbeddedInSettings ? 'top-0 md:top-0 bottom-0' : 'top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0'} left-0 md:left-64 z-50 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#0b0f19] text-slate-900 dark:text-slate-100 overflow-y-auto animate-fadeIn pb-24 transition-colors duration-300`}>
         <SubscriptionFormView
           plan={selectedPlanForSubscription}
           onBack={() => setSelectedPlanForSubscription(null)}
@@ -1391,7 +1391,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
   return (
     <div
       style={PRICING_PAGE_BG_STYLE}
-      className={`fixed inset-x-0 bottom-0 ${isEmbeddedInSettings ? 'top-0 md:top-0' : 'top-[64px] md:top-[68px]'} left-0 md:left-64 z-40 w-full md:w-[calc(100%-16rem)] ${isEmbeddedInSettings ? 'h-screen' : 'h-[calc(100dvh-64px)] md:h-[calc(100dvh-68px)]'} flex flex-col text-white overflow-hidden select-none`}
+      className={`fixed inset-x-0 ${isEmbeddedInSettings ? 'top-0 md:top-0 bottom-0' : 'top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0'} left-0 md:left-64 z-40 w-full md:w-[calc(100%-16rem)] flex flex-col text-white overflow-hidden select-none`}
     >
       {/* ========================================================================= */}
       {/* 1. BARRE FIXE IMMOBILE (Responsive : 3 onglets propres Stockage / IA / Apps) */}

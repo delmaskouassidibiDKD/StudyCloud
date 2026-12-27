@@ -598,7 +598,7 @@ export const ScheduleMenuView: React.FC<ScheduleMenuViewProps> = ({ onBack }) =>
   };
 
   return (
-    <div className="absolute inset-x-0 md:left-64 md:right-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] z-30 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 flex flex-col overflow-hidden">
+    <div className="fixed inset-x-0 md:left-64 md:right-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 top-[var(--sc-header-h)] z-30 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 flex flex-col overflow-hidden">
       {/* Top Header Bar */}
       <div className="flex-none px-3 sm:px-5 py-2.5 bg-white dark:bg-[#0c1222] border-b border-slate-300 dark:border-slate-700 flex items-center justify-between z-40 shadow-xs">
         <button

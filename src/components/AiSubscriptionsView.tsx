@@ -500,7 +500,7 @@ export const AiSubscriptionsView: React.FC<AiSubscriptionsViewProps> = ({
   }
 
   return (
-    <div className="absolute inset-x-0 bottom-0 top-0 md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-[#F5F2EC] dark:bg-[#0b0f19] text-[#2D4A3E] dark:text-slate-100 overflow-y-auto overflow-x-hidden transition-colors duration-300">
+    <div className="fixed inset-x-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 top-0 md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-[#F5F2EC] dark:bg-[#0b0f19] text-[#2D4A3E] dark:text-slate-100 overflow-y-auto overflow-x-hidden transition-colors duration-300">
 
       {/* ======================================================================
           HERO HEADER — Immersion Moderne & Luxueuse (Cyber/Améthyste & Ambre)
@@ -520,7 +520,7 @@ export const AiSubscriptionsView: React.FC<AiSubscriptionsViewProps> = ({
         </div>
 
         {/* Contenu du header */}
-        <div className="relative z-10 px-5 md:px-8 py-4 md:py-5">
+        <div className="relative z-10 px-5 md:px-8 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-4 md:py-5">
 
           {/* Ligne de contrôles : retour | titre | actualiser | bouton recharger */}
           <div className="flex items-center justify-between gap-3 mb-4">

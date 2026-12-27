@@ -441,7 +441,7 @@ export const ClockMenuView: React.FC<ClockMenuViewProps> = ({ onBack }) => {
   };
 
   return (
-    <div className="absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 overflow-y-auto flex flex-col">
+    <div className="fixed inset-x-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 top-[var(--sc-header-h)] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 overflow-y-auto flex flex-col">
       
       {/* Modern Sticky Header */}
       <div className="sticky top-0 z-40 px-3 sm:px-6 py-2.5 bg-white dark:bg-[#0c1222] border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between shadow-xs">
