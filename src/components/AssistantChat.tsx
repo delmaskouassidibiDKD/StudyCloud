@@ -7259,13 +7259,18 @@ export function AssistantChat({
       const promptPageMatch = String(params.userText || '').match(
         /\b(?:pages?|p\.|diapositives?|diapos?|slides?)\s*(?:n[°o]\s*)?(\d{1,3})\b/i
       );
-      const recentHistoryJoined = Array.isArray(params.messages)
-        ? params.messages
-            .slice(-5, -1)
-            .map((m) => String((m as any)?.text || (m as any)?.content || ''))
-            .join('\n')
-        : '';
-      const historyPageMatch = !promptPageMatch
+      const userExplicitlyTargetsChatPage =
+        /\b(?:cette\s+page|cette\s+partie|ce\s+sch[eé]ma|l[àa]-dessus|sur\s+ce\s+passage)\b/i.test(
+          String(params.userText || '')
+        );
+      const recentHistoryJoined =
+        !promptPageMatch && userExplicitlyTargetsChatPage && Array.isArray(params.messages)
+          ? params.messages
+              .slice(-5, -1)
+              .map((m) => String((m as any)?.text || (m as any)?.content || ''))
+              .join('\n')
+          : '';
+      const historyPageMatch = !promptPageMatch && recentHistoryJoined
         ? recentHistoryJoined.match(/\b(?:pages?|p\.|diapositives?|diapos?|slides?)\s*(?:n[°o]\s*)?(\d{1,3})\b/i)
         : null;
       const targetCreationPageNum = Number(promptPageMatch?.[1] || historyPageMatch?.[1] || 0);
@@ -7710,10 +7715,10 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       .join('\n\n');
 
     const agentExplicitPrompt = [
-      `Conçois le support interactif « ${formatDisplayTitle} » (format : "${normTypeEarly}") sur le thème « ${effectiveThemeTitle} »${params.mainDocName ? ` à partir du document « ${params.mainDocName} »` : ''}.`,
+      `Conçois le support interactif « ${formatDisplayTitle} » (format : "${normTypeEarly}") couvrant intégralement le cours « ${effectiveThemeTitle} »${params.mainDocName ? ` à partir du document « ${params.mainDocName} »` : ''}.`,
       `LANGUE OBLIGATOIRE : ${activeCreationLang.name} (${activeCreationLang.nativeName}) — ${activeCreationLang.promptInstruction}`,
       studentInstructionPrompt,
-      `Rédige directement un contenu pédagogique original, profond et fidèle à la vraie discipline du document (titre thématique propre, zéro texte méta).`,
+      `Exploite 100 % du document (toutes les parties, définitions, formules, schémas/visuels et exemples) pour produire un contenu pédagogique riche, complet et fidèle à la vraie discipline du document (titre thématique propre, zéro texte méta).`,
     ]
       .filter(Boolean)
       .join('\n');

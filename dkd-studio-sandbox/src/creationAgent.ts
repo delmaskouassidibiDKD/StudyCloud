@@ -2222,12 +2222,12 @@ RÈGLE D'OR DES CRÉATIONS PÉDAGOGIQUES (UNIQUEMENT QUAND DEMANDÉ) :
 Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un support (QCM / Questionnaire, Vrai ou Faux, Cartes Mémoires / Flashcards, Carte Mentale, Fiche de Résumé, Exercices Écrits, Devoir Complet, Image, Document PDF structuré) :
 - APPELLE DIRECTEMENT l'outil structuré correspondant (\`create_quiz\`, \`create_true_false\`, \`create_flashcards\`, \`create_mindmap\`, \`create_summary\`, \`create_exercises\`, \`create_document\`, \`create_image\`).
 - Ne colle JAMAIS de JSON brut dans le chat et ne récite JAMAIS les questions du QCM au lieu d'appeler l'outil !
-- EXIGENCES DE QUALITÉ PAR FORMAT :
-  * QCM (\`create_quiz\`) : 6 à 12 questions progressives, choix plausibles, et une \`explanation\` complète pour chaque réponse.
-  * Vrai/Faux (\`create_true_false\`) : 6 à 12 affirmations subtiles avec correction précise.
-  * Cartes Mémoires (\`create_flashcards\`) : 8 à 15 cartes de rappel actif avec \`hint\` utile.
-  * Fiche de Résumé (\`create_summary\`) : synthèse claire, définitions exactes, formules LaTeX commentées, un \`worked_example\` résolu étape par étape et les pièges d'examen (\`traps_and_tips\`).
-  * Carte Mentale (\`create_mindmap\`) : arborescence à 3 niveaux avec \`details\` explicatifs sur chaque branche.
+- EXIGENCES DE QUALITÉ PAR FORMAT (COUVERTURE INTÉGRALE DU DOCUMENT ET DE SES VISUELS) :
+  * QCM (\`create_quiz\`) : 12 à 18 questions approfondies couvrant l'ENSEMBLE du document (concepts, formules, schémas/figures, cas pratiques et pièges), choix plausibles, et une \`explanation\` détaillée pour chaque réponse.
+  * Vrai/Faux (\`create_true_false\`) : 12 à 18 affirmations subtiles équilibrées (50% Vrai / 50% Faux) couvrant tout le document avec correction précise.
+  * Cartes Mémoires (\`create_flashcards\`) : 12 à 20 cartes de rappel actif couvrant toutes les notions, formules et schémas avec \`hint\` utile.
+  * Fiche de Résumé (\`create_summary\`) : synthèse complète de tout le cours, définitions exactes, formules LaTeX commentées, un \`worked_example\` résolu étape par étape et les pièges d'examen (\`traps_and_tips\`).
+  * Carte Mentale (\`create_mindmap\`) : arborescence riche sur 4 niveaux (5 à 7 grands piliers conceptuels × 3 à 4 sous-branches × 2 à 3 feuilles précises avec formules et \`details\` explicatifs couvrant tout le cours).
   * Exercices / Devoir (\`create_exercises\`) : difficulté progressive et \`sampleAnswer\` rédigé étape par étape avec \`tips\`.
   * Document PDF : données vérifiées du cours, hiérarchie propre.
   * Image (\`create_image\`) : lis D'ABORD le fichier concerné avec \`read_file_content\`/\`search_conversation_files\` et combine fidèlement la demande exacte de l'utilisateur avec les détails visuels réels du document. Si AUCUN fichier n'est disponible ET qu'aucun sujet précis n'est donné, n'appelle AUCUN outil de création : demande poliment à l'utilisateur de sélectionner son document ou de décrire le sujet. Ne génère jamais d'image au hasard sans lien avec le cours ou le sujet demandé.
@@ -2512,8 +2512,8 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
                   explanation: z.string().min(4),
                 })
               )
-              .min(3)
-              .max(15),
+              .min(8)
+              .max(18),
           }),
           execute: async ({ mode, title, description, difficulty, sourceFileName, questions }) => {
             const normalizedQuestions = questions.map((q, idx) => {
@@ -2540,7 +2540,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
 
         create_true_false: tool({
           description:
-            "Crée un module Vrai ou Faux interactif ('vrai-ou-faux' ou 'vrai-ou-faux-test') et l'affiche dans Mes Créations.",
+            "Crée un module Vrai ou Faux interactif ('vrai-ou-faux' ou 'vrai-ou-faux-test') de 12 à 18 affirmations équilibrées couvrant tout le document et l'affiche dans Mes Créations.",
           inputSchema: z.object({
             mode: z.enum(["vrai-ou-faux", "vrai-ou-faux-test"]).default("vrai-ou-faux"),
             title: z.string().min(2).max(140),
@@ -2553,8 +2553,8 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
                   explanation: z.string().min(4),
                 })
               )
-              .min(4)
-              .max(15),
+              .min(8)
+              .max(18),
           }),
           execute: async ({ mode, title, sourceFileName, affirmations }) => {
             const mapped = affirmations.map((a, idx) => ({
@@ -2576,7 +2576,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
 
         create_flashcards: tool({
           description:
-            "Crée des Cartes Mémoires (Flashcards) interactives pour la révision active et les affiche dans Mes Créations.",
+            "Crée 12 à 20 Cartes Mémoires (Flashcards) interactives pour la révision active couvrant tout le document et les affiche dans Mes Créations.",
           inputSchema: z.object({
             title: z.string().min(2).max(140),
             sourceFileName: z.string().optional(),
@@ -2589,8 +2589,8 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
                   hint: z.string().optional(),
                 })
               )
-              .min(4)
-              .max(18),
+              .min(8)
+              .max(20),
           }),
           execute: async ({ title, sourceFileName, cards }) => {
             const mapped = cards.map((c, idx) => ({

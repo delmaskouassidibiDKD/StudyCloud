@@ -3615,9 +3615,9 @@ ${combinedTeacherFileContent}
           const parsedSourceSections = parseDocumentIntoSections(combinedSourceForRouting, docName);
           const userScopeFocus = extractUserScopeFocus(effectivePrompt, parsedSourceSections, 36_000);
 
-          // Yeux visuels à la demande pour les Agents de Création (lecture R2 strictement isolée par compte propriétaire) :
-          // - Si un modèle OpenRouter multimodal natif est actif -> on lui transmet directement les vraies images R2 (0 perte OCR, facturation OpenRouter D1).
-          // - Sinon -> analyse visuelle Workers AI facturée selon les règles D1 du modèle Vision.
+          // Yeux visuels automatiques pour TOUS les Agents de Création (QCM, Carte Mentale, Résumé, Flashcards, Vrai/Faux, Exercices, Devoir...) :
+          // Lit les schémas/figures/pages visuelles R2 strictement isolés par compte propriétaire afin que chaque création
+          // prenne en compte 100 % du document (texte + visuels), même sans que l'utilisateur écrive le mot « schéma ».
           const nativeR2VisualImagesForOpenRouter: Array<{ base64: string; mimeType?: string; name?: string }> = [];
           const canPassR2VisualsNativelyToOpenRouter = Boolean(
             useOpenRouterPowerPath &&
@@ -3630,7 +3630,6 @@ ${combinedTeacherFileContent}
             isAgentCreationTask &&
             !isTeacherGradebook &&
             !isSellerCenter &&
-            userScopeFocus.wantsVisualInspection &&
             !extractedVisionReport &&
             (canPassR2VisualsNativelyToOpenRouter || (cfToken && accountId)) &&
             userId &&
@@ -3642,14 +3641,27 @@ ${combinedTeacherFileContent}
               if (r2Bucket) {
                 const safeOwner = userId.replace(/[^a-zA-Z0-9._-]/g, "_");
                 const safeConv = convId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+                const targetFileRaw = String(body.primaryFileId || body.attachedFileId || "").trim();
+                const safeFilePrefix = targetFileRaw
+                  ? targetFileRaw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80)
+                  : "";
                 const ownerPrefix = `users/${safeOwner}/creation-visuals/${safeConv}/`;
-                const listed = await r2Bucket.list({ prefix: ownerPrefix, limit: 12 }).catch(() => null);
-                const visualObjs = Array.isArray(listed?.objects)
+                const fileScopedPrefix = safeFilePrefix ? `${ownerPrefix}${safeFilePrefix}/` : "";
+                let listed = fileScopedPrefix
+                  ? await r2Bucket.list({ prefix: fileScopedPrefix, limit: 16 }).catch(() => null)
+                  : null;
+                let visualObjs = Array.isArray(listed?.objects)
                   ? listed.objects.filter((o: any) => String(o?.key || "").startsWith(ownerPrefix))
                   : [];
+                if (visualObjs.length === 0) {
+                  listed = await r2Bucket.list({ prefix: ownerPrefix, limit: 16 }).catch(() => null);
+                  visualObjs = Array.isArray(listed?.objects)
+                    ? listed.objects.filter((o: any) => String(o?.key || "").startsWith(ownerPrefix))
+                    : [];
+                }
                 if (visualObjs.length > 0) {
                   const reqPage = userScopeFocus.requestedVisualPageNumber;
-                  const maxVisuals = canPassR2VisualsNativelyToOpenRouter ? 3 : 2;
+                  const maxVisuals = canPassR2VisualsNativelyToOpenRouter ? 6 : 4;
                   const chosenObjs = reqPage
                     ? [
                         ...visualObjs.filter((o: any) => String(o?.customMetadata?.pageNumber || "") === String(reqPage)),
@@ -3797,11 +3809,11 @@ ${combinedTeacherFileContent}
           let resolvedBlueprint: DocumentBlueprint | null = null;
 
           // Pipeline Création Profonde (Étape 1 Blueprint D1 + Routeur Option B) pour le Menu de Création
-          // S'active pour Cloudflare ET aussi pour OpenRouter lorsque le cours dépasse sa fenêtre `max_context_chars` (Map-Reduce 100 % couverture) !
-          const orMaxContextCap = Math.min(Math.max(80_000, Number(orGlobalCfg?.max_context_chars || 80_000)), 220_000);
+          // S'active pour Cloudflare ET aussi pour OpenRouter sur les cours moyens/longs (> 45K car.) afin d'assurer 100 % de couverture !
+          const orMaxContextCap = Math.min(Math.max(45_000, Number(orGlobalCfg?.max_context_chars || 80_000)), 220_000);
           const needsBlueprintForOpenRouter =
             useOpenRouterPowerPath &&
-            combinedSourceForRouting.length > orMaxContextCap &&
+            combinedSourceForRouting.length > Math.min(45_000, orMaxContextCap) &&
             !userScopeFocus.scoped &&
             Boolean(cfToken && accountId);
 
@@ -4006,13 +4018,20 @@ CONSIGNES STRICTES DE CONTINUATION :
                     }))),
               ].slice(0, 6);
 
+              const visualGuidanceNote =
+                mergedOrDocImages.length > 0 && isAgentCreationTask
+                  ? `\n\n[👁️ ${mergedOrDocImages.length} VISUEL(S) / SCHÉMA(S) DU COURS JOINTS NATIVEMENT] : Examine TOUS ces schémas, figures, circuits, courbes et pages visuelles en plus du texte intégral pour intégrer des questions, branches ou explications issues des visuels.`
+                  : "";
+
               const orConversationMessages: Array<{ role: "user" | "assistant"; content: string | any[] }> = [];
               for (let i = 0; i < simpleMessages.length; i++) {
                 const m = simpleMessages[i];
                 const isLastUser = i === simpleMessages.length - 1 && m.role === "user";
                 const userTextWithDoc =
                   isLastUser && orDocSource && !orDocAlreadyInSystem
-                    ? `[CONTENU DU DOCUMENT SOURCE : « ${docName || "Document d'étude"} »]\n${orDocSource}\n\n[DEMANDE DE L'ÉTUDIANT]\n${m.content}`
+                    ? `[CONTENU DU DOCUMENT SOURCE : « ${docName || "Document d'étude"} »]\n${orDocSource}${visualGuidanceNote}\n\n[DEMANDE DE L'ÉTUDIANT]\n${m.content}`
+                    : isLastUser && visualGuidanceNote
+                    ? `${visualGuidanceNote}\n\n${m.content}`
                     : m.content;
                 if (isLastUser && orGlobalCfg.enable_native_multimodal === 1 && appModelDirectFileMode) {
                   const mmContent = buildOpenRouterMultimodalUserContent({
@@ -4103,7 +4122,9 @@ CONSIGNES STRICTES DE CONTINUATION :
                   model: orModelCfg.model_id,
                   messages: directMsgs,
                   tools: [],
-                  maxTokens: orGlobalCfg.max_output_tokens,
+                  maxTokens: isAgentCreationTask
+                    ? Math.max(6144, orGlobalCfg.max_output_tokens || 6144)
+                    : orGlobalCfg.max_output_tokens,
                 });
                 if (directRes.ok && directRes.message) {
                   const rawAns = directRes.message.content || directRes.message.reasoning_content || "";
@@ -4574,7 +4595,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                         model: modelCandidate,
                         messages: fallbackCfMessages,
                         max_tokens: isAgentCreationTask
-                          ? 4600
+                          ? 6144
                           : chatConciseness
                           ? chatConciseness.maxTokens
                           : 8192,

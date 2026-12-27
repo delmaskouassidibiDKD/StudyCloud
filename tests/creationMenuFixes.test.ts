@@ -355,13 +355,12 @@ test('6. Gardes statiques : LeftMenu ne purge plus l extraction à la désélect
   assert.ok(serverSrc.includes('async function resolveCloudflareAiToken'));
   assert.ok(serverSrc.includes("SELECT cf_ai_token FROM robot_rouge_global_config"));
 
-  // Pack A Carte Mentale (Markmap) & Carte Conceptuelle (React Flow + Dagre) : dépliées par défaut + vue Plan
+  // Carte Mentale & Carte Conceptuelle : design original interactif restauré (drag & drop, palettes, vue Plan dépliée, MathText KaTeX AST)
   const mmSrc = fs.readFileSync(path.join(root, 'src', 'components', 'ai-creations', 'CarteMentale.tsx'), 'utf8');
   const mm2Src = fs.readFileSync(
     path.join(root, 'src', 'components', 'ai-creations', 'CarteMentaleConceptuelle.tsx'),
     'utf8'
   );
-  assert.ok(mmSrc.includes('useState<number>(-1)') && mmSrc.includes('initialExpandLevel: expandLevel'));
-  assert.ok(mmSrc.includes('renderOutlineNode') && mmSrc.includes('Markmap.create'));
-  assert.ok(mm2Src.includes('ReactFlowProvider') && mm2Src.includes('layoutWithDagre'));
+  assert.ok(mmSrc.includes('isDraggingNodeRef') && mmSrc.includes('outlineCollapsed') && mmSrc.includes('<MathText'));
+  assert.ok(mm2Src.includes('PRESET_PALETTES') && mm2Src.includes('computeConceptCardHeight') && mm2Src.includes('<MathText'));
 });

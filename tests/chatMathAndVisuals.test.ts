@@ -21,6 +21,10 @@ import {
   sanitizeLatexInput,
   latexToReadableUnicode,
 } from "../src/utils/latexRepair";
+import {
+  extractUserScopeFocus,
+  parseDocumentIntoSections,
+} from "../cloudflare-os/packages/workshop-backend/src/creations/documentSectionEngine";
 
 function runTests() {
   // 1. Exact numeric & scientific calculations (French decimals, implicit multiplication, Ohm's law, Pythagoras)
@@ -181,7 +185,7 @@ function runTests() {
   assert.ok(settingsSrc.includes("h-[calc(7rem+env(safe-area-inset-bottom,0px))] shrink-0 md:hidden"), "SettingsView must include explicit mobile bottom scroll spacer");
   assert.ok(userSettingsSrc.includes("fixed inset-0 md:left-64 z-50"), "UserSettingsView must use fixed full-viewport overlay on mobile so bottom buttons scroll cleanly");
 
-  // 10. Pack A open-source engines runtime & wiring tests (react-markdown + rehype-katex, @xyflow/react + dagre, markmap)
+  // 10. Original interactive MindMap & ConceptMap restored + powered by react-markdown/rehype-katex AST
   const mathTextSrc = fs.readFileSync(path.join(root, "src/components/MathText.tsx"), "utf8");
   const mindMapSrc = fs.readFileSync(path.join(root, "src/components/ai-creations/CarteMentale.tsx"), "utf8");
   assert.ok(
@@ -189,33 +193,13 @@ function runTests() {
     "MathText must be powered by react-markdown + remark-math + rehype-katex"
   );
   assert.ok(
-    conceptSrc.includes("@xyflow/react") && conceptSrc.includes("@dagrejs/dagre"),
-    "CarteMentaleConceptuelle must be powered by @xyflow/react + @dagrejs/dagre"
+    mindMapSrc.includes("isDraggingNodeRef") && mindMapSrc.includes("PRESET_COLORS") && mindMapSrc.includes("<MathText"),
+    "CarteMentale must preserve original interactive drag-and-drop canvas, color palette & MathText AST rendering"
   );
   assert.ok(
-    mindMapSrc.includes("markmap-lib") && mindMapSrc.includes("markmap-view"),
-    "CarteMentale must be powered by markmap-lib + markmap-view"
+    conceptSrc.includes("PRESET_PALETTES") && conceptSrc.includes("computeConceptCardHeight") && conceptSrc.includes("<MathText"),
+    "CarteMentaleConceptuelle must preserve original interactive visual canvas, palettes & MathText AST rendering"
   );
-
-  // Runtime Dagre layout check: 3 sibling nodes must receive distinct non-overlapping X positions
-  const g = new dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: "TB", nodesep: 38, ranksep: 76 });
-  g.setNode("root", { width: 320, height: 80 });
-  g.setNode("c1", { width: 280, height: 120 });
-  g.setNode("c2", { width: 280, height: 120 });
-  g.setEdge("root", "c1");
-  g.setEdge("root", "c2");
-  dagre.layout(g);
-  const pRoot = g.node("root");
-  const pC1 = g.node("c1");
-  const pC2 = g.node("c2");
-  assert.ok(pC1.y > pRoot.y && pC2.y > pRoot.y, "Dagre TB must rank children below root");
-  assert.ok(Math.abs(pC1.x - pC2.x) >= 280, "Dagre must prevent horizontal overlap between sibling cards");
-
-  // Runtime Markmap Transformer check (local KaTeX plugin filtered out cleanly)
-  const mmTf = new Transformer(builtInPlugins.filter((p) => p.name !== "katex"));
-  const mmRes = mmTf.transform("# Neutre Non Raccordé\n## Tensions\n### Phase R\n## Courants");
-  assert.ok(mmRes.root && Array.isArray(mmRes.root.children) && mmRes.root.children.length === 2, "Markmap Transformer must parse hierarchical mindmap branches");
 
   // 11. Pack B open-source engines runtime & security tests (Mermaid strict + ts-fsrs Anki engine)
   const repairedMermaid = sanitizeMermaidSource(
@@ -263,7 +247,29 @@ function runTests() {
   assert.ok(viteSrc.includes("mermaid.min.js") && viteSrc.includes("diagrams|mermaid"), "vite.config.ts must stage same-origin vendor/mermaid.min.js and exclude heavy diagram engines from mobile SW precache");
   assert.ok(agentSrc.includes("mermaid") && agentSrc.includes("flowchart TD") && promptsSrc.includes("mermaid") && promptsSrc.includes("flowchart TD"), "Backend AI prompts must guide Mermaid diagrams");
 
-  console.log("PASS: All 11 Pack A & Pack B open-source engine (KaTeX, React Flow, Markmap, Mermaid, ts-fsrs), HTML export & mobile tests passed!");
+  // 12. Full-document & all-visuals creation coverage regression tests
+  const sampleMultiPageDoc = Array.from({ length: 12 }, (_, idx) =>
+    `[--- Page ${idx + 1} ---]\nChapitre ${idx + 1} : Systèmes triphasés et neutre non raccordé, impédances, courants, tensions et schémas.`
+  ).join("\n\n");
+  const sampleSections = parseDocumentIntoSections(sampleMultiPageDoc, "Cours_Electrotechnique.pdf");
+  const wrappedFullQcmPrompt =
+    'Conçois le support interactif « Questionnaire QCM » (format : "questionnaire") sur le thème « Systèmes triphasés » à partir du document « Cours_Electrotechnique.pdf ».\nLANGUE OBLIGATOIRE : Français.';
+  const scopeFullQcm = extractUserScopeFocus(wrappedFullQcmPrompt, sampleSections);
+  assert.equal(scopeFullQcm.scoped, false, "Standard StudyCloud creation wrapper MUST NEVER falsely scope/truncate the document!");
+
+  const wrappedScopedPrompt =
+    'Conçois le support interactif « Questionnaire QCM » (format : "questionnaire") couvrant intégralement le cours « Triphasé ».\nConsigne spécifique de l\'étudiant : "Fais un QCM uniquement sur les pages 4 à 6".';
+  const scopeTargeted = extractUserScopeFocus(wrappedScopedPrompt, sampleSections);
+  assert.equal(scopeTargeted.scoped, true, "Explicit student page range must still scope accurately");
+  assert.ok(scopeTargeted.matchedSections.length === 3, "Pages 4..6 must match exactly 3 pages");
+
+  assert.ok(
+    !serverSrc.includes("isAgentCreationTask &&\n            !isTeacherGradebook &&\n            !isSellerCenter &&\n            userScopeFocus.wantsVisualInspection"),
+    "R2 visual inspection for creations must run automatically for ALL creations (QCM, Carte Mentale, Résumé...), never gated on wantsVisualInspection"
+  );
+  assert.ok(serverSrc.includes("maxTokens: isAgentCreationTask\n                    ? Math.max(6144"), "OpenRouter creation output budget must be >= 6144 tokens");
+
+  console.log("PASS: All 12 MindMap/ConceptMap restoration, full-document QCM/visuals coverage, KaTeX, Mermaid & ts-fsrs tests passed!");
 }
 
 runTests();

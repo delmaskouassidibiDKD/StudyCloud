@@ -406,7 +406,30 @@ export function extractUserScopeFocus(
   };
 
   if (!prompt || !Array.isArray(sections) || sections.length === 0) return empty;
-  const raw = String(prompt || "").trim();
+  const fullRaw = String(prompt || "").trim();
+
+  // IMPORTANT : Si le prompt est encapsulé par le gabarit StudyCloud
+  // ("Conçois le support interactif « ... » sur le thème « ... » à partir du document « ... »."),
+  // on NE DOIT JAMAIS cibler/tronquer le cours à cause des mots du gabarit ("sur le thème").
+  // On n'inspecte que la véritable consigne utilisateur (si présente), afin qu'une demande
+  // générale ("QCM", "Carte mentale") couvre 100 % du document + Map-Reduce Blueprint !
+  let raw = fullRaw;
+  const studentDirectiveMatch = fullRaw.match(/Consigne\s+sp[eé]cifique\s+de\s+l['’][eé]tudiant\s*:\s*["«]([\s\S]*?)["»]\.?/i);
+  if (studentDirectiveMatch) {
+    raw = String(studentDirectiveMatch[1] || "").trim();
+  } else if (/^Con[çc]ois\s+le\s+support\s+interactif\b/i.test(fullRaw)) {
+    // Gabarit système pur sans consigne ciblée de l'étudiant => couverture 100 % du document !
+    return empty;
+  }
+
+  // Si l'étudiant demande explicitement tout le document / l'intégralité du cours => jamais de troncature !
+  if (/\b(tout\s+le\s+(?:cours|document|fichier|sujet|pdf)|int[eé]gralit[eé]|ensemble\s+du\s+(?:cours|document|sujet)|complet|compl[eè]te)\b/i.test(raw)) {
+    return {
+      ...empty,
+      wantsVisualInspection: true,
+    };
+  }
+
   const norm = normalizeTextForSearch(raw);
 
   const wantsVisualInspection =

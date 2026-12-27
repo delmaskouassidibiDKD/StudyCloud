@@ -423,13 +423,21 @@ export async function runCreationStudioAgentLoop(
         lastValidFallbackCreation = formatted;
       }
 
-      // Zéro tolérance sur les fuites d'instruction ou livrables vides (< 6 items).
-      // Dès qu'on a >= 6 vrais éléments propres sans fuite, accepter immédiatement sans doubler le temps !
+      // Zéro tolérance sur les fuites d'instruction, QCM/Vrai-Faux/Flashcards trop courts ou cartes mentales superficielles.
+      const minAcceptableForEval = explicitCount ? Math.min(explicitCount, 18) : 10;
+      const isEvalFormat =
+        targetType === "questionnaire" ||
+        targetType === "questionnaire-test" ||
+        targetType === "vrai-ou-faux" ||
+        targetType === "vrai-ou-faux-test" ||
+        targetType === "carte-memoire";
+      const isMindmapFormat = targetType === "carte-mentale" || targetType === "carte-mentale-2";
       const hasCriticalDefect =
         hasPromptLeak ||
         itemCount === 0 ||
-        ((targetType === "questionnaire" || targetType === "questionnaire-test" || targetType === "vrai-ou-faux" || targetType === "vrai-ou-faux-test" || targetType === "carte-memoire") && itemCount < 6);
-      if (hasCriticalDefect || (errors.length > 0 && submitAttempts < 2 && itemCount < 6)) {
+        (isEvalFormat && itemCount < minAcceptableForEval) ||
+        (isMindmapFormat && itemCount < 14);
+      if (hasCriticalDefect || (errors.length > 0 && submitAttempts < 2)) {
         return {
           ok: false,
           error: hasPromptLeak
@@ -437,7 +445,7 @@ export async function runCreationStudioAgentLoop(
             : "La création soumise est incomplète ou non conforme aux critères de qualité.",
           validation_errors: errors,
           instruction:
-            "Supprime absolument toute consigne/gabarit interne, complète et enrichis creation_data avec du contenu 100 % réel issu du document, puis rappelle immédiatement submit_creation_module.",
+            "Supprime absolument toute consigne/gabarit interne, exploite l'intégralité du document et de ses schémas/visuels pour enrichir creation_data (15 à 18 questions pour un QCM/Vrai-Faux, 15 à 20 cartes pour Flashcards, >= 24 nœuds sur 4 niveaux pour une Carte Mentale), puis rappelle immédiatement submit_creation_module.",
         };
       }
 
@@ -552,8 +560,8 @@ export async function runCreationStudioAgentLoop(
       models: groupModels,
       initialMessages,
       tools,
-      maxSteps: isAgentCreationTask ? 2 : 2,
-      maxTokens: isAgentCreationTask ? 4600 : 4096,
+      maxSteps: isAgentCreationTask ? 3 : 2,
+      maxTokens: isAgentCreationTask ? 6144 : 4096,
       firstStepToolChoice: isAgentCreationTask
         ? (tools.length === 1 ? "required" : { type: "function", function: { name: "submit_creation_module" } })
         : "auto",
