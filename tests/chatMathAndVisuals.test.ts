@@ -269,7 +269,25 @@ function runTests() {
   );
   assert.ok(serverSrc.includes("maxTokens: isAgentCreationTask\n                    ? Math.max(6144"), "OpenRouter creation output budget must be >= 6144 tokens");
 
-  console.log("PASS: All 12 MindMap/ConceptMap restoration, full-document QCM/visuals coverage, KaTeX, Mermaid & ts-fsrs tests passed!");
+  // 13. Multi-creation same-family combination guard (maskMatchedVariant)
+  assert.ok(chatSrc.includes("maskMatchedVariant"), "AssistantChat must support same-family multi-creation masking without false duplicates");
+  const maskMatch = (src: string, rx: RegExp) =>
+    src.replace(new RegExp(rx.source, rx.flags.includes("g") ? rx.flags : rx.flags + "g"), (m) => " ".repeat(m.length));
+  const cm2Rx = /(?<![\p{L}\p{N}])(?:cartes?\s*conceptuelle?s?|mind\s*-?\s*maps?\s*conceptuelle?s?|cartes?\s*mentale?s?\s*conceptuelle?s?)(?![\p{L}\p{N}])/iu;
+  const cmBaseRx = /(?<![\p{L}\p{N}])(?:cartes?\s*mentale?s?|mind\s*-?\s*maps?|mind\s*maps?|arborescences?|sch[eé]mas?\s*heuristiques?)(?![\p{L}\p{N}])/iu;
+  const singleCm2 = "crée une carte mentale conceptuelle";
+  assert.equal(cm2Rx.test(singleCm2), true);
+  assert.equal(cmBaseRx.test(maskMatch(singleCm2, cm2Rx)), false, "Single 'carte mentale conceptuelle' must NOT double-trigger 'carte-mentale'");
+  const bothCm = "crée une carte mentale et une carte conceptuelle";
+  assert.equal(cm2Rx.test(bothCm), true);
+  assert.equal(cmBaseRx.test(maskMatch(bothCm, cm2Rx)), true, "'carte mentale et carte conceptuelle' must trigger BOTH formats");
+
+  const qcmTestRx = /(?<![\p{L}\p{N}])(?:q[u]?estion+aires?\s+teste?s?|q\.?c\.?m\.?s?\s+teste?s?|quizz?\s+teste?s?|teste?s?\s+not[eé]s?|teste?s?\s+chronos?|[eé]preuves?\s+(?:not[eé]es?|qcm|quizz?))(?![\p{L}\p{N}])/iu;
+  const qcmBaseRx = /(?<![\p{L}\p{N}])(?:q\.?c\.?m\.?s?|quizz?|quizzes|q[u]?estion+aires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|questions?\s+de\s+(?:r[eé]visions?|quizz?|test))(?![\p{L}\p{N}])/iu;
+  assert.equal(qcmBaseRx.test(maskMatch("crée un qcm test", qcmTestRx)), false, "Single 'qcm test' must NOT double-trigger 'questionnaire'");
+  assert.equal(qcmBaseRx.test(maskMatch("crée un qcm et un qcm test", qcmTestRx)), true, "'qcm et qcm test' must trigger BOTH formats");
+
+  console.log("PASS: All 13 MindMap/ConceptMap restoration, multi-creation, full-document QCM/visuals, KaTeX, Mermaid & ts-fsrs tests passed!");
 }
 
 runTests();

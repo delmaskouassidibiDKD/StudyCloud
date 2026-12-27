@@ -2506,12 +2506,12 @@ export function detectAllCreationFormats(
 
   const matchedEntries: Array<{ type: AiCreationType; index: number }> = [];
 
-  const addFormat = (type: AiCreationType, regex: RegExp) => {
+  const addFormat = (type: AiCreationType, regex: RegExp, sourceText: string = t) => {
     const globalRegex = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : regex.flags + 'g');
     let m: RegExpExecArray | null;
     let found = false;
 
-    while ((m = globalRegex.exec(t)) !== null) {
+    while ((m = globalRegex.exec(sourceText)) !== null) {
       const idx = m.index;
       // DÉDUPLICATION STRICTE : Chaque format demandé dans un message est ajouté UNE SEULE FOIS (jamais de 2x carte mentale)
       const existing = matchedEntries.find(e => e.type === type);
@@ -2526,25 +2526,37 @@ export function detectAllCreationFormats(
     return found;
   };
 
-  // 1. Vrai ou Faux Test vs Vrai ou Faux
-  if (/(?<![\p{L}\p{N}])(?:vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux\s+teste?s?|v\s*\/?\s*f\s+teste?s?|[eé]preuves?\s+vrai(?:e?s)?\s*(?:ou|\/)\s*faux)(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('vrai-ou-faux-test', /(?<![\p{L}\p{N}])(?:vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux\s+teste?s?|v\s*\/?\s*f\s+teste?s?|[eé]preuves?\s+vrai(?:e?s)?\s*(?:ou|\/)\s*faux)(?![\p{L}\p{N}])/iu);
-  } else if (/(?<![\p{L}\p{N}])(?:vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux|v\/f|affirmations?\s+vrai(?:e?s)?\s*(?:ou|\/)\s*faux)(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('vrai-ou-faux', /(?<![\p{L}\p{N}])(?:vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux|v\/f|affirmations?\s+vrai(?:e?s)?\s*(?:ou|\/)\s*faux)(?![\p{L}\p{N}])/iu);
+  // Masque une variante spécifique déjà détectée par des espaces (en conservant les indices exacts)
+  // afin d'autoriser le cumul explicite des deux variantes dans une même phrase
+  // (ex: "carte mentale et carte conceptuelle", "QCM et QCM test") sans jamais créer de doublon !
+  const maskMatchedVariant = (sourceText: string, regex: RegExp): string =>
+    sourceText.replace(
+      new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : regex.flags + 'g'),
+      (match) => ' '.repeat(match.length)
+    );
+
+  // 1. Vrai ou Faux Test + Vrai ou Faux (cumulables dans une même phrase sans faux doublon)
+  const vfTestRx = /(?<![\p{L}\p{N}])(?:vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux\s+teste?s?|v\s*\/?\s*f\s+teste?s?|[eé]preuves?\s+vrai(?:e?s)?\s*(?:ou|\/)\s*faux)(?![\p{L}\p{N}])/iu;
+  const vfBaseRx = /(?<![\p{L}\p{N}])(?:vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux|v\/f|affirmations?\s+vrai(?:e?s)?\s*(?:ou|\/)\s*faux)(?![\p{L}\p{N}])/iu;
+  const vfRemainder = vfTestRx.test(t) ? (addFormat('vrai-ou-faux-test', vfTestRx, t), maskMatchedVariant(t, vfTestRx)) : t;
+  if (vfBaseRx.test(vfRemainder)) {
+    addFormat('vrai-ou-faux', vfBaseRx, vfRemainder);
   }
 
-  // 2. Questionnaire Test vs Questionnaire QCM (Détection précise : QCM, Quiz, Questionnaires — JAMAIS le mot isolé "question")
-  if (/(?<![\p{L}\p{N}])(?:q[u]?estion+aires?\s+teste?s?|q\.?c\.?m\.?s?\s+teste?s?|quizz?\s+teste?s?|teste?s?\s+not[eé]s?|teste?s?\s+chronos?|[eé]preuves?\s+(?:not[eé]es?|qcm|quizz?))(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('questionnaire-test', /(?<![\p{L}\p{N}])(?:q[u]?estion+aires?\s+teste?s?|q\.?c\.?m\.?s?\s+teste?s?|quizz?\s+teste?s?|teste?s?\s+not[eé]s?|teste?s?\s+chronos?|[eé]preuves?\s+(?:not[eé]es?|qcm|quizz?))(?![\p{L}\p{N}])/iu);
-  } else if (/(?<![\p{L}\p{N}])(?:q\.?c\.?m\.?s?|quizz?|quizzes|q[u]?estion+aires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|questions?\s+de\s+(?:r[eé]visions?|quizz?|test))(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('questionnaire', /(?<![\p{L}\p{N}])(?:q\.?c\.?m\.?s?|quizz?|quizzes|q[u]?estion+aires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|questions?\s+de\s+(?:r[eé]visions?|quizz?|test))(?![\p{L}\p{N}])/iu);
+  // 2. Questionnaire Test + Questionnaire QCM (Détection précise : QCM, Quiz, Questionnaires — JAMAIS le mot isolé "question")
+  const qcmTestRx = /(?<![\p{L}\p{N}])(?:q[u]?estion+aires?\s+teste?s?|q\.?c\.?m\.?s?\s+teste?s?|quizz?\s+teste?s?|teste?s?\s+not[eé]s?|teste?s?\s+chronos?|[eé]preuves?\s+(?:not[eé]es?|qcm|quizz?))(?![\p{L}\p{N}])/iu;
+  const qcmBaseRx = /(?<![\p{L}\p{N}])(?:q\.?c\.?m\.?s?|quizz?|quizzes|q[u]?estion+aires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|questions?\s+de\s+(?:r[eé]visions?|quizz?|test))(?![\p{L}\p{N}])/iu;
+  const qcmRemainder = qcmTestRx.test(t) ? (addFormat('questionnaire-test', qcmTestRx, t), maskMatchedVariant(t, qcmTestRx)) : t;
+  if (qcmBaseRx.test(qcmRemainder)) {
+    addFormat('questionnaire', qcmBaseRx, qcmRemainder);
   }
 
-  // 3. Carte Conceptuelle (carte-mentale-2) vs Carte Mentale arborescente (carte-mentale)
-  if (/(?<![\p{L}\p{N}])(?:cartes?\s*conceptuelle?s?|mind\s*-?\s*maps?\s*conceptuelle?s?|cartes?\s*mentale?s?\s*conceptuelle?s?)(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('carte-mentale-2', /(?<![\p{L}\p{N}])(?:cartes?\s*conceptuelle?s?|mind\s*-?\s*maps?\s*conceptuelle?s?|cartes?\s*mentale?s?\s*conceptuelle?s?)(?![\p{L}\p{N}])/iu);
-  } else if (/(?<![\p{L}\p{N}])(?:cartes?\s*mentale?s?|mind\s*-?\s*maps?|mind\s*maps?|arborescences?|sch[eé]mas?\s*heuristiques?)(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('carte-mentale', /(?<![\p{L}\p{N}])(?:cartes?\s*mentale?s?|mind\s*-?\s*maps?|mind\s*maps?|arborescences?|sch[eé]mas?\s*heuristiques?)(?![\p{L}\p{N}])/iu);
+  // 3. Carte Conceptuelle (carte-mentale-2) + Carte Mentale arborescente (carte-mentale)
+  const cm2Rx = /(?<![\p{L}\p{N}])(?:cartes?\s*conceptuelle?s?|mind\s*-?\s*maps?\s*conceptuelle?s?|cartes?\s*mentale?s?\s*conceptuelle?s?)(?![\p{L}\p{N}])/iu;
+  const cmBaseRx = /(?<![\p{L}\p{N}])(?:cartes?\s*mentale?s?|mind\s*-?\s*maps?|mind\s*maps?|arborescences?|sch[eé]mas?\s*heuristiques?)(?![\p{L}\p{N}])/iu;
+  const cmRemainder = cm2Rx.test(t) ? (addFormat('carte-mentale-2', cm2Rx, t), maskMatchedVariant(t, cm2Rx)) : t;
+  if (cmBaseRx.test(cmRemainder)) {
+    addFormat('carte-mentale', cmBaseRx, cmRemainder);
   }
 
   // 4. Cartes Mémoires / Flashcards
@@ -2553,9 +2565,8 @@ export function detectAllCreationFormats(
   }
 
   // 5. Devoir Complet / Examen
-  if (/(?<![\p{L}\p{N}])(?:devoirs?\s+complets?|sujets?\s+d['’]examens?|[eé]preuves?\s+d['’]examens?|devoirs?\s+d['’]examens?|examens?\s+complets?|examens?\s+blancs?|devoirs?\s+surveill[eé]s?)(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('devoir-complet', /(?<![\p{L}\p{N}])(?:devoirs?\s+complets?|sujets?\s+d['’]examens?|[eé]preuves?\s+d['’]examens?|devoirs?\s+d['’]examens?|examens?\s+complets?|examens?\s+blancs?|devoirs?\s+surveill[eé]s?)(?![\p{L}\p{N}])/iu);
-  }
+  const devoirRx = /(?<![\p{L}\p{N}])(?:devoirs?\s+complets?|sujets?\s+d['’]examens?|[eé]preuves?\s+d['’]examens?|devoirs?\s+d['’]examens?|examens?\s+complets?|examens?\s+blancs?|devoirs?\s+surveill[eé]s?)(?![\p{L}\p{N}])/iu;
+  const exRemainder = devoirRx.test(t) ? (addFormat('devoir-complet', devoirRx, t), maskMatchedVariant(t, devoirRx)) : t;
 
   // 6. Document PDF (Infographie retirée des outils de création)
 
@@ -2566,14 +2577,13 @@ export function detectAllCreationFormats(
     addFormat('pdf', explicitPdfOutputRegex);
   }
 
-  // 8. Exercices Écrits
+  // 8. Exercices Écrits (cumulable avec Devoir Complet si "exercices écrits / d'application / série d'exercices" est explicitement demandé)
   const hasDevoir = matchedEntries.some(e => e.type === 'devoir-complet');
-  if (!hasDevoir) {
-    if (/(?<![\p{L}\p{N}])(?:exercices?\s+[eé]crits?|exercices?\s+d['’]applications?|s[eé]ries?\s+d['’]exercices?|exos?\s+[eé]crits?)(?![\p{L}\p{N}])/iu.test(t)) {
-      addFormat('exercices-ecrits', /(?<![\p{L}\p{N}])(?:exercices?\s+[eé]crits?|exercices?\s+d['’]applications?|s[eé]ries?\s+d['’]exercices?|exos?\s+[eé]crits?)(?![\p{L}\p{N}])/iu);
-    } else if (/(?<![\p{L}\p{N}])(?:exercices?|exos?)(?![\p{L}\p{N}])/iu.test(t) && !/\b(?:exercice|exo)\s+\d+\b/i.test(t)) {
-      addFormat('exercices-ecrits', /(?<![\p{L}\p{N}])(?:exercices?|exos?)(?![\p{L}\p{N}])/iu);
-    }
+  const explicitExEcritsRx = /(?<![\p{L}\p{N}])(?:exercices?\s+[eé]crits?|exercices?\s+d['’]applications?|s[eé]ries?\s+d['’]exercices?|exos?\s+[eé]crits?)(?![\p{L}\p{N}])/iu;
+  if (explicitExEcritsRx.test(exRemainder)) {
+    addFormat('exercices-ecrits', explicitExEcritsRx, exRemainder);
+  } else if (!hasDevoir && /(?<![\p{L}\p{N}])(?:exercices?|exos?)(?![\p{L}\p{N}])/iu.test(exRemainder) && !/\b(?:exercice|exo)\s+\d+\b/i.test(exRemainder)) {
+    addFormat('exercices-ecrits', /(?<![\p{L}\p{N}])(?:exercices?|exos?)(?![\p{L}\p{N}])/iu, exRemainder);
   }
 
   // 9. Résumé / Synthèse / Fiche de Révision
