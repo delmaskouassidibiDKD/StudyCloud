@@ -3558,7 +3558,8 @@ export const StudyCloudAPI = {
   // --------------------------------------------------------------------------
   async getRobotRougeConfig() {
     try {
-      const res = await fetch('https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config');
+      const base = getWorkerApiUrl().replace(/\/+$/, '');
+      const res = await fetch(`${base}/api/public/robot-rouge-config`);
       return await res.json();
     } catch (e: any) {
       return { success: false, error: e?.message || 'Erreur réseau', models: [] };
@@ -3567,7 +3568,8 @@ export const StudyCloudAPI = {
 
   async getAppAiConfig(appId: string) {
     try {
-      const res = await fetch(`https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/app-ai-config?app=${encodeURIComponent(appId)}&_t=${Date.now()}`);
+      const base = getWorkerApiUrl().replace(/\/+$/, '');
+      const res = await fetch(`${base}/api/public/app-ai-config?app=${encodeURIComponent(appId)}&_t=${Date.now()}`);
       return await res.json();
     } catch (e: any) {
       return { success: false, error: e?.message || 'Erreur réseau', models: [] };
@@ -4645,7 +4647,6 @@ export async function getCompanyProfile(): Promise<CompanyProfile> {
   const candidateUrls = [
     `${mainWorkerUrl}/api/company-profile?_t=${t}`,
     `https://api-worker.dkd-technologies.com/api/company-profile?_t=${t}`,
-    `https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/company-profile?_t=${t}`,
     `https://studycloud-worker.delmaskouassidibi.workers.dev/api/company-profile?_t=${t}`
   ];
 
@@ -4822,7 +4823,6 @@ export async function getSubscriptionPlans(): Promise<{
     `${mainWorkerUrl}/api/subscription-plans?active_only=1&_t=${t}`,
     `https://api-worker.dkd-technologies.com/api/subscription-plans?active_only=1&_t=${t}`,
     `https://studycloud-worker.delmaskouassidibi.workers.dev/api/subscription-plans?active_only=1&_t=${t}`,
-    `https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/subscription-plans?active_only=1&_t=${t}`
   ];
 
   let firstValidResult: { storagePlans: SubscriptionPlan[]; aiPlans: SubscriptionPlan[] } | null = null;
@@ -5004,7 +5004,6 @@ export const formatConsumedCreditsDisplay = (tokens: number, customRate?: number
  */
 export async function getAiBillingConfig(): Promise<{ success: boolean; config: AiBillingConfig }> {
   const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
     getWorkerApiUrl().replace(/\/+$/, ''),
     'https://api-worker.dkd-technologies.com',
     'https://studycloud-worker.delmaskouassidibi.workers.dev',
@@ -5057,7 +5056,6 @@ export async function saveAiBillingConfig(
   config: Partial<AiBillingConfig>
 ): Promise<{ success: boolean; message?: string; config?: AiBillingConfig; error?: string }> {
   const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
     getWorkerApiUrl().replace(/\/+$/, ''),
     getAiWorkerUrl().replace(/\/+$/, '')
   ];
@@ -5087,7 +5085,6 @@ export async function saveAiBillingConfig(
  */
 export async function getAiAdminUsers(): Promise<{ success: boolean; users: AiUserCreditProfile[]; error?: string }> {
   const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
     getWorkerApiUrl().replace(/\/+$/, ''),
     getAiWorkerUrl().replace(/\/+$/, '')
   ];
@@ -5121,7 +5118,6 @@ export async function adjustUserAiCredits(
   reason: string = 'Ajustement administrateur'
 ): Promise<{ success: boolean; message?: string; data?: any; error?: string }> {
   const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
     getWorkerApiUrl().replace(/\/+$/, ''),
     getAiWorkerUrl().replace(/\/+$/, '')
   ];
@@ -5195,7 +5191,6 @@ export async function getUserAiCreditsLive(
     'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev',
     'https://studycloud-worker.delmaskouassidibi.workers.dev',
     getAiWorkerUrl().replace(/\/+$/, ''),
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
   ].filter(Boolean);
   const candidateUrls = Array.from(new Set(rawCandidates));
 
@@ -5314,10 +5309,9 @@ export async function deductUserAiCredits(params: {
 }> {
   const currentUserId = params.userId || localStorage.getItem('unifolder_user_id') || 'default-user';
   const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
-    getAiWorkerUrl().replace(/\/+$/, ''),
     getWorkerApiUrl().replace(/\/+$/, ''),
     'https://api-worker.dkd-technologies.com',
+    getAiWorkerUrl().replace(/\/+$/, ''),
     'https://studycloud-worker.delmaskouassidibi.workers.dev'
   ];
 
@@ -5391,10 +5385,9 @@ export async function getUserAiPurchases(
 ): Promise<{ success: boolean; purchases: any[]; total_purchased: number }> {
   const currentUserId = userId || localStorage.getItem('unifolder_user_id') || 'default-user';
   const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
-    getAiWorkerUrl().replace(/\/+$/, ''),
     getWorkerApiUrl().replace(/\/+$/, ''),
     'https://api-worker.dkd-technologies.com',
+    getAiWorkerUrl().replace(/\/+$/, ''),
     'https://studycloud-worker.delmaskouassidibi.workers.dev'
   ];
 
@@ -5497,7 +5490,6 @@ export interface DkdStorePublicData {
 /**
  * Récupère publiquement les catégories et sites du DKD store enregistrés dans D1.
  * Utilise une stratégie multi-domaines avec secours automatique :
- * 1. worker-tableaux-de-bord (immédiat)
  * 2. api-worker.dkd-technologies.com
  * 3. studycloud-worker
  */
@@ -5505,7 +5497,6 @@ export async function getDkdStorePublicData(): Promise<DkdStorePublicData> {
   const rawCandidates = [
     getWorkerApiUrl().replace(/\/+$/, ''),
     'https://api-worker.dkd-technologies.com',
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
     'https://studycloud-worker.delmaskouassidibi.workers.dev'
   ].filter(Boolean);
   const candidateUrls = Array.from(new Set(rawCandidates));
@@ -5612,7 +5603,6 @@ function getDashboardSitesCandidateUrls(): string[] {
     getWorkerApiUrl().replace(/\/+$/, ''),
     'https://api-worker.dkd-technologies.com',
     'https://studycloud-worker.delmaskouassidibi.workers.dev',
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev'
   ].filter(Boolean);
   return Array.from(new Set(raw));
 }

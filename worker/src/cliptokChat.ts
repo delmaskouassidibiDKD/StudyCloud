@@ -11,6 +11,7 @@ import {
   executeDelmasShoppingTool,
   type DelmasToolName,
 } from './cliptokDelmasSearch';
+import { checkUserAppAccess } from './paystackBilling';
 
 export interface ClipTokContext {
   db: any;
@@ -1117,7 +1118,27 @@ export async function handleClipTokRoutes(
   ctx: ClipTokContext
 ): Promise<Response | null> {
   const { db, bucket, origin, jsonResponse, errorResponse } = ctx;
-  if (!db) return null;
+  if (!db || !path.startsWith('/api/cliptok/')) return null;
+
+  const enforceClipChatPaidAccess = async (userId: string): Promise<Response | null> => {
+    const access = await checkUserAppAccess(db, userId, 'clipchat').catch(() => null);
+    if (access && !access.allowed) {
+      return jsonResponse(
+        {
+          success: false,
+          code: 'APP_PAYMENT_REQUIRED',
+          appKey: 'clipchat',
+          status: access.status,
+          error:
+            access.reason ||
+            "Un accès ou abonnement actif est requis pour utiliser ClipChat.",
+        },
+        402,
+        origin
+      );
+    }
+    return null;
+  };
 
   // --------------------------------------------------------------------------
   // 1. SERVIR LES MÉDIAS CLIPTOK DEPUIS R2 (IMAGES, VIDÉOS, DOCS & BLOBS CHIFFRÉS .enc)
@@ -1139,6 +1160,8 @@ export async function handleClipTokRoutes(
     await ensureClipTokTables(db);
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse('Authentification requise pour accéder à ce média.', 401, origin);
+    const blockedMedia = await enforceClipChatPaidAccess(actor.userId);
+    if (blockedMedia) return blockedMedia;
 
     // Autoriser uniquement un participant de la conversation d'origine OU d'une conversation contenant un message transféré pointant sur cette clé
     const parts = key.split('/');
@@ -1243,6 +1266,13 @@ export async function handleClipTokRoutes(
   }
 
   await ensureClipTokTables(db);
+
+  // Contrôle d'accès monétisé côté serveur (actif uniquement si l'admin bascule 'clipchat' en Payant)
+  const clipTokGateActor = await resolveClipTokActor(request, url, ctx);
+  if (clipTokGateActor) {
+    const blockedClipChat = await enforceClipChatPaidAccess(clipTokGateActor.userId);
+    if (blockedClipChat) return blockedClipChat;
+  }
 
   // --------------------------------------------------------------------------
   // 1B. HEARTBEAT PRÉSENCE EN DIRECT (2 TRAITS SI CONNECTÉ)

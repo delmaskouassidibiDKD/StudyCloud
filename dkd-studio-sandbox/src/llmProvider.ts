@@ -16,7 +16,7 @@ import { Env, StudioModelConfig } from "./types";
 
 const DEFAULT_CF_ACCOUNT_ID = "c80164ed977e6535efd1b67a54741ed6";
 const DASHBOARD_CONFIG_URL =
-  "https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config";
+  "https://api-worker.dkd-technologies.com/api/public/robot-rouge-config";
 
 export const WORKERS_AI_MODELS = {
   REASONING_CODE: "@cf/openai/gpt-oss-120b",

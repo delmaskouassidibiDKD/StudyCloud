@@ -580,9 +580,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       combined.push({ id, name: name || id, type: "agent" });
     };
 
-    // 1. Modèles actifs configurés dans le Tableau de Bord StudyCloud
+    // 1. Modèles actifs configurés dans le Tableau de Bord StudyCloud (via studycloud-worker)
     try {
-      const res = await fetch("https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config");
+      const res = await fetch("https://api-worker.dkd-technologies.com/api/public/robot-rouge-config");
       if (res.ok) {
         const data: any = await res.json();
         if (data && data.success && Array.isArray(data.models) && data.models.length > 0) {
@@ -815,7 +815,19 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       return this.#remoteConfigCache.data;
     }
     try {
-      const res = await fetch("https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/admin/robot-rouge-config");
+      const db = (this.env as any)?.MON_D1_STUDYCLOUD || (this.env as any)?.DB || null;
+      if (db) {
+        const [cfgRow, modelsRes] = await Promise.all([
+          db.prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1").first().catch(() => null),
+          db.prepare("SELECT * FROM robot_rouge_models WHERE is_active = 1 ORDER BY is_default DESC, created_at ASC").all().catch(() => ({ results: [] })),
+        ]);
+        if (cfgRow || (modelsRes?.results && modelsRes.results.length > 0)) {
+          const data = { success: true, config: cfgRow || {}, models: modelsRes?.results || [] };
+          this.#remoteConfigCache = { data, expiry: now + 30000 };
+          return data;
+        }
+      }
+      const res = await fetch("https://api-worker.dkd-technologies.com/api/public/robot-rouge-config");
       if (res.ok) {
         const data: any = await res.json();
         if (data && data.success) {

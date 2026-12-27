@@ -37,7 +37,7 @@ const DEFAULT_CF_ACCOUNT_ID = "c80164ed977e6535efd1b67a54741ed6";
 async function fetchDashboardRobotConfig(): Promise<any | null> {
   try {
     const res = await fetch(
-      "https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config",
+      "https://api-worker.dkd-technologies.com/api/public/robot-rouge-config",
       { signal: AbortSignal.timeout(4500) }
     );
     if (!res.ok) return null;

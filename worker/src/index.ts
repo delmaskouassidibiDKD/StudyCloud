@@ -31811,6 +31811,286 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
 
+      // ========================================================================
+      // ROUTE GET : /api/ai/user/purchases (JWT obligatoire — migrée hors du Worker Admin)
+      // ========================================================================
+      if (path === '/api/ai/user/purchases' && method === 'GET') {
+        const targetDb = env.DB;
+        if (!targetDb) return errorResponse('Base de données D1 non disponible', 500, origin);
+        const authUser = await getAuthUser(request);
+        if (!authUser || !authUser.userId || authUser.userId === 'default-user') {
+          return errorResponse('Authentification StudyCloud requise.', 401, origin);
+        }
+        const targetUserId = String(authUser.userId).trim();
+        const rows = await targetDb
+          .prepare('SELECT * FROM user_ai_purchases WHERE user_id = ? ORDER BY created_at DESC LIMIT 200')
+          .bind(targetUserId)
+          .all()
+          .catch(() => ({ results: [] }));
+        const sumRow: any = await targetDb
+          .prepare("SELECT COALESCE(SUM(credits_amount), 0) AS total FROM user_ai_purchases WHERE user_id = ? AND status IN ('completed', 'approved', 'confirmed')")
+          .bind(targetUserId)
+          .first()
+          .catch(() => ({ total: 0 }));
+        return jsonResponse(
+          {
+            success: true,
+            purchases: rows?.results || [],
+            total_purchased: Number(sumRow?.total || 0),
+          },
+          200,
+          origin
+        );
+      }
+
+      // ========================================================================
+      // ROUTE GET : /api/public/robot-rouge-config (Lecture publique sans secret — migrée hors Admin)
+      // ========================================================================
+      if (path === '/api/public/robot-rouge-config' && method === 'GET') {
+        const targetDb = env.DB;
+        if (!targetDb) return errorResponse('Base de données D1 non disponible', 500, origin);
+        let cfg: any = await targetDb
+          .prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1")
+          .first()
+          .catch(() => null);
+        if (!cfg) {
+          cfg = {
+            default_model: '@cf/google/gemma-4-26b-a4b-it',
+            fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+            role_tutor_model: '@cf/google/gemma-4-26b-a4b-it',
+            role_reasoning_model: '@cf/openai/gpt-oss-120b',
+            role_structured_model: '@cf/zai-org/glm-4.7-flash',
+            role_vision_model: '@cf/google/gemma-4-26b-a4b-it',
+            role_fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+            edge_router_url: 'https://router.delmaskouassidibi.workers.dev',
+            is_maintenance: 0,
+            system_instructions: "Tu es Agent Delmas, l'assistant d'étude IA officiel de StudyCloud.",
+            cost_per_request: 1,
+            welcome_credits: 50,
+          };
+        }
+        const retiredSet = new Set([
+          '@cf/moonshotai/kimi-k2.7-code',
+          '@cf/moonshotai/kimi-k2.6',
+          '@cf/moonshotai/kimi-k2.5',
+          '@cf/zai-org/glm-5.3-flash',
+          '@cf/zai-org/glm-5.2',
+          '@cf/deepseek-ai/deepseek-v4-pro-0813',
+          '@cf/deepseek-ai/deepseek-v4-flash-0731',
+          '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
+          '@cf/qwen/qwq-32b',
+          '@cf/qwen/qwen3-30b-a3b-fp8',
+          '@cf/meta/llama-3.2-11b-vision-instruct',
+        ]);
+        const safeOptB = (val: any, fb: string) => (!val || retiredSet.has(String(val))) ? fb : String(val);
+        const resConfig = {
+          default_model: safeOptB(cfg.default_model, '@cf/google/gemma-4-26b-a4b-it'),
+          fallback_model: safeOptB(cfg.fallback_model, '@cf/meta/llama-4-scout-17b-16e-instruct'),
+          role_tutor_model: safeOptB(cfg.role_tutor_model || cfg.default_model, '@cf/google/gemma-4-26b-a4b-it'),
+          role_reasoning_model: safeOptB(cfg.role_reasoning_model, '@cf/openai/gpt-oss-120b'),
+          role_structured_model: safeOptB(cfg.role_structured_model, '@cf/zai-org/glm-4.7-flash'),
+          role_vision_model: safeOptB(cfg.role_vision_model, '@cf/google/gemma-4-26b-a4b-it'),
+          role_fallback_model: safeOptB(cfg.role_fallback_model || cfg.fallback_model, '@cf/meta/llama-4-scout-17b-16e-instruct'),
+          is_maintenance: Number(cfg.is_maintenance || 0),
+          system_instructions: String(cfg.system_instructions || "Tu es Agent Delmas, l'assistant d'étude IA officiel de StudyCloud."),
+          cost_per_request: Number(cfg.cost_per_request ?? 1),
+          welcome_credits: Number(cfg.welcome_credits ?? 50),
+          edge_router_url: String(cfg.edge_router_url || 'https://router.delmaskouassidibi.workers.dev'),
+        };
+        const mRes = await targetDb
+          .prepare('SELECT * FROM robot_rouge_models WHERE is_active = 1 ORDER BY is_default DESC, created_at ASC')
+          .all()
+          .catch(() => ({ results: [] }));
+        const seenIds = new Map<string, any>();
+        for (const m of (mRes?.results || []) as any[]) {
+          let modelId = String(m.model_id || m.id || '').trim();
+          let id = String(m.id || modelId).trim();
+          if (!modelId || retiredSet.has(modelId) || retiredSet.has(id)) continue;
+          if (modelId === '@cf/meta/llama-3.3-70b-instruct') {
+            modelId = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+            id = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+          }
+          const name = String(m.name || id)
+            .replace(/\s*\(?\s*workers?\s*ai\s*\)?/gi, '')
+            .replace(/\bworkers?\s*ai\b/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+          const nickname = String(m.nickname || '')
+            .replace(/\s*\(?\s*workers?\s*ai\s*\)?/gi, '')
+            .replace(/\bworkers?\s*ai\b/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+          const rawProv = String(m.provider || '').trim().toLowerCase();
+          const prov = rawProv || (modelId.startsWith('@cf/') ? 'cloudflare' : (modelId.includes('/') ? 'openrouter' : 'cloudflare'));
+          const hasRawToken = Boolean(String(m.api_token || '').trim());
+          const normalized = {
+            ...m,
+            api_token: '',
+            has_key: prov === 'cloudflare' || hasRawToken,
+            id,
+            model_id: modelId,
+            provider: prov,
+            name,
+            nickname,
+          };
+          if (!seenIds.has(id)) {
+            seenIds.set(id, normalized);
+          } else if (!seenIds.get(id).nickname && nickname) {
+            seenIds.get(id).nickname = nickname;
+          }
+        }
+        return jsonResponse({ success: true, config: resConfig, models: Array.from(seenIds.values()) }, 200, origin);
+      }
+
+      // ========================================================================
+      // ROUTE GET : /api/public/app-ai-config (Lecture publique sans secret — migrée hors Admin)
+      // ========================================================================
+      if (path === '/api/public/app-ai-config' && method === 'GET') {
+        const targetDb = env.DB;
+        if (!targetDb) return errorResponse('Base de données D1 non disponible', 500, origin);
+        const rawAppId = String(url.searchParams.get('app') || 'dkd-studio').trim().toLowerCase();
+        const safeAppId = /^[a-z0-9_-]{1,64}$/.test(rawAppId) ? rawAppId : 'dkd-studio';
+        const appId = safeAppId === 'axio' ? 'studyhr' : safeAppId;
+        const detectVision = (modelId: string, name: string) =>
+          /(gemini|gemma-4|llama-4-scout|llama-4-maverick|llama-3\.2.*vision|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|claude-sonnet|claude-opus|vision|pixtral|qwen.*vl|omni|multimodal)/i.test(
+            `${modelId} ${name}`.toLowerCase()
+          );
+        const [appRow, assignRes, rrCfg, rrModelsRes, orCfg, orModelsRes]: any[] = await Promise.all([
+          targetDb.prepare('SELECT id, name, category, description, icon, is_active FROM ai_apps_registry WHERE id = ? LIMIT 1').bind(appId).first().catch(() => null),
+          targetDb.prepare('SELECT * FROM ai_app_model_assignments WHERE app_id = ? ORDER BY is_default DESC, sort_order ASC').bind(appId).all().catch(() => ({ results: [] })),
+          targetDb.prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1").first().catch(() => null),
+          targetDb.prepare('SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC').all().catch(() => ({ results: [] })),
+          targetDb.prepare("SELECT * FROM openrouter_global_config WHERE id = 'default' LIMIT 1").first().catch(() => null),
+          targetDb.prepare('SELECT * FROM openrouter_models_config ORDER BY created_at ASC').all().catch(() => ({ results: [] })),
+        ]);
+        const globalKeys: Record<string, string> = {
+          openai: String(rrCfg?.openai_api_key || '').trim(),
+          anthropic: String(rrCfg?.anthropic_api_key || '').trim(),
+          google: String(rrCfg?.gemini_api_key || '').trim(),
+          deepseek: String(rrCfg?.deepseek_api_key || '').trim(),
+          openrouter: String(orCfg?.openrouter_api_key || '').trim(),
+          cloudflare: String(rrCfg?.cf_ai_token || '').trim(),
+        };
+        const catalog: any[] = [];
+        for (const m of (rrModelsRes?.results || []) as any[]) {
+          const modelId = String(m.model_id || m.id || '').trim();
+          if (!modelId) continue;
+          const rawProv = String(m.provider || '').trim().toLowerCase();
+          const prov = rawProv || (modelId.startsWith('@cf/') ? 'cloudflare' : (modelId.includes('/') ? 'openrouter' : 'cloudflare'));
+          const effectiveKey = String(m.api_token || '').trim() || globalKeys[prov] || '';
+          const hasKey = prov === 'cloudflare' || effectiveKey.length >= 6;
+          const nick = String(m.nickname || '').trim();
+          const baseName = String(m.name || modelId).trim();
+          catalog.push({
+            source: 'robot_rouge',
+            id: String(m.id || modelId),
+            model_id: modelId,
+            provider: prov,
+            name: baseName,
+            nickname: nick,
+            resolved_name: nick || baseName,
+            is_active: Number(m.is_active ?? 1) === 1 ? 1 : 0,
+            is_default: Number(m.is_default ?? 0) === 1 ? 1 : 0,
+            has_key: hasKey,
+            billing_mode: m.billing_mode || 'sum_tokens',
+            tokens_per_credit: Number(m.tokens_per_credit || 1000),
+            min_credits_per_call: Number(m.min_credits_per_call ?? 0.01),
+            fixed_credits_per_call: Number(m.fixed_credits_per_call ?? 0),
+            detected_vision: detectVision(modelId, baseName),
+          });
+        }
+        for (const m of (orModelsRes?.results || []) as any[]) {
+          const modelId = String(m.model_id || '').trim();
+          if (!modelId) continue;
+          const directKey = String(m.api_token || '').trim() || globalKeys.openrouter;
+          const hasSecretName = Boolean(String(m.secret_env_name || '').trim());
+          const hasKey = directKey.length >= 6 || hasSecretName;
+          const nick = String(m.nickname || '').trim();
+          const baseName = String(m.display_name || modelId).trim();
+          catalog.push({
+            source: 'openrouter',
+            id: modelId,
+            model_id: modelId,
+            provider: 'openrouter',
+            name: baseName,
+            nickname: nick,
+            resolved_name: nick || baseName,
+            is_active: Number(m.is_enabled ?? 1) === 1 ? 1 : 0,
+            is_default: orCfg?.active_power_model_id === modelId ? 1 : 0,
+            has_key: hasKey,
+            billing_mode: m.billing_mode || 'weighted_tokens',
+            tokens_per_credit: Number(m.tokens_per_credit || 500),
+            min_credits_per_call: Number(m.min_credits_per_call ?? 0.5),
+            fixed_credits_per_call: Number(m.fixed_credits_per_call ?? 0),
+            detected_vision: Number(m.supports_vision ?? 1) === 1 || detectVision(modelId, baseName),
+          });
+        }
+        const catalogMap = new Map<string, any>();
+        for (const c of catalog) {
+          catalogMap.set(`${c.source}:${c.id}`, c);
+          if (!catalogMap.has(`${c.source}:${c.model_id}`)) catalogMap.set(`${c.source}:${c.model_id}`, c);
+        }
+        const assignments = assignRes?.results || [];
+        let models: any[] = [];
+        if (assignments.length > 0) {
+          for (const a of assignments) {
+            if (Number(a.is_enabled) !== 1) continue;
+            const cat = catalogMap.get(`${a.source}:${a.model_id}`);
+            if (!cat || !cat.is_active || !cat.has_key) continue;
+            const displayNick = String(a.custom_nickname || '').trim() || cat.nickname || cat.name;
+            models.push({
+              id: cat.id,
+              model_id: cat.model_id,
+              source: cat.source,
+              provider: cat.provider,
+              name: displayNick,
+              nickname: displayNick,
+              technical_name: cat.name,
+              is_default: Number(a.is_default) === 1 ? 1 : 0,
+              billing_mode: String(a.custom_billing_mode || '').trim() || cat.billing_mode,
+              tokens_per_credit: Number(a.custom_tokens_per_credit || 0) > 0 ? Number(a.custom_tokens_per_credit) : cat.tokens_per_credit,
+              min_credits_per_call: Number(a.custom_min_credits || 0) > 0 ? Number(a.custom_min_credits) : cat.min_credits_per_call,
+              fixed_credits_per_call: Number(a.custom_fixed_credits || 0) > 0 ? Number(a.custom_fixed_credits) : Number(cat.fixed_credits_per_call || 0),
+              supports_power_levels: Number(a.supports_power_levels || 0) === 1,
+              direct_file_mode: Number(a.direct_file_mode || 0) === 1,
+              paid_credits_only: Number(a.paid_credits_only || 0) === 1,
+              detected_vision: Boolean(cat.detected_vision),
+            });
+          }
+        } else {
+          models = catalog
+            .filter((c) => c.is_active === 1 && c.has_key)
+            .map((c) => ({
+              id: c.id,
+              model_id: c.model_id,
+              source: c.source,
+              provider: c.provider,
+              name: c.resolved_name,
+              nickname: c.resolved_name,
+              technical_name: c.name,
+              is_default: c.is_default,
+              billing_mode: c.billing_mode,
+              tokens_per_credit: c.tokens_per_credit,
+              min_credits_per_call: c.min_credits_per_call,
+              fixed_credits_per_call: Number(c.fixed_credits_per_call || 0),
+              supports_power_levels: false,
+              direct_file_mode: Boolean(c.detected_vision),
+              paid_credits_only: false,
+              detected_vision: Boolean(c.detected_vision),
+            }));
+        }
+        return jsonResponse(
+          {
+            success: true,
+            app: appRow || { id: appId, name: appId, is_active: 1 },
+            hasExplicitAssignments: assignments.length > 0,
+            models,
+          },
+          200,
+          origin
+        );
+      }
+
       // Route 404 par défaut
       return errorResponse(`Route non trouvée : ${method} ${path}`, 404, origin);
 

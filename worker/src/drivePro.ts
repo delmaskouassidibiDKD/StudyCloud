@@ -1463,6 +1463,8 @@ export async function incrementDriveProShareDownload(db: any, shareRowId: string
   }
 }
 
+import { checkUserAppAccess } from './paystackBilling';
+
 // ============================================================================
 // 6. ROUTEUR PRINCIPAL (`/api/drive-pro/*` & redirection `/drive-share/*`)
 // ============================================================================
@@ -1672,6 +1674,24 @@ export async function handleDriveProRoutes(
   const userId = String(authUser?.id || authUser?.userId || '').trim();
   if (!authUser || !userId || userId === 'default-user') {
     return errorResponse('Authentification StudyCloud requise.', 401, origin);
+  }
+
+  // Contrôle d'accès monétisé côté serveur (actif uniquement si l'admin bascule 'drive_pro' en Payant)
+  const driveProAccess = await checkUserAppAccess(db, userId, 'drive_pro').catch(() => null);
+  if (driveProAccess && !driveProAccess.allowed) {
+    return jsonResponse(
+      {
+        success: false,
+        code: 'APP_PAYMENT_REQUIRED',
+        appKey: 'drive_pro',
+        status: driveProAccess.status,
+        error:
+          driveProAccess.reason ||
+          "Un accès ou abonnement actif est requis pour utiliser Espace Cloud Pro.",
+      },
+      402,
+      origin
+    );
   }
 
   // --------------------------------------------------------------------------

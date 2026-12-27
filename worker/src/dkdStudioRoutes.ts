@@ -10,6 +10,8 @@
  * ============================================================================
  */
 
+import { checkUserAppAccess } from './paystackBilling';
+
 export interface DkdStudioRouteDeps {
   db: any;
   bucket: any;
@@ -632,6 +634,24 @@ export async function handleDkdStudioRoutes(
   const userId = String(authUser?.userId || authUser?.id || '').trim();
   if (!userId || userId === 'default-user') {
     return errorResponse('Session StudyCloud requise pour accéder à DKD Studio.', 401, origin);
+  }
+
+  // Contrôle d'accès monétisé côté serveur (actif uniquement si l'admin bascule 'red_robot' en Payant)
+  const redRobotAccess = await checkUserAppAccess(db, userId, 'red_robot').catch(() => null);
+  if (redRobotAccess && !redRobotAccess.allowed) {
+    return jsonResponse(
+      {
+        success: false,
+        code: 'APP_PAYMENT_REQUIRED',
+        appKey: 'red_robot',
+        status: redRobotAccess.status,
+        error:
+          redRobotAccess.reason ||
+          "Un accès ou abonnement actif est requis pour utiliser DKD Studio / Applications IA.",
+      },
+      402,
+      origin
+    );
   }
 
   // ==========================================================================

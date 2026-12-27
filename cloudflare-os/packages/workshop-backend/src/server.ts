@@ -66,6 +66,10 @@ import {
   upsertAiGeneratedContent,
 } from "./creations/creationTelemetry";
 import {
+  buildWorkshopAppPaymentRequiredResponse,
+  checkWorkshopAppAccess,
+} from "./billing/appAccessGuard";
+import {
   reclaimExpiredHeldReservations,
   reserveCreditsAtomically,
   settleCreditReservation,
@@ -2215,10 +2219,18 @@ export default {
 
     // 1c. Nouveau DKD Studio (IDE Replit) : Agent Delmas Codeur multi-fichiers (facturé en Crédits IA StudyCloud)
     if (url.pathname === "/api/ai/studio-coder" && req.method === "POST") {
+      const studioDb = getD1Database();
+      const studioAuth = await resolveVerifiedStudyCloudUser(req, studioDb, null);
+      if (studioAuth.verified && studioAuth.userId) {
+        const rrAccess = await checkWorkshopAppAccess(studioDb, studioAuth.userId, "red_robot").catch(() => null);
+        if (rrAccess && !rrAccess.allowed) {
+          return buildWorkshopAppPaymentRequiredResponse(rrAccess, corsHeaders);
+        }
+      }
       return handleStudioCoderRequest({
         req,
         env,
-        db: getD1Database(),
+        db: studioDb,
         corsHeaders,
         resolveVerifiedStudyCloudUser,
       });
@@ -2233,6 +2245,10 @@ export default {
         const authCheck = await requireVerifiedAiUser(req, db, body.userId);
         if (!authCheck.ok) return authCheck.response;
         const userId = authCheck.userId;
+        const ingestAppAccess = await checkWorkshopAppAccess(db, userId, "studyspace").catch(() => null);
+        if (ingestAppAccess && !ingestAppAccess.allowed) {
+          return buildWorkshopAppPaymentRequiredResponse(ingestAppAccess, corsHeaders);
+        }
         const conversationId = String(body.conversationId || body.conversation_id || body.sessionId || "").trim().slice(0, 128);
         const fileId = String(body.fileId || body.id || body.fileName || "").trim().slice(0, 160);
         const fileName = String(body.fileName || body.name || "Document d'étude").replace(/[\r\n\0]/g, "").trim().slice(0, 220);
@@ -2834,6 +2850,22 @@ export default {
               );
             }
           } catch {}
+
+          // Contrôle d'accès monétisé côté serveur (actif uniquement si l'admin bascule l'application en Payant)
+          const rawAppHint = String(body.appId || body.app_id || body.sourceApp || body.mode || "").trim().toLowerCase();
+          const targetMonetizedAppKey = isTeacherGradebookTop
+            ? "moyennes"
+            : rawAppHint === "maintpro"
+            ? "maintpro"
+            : rawAppHint === "studyhr" || rawAppHint === "axio"
+            ? "axio"
+            : rawAppHint === "dkd-studio" || rawAppHint === "red_robot" || rawAppHint === "studio"
+            ? "red_robot"
+            : "studyspace";
+          const appAccessCheck = await checkWorkshopAppAccess(db, userId, targetMonetizedAppKey).catch(() => null);
+          if (appAccessCheck && !appAccessCheck.allowed) {
+            return buildWorkshopAppPaymentRequiredResponse(appAccessCheck, corsHeaders);
+          }
         }
 
         // Préparation OpenRouter & Garde-fous Mode Puissant (AVANT toute insertion async ou appel IA)
@@ -7030,6 +7062,10 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       const body: any = await req.json().catch(() => ({}));
       const authCheck = await requireVerifiedAiUser(req, db, body?.userId);
       if (!authCheck.ok) return authCheck.response;
+      const gradeAccess = await checkWorkshopAppAccess(db, authCheck.userId, "studyspace").catch(() => null);
+      if (gradeAccess && !gradeAccess.allowed) {
+        return buildWorkshopAppPaymentRequiredResponse(gradeAccess, corsHeaders);
+      }
       const accountId = String((env as any).CF_ACCOUNT_ID || "c80164ed977e6535efd1b67a54741ed6").trim();
       const cfToken = await resolveCloudflareAiToken(env, db);
       return await handleGradeExamRequest({
@@ -7048,6 +7084,10 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       const db = getD1Database();
       const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
       if (!authCheck.ok) return authCheck.response;
+      const certAccess = await checkWorkshopAppAccess(db, authCheck.userId, "studyspace").catch(() => null);
+      if (certAccess && !certAccess.allowed) {
+        return buildWorkshopAppPaymentRequiredResponse(certAccess, corsHeaders);
+      }
       return await handleListUserCertificates({
         db,
         userId: authCheck.userId,

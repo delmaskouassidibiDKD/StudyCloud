@@ -1,3 +1,4 @@
+import { checkSandboxAppAccess } from "./appAccessGuard";
 import { Env } from "./types";
 import {
   buildCorsHeaders,
@@ -1132,6 +1133,21 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
+      const studioAppAccess = await checkSandboxAppAccess(env.DB, auth.userId, "red_robot").catch(() => null);
+      if (studioAppAccess && !studioAppAccess.allowed) {
+        return json(
+          {
+            success: false,
+            code: "APP_PAYMENT_REQUIRED",
+            appKey: "red_robot",
+            status: studioAppAccess.status,
+            error: studioAppAccess.reason || "Un abonnement actif est requis pour utiliser DKD Studio / Applications IA.",
+          },
+          402,
+          cors
+        );
+      }
+
       const studioRate = await checkDistributedRateLimit(env.DB, `studio_agent:${auth.userId}`, 40, 60_000);
       if (!studioRate.allowed) {
         return json(
@@ -2129,6 +2145,21 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
+      const studySpaceAccess = await checkSandboxAppAccess(env.DB, auth.userId, "studyspace").catch(() => null);
+      if (studySpaceAccess && !studySpaceAccess.allowed) {
+        return json(
+          {
+            success: false,
+            code: "APP_PAYMENT_REQUIRED",
+            appKey: "studyspace",
+            status: studySpaceAccess.status,
+            error: studySpaceAccess.reason || "Un abonnement actif est requis pour utiliser StudySpace (Menu de Création).",
+          },
+          402,
+          cors
+        );
+      }
+
       const agentRate = await checkDistributedRateLimit(env.DB, `creation_agent:${auth.userId}`, 40, 60_000);
       if (!agentRate.allowed) {
         return json({ success: false, error: "Trop de requêtes vers l'assistant de création. Patientez quelques secondes." }, 429, cors);
@@ -2173,6 +2204,21 @@ export default {
       if (auth.blocked) return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
       if (!auth.verified || !auth.userId) {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+
+      const restStudySpaceAccess = await checkSandboxAppAccess(env.DB, auth.userId, "studyspace").catch(() => null);
+      if (restStudySpaceAccess && !restStudySpaceAccess.allowed) {
+        return json(
+          {
+            success: false,
+            code: "APP_PAYMENT_REQUIRED",
+            appKey: "studyspace",
+            status: restStudySpaceAccess.status,
+            error: restStudySpaceAccess.reason || "Un abonnement actif est requis pour utiliser StudySpace (Menu de Création).",
+          },
+          402,
+          cors
+        );
       }
 
       const restRate = await checkDistributedRateLimit(env.DB, `creation_rest:${auth.userId}`, 60, 60_000);
@@ -2664,6 +2710,21 @@ export default {
       }
       if (!auth.verified || !auth.userId) {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+
+      const sbAppAccess = await checkSandboxAppAccess(env.DB, auth.userId, "red_robot").catch(() => null);
+      if (sbAppAccess && !sbAppAccess.allowed) {
+        return json(
+          {
+            success: false,
+            code: "APP_PAYMENT_REQUIRED",
+            appKey: "red_robot",
+            status: sbAppAccess.status,
+            error: sbAppAccess.reason || "Un abonnement actif est requis pour utiliser DKD Studio / Applications IA.",
+          },
+          402,
+          cors
+        );
       }
 
       const projectId = sanitizeProjectId(sbMatch[1]);

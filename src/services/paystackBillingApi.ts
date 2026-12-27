@@ -1266,6 +1266,8 @@ export async function getMyActiveSubscriptions(): Promise<MySubscriptionsRespons
       subscriptions: [],
       paymentMethods: [],
       recentEvents: [],
+      featureEntitlements: [],
+      teamCoveredApps: [],
       error: json?.error || 'Impossible de charger vos abonnements.',
     };
   }
@@ -1274,6 +1276,8 @@ export async function getMyActiveSubscriptions(): Promise<MySubscriptionsRespons
     subscriptions: Array.isArray(json.subscriptions) ? json.subscriptions : [],
     paymentMethods: Array.isArray(json.paymentMethods) ? json.paymentMethods : [],
     recentEvents: Array.isArray(json.recentEvents) ? json.recentEvents : [],
+    featureEntitlements: Array.isArray(json.featureEntitlements) ? json.featureEntitlements : [],
+    teamCoveredApps: Array.isArray(json.teamCoveredApps) ? json.teamCoveredApps : [],
   };
 }
 

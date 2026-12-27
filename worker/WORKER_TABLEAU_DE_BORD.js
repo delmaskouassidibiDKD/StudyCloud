@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-26-v84';
+const DASHBOARD_BUILD_VERSION = '2026-12-27-v85';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -77,8 +77,12 @@ function timingSafeEqualsStr(a, b) {
   return diff === 0;
 }
 
+function resolveAdminMasterSecret(env = {}) {
+  return String(env.ADMIN_API_SECRET || env.STUDYCLOUD_ADMIN_SECRET || '').trim();
+}
+
 function resolveAdminSigningSecret(env = {}) {
-  return String(env.ADMIN_API_SECRET || env.STUDYCLOUD_ADMIN_SECRET || env.JWT_SECRET || '').trim();
+  return resolveAdminMasterSecret(env);
 }
 
 async function signDashCsrfHmac(secret, message) {
@@ -95,6 +99,61 @@ async function buildDashCsrfSetCookie(url, env = {}) {
   const sig = await signDashCsrfHmac(secret, `dash_csrf:${url.host}:${ts}`);
   const secureAttr = url.protocol === 'https:' ? '; Secure' : '';
   return `sc_dash_csrf=${ts}.${sig}; Path=/; HttpOnly${secureAttr}; SameSite=Strict; Max-Age=43200`;
+}
+
+async function buildDashSessionSetCookie(url, env = {}, subject = 'master') {
+  const secret = resolveAdminMasterSecret(env);
+  if (!secret || secret.length < 16) return '';
+  const ts = Math.floor(Date.now() / 1000);
+  const nonceBytes = new Uint8Array(12);
+  crypto.getRandomValues(nonceBytes);
+  const nonce = Array.from(nonceBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  const cleanSub = String(subject || 'master').replace(/[^a-zA-Z0-9_@.-]/g, '').slice(0, 64) || 'master';
+  const sig = await signDashCsrfHmac(secret, `dash_sess:${url.host}:${ts}:${nonce}:${cleanSub}`);
+  const secureAttr = url.protocol === 'https:' ? '; Secure' : '';
+  return `sc_dash_session=${ts}.${nonce}.${encodeURIComponent(cleanSub)}.${sig}; Path=/; HttpOnly${secureAttr}; SameSite=Strict; Max-Age=43200`;
+}
+
+function buildDashClearAuthCookies(url) {
+  const secureAttr = url.protocol === 'https:' ? '; Secure' : '';
+  return [
+    `sc_dash_session=; Path=/; HttpOnly${secureAttr}; SameSite=Strict; Max-Age=0`,
+    `sc_dash_csrf=; Path=/; HttpOnly${secureAttr}; SameSite=Strict; Max-Age=0`,
+  ];
+}
+
+async function hasValidDashSessionCookie(request, url, env = {}) {
+  const secret = resolveAdminMasterSecret(env);
+  if (!secret || secret.length < 16) return false;
+  const cookieHeader = String(request.headers.get('Cookie') || '');
+  const match = cookieHeader.match(/(?:^|;\s*)sc_dash_session=([^;]+)/);
+  if (!match || !match[1]) return false;
+  const raw = String(match[1]).trim();
+  const parts = raw.split('.');
+  if (parts.length !== 4) return false;
+  const [tsRaw, nonce, encodedSub, providedSig] = parts;
+  const ts = Number(tsRaw);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(ts) || ts <= 0 || nowSec - ts > 43200 || ts - nowSec > 300) return false;
+  if (!nonce || nonce.length < 12 || !providedSig) return false;
+  let cleanSub = '';
+  try {
+    cleanSub = decodeURIComponent(encodedSub);
+  } catch (_) {
+    return false;
+  }
+  const expectedSig = await signDashCsrfHmac(secret, `dash_sess:${url.host}:${ts}:${nonce}:${cleanSub}`);
+  return timingSafeEqualsStr(providedSig, expectedSig);
+}
+
+async function hasValidDashAdminSession(request, url, env = {}) {
+  const expectedSecret = resolveAdminMasterSecret(env);
+  if (!expectedSecret || expectedSecret.length < 16) return false;
+  const providedSecret = String(request.headers.get('X-Admin-Key') || '').trim();
+  if (providedSecret && timingSafeEqualsStr(providedSecret, expectedSecret)) {
+    return true;
+  }
+  return await hasValidDashSessionCookie(request, url, env);
 }
 
 async function hasValidDashCsrfCookie(request, url, env = {}) {
@@ -114,16 +173,221 @@ async function hasValidDashCsrfCookie(request, url, env = {}) {
   return timingSafeEqualsStr(providedSig, expectedSig);
 }
 
+async function hashDashboardPbkdf2Password(password) {
+  const encoder = new TextEncoder();
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iterations = 100000;
+  const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(String(password || '')), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, keyMaterial, 256);
+  return btoa(JSON.stringify({ salt: Array.from(salt), hash: Array.from(new Uint8Array(bits)), iter: iterations }));
+}
+
+async function verifyDashboardPbkdf2Password(password, stored) {
+  try {
+    const parsed = JSON.parse(atob(String(stored || '')));
+    const saltArray = parsed?.salt;
+    const hashArray = parsed?.hash;
+    if (!Array.isArray(saltArray) || !Array.isArray(hashArray) || hashArray.length === 0) return false;
+    const iterations = Math.min(250000, Math.max(10000, Number(parsed.iter || 100000)));
+    const encoder = new TextEncoder();
+    const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(String(password || '')), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new Uint8Array(saltArray), iterations, hash: 'SHA-256' }, keyMaterial, 256);
+    const derived = new Uint8Array(bits);
+    if (derived.length !== hashArray.length) return false;
+    let diff = 0;
+    for (let i = 0; i < derived.length; i++) diff |= derived[i] ^ (hashArray[i] & 0xff);
+    return diff === 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+let _adminAuthTablesReady = false;
+async function ensureAdminDashboardAuthTables(db) {
+  if (!db || _adminAuthTablesReady) return;
+  _adminAuthTablesReady = true;
+  await safeRun(db, `
+    CREATE TABLE IF NOT EXISTS admin_dashboard_credentials (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await safeRun(db, `
+    CREATE TABLE IF NOT EXISTS admin_auth_rate_limits (
+      ip_key TEXT PRIMARY KEY,
+      fail_count INTEGER DEFAULT 0,
+      locked_until_ms INTEGER DEFAULT 0,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+function getClientIpKey(request) {
+  const cfIp = String(request.headers.get('CF-Connecting-IP') || '').trim();
+  const xff = String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim();
+  return (cfIp || xff || 'unknown').slice(0, 96);
+}
+
+async function checkAdminLoginRateLimit(db, ipKey) {
+  if (!db) return { allowed: true, retryAfterSec: 0 };
+  await ensureAdminDashboardAuthTables(db);
+  const now = Date.now();
+  const row = await safeFirst(db, 'SELECT fail_count, locked_until_ms FROM admin_auth_rate_limits WHERE ip_key = ? LIMIT 1', [ipKey], null);
+  if (row && Number(row.locked_until_ms || 0) > now) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((Number(row.locked_until_ms) - now) / 1000)) };
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+async function recordAdminLoginFailure(db, ipKey) {
+  if (!db) return;
+  await ensureAdminDashboardAuthTables(db);
+  const now = Date.now();
+  const row = await safeFirst(db, 'SELECT fail_count, locked_until_ms FROM admin_auth_rate_limits WHERE ip_key = ? LIMIT 1', [ipKey], null);
+  const prevCount = row && Number(row.locked_until_ms || 0) <= now ? Number(row.fail_count || 0) : 0;
+  const nextCount = prevCount + 1;
+  const lockMs = nextCount >= 5 ? now + 15 * 60 * 1000 : 0;
+  await safeRun(
+    db,
+    `INSERT INTO admin_auth_rate_limits (ip_key, fail_count, locked_until_ms, updated_at)
+     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(ip_key) DO UPDATE SET fail_count = excluded.fail_count, locked_until_ms = excluded.locked_until_ms, updated_at = CURRENT_TIMESTAMP`,
+    [ipKey, nextCount >= 5 ? 0 : nextCount, lockMs]
+  );
+}
+
+async function clearAdminLoginFailures(db, ipKey) {
+  if (!db) return;
+  await ensureAdminDashboardAuthTables(db);
+  await safeRun(db, 'DELETE FROM admin_auth_rate_limits WHERE ip_key = ?', [ipKey]);
+}
+
+function renderAdminLoginGateHtml(hasCustomCredentials = false) {
+  const emailTabHtml = hasCustomCredentials
+    ? `<button type="button" id="tab-creds" onclick="switchAuthTab('creds')" class="flex-1 py-2.5 text-xs font-bold rounded-lg transition-all cursor-pointer bg-slate-800 text-white">Email &amp; Mot de passe</button>
+       <button type="button" id="tab-key" onclick="switchAuthTab('key')" class="flex-1 py-2.5 text-xs font-bold rounded-lg transition-all cursor-pointer text-slate-400 hover:text-white">Clé Maître</button>`
+    : '';
+  const initialMode = hasCustomCredentials ? 'creds' : 'key';
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <title>StudyCloud — Accès Administrateur Protégé</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: radial-gradient(circle at top, #1b2735 0%, #0b1118 65%); color: #f8fafc; display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .card { width: 100%; max-width: 420px; background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 16px; padding: 28px; box-shadow: 0 24px 64px rgba(0,0,0,0.5); }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(249, 115, 22, 0.14); border: 1px solid rgba(249, 115, 22, 0.35); color: #fdba74; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+    h1 { margin: 14px 0 6px; font-size: 21px; font-weight: 800; color: #fff; }
+    p.sub { margin: 0 0 20px; font-size: 13px; color: #94a3b8; line-height: 1.5; }
+    label { display: block; font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px; }
+    input { width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid rgba(148,163,184,0.28); background: #0f172a; color: #fff; font-size: 14px; outline: none; margin-bottom: 14px; }
+    input:focus { border-color: #f97316; box-shadow: 0 0 0 3px rgba(249,115,22,0.18); }
+    button.submit { width: 100%; padding: 12px 16px; border-radius: 10px; border: none; background: linear-gradient(135deg, #f97316, #ea580c); color: #fff; font-size: 14px; font-weight: 800; cursor: pointer; transition: opacity .15s; }
+    button.submit:disabled { opacity: 0.6; cursor: not-allowed; }
+    .tabs { display: flex; gap: 6px; padding: 4px; border-radius: 10px; background: rgba(15,23,42,0.75); border: 1px solid rgba(148,163,184,0.16); margin-bottom: 18px; }
+    .err { display: none; margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.38); color: #fca5a5; font-size: 12.5px; font-weight: 600; }
+    .foot { margin-top: 18px; text-align: center; font-size: 11.5px; color: #64748b; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">Accès Restreint · Administration</div>
+    <h1>Tableau de Bord StudyCloud</h1>
+    <p class="sub">Authentification administrateur obligatoire avant tout chargement des données système, utilisateurs ou paiements.</p>
+    ${hasCustomCredentials ? `<div class="tabs">${emailTabHtml}</div>` : ''}
+    <form id="admin-login-form" autocomplete="off">
+      <div id="mode-creds" style="display:${initialMode === 'creds' ? 'block' : 'none'}">
+        <label for="admin-email">Adresse email administrateur</label>
+        <input id="admin-email" type="email" placeholder="admin@dkd-technologies.com" autocomplete="username" />
+        <label for="admin-password">Mot de passe</label>
+        <input id="admin-password" type="password" placeholder="••••••••••••" autocomplete="current-password" />
+      </div>
+      <div id="mode-key" style="display:${initialMode === 'key' ? 'block' : 'none'}">
+        <label for="admin-key">Clé Maître Administrateur</label>
+        <input id="admin-key" type="password" placeholder="Saisissez votre clé secrète administrateur" autocomplete="current-password" />
+      </div>
+      <button type="submit" id="btn-submit" class="submit">Déverrouiller le Tableau de Bord</button>
+      <div id="err-box" class="err" role="alert"></div>
+    </form>
+    <div class="foot">Session signée HttpOnly · Protection anti-force brute active</div>
+  </div>
+  <script>
+    var authMode = '${initialMode}';
+    function switchAuthTab(mode) {
+      authMode = mode;
+      var c = document.getElementById('mode-creds');
+      var k = document.getElementById('mode-key');
+      if (c) c.style.display = mode === 'creds' ? 'block' : 'none';
+      if (k) k.style.display = mode === 'key' ? 'block' : 'none';
+      var tc = document.getElementById('tab-creds');
+      var tk = document.getElementById('tab-key');
+      if (tc && tk) {
+        tc.style.background = mode === 'creds' ? '#1e293b' : 'transparent';
+        tc.style.color = mode === 'creds' ? '#ffffff' : '#94a3b8';
+        tk.style.background = mode === 'key' ? '#1e293b' : 'transparent';
+        tk.style.color = mode === 'key' ? '#ffffff' : '#94a3b8';
+      }
+    }
+    document.getElementById('admin-login-form').addEventListener('submit', async function(e) {
+      e.preventDefault();
+      var btn = document.getElementById('btn-submit');
+      var errBox = document.getElementById('err-box');
+      errBox.style.display = 'none';
+      btn.disabled = true;
+      btn.textContent = 'Vérification en cours...';
+      try {
+        var payload = authMode === 'creds'
+          ? { email: (document.getElementById('admin-email').value || '').trim(), password: document.getElementById('admin-password').value || '' }
+          : { adminKey: (document.getElementById('admin-key').value || '').trim() };
+        var res = await fetch('/api/admin/auth/login', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        var data = await res.json().catch(function() { return {}; });
+        if (res.ok && data.success) {
+          window.location.reload();
+          return;
+        }
+        errBox.textContent = data.error || 'Identifiants administrateur invalides.';
+        errBox.style.display = 'block';
+      } catch (err) {
+        errBox.textContent = 'Erreur réseau lors de la connexion.';
+        errBox.style.display = 'block';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Déverrouiller le Tableau de Bord';
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
 /**
  * Garde d'accès stricte pour TOUTES les routes d'administration du Tableau de Bord :
  * - Autorise un appel serveur-à-serveur porteur de X-Admin-Key valide (comparaison temps constant)
  * - Ou un appel navigateur strictement Same-Origin (Origin/Sec-Fetch-Site/Referer = url.origin)
- *   accompagné du cookie HttpOnly SameSite=Strict signé HMAC `sc_dash_csrf` émis par la page HTML du Dashboard.
+ *   accompagné DES DEUX cookies HttpOnly SameSite=Strict signés HMAC :
+ *   1) `sc_dash_session` (preuve cryptographique de connexion administrateur)
+ *   2) `sc_dash_csrf` (protection anti-CSRF)
  */
 async function requireAdminRequestGuard(request, url, env = {}) {
-  const expectedSecret = String(env.ADMIN_API_SECRET || env.STUDYCLOUD_ADMIN_SECRET || '').trim();
+  const expectedSecret = resolveAdminMasterSecret(env);
+  if (!expectedSecret || expectedSecret.length < 16) {
+    return new Response(JSON.stringify({ success: false, error: 'Configuration de sécurité administrateur manquante.' }), {
+      status: 503,
+      headers: adminJsonHeaders(url),
+    });
+  }
   const providedSecret = String(request.headers.get('X-Admin-Key') || '').trim();
-  if (expectedSecret && providedSecret && timingSafeEqualsStr(providedSecret, expectedSecret)) {
+  if (providedSecret && timingSafeEqualsStr(providedSecret, expectedSecret)) {
     return null;
   }
 
@@ -151,6 +415,14 @@ async function requireAdminRequestGuard(request, url, env = {}) {
 
   if (!hasSameOriginProof) {
     return new Response(JSON.stringify({ success: false, error: 'Authentification administrateur requise.' }), {
+      status: 401,
+      headers: adminJsonHeaders(url),
+    });
+  }
+
+  const sessionValid = await hasValidDashSessionCookie(request, url, env);
+  if (!sessionValid) {
+    return new Response(JSON.stringify({ success: false, error: 'Session administrateur non authentifiée. Connectez-vous au Tableau de Bord.' }), {
       status: 401,
       headers: adminJsonHeaders(url),
     });
@@ -5249,6 +5521,17 @@ function renderDashboardHtml(data) {
         >
           <span>API JSON</span>
         </a>
+
+        <button
+          type="button"
+          onclick="logoutAdminDashboard()"
+          id="btn-admin-logout"
+          class="h-9 px-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-xs font-bold text-rose-500 border border-rose-500/30 transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          title="Verrouiller et déconnecter la session administrateur"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+          <span class="hidden sm:inline">Verrouiller</span>
+        </button>
       </div>
     </header>
 
@@ -14550,6 +14833,13 @@ function formatBytes(bytes, decimals = 2) {
     // 1. Quand vous cliquez sur "Actualiser"
     // 2. Quand vous revenez sur l'onglet du tableau de bord (focus / visibilité)
     // 3. Après chaque action d'administration (approbation de demande, modification de quota, etc.)
+    async function logoutAdminDashboard() {
+      try {
+        await fetch('/api/admin/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      } catch (_) {}
+      window.location.reload();
+    }
+
     let lastRefreshTime = Date.now();
     function smartAutoRefresh() {
       // Anti-rafale : au maximum une actualisation toutes les 10 secondes lors du retour sur l'onglet
@@ -27179,20 +27469,16 @@ export default {
     }
 
     if (request.method === 'GET' && path === '/api/dashboard-version') {
-      const verHeaders = new Headers({
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        ...corsHeaders(origin)
-      });
-      const sfs = String(request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
-      const ref = String(request.headers.get('Referer') || '').trim();
-      if (sfs === 'same-origin' && (ref === url.origin || ref.startsWith(url.origin + '/'))) {
-        const dashCookie = await buildDashCsrfSetCookie(url, env);
-        if (dashCookie) verHeaders.set('Set-Cookie', dashCookie);
+      const authed = await hasValidDashAdminSession(request, url, env);
+      if (!authed) {
+        return new Response(JSON.stringify({ success: false, error: 'Authentification administrateur requise.' }), {
+          status: 401,
+          headers: adminJsonHeaders(url)
+        });
       }
       return new Response(JSON.stringify({ success: true, version: DASHBOARD_BUILD_VERSION }), {
         status: 200,
-        headers: verHeaders
+        headers: adminJsonHeaders(url)
       });
     }
 
@@ -27278,6 +27564,177 @@ self.addEventListener('fetch', (event) => {
 
     const { db, bucket } = getStorageBindings(env);
 
+    // ------------------------------------------------------------------------
+    // AUTHENTIFICATION ADMINISTRATEUR DU TABLEAU DE BORD (Login / Logout / Gate)
+    // Protège GET / (HTML + données) et toutes les routes /api/* AVANT tout scan D1/R2
+    // ------------------------------------------------------------------------
+    if (request.method === 'POST' && path === '/api/admin/auth/login') {
+      const reqOrigin = String(request.headers.get('Origin') || '').trim();
+      const sfs = String(request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
+      const ref = String(request.headers.get('Referer') || '').trim();
+      if ((reqOrigin && reqOrigin !== url.origin) || (sfs && sfs !== 'same-origin')) {
+        return new Response(JSON.stringify({ success: false, error: 'Origine non autorisée.' }), {
+          status: 403,
+          headers: adminJsonHeaders(url),
+        });
+      }
+      const sameOriginOk = sfs === 'same-origin' || reqOrigin === url.origin || ref === url.origin || ref.startsWith(url.origin + '/');
+      if (!sameOriginOk) {
+        return new Response(JSON.stringify({ success: false, error: 'Requête de connexion non autorisée.' }), {
+          status: 403,
+          headers: adminJsonHeaders(url),
+        });
+      }
+
+      const masterSecret = resolveAdminMasterSecret(env);
+      if (!masterSecret || masterSecret.length < 16) {
+        return new Response(JSON.stringify({ success: false, error: 'ADMIN_API_SECRET non configuré sur le Tableau de Bord.' }), {
+          status: 503,
+          headers: adminJsonHeaders(url),
+        });
+      }
+
+      const ipKey = getClientIpKey(request);
+      const rl = await checkAdminLoginRateLimit(db, ipKey);
+      if (!rl.allowed) {
+        const rlHeaders = new Headers(adminJsonHeaders(url));
+        rlHeaders.set('Retry-After', String(rl.retryAfterSec));
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error: `Trop de tentatives échouées. Réessayez dans ${Math.ceil(rl.retryAfterSec / 60)} minute(s).`,
+          }),
+          { status: 429, headers: rlHeaders }
+        );
+      }
+
+      const body = await request.json().catch(() => ({}));
+      const providedKey = String(body.adminKey || body.secret || '').trim();
+      const providedEmail = String(body.email || '').trim().toLowerCase();
+      const providedPassword = String(body.password || '');
+
+      let authenticated = false;
+      let subject = 'master';
+
+      if (providedKey && timingSafeEqualsStr(providedKey, masterSecret)) {
+        authenticated = true;
+        subject = 'master';
+      } else if (db && providedEmail && providedPassword) {
+        await ensureAdminDashboardAuthTables(db);
+        const credRow = await safeFirst(
+          db,
+          "SELECT email, password_hash FROM admin_dashboard_credentials WHERE id = 'primary' LIMIT 1",
+          [],
+          null
+        );
+        if (credRow && String(credRow.email || '').trim().toLowerCase() === providedEmail) {
+          const pwOk = await verifyDashboardPbkdf2Password(providedPassword, credRow.password_hash);
+          if (pwOk) {
+            authenticated = true;
+            subject = providedEmail;
+          }
+        }
+      }
+
+      if (!authenticated) {
+        await recordAdminLoginFailure(db, ipKey);
+        return new Response(JSON.stringify({ success: false, error: 'Identifiants administrateur invalides.' }), {
+          status: 401,
+          headers: adminJsonHeaders(url),
+        });
+      }
+
+      await clearAdminLoginFailures(db, ipKey);
+      const sessionCookie = await buildDashSessionSetCookie(url, env, subject);
+      const csrfCookie = await buildDashCsrfSetCookie(url, env);
+      const okHeaders = new Headers(adminJsonHeaders(url));
+      if (sessionCookie) okHeaders.append('Set-Cookie', sessionCookie);
+      if (csrfCookie) okHeaders.append('Set-Cookie', csrfCookie);
+      return new Response(JSON.stringify({ success: true, authenticated: true }), {
+        status: 200,
+        headers: okHeaders,
+      });
+    }
+
+    if (request.method === 'POST' && path === '/api/admin/auth/logout') {
+      const reqOrigin = String(request.headers.get('Origin') || '').trim();
+      const sfs = String(request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
+      if ((reqOrigin && reqOrigin !== url.origin) || (sfs && sfs !== 'same-origin')) {
+        return new Response(JSON.stringify({ success: false, error: 'Origine non autorisée.' }), {
+          status: 403,
+          headers: adminJsonHeaders(url),
+        });
+      }
+      const outHeaders = new Headers(adminJsonHeaders(url));
+      for (const c of buildDashClearAuthCookies(url)) {
+        outHeaders.append('Set-Cookie', c);
+      }
+      return new Response(JSON.stringify({ success: true, authenticated: false }), {
+        status: 200,
+        headers: outHeaders,
+      });
+    }
+
+    if (request.method === 'POST' && path === '/api/admin/auth/set-credentials') {
+      const adminBlocked = await requireAdminRequestGuard(request, url, env);
+      if (adminBlocked) return adminBlocked;
+      if (!db) {
+        return new Response(JSON.stringify({ success: false, error: 'Base D1 indisponible.' }), {
+          status: 503,
+          headers: adminJsonHeaders(url),
+        });
+      }
+      const body = await request.json().catch(() => ({}));
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!email || !email.includes('@') || password.length < 10) {
+        return new Response(JSON.stringify({ success: false, error: 'Email valide et mot de passe (min. 10 caractères) requis.' }), {
+          status: 400,
+          headers: adminJsonHeaders(url),
+        });
+      }
+      await ensureAdminDashboardAuthTables(db);
+      const hash = await hashDashboardPbkdf2Password(password);
+      await safeRun(
+        db,
+        `INSERT INTO admin_dashboard_credentials (id, email, password_hash, updated_at)
+         VALUES ('primary', ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(id) DO UPDATE SET email = excluded.email, password_hash = excluded.password_hash, updated_at = CURRENT_TIMESTAMP`,
+        [email, hash]
+      );
+      return new Response(JSON.stringify({ success: true, email }), {
+        status: 200,
+        headers: adminJsonHeaders(url),
+      });
+    }
+
+    // Porte d'authentification obligatoire AVANT le chargement de la page HTML GET / (zéro donnée, zéro cookie CSRF sans session admin)
+    if (!path.startsWith('/api/')) {
+      const adminAuthed = await hasValidDashAdminSession(request, url, env);
+      if (!adminAuthed) {
+        let hasCustomCreds = false;
+        if (db) {
+          await ensureAdminDashboardAuthTables(db);
+          const credRow = await safeFirst(db, "SELECT id FROM admin_dashboard_credentials WHERE id = 'primary' LIMIT 1", [], null);
+          hasCustomCreds = Boolean(credRow && credRow.id);
+        }
+        const gateHeaders = new Headers({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'X-Frame-Options': 'DENY',
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer',
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+          'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+          'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none';",
+        });
+        return new Response(renderAdminLoginGateHtml(hasCustomCreds), {
+          status: 401,
+          headers: gateHeaders,
+        });
+      }
+    }
+
     // Si c'est un appel API et que D1 n'est pas lié, renvoyer une réponse explicite
     if (!db && path.startsWith('/api/')) {
       return new Response(
@@ -27286,8 +27743,8 @@ self.addEventListener('fetch', (event) => {
           error: "Liaison D1 introuvable. Assurez-vous d'avoir lié MON_D1_STUDYCLOUD ou DB dans les paramètres Cloudflare."
         }, null, 2),
         {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          status: 503,
+          headers: adminJsonHeaders(url)
         }
       );
     }
@@ -27299,28 +27756,16 @@ self.addEventListener('fetch', (event) => {
 
     try {
       // ----------------------------------------------------------------------
-      // PROXY SÉCURISÉ SERVEUR-À-SERVEUR VERS studycloud-worker
-      // Injecte X-Admin-Key uniquement côté serveur (jamais exposé au navigateur)
-      // et bloque tout appel cross-origin tiers.
+      // GARDE GLOBALE DEFAULT-DENY SUR TOUTES LES ROUTES /api/* DU WORKER ADMIN :
+      // Toutes les routes utilisateur/publiques ont été migrées vers studycloud-worker
+      // (`api-worker.dkd-technologies.com`). Seuls les assets publics statiques
+      // (`GET /api/storage/file/<prefixe-public>`) passent ici ; tout le reste exige
+      // une session administrateur authentifiée (`X-Admin-Key` ou `sc_dash_session` + `sc_dash_csrf`).
       // ----------------------------------------------------------------------
-      // Garde globale Default-Deny sur TOUTES les routes /api/* d'administration du Tableau de Bord :
-      // Seules les routes publiques en lecture seule ou authentifiées par JWT étudiant sont exemptées ;
-      // toutes les autres routes /api/* exigent X-Admin-Key OU (Same-Origin + cookie signé sc_dash_csrf).
-      const isPublicOrUserApiRoute =
-        (path === '/api/dashboard-version' && request.method === 'GET') ||
-        (path === '/api/ai/billing/config' && request.method === 'GET') ||
-        ((path === '/api/ai/user/credits' || path === '/api/ai/user/purchases') && request.method === 'GET') ||
-        (path === '/api/ai/user/deduct-credits' && request.method === 'POST') ||
-        (path === '/api/ai/file-perception' && ['GET', 'POST', 'DELETE'].includes(request.method)) ||
-        ((path === '/api/public/dkd-store' || path === '/api/dkd-store/data') && request.method === 'GET') ||
-        ((path === '/api/dkd-store/user-sites' || path === '/api/user-dashboard-sites') && ['GET', 'POST', 'DELETE'].includes(request.method)) ||
-        ((path === '/api/public/app-ai-config' || path === '/api/public/robot-rouge-config' || path === '/api/public/robot-rouge-models' || path === '/api/robot-rouge/models') && request.method === 'GET') ||
-        (path.startsWith('/api/storage/file/') && request.method === 'GET') ||
-        ((path === '/api/user/storage/upgrade-request' || path === '/api/user/storage/delete-history-item') && request.method === 'POST') ||
-        ((path === '/api/user/storage/upgrade-requests' || path === '/api/user/purchases-history' || path === '/api/user/subscriptions') && request.method === 'GET') ||
-        ((path === '/api/company-profile' || path === '/api/subscription-plans') && request.method === 'GET');
+      const isPublicStaticStorageAsset =
+        request.method === 'GET' && path.startsWith('/api/storage/file/');
 
-      if (path.startsWith('/api/') && !isPublicOrUserApiRoute) {
+      if (path.startsWith('/api/') && !isPublicStaticStorageAsset) {
         const adminBlocked = await requireAdminRequestGuard(request, url, env);
         if (adminBlocked) return adminBlocked;
       }
@@ -27427,15 +27872,10 @@ self.addEventListener('fetch', (event) => {
         if (!isPublicDashAsset) {
           const isAdminCtx = (await requireAdminRequestGuard(request, url, env)) === null;
           if (!isAdminCtx) {
-            const dashJwt = await verifyDashboardJwt(request, env);
-            const jwtUid = dashJwt && dashJwt.userId ? String(dashJwt.userId) : '';
-            const ownsReceiptOrFile = Boolean(jwtUid && (key.startsWith(`storage-receipts/${jwtUid}/`) || key.startsWith(`${jwtUid}/`)));
-            if (!ownsReceiptOrFile) {
-              return new Response(JSON.stringify({ success: false, error: 'Accès non autorisé à ce fichier privé' }), {
-                status: jwtUid ? 403 : 401,
-                headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-              });
-            }
+            return new Response(JSON.stringify({ success: false, error: 'Authentification administrateur requise pour accéder à ce fichier privé.' }), {
+              status: 401,
+              headers: adminJsonHeaders(url)
+            });
           }
         }
         if (bucket) {
@@ -29420,13 +29860,14 @@ self.addEventListener('fetch', (event) => {
 
         let verifiedRevenueXof = 0;
         const revRow = await safeFirst(db, `
-          SELECT COALESCE(SUM(amount), 0) AS total
+          SELECT COALESCE(SUM(CASE WHEN COALESCE(paid_amount, 0) > 0 THEN paid_amount ELSE COALESCE(expected_amount, 0) END), 0) AS total
           FROM payment_transactions
           WHERE LOWER(COALESCE(status, '')) IN ('success', 'paid', 'verified', 'completed')
             AND (
-              LOWER(COALESCE(plan_type, '')) IN ('app', 'app_subscription', 'app_feature', 'monetized_app')
-              OR COALESCE(plan_id, '') LIKE 'app_plan_%'
-              OR COALESCE(plan_id, '') LIKE 'sm_ad_%'
+              LOWER(COALESCE(product_type, '')) IN ('app', 'app_subscription', 'app_feature', 'monetized_app')
+              OR COALESCE(app_key, '') != ''
+              OR COALESCE(product_id, '') LIKE 'app_plan_%'
+              OR COALESCE(product_id, '') LIKE 'sm_ad_%'
             )
         `, []);
         if (revRow && revRow.total) {

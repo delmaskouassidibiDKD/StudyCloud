@@ -68,7 +68,7 @@ export function HomePageContent({ prompt }: HomeSearch) {
 
       try {
         // 1. Interroger le Tableau de Bord StudyCloud
-        const res = await fetch("https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config")
+        const res = await fetch("https://api-worker.dkd-technologies.com/api/public/robot-rouge-config")
           .catch(() => null);
 
         if (res && res.ok) {
