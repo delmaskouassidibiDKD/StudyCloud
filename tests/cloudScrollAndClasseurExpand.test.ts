@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ROOT = path.resolve(process.cwd());
+const readText = (relPath: string) => fs.readFileSync(path.join(ROOT, relPath), 'utf8');
+
+test('Page1FilesMenuView: Espace Cloud Home and every sub-menu have strictly isolated scroll containers', () => {
+  const src = readText('src/components/Page1FilesMenuView.tsx');
+
+  // Outer root container must NEVER use overflow-y-auto and must lock overscroll
+  assert.ok(src.includes('ref={pageRootRef}'), 'Page1FilesMenuView root must attach pageRootRef');
+  assert.ok(
+    src.includes('overflow-hidden overscroll-none text-stone-900'),
+    'Page1FilesMenuView root must always be overflow-hidden overscroll-none so scroll never leaks across menus'
+  );
+
+  // Home view must have its own keyed wrapper and isolated scroll body
+  assert.ok(
+    src.includes('key="espace-cloud-home"'),
+    'Espace Cloud Home must be mounted in its own keyed container'
+  );
+  assert.ok(
+    src.includes('ref={homeScrollRef} className="flex-1 min-h-0 w-full overflow-y-auto overscroll-y-contain'),
+    'Espace Cloud Home body must use an isolated overflow-y-auto overscroll-y-contain container'
+  );
+
+  // Scroll reset effect on active menu / subview / folder change
+  assert.ok(
+    src.includes('if (pageRootRef.current) pageRootRef.current.scrollTop = 0;'),
+    'Scroll reset effect must reset pageRootRef.scrollTop on navigation'
+  );
+  assert.ok(
+    src.includes('[activeDedicatedMenu, currentSubView?.id, opened3DFolder?.id]'),
+    'Scroll reset effect must depend on activeDedicatedMenu, currentSubView, and opened3DFolder'
+  );
+
+  // Every dedicated menu must be keyed independently
+  for (const key of [
+    'dedicated-audio',
+    'dedicated-documents',
+    'dedicated-videos',
+    'dedicated-images',
+    'dedicated-trash',
+    'dedicated-favorites',
+    'dedicated-apps',
+    'dedicated-cloud-storage',
+    'dedicated-downloads',
+    'dedicated-secure-folder',
+  ]) {
+    assert.ok(src.includes(`key="${key}"`), `Dedicated menu ${key} must have its own keyed wrapper`);
+  }
+
+  // Subview (Classeur) must have its own keyed overflow-hidden container
+  assert.ok(
+    src.includes("key={`subview-${currentSubView.id}-${opened3DFolder?.id || 'root'}`}"),
+    'currentSubView (Classeur) must be keyed independently so scroll resets per folder/subview'
+  );
+});
+
+test('Page1FilesMenuView: Classeur 3-level PDF/media expand never overlaps left sidebar at Level 1 and hides sidebar at Level 2', () => {
+  const src = readText('src/components/Page1FilesMenuView.tsx');
+
+  // Outer container reacts properly to all 3 viewerExpandLevel stages
+  assert.ok(
+    src.includes(": viewerExpandLevel >= 2\n          ? 'fixed inset-0 z-[60] w-screen h-screen'") ||
+      src.includes(": viewerExpandLevel >= 2\r\n          ? 'fixed inset-0 z-[60] w-screen h-screen'"),
+    'Level 2 must expand full screen above sidebar (z-[60])'
+  );
+  assert.ok(
+    src.includes(": viewerExpandLevel >= 1\n            ? 'fixed top-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-40'") ||
+      src.includes(": viewerExpandLevel >= 1\r\n            ? 'fixed top-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-40'"),
+    'Level 1 must expand to top-0 while remaining strictly right of desktop sidebar (md:left-64)'
+  );
+
+  // Inner document / note / video / image readers must NEVER trigger fixed inset-0 on Level 1 (isViewerMaximized)
+  assert.equal(
+    src.includes('(viewerExpandLevel >= 2 || isViewerMaximized)'),
+    false,
+    'renderDocumentReader and renderImageViewer must NOT use isViewerMaximized to force fixed inset-0 at Level 1'
+  );
+  assert.equal(
+    src.includes('Boolean(isViewerMaximized || viewerExpandLevel >= 2)'),
+    false,
+    'renderVideoPlayer must NOT use isViewerMaximized to force fixed inset-0 at Level 1'
+  );
+  assert.equal(
+    src.includes('(isViewerMaximized || viewerExpandLevel >= 2)'),
+    false,
+    'renderNoteWriterPage must NOT use isViewerMaximized to force fixed inset-0 at Level 1'
+  );
+});
+
+test('PDF native viewers use direct <iframe> (no <object type="application/pdf"> blocked by object-src none CSP)', () => {
+  for (const rel of [
+    'src/components/Page1FilesMenuView.tsx',
+    'src/components/DocumentsMenuView.tsx',
+    'src/components/FilesMenuView.tsx',
+    'src/components/MatiereMenuView.tsx',
+  ]) {
+    const src = readText(rel);
+    assert.equal(
+      /<object\b[^>]*application\/pdf/i.test(src) || /type="application\/pdf"/.test(src),
+      false,
+      `${rel} must not embed PDFs via <object type="application/pdf"> under CSP object-src 'none'`
+    );
+  }
+});

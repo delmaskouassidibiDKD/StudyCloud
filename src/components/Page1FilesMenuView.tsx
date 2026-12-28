@@ -369,13 +369,23 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
   const viewerExpandLevel = useViewerExpandLevel();
   const [viewerZoom, setViewerZoom] = useState(1);
   const [viewerRotation, setViewerRotation] = useState(0);
+  const pageRootRef = useRef<HTMLDivElement | null>(null);
+  const homeScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Nettoyage complet du super agrandissement au dmontage
+  // Nettoyage complet du super agrandissement au démontage
   useEffect(() => {
     return () => {
       resetViewerExpand();
     };
   }, []);
+
+  // Isolation stricte du défilement : chaque changement de menu / dossier réinitialise le scroll à 0
+  useEffect(() => {
+    try {
+      if (pageRootRef.current) pageRootRef.current.scrollTop = 0;
+      if (homeScrollRef.current) homeScrollRef.current.scrollTop = 0;
+    } catch {}
+  }, [activeDedicatedMenu, currentSubView?.id, opened3DFolder?.id]);
 
   const activeDocReaderTarget = selectedDocFile || selectedClasseurFile || selectedCollectionFile || (selectedDownloadFile as FileItem | null);
   useEffect(() => {
@@ -10632,8 +10642,8 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
   // 0. PAGE D'ÉCRITURE / BLOC-NOTES DÉDIÉE (ÉCRITURE DIRECTE, SANS BOUTON HORIZONTAL NI ZOOM)
   const renderNoteWriterPage = (file: FileItem) => {
     return (
-      <div className={`w-full h-full min-h-full flex-1 flex flex-col bg-[#04060A] text-white overflow-hidden select-text max-md:pb-16 ${(typeof window !== 'undefined' && window.innerWidth < 768 ? viewerExpandLevel >= 2 : (isViewerMaximized || viewerExpandLevel >= 2))
-        ? 'fixed inset-0 z-50 w-screen h-screen'
+      <div className={`w-full h-full min-h-0 flex-1 flex flex-col bg-[#04060A] text-white overflow-hidden select-text max-md:pb-16 ${viewerExpandLevel >= 2
+        ? 'fixed inset-0 z-[60] w-screen h-screen'
         : ''
         }`}>
         {/* Barre supérieure dédiée à la page d'écriture (SANS bouton horizontal/vertical, SANS zoom) */}
@@ -10808,8 +10818,8 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const nativePdfUrl = cleanPdfBase ? cleanPdfBase + '#toolbar=1&navpanes=0&view=FitH' : '';
 
     return (
-      <div className={`w-full h-full flex flex-col bg-[#04060A] text-white overflow-hidden select-none ${(viewerExpandLevel >= 2 || isViewerMaximized)
-        ? 'fixed inset-0 z-50 w-screen h-screen'
+      <div className={`w-full h-full min-h-0 flex-1 flex flex-col bg-[#04060A] text-white overflow-hidden select-none ${viewerExpandLevel >= 2
+        ? 'fixed inset-0 z-[60] w-screen h-screen'
         : 'max-md:pb-16'
         }`}>
         {/* Barre supérieure du lecteur document (Image 1) */}
@@ -11376,7 +11386,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
   // 3. LECTEUR VIDÉO DÉDIÉ (IMAGE 4)
   const renderVideoPlayer = (file: FileItem) => {
-    const isPlayerExpanded = Boolean(isViewerMaximized || viewerExpandLevel >= 2);
+    const isPlayerExpanded = viewerExpandLevel >= 2;
     const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
     const fallbackStreamUrl = file.id ? `${baseUrl}/api/cloud/stream/${encodeURIComponent(file.id)}` : '';
     const videoSrc = file.videoUrl || file.url || fallbackStreamUrl;
@@ -11504,8 +11514,8 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
   // 4. LECTEUR IMAGE DÉDIÉ (IMAGE 5)
   const renderImageViewer = (file: FileItem) => {
     return (
-      <div className={`w-full h-full flex flex-col bg-[#04060A] text-white overflow-hidden select-none ${(viewerExpandLevel >= 2 || isViewerMaximized)
-        ? 'fixed inset-0 z-50 w-screen h-screen'
+      <div className={`w-full h-full min-h-0 flex-1 flex flex-col bg-[#04060A] text-white overflow-hidden select-none ${viewerExpandLevel >= 2
+        ? 'fixed inset-0 z-[60] w-screen h-screen'
         : 'max-md:pb-16'
         }`}>
         {/* Barre supérieure du lecteur image (Image 5) */}
@@ -11696,12 +11706,17 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
   return (
     <div
+      ref={pageRootRef}
       onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
       onDragEnter={(e) => { e.preventDefault(); e.stopPropagation(); }}
       onDrop={handleGlobalDrop}
-      className={`animate-in fade-in duration-150 ${(selectedDocFile || selectedVideoFile || selectedImageFile || selectedAudioTrack || selectedDownloadFile || selectedClasseurFile || selectedCollectionFile || splitSelectedFile) ? 'max-md:bg-[#04060A] bg-[#F4F6F8] dark:bg-[#0C111D] overflow-hidden' : (activeDedicatedMenu === 'secure-folder' || activeDedicatedMenu === 'trash') ? 'max-md:bg-[#04060A] bg-[#F4F6F8] dark:bg-[#0C111D] overflow-hidden' : 'bg-[#F4F6F8] dark:bg-[#0C111D] overflow-y-auto'} text-stone-900 dark:text-slate-100 flex flex-col selection:bg-blue-600 selection:text-white ${isFullscreen
+      className={`animate-in fade-in duration-150 ${(selectedDocFile || selectedVideoFile || selectedImageFile || selectedAudioTrack || selectedDownloadFile || selectedClasseurFile || selectedCollectionFile || splitSelectedFile) ? 'max-md:bg-[#04060A] bg-[#F4F6F8] dark:bg-[#0C111D]' : 'bg-[#F4F6F8] dark:bg-[#0C111D]'} overflow-hidden overscroll-none text-stone-900 dark:text-slate-100 flex flex-col selection:bg-blue-600 selection:text-white ${isFullscreen
         ? 'fixed inset-0 z-[1000] w-screen h-screen'
-        : 'fixed top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-30'
+        : viewerExpandLevel >= 2
+          ? 'fixed inset-0 z-[60] w-screen h-screen'
+          : viewerExpandLevel >= 1
+            ? 'fixed top-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-40'
+            : 'fixed top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-30'
         }`}>
       {/* Toast Notification universel en haut au milieu */}
       {toastMessage && (
@@ -11776,88 +11791,109 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       {/* MENUS 100% INDÉPENDANTS AVEC LEUR PROPRE CODE ET FICHIER DÉDIÉ            */}
       {/* ========================================================================= */}
       {activeDedicatedMenu === 'audio' ? (
-        <AudioMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-          onOpenStudySpace={onOpenStudySpace}
-          onOpenCreateShareLink={onOpenCreateShareLink}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
-        />
+        <div key="dedicated-audio" className="w-full h-full min-h-0 flex-1 flex flex-col overflow-hidden overscroll-none">
+          <AudioMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+            onOpenStudySpace={onOpenStudySpace}
+            onOpenCreateShareLink={onOpenCreateShareLink}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
+          />
+        </div>
       ) : activeDedicatedMenu === 'documents' ? (
-        <DocumentsMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-          onOpenStudySpace={onOpenStudySpace}
-          onOpenCreateShareLink={onOpenCreateShareLink}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
-        />
+        <div key="dedicated-documents" className="w-full h-full min-h-0 flex-1 flex flex-col overflow-hidden overscroll-none">
+          <DocumentsMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+            onOpenStudySpace={onOpenStudySpace}
+            onOpenCreateShareLink={onOpenCreateShareLink}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
+          />
+        </div>
       ) : activeDedicatedMenu === 'videos' ? (
-        <VideosMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-          onOpenStudySpace={onOpenStudySpace}
-          onOpenCreateShareLink={onOpenCreateShareLink}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
-        />
+        <div key="dedicated-videos" className="w-full h-full min-h-0 flex-1 flex flex-col overflow-hidden overscroll-none">
+          <VideosMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+            onOpenStudySpace={onOpenStudySpace}
+            onOpenCreateShareLink={onOpenCreateShareLink}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
+          />
+        </div>
       ) : activeDedicatedMenu === 'images' ? (
-        <ImagesMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-          onOpenStudySpace={onOpenStudySpace}
-          onOpenCreateShareLink={onOpenCreateShareLink}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
-        />
+        <div key="dedicated-images" className="w-full h-full min-h-0 flex-1 flex flex-col overflow-hidden overscroll-none">
+          <ImagesMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+            onOpenStudySpace={onOpenStudySpace}
+            onOpenCreateShareLink={onOpenCreateShareLink}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
+          />
+        </div>
       ) : activeDedicatedMenu === 'trash' ? (
-        <TrashMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
-        />
+        <div key="dedicated-trash" className="w-full h-full min-h-0 flex-1 flex flex-col overflow-hidden overscroll-none">
+          <TrashMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
+          />
+        </div>
       ) : activeDedicatedMenu === 'favorites' ? (
-        <FavoritesMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-          onOpenStudySpace={onOpenStudySpace}
-          onOpenCreateShareLink={onOpenCreateShareLink}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
-        />
+        <div key="dedicated-favorites" className={`w-full h-full min-h-0 flex-1 flex flex-col ${viewerExpandLevel >= 1 ? 'overflow-hidden' : 'overflow-y-auto overscroll-y-contain'}`}>
+          <FavoritesMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+            onOpenStudySpace={onOpenStudySpace}
+            onOpenCreateShareLink={onOpenCreateShareLink}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
+          />
+        </div>
       ) : activeDedicatedMenu === 'apps' ? (
-        <AppsMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-        />
+        <div key="dedicated-apps" className="w-full h-full min-h-0 flex-1 flex flex-col overflow-y-auto overscroll-y-contain">
+          <AppsMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+          />
+        </div>
       ) : activeDedicatedMenu === 'cloud-storage' ? (
-        <CloudSpaceMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-          onNavigateToCategory={(cat) => {
-            if (cat === 'classeur') {
-              setActiveDedicatedMenu(null);
-              handleOpenSubMenu('classeur', 'classeur', 'Classeur', FolderArchive, 'text-orange-400');
-            } else {
-              setActiveDedicatedMenu(cat);
-            }
-          }}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
-        />
+        <div key="dedicated-cloud-storage" className={`w-full h-full min-h-0 flex-1 flex flex-col ${viewerExpandLevel >= 1 ? 'overflow-hidden' : 'overflow-y-auto overscroll-y-contain'}`}>
+          <CloudSpaceMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+            onNavigateToCategory={(cat) => {
+              resetViewerExpand();
+              if (cat === 'classeur') {
+                setActiveDedicatedMenu(null);
+                handleOpenSubMenu('classeur', 'classeur', 'Classeur', FolderArchive, 'text-orange-400');
+              } else {
+                setActiveDedicatedMenu(cat);
+              }
+            }}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
+          />
+        </div>
       ) : activeDedicatedMenu === 'downloads' ? (
-        <DownloadsMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-          onOpenStudySpace={onOpenStudySpace}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
-        />
+        <div key="dedicated-downloads" className={`w-full h-full min-h-0 flex-1 flex flex-col ${viewerExpandLevel >= 1 ? 'overflow-hidden' : 'overflow-y-auto overscroll-y-contain'}`}>
+          <DownloadsMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+            onOpenStudySpace={onOpenStudySpace}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
+          />
+        </div>
       ) : activeDedicatedMenu === 'secure-folder' ? (
-        <SecureFolderMenuView
-          onBack={() => setActiveDedicatedMenu(null)}
-          onOpenStudySpace={onOpenStudySpace}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
-        />
+        <div key="dedicated-secure-folder" className={`w-full h-full min-h-0 flex-1 flex flex-col ${viewerExpandLevel >= 1 ? 'overflow-hidden' : 'overflow-y-auto overscroll-y-contain'}`}>
+          <SecureFolderMenuView
+            onBack={() => { resetViewerExpand(); setActiveDedicatedMenu(null); }}
+            onOpenStudySpace={onOpenStudySpace}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen(!isFullscreen)}
+          />
+        </div>
       ) : currentSubView ? (
-        <div className={`flex-1 flex flex-col w-full animate-in fade-in duration-200 ${(selectedDocFile || selectedVideoFile || selectedImageFile || selectedAudioTrack || selectedDownloadFile || selectedClasseurFile || selectedCollectionFile || splitSelectedFile) ? 'h-full flex-1 overflow-hidden max-md:bg-[#04060A] overscroll-none' : 'min-h-screen'}`}>
+        <div key={`subview-${currentSubView.id}-${opened3DFolder?.id || 'root'}`} className={`flex-1 min-h-0 h-full flex flex-col w-full overflow-hidden overscroll-none animate-in fade-in duration-200 ${(selectedDocFile || selectedVideoFile || selectedImageFile || selectedAudioTrack || selectedDownloadFile || selectedClasseurFile || selectedCollectionFile || splitSelectedFile) ? 'max-md:bg-[#04060A]' : ''}`}>
 
           {/* EN-TÊTE DU SOUS-MENU */}
-          <div className={`sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 ${CLOUD_CARD.headerBorder} shadow-xs ${isViewerMaximized ? 'hidden' : ((selectedDocFile || selectedVideoFile || selectedImageFile || selectedAudioTrack || selectedDownloadFile || selectedClasseurFile || selectedCollectionFile || splitSelectedFile) ? 'hidden md:block' : '')
+          <div className={`shrink-0 sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 ${CLOUD_CARD.headerBorder} shadow-xs ${(isViewerMaximized || viewerExpandLevel >= 1) ? 'hidden' : ((selectedDocFile || selectedVideoFile || selectedImageFile || selectedAudioTrack || selectedDownloadFile || selectedClasseurFile || selectedCollectionFile || splitSelectedFile) ? 'hidden md:block' : '')
             }`}>
             {(opened3DFolder && !isCloudView) ? (
               /* EN-TÊTE DU DOSSIER 3D OUVERT (Conforme à la demande : bande blanche, boutons noirs et champ en noir) */
@@ -12400,7 +12436,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
           {/* 1. MENU DOCUMENTS : LAYOUT ET LECTEUR DOCUMENT DÉDIÉ (IMAGE 1) */}
           {(currentSubView?.id === 'studycloud-category-documents' || (isCloudView && cloudActiveTab === 'documents')) && (
-            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedDocFile ? 'max-md:bg-[#04060A]' : ''} min-h-[calc(100vh-120px)]`}>
+            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedDocFile ? 'max-md:bg-[#04060A]' : ''} h-full min-h-0`}>
               {/* PANNEAU DE GAUCHE : LISTE DES DOCUMENTS */}
               <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${(isViewerMaximized || viewerExpandLevel >= 1)
                 ? 'hidden'
@@ -12459,7 +12495,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               {/* PANNEAU DE DROITE : LECTEUR DOCUMENT INDÉPENDANT (IMAGE 1) */}
               {selectedDocFile && (
                 <div className={`animate-in fade-in duration-150 flex flex-col bg-[#04060A] ${viewerExpandLevel >= 2
-                  ? 'fixed inset-0 z-50 w-screen h-screen'
+                  ? 'fixed inset-0 z-[60] w-screen h-screen'
                   : (isViewerMaximized || viewerExpandLevel >= 1)
                     ? 'w-full flex-1 h-full min-h-0'
                     : 'w-full flex-1 h-full md:w-7/12 lg:w-7/12 xl:w-7/12 border-0 md:border-l border-white/10'
@@ -12712,13 +12748,13 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
               {/* PANNEAU DE DROITE : LECTEUR AUDIO INDÉPENDANT (IMAGE 2 & IMAGE 3) */}
               {selectedAudioTrack ? (
-                <div className={`animate-in fade-in duration-150 ${
-                  (viewerExpandLevel >= 2 || isViewerMaximized)
-                    ? 'fixed inset-0 z-50 w-screen h-screen'
-                    : isMobilePlayerOpen
+                <div className={`animate-in fade-in duration-150 flex-col bg-[#090D1A] ${
+                  viewerExpandLevel >= 2
+                    ? 'fixed inset-0 z-[60] w-screen h-screen flex'
+                    : (isViewerMaximized || viewerExpandLevel >= 1)
                       ? 'flex w-full flex-1 h-full min-h-0'
-                      : 'hidden md:flex'
-                  } md:w-7/12 lg:w-7/12 xl:w-7/12 flex-col bg-[#090D1A] border-0 md:border-l border-white/10`}>
+                      : `${isMobilePlayerOpen ? 'flex w-full flex-1 h-full min-h-0' : 'hidden md:flex'} md:w-7/12 lg:w-7/12 xl:w-7/12 border-0 md:border-l border-white/10`
+                  }`}>
                   {renderAudioPlayer(selectedAudioTrack)}
                 </div>
               ) : (
@@ -12731,7 +12767,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
           {/* 3. MENU VIDÉOS : LAYOUT ET LECTEUR VIDÉO DÉDIÉ (IMAGE 4) */}
           {(currentSubView?.id === 'studycloud-category-videos' || (isCloudView && cloudActiveTab === 'videos')) && (
-            <div className="flex-1 flex flex-col md:flex-row w-full overflow-hidden relative min-h-[calc(100vh-120px)]">
+            <div className="flex-1 flex flex-col md:flex-row w-full overflow-hidden relative h-full min-h-0">
               {/* PANNEAU DE GAUCHE : LISTE DES VIDÉOS */}
               <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${isViewerMaximized
                 ? 'hidden'
@@ -12789,7 +12825,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               {/* PANNEAU DE DROITE : LECTEUR VIDÉO INDÉPENDANT (IMAGE 4) */}
               {selectedVideoFile && (
                 <div className={`flex flex-col bg-[#04060A] ${viewerExpandLevel >= 2
-                  ? 'fixed inset-0 z-50 w-screen h-screen'
+                  ? 'fixed inset-0 z-[60] w-screen h-screen'
                   : (isViewerMaximized || viewerExpandLevel >= 1)
                     ? 'w-full flex-1 h-full min-h-0'
                     : 'w-full flex-1 h-full md:w-7/12 lg:w-7/12 xl:w-7/12 border-0 md:border-l border-white/10'
@@ -12802,7 +12838,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
           {/* 4. MENU IMAGES : LAYOUT ET LECTEUR IMAGE DÉDIÉ (IMAGE 5) */}
           {(currentSubView?.id === 'studycloud-category-images' || (isCloudView && cloudActiveTab === 'images')) && (
-            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedImageFile ? 'max-md:bg-[#04060A]' : ''} min-h-[calc(100vh-120px)]`}>
+            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedImageFile ? 'max-md:bg-[#04060A]' : ''} h-full min-h-0`}>
               {/* PANNEAU DE GAUCHE : LISTE DES IMAGES */}
               <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${(isViewerMaximized || viewerExpandLevel >= 1)
                 ? 'hidden'
@@ -12860,7 +12896,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               {/* PANNEAU DE DROITE : LECTEUR IMAGE INDÉPENDANT (IMAGE 5) */}
               {selectedImageFile && (
                 <div className={`animate-in fade-in duration-150 flex flex-col bg-[#04060A] ${viewerExpandLevel >= 2
-                  ? 'fixed inset-0 z-50 w-screen h-screen'
+                  ? 'fixed inset-0 z-[60] w-screen h-screen'
                   : (isViewerMaximized || viewerExpandLevel >= 1)
                     ? 'w-full flex-1 h-full min-h-0'
                     : 'w-full flex-1 h-full md:w-7/12 lg:w-7/12 xl:w-7/12 border-0 md:border-l border-white/10'
@@ -12873,7 +12909,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
           {/* 5. MENU TÉLÉCHARGEMENTS : LAYOUT ET LECTEUR INDÉPENDANT */}
           {(currentSubView?.id === 'studycloud-category-downloads' || (isCloudView && cloudActiveTab === 'downloads')) && (
-            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedDownloadFile ? 'max-md:bg-[#04060A]' : ''} min-h-[calc(100vh-120px)]`}>
+            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedDownloadFile ? 'max-md:bg-[#04060A]' : ''} h-full min-h-0`}>
               {/* PANNEAU DE GAUCHE : LISTE DES TÉLÉCHARGEMENTS */}
               <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${(isViewerMaximized || viewerExpandLevel >= 1)
                 ? 'hidden'
@@ -12985,7 +13021,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               {/* PANNEAU DE DROITE : LECTEUR INDÉPENDANT */}
               {selectedDownloadFile && (
                 <div className={`animate-in fade-in duration-150 flex flex-col bg-[#04060A] ${viewerExpandLevel >= 2
-                  ? 'fixed inset-0 z-50 w-screen h-screen'
+                  ? 'fixed inset-0 z-[60] w-screen h-screen'
                   : (isViewerMaximized || viewerExpandLevel >= 1)
                     ? 'w-full flex-1 h-full min-h-0'
                     : 'w-full flex-1 h-full md:w-7/12 lg:w-7/12 xl:w-7/12 border-0 md:border-l border-white/10'
@@ -12998,9 +13034,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
           {/* 6. CLASSEUR : DOSSIERS 3D ET FICHIERS DU DOSSIER OUVERT */}
           {(currentSubView?.id === 'studycloud-classeur-classeur' || currentSubView?.id?.startsWith('studycloud-classeur-') || (isCloudView && cloudActiveTab === 'classeur')) && (
-            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${(opened3DFolder && selectedClasseurFile) ? 'h-full min-h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-120px)]'}`}>
+            <div className={`flex-1 min-h-0 h-full flex flex-col md:flex-row w-full overflow-hidden relative ${(opened3DFolder && selectedClasseurFile) ? 'max-md:bg-[#04060A] overscroll-none' : ''}`}>
               {/* PANNEAU DE GAUCHE : ARBORESCENCE & FICHIERS */}
-              <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${(isViewerMaximized || viewerExpandLevel >= 1)
+              <div className={`flex-1 min-h-0 h-full overflow-y-auto overscroll-y-contain px-3 sm:px-5 py-3 sm:py-4 pb-28 sm:pb-32 ${(isViewerMaximized || viewerExpandLevel >= 1)
                 ? 'hidden'
                 : opened3DFolder && selectedClasseurFile
                   ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-300/80 dark:border-slate-800/80'
@@ -13333,7 +13369,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               {/* PANNEAU DE DROITE : LECTEUR LORSQU'UN FICHIER DU DOSSIER EST OUVERT */}
               {opened3DFolder && selectedClasseurFile && (
                 <div className={`animate-in fade-in duration-150 flex flex-col bg-[#04060A] ${viewerExpandLevel >= 2
-                  ? 'fixed inset-0 z-50 w-screen h-screen'
+                  ? 'fixed inset-0 z-[60] w-screen h-screen'
                   : (isViewerMaximized || viewerExpandLevel >= 1)
                     ? 'w-full flex-1 h-full min-h-full min-h-0'
                     : 'w-full flex-1 h-full min-h-full min-h-0 md:w-7/12 lg:w-7/12 xl:w-7/12 border-0 md:border-l border-white/10'
@@ -13363,7 +13399,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
           {/* 8. DOSSIER SÉCURISÉ */}
           {(currentSubView?.id === 'studycloud-collection-secure-folder' || (isCloudView && cloudActiveTab === 'secure-folder')) && (
-            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedCollectionFile ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-120px)]'}`}>
+            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedCollectionFile ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'h-full min-h-0'}`}>
               <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${isViewerMaximized
                 ? 'hidden'
                 : selectedCollectionFile
@@ -13418,7 +13454,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               </div>
               {selectedCollectionFile && (
                 <div className={`animate-in fade-in duration-150 flex flex-col bg-[#04060A] ${viewerExpandLevel >= 2
-                  ? 'fixed inset-0 z-50 w-screen h-screen'
+                  ? 'fixed inset-0 z-[60] w-screen h-screen'
                   : (isViewerMaximized || viewerExpandLevel >= 1)
                     ? 'w-full flex-1 h-full min-h-full min-h-0'
                     : 'w-full flex-1 h-full min-h-full min-h-0 md:w-7/12 lg:w-7/12 xl:w-7/12 border-0 md:border-l border-white/10'
@@ -13431,7 +13467,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
           {/* 9. FAVORIS */}
           {(currentSubView?.id === 'studycloud-collection-favorites' || (isCloudView && cloudActiveTab === 'favorites')) && (
-            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedCollectionFile ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-120px)]'}`}>
+            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedCollectionFile ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'h-full min-h-0'}`}>
               <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${(isViewerMaximized || viewerExpandLevel >= 1)
                 ? 'hidden'
                 : selectedCollectionFile
@@ -13504,7 +13540,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               </div>
               {selectedCollectionFile && (
                 <div className={`animate-in fade-in duration-150 flex flex-col bg-[#04060A] ${viewerExpandLevel >= 2
-                  ? 'fixed inset-0 z-50 w-screen h-screen'
+                  ? 'fixed inset-0 z-[60] w-screen h-screen'
                   : (isViewerMaximized || viewerExpandLevel >= 1)
                     ? 'w-full flex-1 h-full min-h-full min-h-0'
                     : 'w-full flex-1 h-full min-h-full min-h-0 md:w-7/12 lg:w-7/12 xl:w-7/12 border-0 md:border-l border-white/10'
@@ -13517,7 +13553,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
           {/* 10. CORBEILLE */}
           {(currentSubView?.id === 'studycloud-collection-trash' || (isCloudView && cloudActiveTab === 'trash')) && (
-            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedCollectionFile ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-120px)]'}`}>
+            <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedCollectionFile ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'h-full min-h-0'}`}>
               <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${(isViewerMaximized || viewerExpandLevel >= 1)
                 ? 'hidden'
                 : selectedCollectionFile
@@ -13612,7 +13648,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               </div>
               {selectedCollectionFile && (
                 <div className={`animate-in fade-in duration-150 flex flex-col bg-[#04060A] ${viewerExpandLevel >= 2
-                  ? 'fixed inset-0 z-50 w-screen h-screen'
+                  ? 'fixed inset-0 z-[60] w-screen h-screen'
                   : (isViewerMaximized || viewerExpandLevel >= 1)
                     ? 'w-full flex-1 h-full min-h-full min-h-0'
                     : 'w-full flex-1 h-full min-h-full min-h-0 md:w-7/12 lg:w-7/12 xl:w-7/12 border-0 md:border-l border-white/10'
@@ -13627,9 +13663,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         /* ========================================================================= */
         /* VUE PRINCIPALE DIRECTE : GESTIONNAIRE STUDYCLOUD SANS LES DEUX BOUTONS    */
         /* ========================================================================= */
-        <>
+        <div key="espace-cloud-home" className="w-full h-full min-h-0 flex-1 flex flex-col overflow-hidden overscroll-none">
           {/* EN-TÊTE FIXE / STICKY : Barre de recherche pilule AU MILIEU */}
-          <div className={`sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-3 sm:px-6 md:px-10 lg:px-12 pt-2.5 pb-2.5 ${CLOUD_CARD.headerBorder} shadow-xs`}>
+          <div className={`shrink-0 sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-3 sm:px-6 md:px-10 lg:px-12 pt-2.5 pb-2.5 ${CLOUD_CARD.headerBorder} shadow-xs`}>
             <div className="w-full flex items-center justify-between gap-2 sm:gap-4">
 
               {/* GAUCHE : Bouton Retour rapide vers l'accueil (ferme aussi la recherche en cours) */}
@@ -13792,8 +13828,8 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
             </div>
           </div>
 
-          {/* CORPS PRINCIPAL DIRECT : RECHERCHE GLOBALE OU MENUS STUDYCLOUD */}
-          <div className="flex-1 w-full px-3 sm:px-6 md:px-10 lg:px-12 py-3 sm:py-4 pb-48 sm:pb-64 space-y-4 sm:space-y-5">
+          {/* CORPS PRINCIPAL DIRECT : RECHERCHE GLOBALE OU MENUS STUDYCLOUD (SCROLL ISOLÉ) */}
+          <div ref={homeScrollRef} className="flex-1 min-h-0 w-full overflow-y-auto overscroll-y-contain px-3 sm:px-6 md:px-10 lg:px-12 py-3 sm:py-4 pb-16 md:pb-8 space-y-4 sm:space-y-5">
             {searchQuery.trim() !== '' ? (
               /* ========================================================================= */
               /* VUE RÉSULTATS DE RECHERCHE GLOBALE : REMPLACE LES MENUS                   */
@@ -14264,7 +14300,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
             )}
 
           </div>
-        </>
+        </div>
       )}
 
       {/* Modal de changement de code PIN (Image 2) */}

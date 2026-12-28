@@ -966,21 +966,13 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
                   />
                 ) : !isMobileScreen && nativePdfUrl ? (
                   <div className="w-full h-full flex-1 flex flex-col items-center overflow-hidden bg-stone-100 dark:bg-stone-900">
-                    <object
-                      key={`pdf-native-${file.id || cleanPdfBase}`}
-                      data={nativePdfUrl}
-                      type="application/pdf"
-                      className="w-full h-full border-0 block flex-1"
+                    <iframe
+                      key={`iframe-pdf-native-${file.id || cleanPdfBase}`}
+                      src={nativePdfUrl}
+                      title={file.name || 'Document PDF'}
+                      className="w-full h-full border-0 block flex-1 bg-white"
                       style={{ width: '100%', height: '100%' }}
-                    >
-                      <iframe
-                        key={`iframe-pdf-native-${file.id || cleanPdfBase}`}
-                        src={nativePdfUrl}
-                        title={file.name || 'Document PDF'}
-                        className="w-full h-full border-0 block flex-1"
-                        style={{ width: '100%', height: '100%' }}
-                      />
-                    </object>
+                    />
                   </div>
                 ) : (
                   <PdfHorizontalViewer
