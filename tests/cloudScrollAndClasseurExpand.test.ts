@@ -114,3 +114,19 @@ test('PDF native viewers use direct <iframe> (no <object type="application/pdf">
     );
   }
 });
+
+test('DkdStoreView: desktop detail & catalogue views use fixed viewport bounds so vertical scroll works on desktop and mobile', () => {
+  const src = readText('src/components/DkdStoreView.tsx');
+  assert.ok(
+    src.includes("fixed top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-30"),
+    'DkdStoreView root must use fixed viewport bounds instead of flex-1 inside md:h-auto'
+  );
+  assert.ok(
+    src.includes("fixed top-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-40"),
+    'DkdStoreView Level 1 must stay right of desktop sidebar (md:left-64)'
+  );
+  assert.ok(
+    src.includes('flex-1 min-h-0 h-full w-full overflow-y-auto overscroll-y-contain touch-pan-y px-2.5 sm:px-6'),
+    'DkdStoreView detail page must have a bounded overflow-y-auto container'
+  );
+});

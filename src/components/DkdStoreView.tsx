@@ -620,11 +620,11 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
           radial-gradient(ellipse 90% 50% at 50% 0%, rgba(185, 135, 145, 0.16), transparent 65%)
         `
       }}
-      className={`w-full flex-1 flex flex-col text-slate-100 transition-colors duration-300 overflow-hidden ${viewerExpandLevel >= 2
-          ? 'fixed inset-0 z-50 w-screen h-screen min-h-screen'
+      className={`flex flex-col text-slate-100 transition-colors duration-300 overflow-hidden overscroll-none ${viewerExpandLevel >= 2
+          ? 'fixed inset-0 z-[60] w-screen h-screen'
           : viewerExpandLevel === 1
-            ? 'relative w-full h-dvh min-h-dvh'
-            : 'relative w-full h-[calc(100dvh-var(--sc-header-h)-var(--sc-bottom-nav-h))] md:h-[calc(100dvh-var(--sc-header-h))]'
+            ? 'fixed top-0 bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-40'
+            : 'fixed top-[var(--sc-header-h)] bottom-[var(--sc-bottom-nav-h)] md:bottom-0 left-0 md:left-64 right-0 z-30'
         }`}
     >
       {/* ====================================================================== */}
@@ -893,7 +893,7 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
           return (
             <div
               ref={detailScrollRef}
-              className="flex-1 w-full overflow-y-auto px-2.5 sm:px-6 py-4 sm:py-6 pb-24 md:pb-10 relative min-h-0 bg-transparent"
+              className="flex-1 min-h-0 h-full w-full overflow-y-auto overscroll-y-contain touch-pan-y px-2.5 sm:px-6 py-4 sm:py-6 pb-24 md:pb-12 relative bg-transparent"
             >
               <div className="w-full space-y-6 pb-12">
 
@@ -1289,7 +1289,7 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
       ) : (
         /* 3. MODE CATALOGUE DKD STORE (Catégories D1 en haut à gauche, Sites)  */
         /* ==================================================================== */
-        <div className="flex-1 w-full overflow-y-auto px-3 sm:px-5 md:px-6 py-2.5 sm:py-3.5 pb-24 md:pb-8 relative min-h-0 flex flex-col items-start justify-start">
+        <div className="flex-1 min-h-0 h-full w-full overflow-y-auto overscroll-y-contain touch-pan-y px-3 sm:px-5 md:px-6 py-2.5 sm:py-3.5 pb-24 md:pb-8 relative flex flex-col items-start justify-start">
           <div className="w-full flex flex-col items-start space-y-3 sm:space-y-3.5">
 
             {/* 3.1 BARRE HORIZONTALE DES CATÉGORIES (Commence en haut à gauche sous l'en-tête) */}
