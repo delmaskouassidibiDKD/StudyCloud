@@ -89,6 +89,7 @@ import {
   MAX_QCM_VF_QUESTIONS,
   type ProgressiveSelectionResult,
 } from "./creations/progressiveCoverage";
+import { purgeConversationEphemeralData } from "./creations/conversationCleanup";
 import type { CreationResult, CreationType } from "./creations/types";
 import {
   classifyChatConciseness,
@@ -6338,34 +6339,32 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         if (!authCheck.ok) return authCheck.response;
         const userId = authCheck.userId;
         if (db) {
-          const ownerRow: any = await db.prepare("SELECT user_id, LENGTH(COALESCE(title, '')) AS tLen FROM conversations WHERE id = ? LIMIT 1").bind(id).first().catch(() => null);
-          if (!ownerRow) {
+          const cleanup = await purgeConversationEphemeralData({
+            db,
+            bucket: getR2Bucket(),
+            conversationId: id,
+            userId,
+          });
+          if (!cleanup.found) {
             return new Response(JSON.stringify({ success: true, message: "Conversation déjà supprimée ou introuvable" }), {
               status: 200,
               headers: { "Content-Type": "application/json", ...corsHeaders },
             });
           }
-          if (!ownerRow.user_id || String(ownerRow.user_id) !== userId) {
+          if (!cleanup.authorized) {
             return new Response(JSON.stringify({ success: false, error: "Non autorisé à supprimer cette conversation." }), {
               status: 403,
               headers: { "Content-Type": "application/json", ...corsHeaders },
             });
           }
-          const [msgBytesRow, creaBytesRow]: any[] = await Promise.all([
-            db.prepare("SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(metadata, ''))), 0) AS bytes FROM messages WHERE conversation_id = ?").bind(id).first().catch(() => ({ cnt: 0, bytes: 0 })),
-            db.prepare("SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(title, ''))), 0) AS bytes FROM ai_creations WHERE conversation_id = ?").bind(id).first().catch(() => ({ cnt: 0, bytes: 0 })),
-          ]);
-          const freedBytes =
-            Number(ownerRow?.tLen || 0) + 160 +
-            Number(msgBytesRow?.bytes || 0) + Number(msgBytesRow?.cnt || 0) * 160 +
-            Number(creaBytesRow?.bytes || 0) + Number(creaBytesRow?.cnt || 0) * 160;
-          await Promise.all([
-            db.prepare("DELETE FROM messages WHERE conversation_id = ?").bind(id).run().catch(() => { }),
-            db.prepare("DELETE FROM ai_creations WHERE conversation_id = ?").bind(id).run().catch(() => { }),
-            db.prepare("DELETE FROM conversations WHERE id = ? AND user_id = ?").bind(id, userId).run().catch(() => { }),
-            deleteAllSessionDocumentsForConversation(db, getR2Bucket(), id, userId).catch(() => { }),
-          ]);
-          if (freedBytes > 0) await bumpUserD1StorageDelta(db, userId, -freedBytes);
+          return new Response(JSON.stringify({
+            success: true,
+            message: "Conversation et données d'analyse supprimées avec succès (créations sauvegardées et fichiers originaux conservés)",
+            cleanup,
+          }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
         }
 
         return new Response(JSON.stringify({

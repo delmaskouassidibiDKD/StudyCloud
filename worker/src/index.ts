@@ -7075,6 +7075,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       creationVisualAssetsStats,
       convDocsStats,
       aiIngestionStats,
+      aiCoverageStats,
       dkdStudioStorage,
       teacherStorage,
       studyMarketStorage,
@@ -7186,6 +7187,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
         WHERE user_id = ?
       `).bind(userId, userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(doc_name, '')) + LENGTH(COALESCE(vision_ocr_text, '')) + LENGTH(COALESCE(blueprint_json, ''))), 0) as textBytes FROM ai_document_ingestions WHERE owner_user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(doc_name, '')) + LENGTH(COALESCE(covered_parts_json, '')) + LENGTH(COALESCE(used_styles_json, '')) + LENGTH(COALESCE(covered_concepts_json, ''))), 0) as textBytes FROM ai_document_section_coverage WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       // 10c. DKD Studio (R2 workspaces + binaires images + conversations IA + sites publiés + D1 index & agent jobs)
       computeDkdStudioStorageUsage(db, userId, rawEnv),
 
@@ -7264,7 +7266,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) +
                              Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) +
                              Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) +
-                             Number(creationVisualAssetsStats?.textBytes || 0) + Number(convDocsStats?.textBytes || 0) + Number(aiIngestionStats?.textBytes || 0) +
+                             Number(creationVisualAssetsStats?.textBytes || 0) + Number(convDocsStats?.textBytes || 0) + Number(aiIngestionStats?.textBytes || 0) + Number(aiCoverageStats?.textBytes || 0) +
                              Number(dkdStudioStorage?.d1TextBytes || 0) +
                              Number(teacherStorage?.d1TextBytes || 0) +
                              Number(studyMarketStorage?.d1TextBytes || 0) +
@@ -7288,7 +7290,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) +
                         Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) +
                         Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) +
-                        Number(convDocsStats?.cnt || 0) + Number(aiIngestionStats?.cnt || 0) +
+                        Number(convDocsStats?.cnt || 0) + Number(aiIngestionStats?.cnt || 0) + Number(aiCoverageStats?.cnt || 0) +
                         Number(dkdStudioStorage?.d1RowsCount || 0) +
                         Number(teacherStorage?.d1RowsCount || 0) +
                         Number(studyMarketStorage?.d1RowsCount || 0) +
@@ -7316,7 +7318,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       Number(studyImportedStats?.textBytes || 0) +
       Number(creationVisualAssetsStats?.textBytes || 0) +
       Number(convDocsStats?.textBytes || 0) +
-      Number(aiIngestionStats?.textBytes || 0);
+      Number(aiIngestionStats?.textBytes || 0) +
+      Number(aiCoverageStats?.textBytes || 0);
     const creationD1RowsCount =
       Number(aiContentStats?.cnt || 0) +
       Number(aiConvStats?.cnt || 0) +
@@ -7329,7 +7332,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       Number(studyImportedStats?.cnt || 0) +
       Number(creationVisualAssetsStats?.cnt || 0) +
       Number(convDocsStats?.cnt || 0) +
-      Number(aiIngestionStats?.cnt || 0);
+      Number(aiIngestionStats?.cnt || 0) +
+      Number(aiCoverageStats?.cnt || 0);
     const creationD1EstimatedBytes = creationD1RowsCount > 0 ? creationD1TextBytes + (creationD1RowsCount * 160) : 0;
     const creationStudioStorage = {
       r2FilesCount: creationR2FilesCount,
@@ -7482,6 +7486,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
         ai_reactions: { count: Number(aiReactionStats?.cnt || 0), bytes: Number(aiReactionStats?.textBytes || 0) },
         conversation_documents: { count: Number(convDocsStats?.cnt || 0), bytes: Number(convDocsStats?.textBytes || 0), r2Bytes: Number(convDocsStats?.r2Bytes || 0) },
         ai_document_ingestions: { count: Number(aiIngestionStats?.cnt || 0), bytes: Number(aiIngestionStats?.textBytes || 0) },
+        ai_document_section_coverage: { count: Number(aiCoverageStats?.cnt || 0), bytes: Number(aiCoverageStats?.textBytes || 0) },
         creation_studio_all: creationStudioStorage,
         sync_items: { count: Number(syncItemStats?.cnt || 0), bytes: Number(syncItemStats?.textBytes || 0) },
         study_imported_meta: { count: Number(studyImportedStats?.cnt || 0), bytes: Number(studyImportedStats?.textBytes || 0) },
@@ -29570,7 +29575,7 @@ a:hover{transform:translateY(-2px)}
               } else {
                 await targetDb.prepare('DELETE FROM ai_document_perceptions WHERE user_id = ?').bind(userId).run();
               }
-              recalculateAndSaveUserStorage(targetDb, userId).catch(() => {});
+              await recalculateAndSaveUserStorage(targetDb, userId, rawEnv).catch(() => {});
             } catch (e) {}
           }
           return jsonResponse({ success: true }, 200, origin);

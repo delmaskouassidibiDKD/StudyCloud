@@ -18,6 +18,7 @@ import {
 import { shouldUseSpecializedPole } from '../cloudflare-os/packages/workshop-backend/src/creations/specializedPoles.ts';
 import { resolveOpenRouterApiKey } from '../cloudflare-os/packages/workshop-backend/src/openrouterControl.ts';
 import { refundHeldReservationByCreationId } from '../cloudflare-os/packages/workshop-backend/src/billing/atomicCredits.ts';
+import { purgeConversationEphemeralData } from '../cloudflare-os/packages/workshop-backend/src/creations/conversationCleanup.ts';
 
 function createMockCoverageD1() {
   const rows = new Map<string, any>();
@@ -382,4 +383,270 @@ test('Gardes statiques : Vision R2 parallèle + cache D1 + budgets temps + rembo
     rightMenuSrc.includes('studycloud-launch-next-creation-part'),
     'RightMenu.tsx doit écouter studycloud-launch-next-creation-part'
   );
+});
+
+test('purgeConversationEphemeralData supprime discussions + copies de session + visuels R2 + caches orphelins, tout en préservant créations sauvegardées, fichiers originaux et facturation', async () => {
+  const deletedR2Keys: string[] = [];
+  const state = {
+    conversations: [
+      { id: 'conv_1', user_id: 'user_A', title: 'Étude Triphasé' },
+      { id: 'conv_2', user_id: 'user_A', title: 'Autre session' },
+    ],
+    messages: [
+      { id: 'm1', conversation_id: 'conv_1', content: 'Explique le neutre', metadata: '{}' },
+      { id: 'm2', conversation_id: 'conv_1', content: 'Réponse détaillée...', metadata: '{}' },
+      { id: 'm3', conversation_id: 'conv_2', content: 'Autre msg', metadata: '{}' },
+    ],
+    ai_reactions: [{ user_id: 'user_A', content_id: 'm1', reaction: 'like' }],
+    ai_creations: [{ id: 'sh_1', conversation_id: 'conv_1', title: 'Shadow', content: '{}' }],
+    ai_generated_contents: [
+      { id: 'saved_qcm_1', user_id: 'user_A', conversation_id: 'conv_1', title: 'Mon QCM Triphasé', content_json: '{}' },
+    ],
+    study_imported_files: [
+      { id: 'orig_file_1', user_id: 'user_A', name: 'Triphase.pdf', r2_key: 'study/user_A/Triphase.pdf' },
+    ],
+    conversation_documents: [
+      {
+        conversation_id: 'conv_1',
+        user_id: 'user_A',
+        file_name: 'Triphase.pdf',
+        extracted_text_r2_key: 'session-docs/user_A/hash_triphase.txt',
+        char_count: 14000,
+      },
+      {
+        conversation_id: 'conv_1',
+        user_id: 'user_A',
+        file_name: 'CoursPartage.pdf',
+        extracted_text_r2_key: 'session-docs/user_A/hash_partage.txt',
+        char_count: 8000,
+      },
+      {
+        conversation_id: 'conv_2',
+        user_id: 'user_A',
+        file_name: 'CoursPartage.pdf',
+        extracted_text_r2_key: 'session-docs/user_A/hash_partage.txt',
+        char_count: 8000,
+      },
+    ],
+    creation_visual_assets: [
+      {
+        user_id: 'user_A',
+        conversation_id: 'conv_1',
+        r2_key: 'users/user_A/creation-visuals/conv_1/f1/page-1.jpg',
+        size_bytes: 45000,
+      },
+    ],
+    ai_document_perceptions: [
+      { id: 'p1', user_id: 'user_A', conversation_id: 'conv_1', perception_report: 'Circuit triphasé...' },
+    ],
+    ai_document_ingestions: [
+      { owner_user_id: 'user_A', doc_name: 'Triphase.pdf', vision_ocr_text: 'OCR schéma 1', blueprint_json: '{}' },
+      { owner_user_id: 'user_A', doc_name: 'CoursPartage.pdf', vision_ocr_text: 'OCR partagé', blueprint_json: '{}' },
+    ],
+    ai_document_blueprints: [
+      { user_id: 'user_A', doc_name: 'Triphase.pdf', blueprint_json: '{}' },
+      { user_id: 'user_A', doc_name: 'CoursPartage.pdf', blueprint_json: '{}' },
+    ],
+    ai_document_section_coverage: [
+      { user_id: 'user_A', doc_name: 'Triphase.pdf', covered_parts_json: '[1]', used_styles_json: '["fondamentaux"]', covered_concepts_json: '[]' },
+      { user_id: 'user_A', doc_name: 'CoursPartage.pdf', covered_parts_json: '[1]', used_styles_json: '["fondamentaux"]', covered_concepts_json: '[]' },
+    ],
+    user_storage_usage: {
+      user_A: { d1: 200_000, r2: 300_000, orig: 300_000, files: 10 },
+    },
+  };
+
+  const mockBucket = {
+    async list({ prefix }: { prefix: string }) {
+      const objs = [
+        { key: 'users/user_A/creation-visuals/conv_1/f1/page-1.jpg', size: 45000 },
+        { key: 'users/user_A/creation-visuals/conv_1/f1/page-2-stray.jpg', size: 32000 },
+      ].filter((o) => o.key.startsWith(prefix));
+      return { objects: objs, truncated: false };
+    },
+    async delete(key: string) {
+      deletedR2Keys.push(key);
+    },
+  };
+
+  const mockDb = {
+    prepare(sql: string) {
+      const bound: any[] = [];
+      const stmt = {
+        bind(...args: any[]) {
+          bound.push(...args);
+          return stmt;
+        },
+        async first() {
+          if (/FROM conversations WHERE id = \?/i.test(sql)) {
+            const c = state.conversations.find((x) => x.id === bound[0]);
+            return c ? { user_id: c.user_id, tLen: c.title.length } : null;
+          }
+          if (/FROM conversations WHERE user_id = \?/i.test(sql)) {
+            return { cnt: state.conversations.filter((x) => x.user_id === bound[0]).length };
+          }
+          if (/FROM messages WHERE conversation_id = \?/i.test(sql)) {
+            const ms = state.messages.filter((x) => x.conversation_id === bound[0]);
+            return { cnt: ms.length, bytes: ms.reduce((a, m) => a + m.content.length + m.metadata.length, 0) };
+          }
+          if (/FROM ai_creations WHERE conversation_id = \?/i.test(sql)) {
+            const cs = state.ai_creations.filter((x) => x.conversation_id === bound[0]);
+            return { cnt: cs.length, bytes: cs.reduce((a, c) => a + c.content.length + c.title.length, 0) };
+          }
+          if (/FROM ai_document_perceptions WHERE user_id = \? AND conversation_id = \?/i.test(sql)) {
+            const ps = state.ai_document_perceptions.filter((x) => x.user_id === bound[0] && x.conversation_id === bound[1]);
+            return { cnt: ps.length, bytes: ps.reduce((a, p) => a + p.perception_report.length, 0) };
+          }
+          if (/FROM conversation_documents WHERE extracted_text_r2_key = \?/i.test(sql)) {
+            return { cnt: state.conversation_documents.filter((x) => x.extracted_text_r2_key === bound[0]).length };
+          }
+          if (/FROM ai_document_ingestions WHERE owner_user_id = \? AND LOWER/i.test(sql)) {
+            const rs = state.ai_document_ingestions.filter((x) => x.owner_user_id === bound[0] && x.doc_name.toLowerCase() === bound[1]);
+            return { cnt: rs.length, bytes: rs.reduce((a, r) => a + r.vision_ocr_text.length + r.blueprint_json.length, 0) };
+          }
+          if (/FROM ai_document_blueprints WHERE user_id = \? AND LOWER/i.test(sql)) {
+            const rs = state.ai_document_blueprints.filter((x) => x.user_id === bound[0] && x.doc_name.toLowerCase() === bound[1]);
+            return { cnt: rs.length, bytes: rs.reduce((a, r) => a + r.blueprint_json.length, 0) };
+          }
+          if (/FROM ai_document_section_coverage WHERE user_id = \? AND LOWER/i.test(sql)) {
+            const rs = state.ai_document_section_coverage.filter((x) => x.user_id === bound[0] && x.doc_name.toLowerCase() === bound[1]);
+            return { cnt: rs.length, bytes: rs.reduce((a, r) => a + r.covered_parts_json.length, 0) };
+          }
+          return { cnt: 0, bytes: 0 };
+        },
+        async all() {
+          if (/FROM conversation_documents WHERE conversation_id = \? AND user_id = \?/i.test(sql)) {
+            return {
+              results: state.conversation_documents
+                .filter((x) => x.conversation_id === bound[0] && x.user_id === bound[1])
+                .map((x) => ({ ...x, metaBytes: x.file_name.length + x.extracted_text_r2_key.length })),
+            };
+          }
+          if (/FROM creation_visual_assets WHERE conversation_id = \? AND user_id = \?/i.test(sql)) {
+            return {
+              results: state.creation_visual_assets
+                .filter((x) => x.conversation_id === bound[0] && x.user_id === bound[1])
+                .map((x) => ({ ...x, metaBytes: x.r2_key.length })),
+            };
+          }
+          if (/SELECT DISTINCT LOWER\(TRIM\(file_name\)\) AS normName FROM conversation_documents/i.test(sql)) {
+            const names = Array.from(
+              new Set(state.conversation_documents.filter((x) => x.user_id === bound[0]).map((x) => x.file_name.toLowerCase()))
+            );
+            return { results: names.map((normName) => ({ normName })) };
+          }
+          return { results: [] };
+        },
+        async run() {
+          if (/DELETE FROM ai_reactions/i.test(sql)) {
+            const msgIds = new Set(state.messages.filter((m) => m.conversation_id === bound[1]).map((m) => m.id));
+            state.ai_reactions = state.ai_reactions.filter((r) => !(r.user_id === bound[0] && msgIds.has(r.content_id)));
+          } else if (/UPDATE ai_generated_contents SET conversation_id = NULL/i.test(sql)) {
+            let changes = 0;
+            for (const c of state.ai_generated_contents) {
+              if (c.conversation_id === bound[0] && c.user_id === bound[1]) {
+                c.conversation_id = null as any;
+                changes++;
+              }
+            }
+            return { success: true, meta: { changes } };
+          } else if (/DELETE FROM messages WHERE conversation_id/i.test(sql)) {
+            state.messages = state.messages.filter((m) => m.conversation_id !== bound[0]);
+          } else if (/DELETE FROM ai_creations WHERE conversation_id/i.test(sql)) {
+            state.ai_creations = state.ai_creations.filter((c) => c.conversation_id !== bound[0]);
+          } else if (/DELETE FROM ai_document_perceptions/i.test(sql)) {
+            state.ai_document_perceptions = state.ai_document_perceptions.filter(
+              (p) => !(p.user_id === bound[0] && p.conversation_id === bound[1])
+            );
+          } else if (/DELETE FROM creation_visual_assets/i.test(sql)) {
+            state.creation_visual_assets = state.creation_visual_assets.filter(
+              (v) => !(v.user_id === bound[0] && v.conversation_id === bound[1])
+            );
+          } else if (/DELETE FROM conversation_documents WHERE conversation_id/i.test(sql)) {
+            state.conversation_documents = state.conversation_documents.filter(
+              (d) => !(d.conversation_id === bound[0] && d.user_id === bound[1])
+            );
+          } else if (/DELETE FROM conversations WHERE id/i.test(sql)) {
+            state.conversations = state.conversations.filter((c) => !(c.id === bound[0] && c.user_id === bound[1]));
+          } else if (/DELETE FROM ai_document_ingestions WHERE owner_user_id = \? AND LOWER/i.test(sql)) {
+            state.ai_document_ingestions = state.ai_document_ingestions.filter(
+              (x) => !(x.owner_user_id === bound[0] && x.doc_name.toLowerCase() === bound[1])
+            );
+          } else if (/DELETE FROM ai_document_blueprints WHERE user_id = \? AND LOWER/i.test(sql)) {
+            state.ai_document_blueprints = state.ai_document_blueprints.filter(
+              (x) => !(x.user_id === bound[0] && x.doc_name.toLowerCase() === bound[1])
+            );
+          } else if (/DELETE FROM ai_document_section_coverage WHERE user_id = \? AND LOWER/i.test(sql)) {
+            state.ai_document_section_coverage = state.ai_document_section_coverage.filter(
+              (x) => !(x.user_id === bound[0] && x.doc_name.toLowerCase() === bound[1])
+            );
+          } else if (/UPDATE user_storage_usage/i.test(sql)) {
+            const [d1, r2, orig, files, uid] = bound;
+            const u = (state.user_storage_usage as any)[uid];
+            if (u) {
+              u.d1 = Math.max(1024, u.d1 - d1);
+              u.r2 = Math.max(0, u.r2 - r2);
+              u.orig = Math.max(0, u.orig - orig);
+              u.files = Math.max(0, u.files - files);
+            }
+          }
+          return { success: true, meta: { changes: 1 } };
+        },
+      };
+      return stmt;
+    },
+  };
+
+  // 1. Blocage IDOR : user_B ne peut PAS supprimer la conversation de user_A
+  const denied = await purgeConversationEphemeralData({
+    db: mockDb,
+    bucket: mockBucket,
+    conversationId: 'conv_1',
+    userId: 'user_B',
+  });
+  assert.equal(denied.found, true);
+  assert.equal(denied.authorized, false);
+  assert.equal(deletedR2Keys.length, 0);
+
+  // 2. Suppression légitime par user_A
+  const res = await purgeConversationEphemeralData({
+    db: mockDb,
+    bucket: mockBucket,
+    conversationId: 'conv_1',
+    userId: 'user_A',
+  });
+  assert.equal(res.found, true);
+  assert.equal(res.authorized, true);
+  assert.equal(res.deletedMessages, 2);
+  assert.equal(res.deletedVisualR2Keys, 2);
+  assert.equal(res.detachedSavedCreations, 1);
+
+  // Discussions + visuels R2 + texte session orphelin supprimés
+  assert.equal(state.conversations.length, 1);
+  assert.equal(state.messages.length, 1);
+  assert.equal(state.creation_visual_assets.length, 0);
+  assert.equal(state.ai_document_perceptions.length, 0);
+  assert.ok(deletedR2Keys.includes('users/user_A/creation-visuals/conv_1/f1/page-1.jpg'));
+  assert.ok(deletedR2Keys.includes('users/user_A/creation-visuals/conv_1/f1/page-2-stray.jpg'));
+  assert.ok(deletedR2Keys.includes('session-docs/user_A/hash_triphase.txt'));
+  // Le texte de CoursPartage.pdf (encore utilisé dans conv_2) NE DOIT PAS être supprimé de R2 !
+  assert.ok(!deletedR2Keys.includes('session-docs/user_A/hash_partage.txt'));
+
+  // Caches orphelins de Triphase.pdf supprimés, caches de CoursPartage.pdf conservés
+  assert.equal(state.ai_document_ingestions.length, 1);
+  assert.equal(state.ai_document_ingestions[0].doc_name, 'CoursPartage.pdf');
+  assert.equal(state.ai_document_blueprints.length, 1);
+  assert.equal(state.ai_document_section_coverage.length, 1);
+
+  // CRÉATIONS SAUVEGARDÉES & FICHIERS ORIGINAUX STRICTEMENT PRÉSERVÉS !
+  assert.equal(state.ai_generated_contents.length, 1);
+  assert.equal(state.ai_generated_contents[0].id, 'saved_qcm_1');
+  assert.equal(state.ai_generated_contents[0].conversation_id, null);
+  assert.equal(state.study_imported_files.length, 1);
+  assert.equal(state.study_imported_files[0].id, 'orig_file_1');
+
+  // Stockage facturé D1 + R2 immédiatement décrémenté !
+  assert.ok(res.freedR2Bytes >= 45000 + 32000 + 14000);
+  assert.ok(state.user_storage_usage.user_A.r2 < 300_000);
+  assert.ok(state.user_storage_usage.user_A.d1 < 200_000);
 });

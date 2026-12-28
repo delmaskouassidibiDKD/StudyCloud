@@ -6627,12 +6627,18 @@ export function AssistantChat({
         handleStartNewConversation(true);
       }
 
-      // Suppression côté serveurs (Conversation D1 + Perceptions + Mémoire DO CreationAgent uniquement — jamais les fichiers importés)
+      // Suppression ordonnée côté serveurs :
+      // 1) Purge complète D1 + R2 (discussions, copies de session, visuels d'analyse R2, caches orphelins)
+      //    sans jamais toucher les créations sauvegardées (`ai_generated_contents`) ni les fichiers originaux importés.
+      // 2) Recalcul exact du stockage facturé + purge mémoire Durable Object CreationAgent.
+      await StudyCloudAPI.deleteAiConversation(convId).catch(() => {});
       await Promise.allSettled([
-        StudyCloudAPI.deleteAiConversation(convId),
         StudyCloudAPI.clearAiFilePerceptions(currentUserId, { conversationId: convId }),
         purgeCreationAgentConversation(convId),
       ]);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('studycloud-storage-updated'));
+      }
     } catch (err) {
       console.warn('[AssistantChat] Erreur suppression session:', err);
     }
