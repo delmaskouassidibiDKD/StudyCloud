@@ -379,13 +379,6 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     };
   }, []);
 
-  // Isolation stricte du défilement : chaque changement de menu / dossier réinitialise le scroll à 0
-  useEffect(() => {
-    try {
-      if (pageRootRef.current) pageRootRef.current.scrollTop = 0;
-      if (homeScrollRef.current) homeScrollRef.current.scrollTop = 0;
-    } catch {}
-  }, [activeDedicatedMenu, currentSubView?.id, opened3DFolder?.id]);
 
   const activeDocReaderTarget = selectedDocFile || selectedClasseurFile || selectedCollectionFile || (selectedDownloadFile as FileItem | null);
   useEffect(() => {
@@ -1763,6 +1756,14 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
   // Sous-page ouverte
   const [currentSubView, setCurrentSubView] = useState<SubMenuView | null>(null);
+
+  // Isolation stricte du défilement : chaque changement de menu / dossier réinitialise le scroll à 0
+  useEffect(() => {
+    try {
+      if (pageRootRef.current) pageRootRef.current.scrollTop = 0;
+      if (homeScrollRef.current) homeScrollRef.current.scrollTop = 0;
+    } catch {}
+  }, [activeDedicatedMenu, currentSubView?.id, opened3DFolder?.id]);
 
   // Retour étape par étape (Android + iPhone/iOS) à l'intérieur d'Espace Cloud
   useBackHandler(Boolean(activeDedicatedMenu), () => setActiveDedicatedMenu(null), 'p1-dedicated-menu');

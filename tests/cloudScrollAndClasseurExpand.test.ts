@@ -26,14 +26,21 @@ test('Page1FilesMenuView: Espace Cloud Home and every sub-menu have strictly iso
     'Espace Cloud Home body must use an isolated overflow-y-auto overscroll-y-contain container'
   );
 
-  // Scroll reset effect on active menu / subview / folder change
+  // Scroll reset effect on active menu / subview / folder change (must appear strictly AFTER state declarations — zero TDZ!)
+  const idxActiveDedicated = src.indexOf('const [activeDedicatedMenu, setActiveDedicatedMenu]');
+  const idxOpened3DFolder = src.indexOf('const [opened3DFolder, setOpened3DFolder]');
+  const idxCurrentSubView = src.indexOf('const [currentSubView, setCurrentSubView]');
+  const idxScrollResetEffect = src.indexOf('[activeDedicatedMenu, currentSubView?.id, opened3DFolder?.id]');
+  assert.ok(idxActiveDedicated > 0 && idxOpened3DFolder > 0 && idxCurrentSubView > 0, 'all 3 navigation states must exist');
+  assert.ok(
+    idxScrollResetEffect > idxActiveDedicated &&
+      idxScrollResetEffect > idxOpened3DFolder &&
+      idxScrollResetEffect > idxCurrentSubView,
+    'Scroll reset useEffect must be declared strictly AFTER activeDedicatedMenu, opened3DFolder, and currentSubView (prevents TDZ ReferenceError)'
+  );
   assert.ok(
     src.includes('if (pageRootRef.current) pageRootRef.current.scrollTop = 0;'),
     'Scroll reset effect must reset pageRootRef.scrollTop on navigation'
-  );
-  assert.ok(
-    src.includes('[activeDedicatedMenu, currentSubView?.id, opened3DFolder?.id]'),
-    'Scroll reset effect must depend on activeDedicatedMenu, currentSubView, and opened3DFolder'
   );
 
   // Every dedicated menu must be keyed independently

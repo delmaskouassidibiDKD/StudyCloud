@@ -110,8 +110,34 @@ export class LazyViewErrorBoundary extends React.Component<
     this.setState({ hasError: false, isOffline: false });
   };
 
-  handleHardRefresh = () => {
+  handleHardRefresh = async () => {
     try {
+      if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+        if ('serviceWorker' in navigator) {
+          try {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg?.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+            if (navigator.serviceWorker.controller) {
+              navigator.serviceWorker.controller.postMessage({ type: 'PURGE_SHELL_CACHE' });
+            }
+          } catch {}
+        }
+        if (typeof caches !== 'undefined' && caches.keys) {
+          try {
+            const names = await caches.keys();
+            await Promise.all(
+              names.map(async (name) => {
+                if (name === 'studycloud-shell-backup') return;
+                const c = await caches.open(name);
+                await c.delete('/').catch(() => {});
+                await c.delete('/index.html').catch(() => {});
+              })
+            );
+          } catch {}
+        }
+      }
       const u = new URL(window.location.href);
       u.searchParams.set('_sc_r', String(Date.now()));
       window.location.replace(u.pathname + u.search + u.hash);
