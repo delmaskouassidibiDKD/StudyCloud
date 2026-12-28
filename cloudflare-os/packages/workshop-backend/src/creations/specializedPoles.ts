@@ -65,6 +65,8 @@ export interface SpecializedCreationParams {
   userPrompt: string;
   compactSessionMemory?: string;
   blueprint?: DocumentBlueprint | null;
+  progressiveDirective?: string;
+  maxItems?: number;
   roleConfig: AgentDelmasRoleConfig;
   cfToken: string;
   accountId: string;
@@ -93,6 +95,11 @@ interface TokenCounter {
 }
 
 const SPECIALIZED_POLE_TYPES = new Set<CreationType>([
+  "questionnaire",
+  "questionnaire-test",
+  "vrai-ou-faux",
+  "vrai-ou-faux-test",
+  "carte-memoire",
   "devoir-complet",
   "exercices-ecrits",
   "resume",
@@ -1249,6 +1256,206 @@ ${params.repairFeedback ? `\nCORRECTION CHIRURGICALE DEMANDÉE : ${params.repair
 }
 
 // ============================================================================
+// PÔLE 1 RAPIDE — ÉVALUATION & MÉMORISATION (QCM max 12, VRAI/FAUX max 12, FLASHCARDS)
+// Un seul appel structuré rapide (~10-20s) + normalisation + audit QA 0 jeton
+// ============================================================================
+
+async function runPole1QcmAgent(params: {
+  sourceContext: string;
+  disciplineGuard: string;
+  uniqueHint: string;
+  progressiveDirective?: string;
+  maxItems: number;
+  creationTitle: string;
+  models: string[];
+  cfToken: string;
+  accountId: string;
+  stripReasoning?: (text: string) => string;
+  counter: TokenCounter;
+  repairFeedback?: string;
+}) {
+  const cap = Math.max(4, Math.min(12, params.maxItems || 12));
+  const targetMin = Math.min(10, cap);
+  const systemPrompt = `Tu es l'Agent Pôle 1 (Évaluation QCM) de StudyCloud.
+${params.disciplineGuard}
+${params.uniqueHint}
+${params.progressiveDirective ? `\n${params.progressiveDirective}\n` : ""}
+MISSION : Construis un QCM interactif d'élite contenant ${targetMin} à ${cap} questions (${cap} MAXIMUM STRICT — JAMAIS plus de ${cap}).
+EXIGENCES STRICTES :
+1. 100 % des questions, valeurs, exemples et explications proviennent EXCLUSIVEMENT du texte/visuels fournis.
+2. Varie les formes de questions (compréhension fine, application/calcul, cas concret, diagnostic d'erreur, comparaison, piège d'examen) sans jamais répéter la même tournure.
+3. Exactement 4 options plausibles et distinctes par question ; répartis aléatoirement "correct_index" entre 0, 1, 2 et 3.
+4. Chaque "explanation" est une vraie mini-leçon concise et rigoureuse (35 à 260 car.) expliquant le pourquoi, la formule éventuelle et le piège.
+5. INTERDICTION ABSOLUE de recopier des consignes internes ou des mots techniques (Prompt, JSON, KaTeX, Palier).
+${params.repairFeedback ? `\nCORRECTION PRIORITAIRE : ${params.repairFeedback}` : ""}`;
+
+  return callStructuredMicroAgent<any>({
+    models: params.models,
+    systemPrompt,
+    userContent: `${params.sourceContext}\n\nGénère maintenant le QCM complet (${targetMin} à ${cap} questions variées, ${cap} MAXIMUM) pour « ${params.creationTitle} ».`,
+    toolName: "deliver_qcm_module",
+    toolDescription: `Livrer un QCM interactif complet de ${targetMin} à ${cap} questions (max ${cap}).`,
+    toolParameters: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        questions: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              question: { type: "string" },
+              options: { type: "array", items: { type: "string" } },
+              correct_index: { type: "number" },
+              explanation: { type: "string" },
+            },
+            required: ["question", "options", "correct_index", "explanation"],
+          },
+        },
+      },
+      required: ["title", "questions"],
+    },
+    maxTokens: 3400,
+    timeoutMs: 28_000,
+    cfToken: params.cfToken,
+    accountId: params.accountId,
+    stripReasoning: params.stripReasoning,
+    counter: params.counter,
+    validateParsed: (obj) => Array.isArray(obj?.questions) && obj.questions.length >= 4,
+  });
+}
+
+async function runPole1VraiFauxAgent(params: {
+  sourceContext: string;
+  disciplineGuard: string;
+  uniqueHint: string;
+  progressiveDirective?: string;
+  maxItems: number;
+  creationTitle: string;
+  models: string[];
+  cfToken: string;
+  accountId: string;
+  stripReasoning?: (text: string) => string;
+  counter: TokenCounter;
+  repairFeedback?: string;
+}) {
+  const cap = Math.max(4, Math.min(12, params.maxItems || 12));
+  const targetMin = Math.min(10, cap);
+  const systemPrompt = `Tu es l'Agent Pôle 1 (Évaluation Vrai ou Faux) de StudyCloud.
+${params.disciplineGuard}
+${params.uniqueHint}
+${params.progressiveDirective ? `\n${params.progressiveDirective}\n` : ""}
+MISSION : Construis un module Vrai ou Faux d'élite contenant ${targetMin} à ${cap} affirmations (${cap} MAXIMUM STRICT — JAMAIS plus de ${cap}).
+EXIGENCES STRICTES :
+1. 100 % ancré sur la partie du document fournie (zéro invention externe).
+2. Équilibre ~50 % Vrai et ~50 % Faux en variant les formes (règles précises, effets de variation d'un paramètre, calculs rapides, pièges subtils, exceptions).
+3. Chaque "explanation" justifie clairement pourquoi l'affirmation est vraie ou corrige précisément l'erreur si elle est fausse (>= 35 car.).
+4. INTERDICTION ABSOLUE de recopier des consignes internes ou des mots techniques (Prompt, JSON, KaTeX, Palier).
+${params.repairFeedback ? `\nCORRECTION PRIORITAIRE : ${params.repairFeedback}` : ""}`;
+
+  return callStructuredMicroAgent<any>({
+    models: params.models,
+    systemPrompt,
+    userContent: `${params.sourceContext}\n\nGénère maintenant le module Vrai ou Faux (${targetMin} à ${cap} affirmations variées, ${cap} MAXIMUM) pour « ${params.creationTitle} ».`,
+    toolName: "deliver_vrai_faux_module",
+    toolDescription: `Livrer un module Vrai ou Faux de ${targetMin} à ${cap} affirmations (max ${cap}).`,
+    toolParameters: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        affirmations: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "number" },
+              statement: { type: "string" },
+              is_true: { type: "boolean" },
+              explanation: { type: "string" },
+            },
+            required: ["statement", "is_true", "explanation"],
+          },
+        },
+      },
+      required: ["title", "affirmations"],
+    },
+    maxTokens: 3000,
+    timeoutMs: 28_000,
+    cfToken: params.cfToken,
+    accountId: params.accountId,
+    stripReasoning: params.stripReasoning,
+    counter: params.counter,
+    validateParsed: (obj) => Array.isArray(obj?.affirmations) && obj.affirmations.length >= 4,
+  });
+}
+
+async function runPole1FlashcardsAgent(params: {
+  sourceContext: string;
+  disciplineGuard: string;
+  uniqueHint: string;
+  progressiveDirective?: string;
+  maxItems: number;
+  creationTitle: string;
+  models: string[];
+  cfToken: string;
+  accountId: string;
+  stripReasoning?: (text: string) => string;
+  counter: TokenCounter;
+  repairFeedback?: string;
+}) {
+  const cap = Math.max(6, Math.min(16, params.maxItems || 14));
+  const targetMin = Math.min(12, cap);
+  const systemPrompt = `Tu es l'Agent Pôle 1 (Cartes Mémoires / Flashcards) de StudyCloud.
+${params.disciplineGuard}
+${params.uniqueHint}
+${params.progressiveDirective ? `\n${params.progressiveDirective}\n` : ""}
+MISSION : Construis ${targetMin} à ${cap} flashcards denses (${cap} MAXIMUM) pour mémoriser activement la partie du cours étudiée.
+EXIGENCES STRICTES :
+1. Recto ("front") : question active précise, formule à retrouver, cas concret ou distinction clé (jamais un titre flou).
+2. Verso ("back") : réponse complète, claire, avec formule éventuelle et astuce de mémorisation.
+3. "tag" : nom court du sous-thème réel du cours ; "hint" : bref indice mémotechnique optionnel.
+4. INTERDICTION ABSOLUE de recopier des consignes internes ou des mots techniques (Prompt, JSON, KaTeX, Palier).
+${params.repairFeedback ? `\nCORRECTION PRIORITAIRE : ${params.repairFeedback}` : ""}`;
+
+  return callStructuredMicroAgent<any>({
+    models: params.models,
+    systemPrompt,
+    userContent: `${params.sourceContext}\n\nGénère maintenant ${targetMin} à ${cap} cartes mémoires actives pour « ${params.creationTitle} ».`,
+    toolName: "deliver_flashcards_module",
+    toolDescription: `Livrer ${targetMin} à ${cap} cartes mémoires (flashcards).`,
+    toolParameters: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              front: { type: "string" },
+              back: { type: "string" },
+              hint: { type: "string" },
+              tag: { type: "string" },
+            },
+            required: ["front", "back", "tag"],
+          },
+        },
+      },
+      required: ["title", "cards"],
+    },
+    maxTokens: 3200,
+    timeoutMs: 28_000,
+    cfToken: params.cfToken,
+    accountId: params.accountId,
+    stripReasoning: params.stripReasoning,
+    counter: params.counter,
+    validateParsed: (obj) => Array.isArray(obj?.cards) && obj.cards.length >= 4,
+  });
+}
+
+// ============================================================================
 // ORCHESTRATEUR UNIFIÉ DES PÔLES SPÉCIALISÉS + RÉPARATION CHIRURGICALE
 // ============================================================================
 
@@ -1263,6 +1470,8 @@ export async function runSpecializedCreationPole(
     userPrompt,
     compactSessionMemory,
     blueprint,
+    progressiveDirective,
+    maxItems,
     roleConfig,
     cfToken,
     accountId,
@@ -1280,12 +1489,19 @@ export async function runSpecializedCreationPole(
   const disciplineLabel = blueprint?.discipline || (isScientific ? "Sciences & Techniques" : "Étude Académique");
   const disciplineGuard = getDisciplineGuardRule(isScientific, disciplineLabel);
   const uniqueHint = buildUniqueStudentAngleHint();
+  const isPole1Eval =
+    creationType === "questionnaire" ||
+    creationType === "questionnaire-test" ||
+    creationType === "vrai-ou-faux" ||
+    creationType === "vrai-ou-faux-test" ||
+    creationType === "carte-memoire";
   const sourceContext = buildFocusedSourceContext({
     docName,
     docContent,
-    blueprint,
+    blueprint: isPole1Eval && progressiveDirective ? null : blueprint,
     compactSessionMemory,
     userPrompt,
+    maxRawChars: isPole1Eval ? 16500 : undefined,
   });
 
   const counter: TokenCounter = {
@@ -1298,7 +1514,7 @@ export async function runSpecializedCreationPole(
   const poleStartedAt = Date.now();
   const canRunSurgicalRepair = () => Date.now() - poleStartedAt < 45_000;
 
-  // Chaînes de modèles spécialisées calibrées sur benchmarks live Cloudflare Workers AI (max 2 modèles rapides pour garantir < 60s) :
+  // Chaînes de modèles spécialisées calibrées sur benchmarks live Cloudflare Workers AI (max 2-3 modèles rapides pour garantir < 45s) :
   // - GPT-OSS 120B (reasoning_effort: "low" + tool_choice: "required") = ~14s, qualité 120B
   // - Llama 3.3 70B Fast (plain JSON) = ~10-14s, 0 thinking bloat, secours ultra-rapide
   const examModels = [
@@ -1313,15 +1529,229 @@ export async function runSpecializedCreationPole(
     OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
     roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
   ];
+  const pole1Models = isScientific
+    ? [
+        roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
+        OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
+        roleConfig.role_tutor_model || OPTION_B_MODELS.MULTIMODAL_TUTOR,
+      ]
+    : [
+        OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
+        roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
+        roleConfig.role_tutor_model || OPTION_B_MODELS.MULTIMODAL_TUTOR,
+      ];
 
   const poleName: CreationPoleName =
     creationType === "devoir-complet" || creationType === "exercices-ecrits"
       ? "pole3_epreuves_redaction"
+      : isPole1Eval
+      ? "pole1_evaluation"
       : "pole2_synthese_visuelle";
 
   let rawCreationData: any = null;
   let fanOutBranches = 1;
   const surgicalRepairs: string[] = [];
+
+  // --------------------------------------------------------------------------
+  // 0. PÔLE 1 RAPIDE : QCM / QCM-TEST (max 12), VRAI/FAUX (max 12), FLASHCARDS
+  // --------------------------------------------------------------------------
+  if (creationType === "questionnaire" || creationType === "questionnaire-test") {
+    const cap = Math.max(4, Math.min(12, maxItems || 12));
+    const res = await runPole1QcmAgent({
+      sourceContext,
+      disciplineGuard,
+      uniqueHint,
+      progressiveDirective,
+      maxItems: cap,
+      creationTitle,
+      models: pole1Models,
+      cfToken,
+      accountId,
+      stripReasoning,
+      counter,
+    });
+    if (res.ok && res.data) {
+      await notifyStage(4, "Étape 4/4 • Contrôle qualité QCM & équilibrage des réponses...");
+      let norm = normalizeAndRebalanceCreation(creationType, res.data, creationTitle);
+      let qa = runDeterministicQaAudit({
+        creationType,
+        data: norm.data,
+        isScientificOrMath: isScientific,
+        explicitCount: cap,
+      });
+      if (!qa.passed && (qa.itemCount < 6 || qa.defects.some((d) => d.code === "PROMPT_LEAK_DETECTED")) && canRunSurgicalRepair()) {
+        surgicalRepairs.push("qcm_items");
+        const rep = await runPole1QcmAgent({
+          sourceContext,
+          disciplineGuard,
+          uniqueHint,
+          progressiveDirective,
+          maxItems: cap,
+          creationTitle,
+          models: [OPTION_B_MODELS.LEGACY_SAFE_BACKUP, ...pole1Models],
+          cfToken,
+          accountId,
+          stripReasoning,
+          counter,
+          repairFeedback: qa.defects.map((d) => d.message).join(" ; "),
+        });
+        if (rep.ok && rep.data) {
+          norm = normalizeAndRebalanceCreation(creationType, rep.data, creationTitle);
+          qa = runDeterministicQaAudit({
+            creationType,
+            data: norm.data,
+            isScientificOrMath: isScientific,
+            explicitCount: cap,
+          });
+        }
+      }
+      qa.latexFixesApplied = norm.latexFixes;
+      return finalizeResult({
+        creationType,
+        title: norm.data.title || creationTitle,
+        data: norm.data,
+        chatResponse: `Votre ${creationType === "questionnaire-test" ? "Questionnaire Test" : "QCM interactif"} (${Array.isArray(norm.data.questions) ? norm.data.questions.length : 0} questions) est prêt dans l'espace Création !`,
+        poleName,
+        fanOutBranches: 1,
+        surgicalRepairs,
+        qaReport: qa,
+        counter,
+        fallbackModel: pole1Models[0],
+      });
+    }
+  }
+
+  if (creationType === "vrai-ou-faux" || creationType === "vrai-ou-faux-test") {
+    const cap = Math.max(4, Math.min(12, maxItems || 12));
+    const res = await runPole1VraiFauxAgent({
+      sourceContext,
+      disciplineGuard,
+      uniqueHint,
+      progressiveDirective,
+      maxItems: cap,
+      creationTitle,
+      models: pole1Models,
+      cfToken,
+      accountId,
+      stripReasoning,
+      counter,
+    });
+    if (res.ok && res.data) {
+      await notifyStage(4, "Étape 4/4 • Contrôle qualité Vrai ou Faux...");
+      let norm = normalizeAndRebalanceCreation(creationType, res.data, creationTitle);
+      let qa = runDeterministicQaAudit({
+        creationType,
+        data: norm.data,
+        isScientificOrMath: isScientific,
+        explicitCount: cap,
+      });
+      if (!qa.passed && (qa.itemCount < 6 || qa.defects.some((d) => d.code === "PROMPT_LEAK_DETECTED")) && canRunSurgicalRepair()) {
+        surgicalRepairs.push("vf_items");
+        const rep = await runPole1VraiFauxAgent({
+          sourceContext,
+          disciplineGuard,
+          uniqueHint,
+          progressiveDirective,
+          maxItems: cap,
+          creationTitle,
+          models: [OPTION_B_MODELS.LEGACY_SAFE_BACKUP, ...pole1Models],
+          cfToken,
+          accountId,
+          stripReasoning,
+          counter,
+          repairFeedback: qa.defects.map((d) => d.message).join(" ; "),
+        });
+        if (rep.ok && rep.data) {
+          norm = normalizeAndRebalanceCreation(creationType, rep.data, creationTitle);
+          qa = runDeterministicQaAudit({
+            creationType,
+            data: norm.data,
+            isScientificOrMath: isScientific,
+            explicitCount: cap,
+          });
+        }
+      }
+      qa.latexFixesApplied = norm.latexFixes;
+      return finalizeResult({
+        creationType,
+        title: norm.data.title || creationTitle,
+        data: norm.data,
+        chatResponse: `Votre module ${creationType === "vrai-ou-faux-test" ? "Vrai ou Faux (Test)" : "Vrai ou Faux"} (${Array.isArray(norm.data.affirmations) ? norm.data.affirmations.length : 0} affirmations) est prêt dans l'espace Création !`,
+        poleName,
+        fanOutBranches: 1,
+        surgicalRepairs,
+        qaReport: qa,
+        counter,
+        fallbackModel: pole1Models[0],
+      });
+    }
+  }
+
+  if (creationType === "carte-memoire") {
+    const cap = Math.max(6, Math.min(16, maxItems || 14));
+    const res = await runPole1FlashcardsAgent({
+      sourceContext,
+      disciplineGuard,
+      uniqueHint,
+      progressiveDirective,
+      maxItems: cap,
+      creationTitle,
+      models: pole1Models,
+      cfToken,
+      accountId,
+      stripReasoning,
+      counter,
+    });
+    if (res.ok && res.data) {
+      await notifyStage(4, "Étape 4/4 • Contrôle qualité des Cartes Mémoires...");
+      let norm = normalizeAndRebalanceCreation(creationType, res.data, creationTitle);
+      let qa = runDeterministicQaAudit({
+        creationType,
+        data: norm.data,
+        isScientificOrMath: isScientific,
+        explicitCount: cap,
+      });
+      if (!qa.passed && (qa.itemCount < 6 || qa.defects.some((d) => d.code === "PROMPT_LEAK_DETECTED")) && canRunSurgicalRepair()) {
+        surgicalRepairs.push("flashcards_items");
+        const rep = await runPole1FlashcardsAgent({
+          sourceContext,
+          disciplineGuard,
+          uniqueHint,
+          progressiveDirective,
+          maxItems: cap,
+          creationTitle,
+          models: [OPTION_B_MODELS.LEGACY_SAFE_BACKUP, ...pole1Models],
+          cfToken,
+          accountId,
+          stripReasoning,
+          counter,
+          repairFeedback: qa.defects.map((d) => d.message).join(" ; "),
+        });
+        if (rep.ok && rep.data) {
+          norm = normalizeAndRebalanceCreation(creationType, rep.data, creationTitle);
+          qa = runDeterministicQaAudit({
+            creationType,
+            data: norm.data,
+            isScientificOrMath: isScientific,
+            explicitCount: cap,
+          });
+        }
+      }
+      qa.latexFixesApplied = norm.latexFixes;
+      return finalizeResult({
+        creationType,
+        title: norm.data.title || creationTitle,
+        data: norm.data,
+        chatResponse: `Vos ${Array.isArray(norm.data.cards) ? norm.data.cards.length : 0} Cartes Mémoires interactives sont prêtes dans l'espace Création !`,
+        poleName,
+        fanOutBranches: 1,
+        surgicalRepairs,
+        qaReport: qa,
+        counter,
+        fallbackModel: pole1Models[0],
+      });
+    }
+  }
 
   // --------------------------------------------------------------------------
   // 1. DEVOIR COMPLET : FAN-OUT PARALLÈLE 2 BRANCHES (EX1 8pts || EX2+EX3 12pts)

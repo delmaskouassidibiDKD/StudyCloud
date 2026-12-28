@@ -74,12 +74,21 @@ import {
   reserveCreditsAtomically,
   settleCreditReservation,
   refundCreditReservation,
+  refundHeldReservationByCreationId,
   type CreditReservation,
 } from "./billing/atomicCredits";
 import {
   parseDocumentIntoSections,
   extractUserScopeFocus,
 } from "./creations/documentSectionEngine";
+import {
+  resolveProgressiveCreationSlice,
+  recordProgressiveCreationCoverage,
+  extractGeneratedConceptSummaries,
+  PROGRESSIVE_EVAL_TYPES,
+  MAX_QCM_VF_QUESTIONS,
+  type ProgressiveSelectionResult,
+} from "./creations/progressiveCoverage";
 import type { CreationResult, CreationType } from "./creations/types";
 import {
   classifyChatConciseness,
@@ -3532,11 +3541,11 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
           let visionCacheHit = false;
           let blueprintCacheHit = false;
 
-          // Extraction visuelle proactive en Mode Moyen/Standard (avec court-circuit instantané si déjà en cache SHA-256 !)
+          // Extraction visuelle proactive en Mode Moyen/Standard (avec court-circuit instantané si déjà en cache SHA-256 — y compris visuels R2 !)
           let extractedVisionReport = "";
           if (
             cachedIngestion?.vision_ocr_text &&
-            ((imageBase64 && imageBase64.length > 50) || documentImages.length > 0)
+            (isAgentCreationTask || (imageBase64 && imageBase64.length > 50) || documentImages.length > 0)
           ) {
             extractedVisionReport = cachedIngestion.vision_ocr_text;
             visionCacheHit = true;
@@ -3735,10 +3744,35 @@ ${combinedTeacherFileContent}
           // l'agent se concentre UNIQUEMENT sur cette portée (zéro dilution, coût maîtrisé, fidélité maximale).
           const parsedSourceSections = parseDocumentIntoSections(combinedSourceForRouting, docName);
           const userScopeFocus = extractUserScopeFocus(effectivePrompt, parsedSourceSections, 36_000);
+          const fullSourceBeforeProgressiveSlice = combinedSourceForRouting;
+          const progressiveReqType = String(body.requested_type || requestedType || "")
+            .toLowerCase()
+            .replace(/_/g, "-")
+            .trim();
+          const requestedPartIdxRaw = Number(body.partIndex ?? body.requestedPartIndex ?? 0);
+          const progressiveSlice: ProgressiveSelectionResult | null =
+            isAgentCreationTask &&
+            !isTeacherGradebook &&
+            !isSellerCenter &&
+            PROGRESSIVE_EVAL_TYPES.has(progressiveReqType)
+              ? await resolveProgressiveCreationSlice({
+                  db,
+                  userId,
+                  docFingerprint,
+                  toolType: progressiveReqType,
+                  docName: docName || creationTitle,
+                  fullDocText: combinedSourceForRouting,
+                  userPrompt: effectivePrompt,
+                  requestedPartIndex:
+                    Number.isFinite(requestedPartIdxRaw) && requestedPartIdxRaw >= 1
+                      ? Math.floor(requestedPartIdxRaw)
+                      : null,
+                  userAlreadyScoped: userScopeFocus.scoped,
+                }).catch(() => null)
+              : null;
 
           // Yeux visuels automatiques pour TOUS les Agents de Création (QCM, Carte Mentale, Résumé, Flashcards, Vrai/Faux, Exercices, Devoir...) :
-          // Lit les schémas/figures/pages visuelles R2 strictement isolés par compte propriétaire afin que chaque création
-          // prenne en compte 100 % du document (texte + visuels), même sans que l'utilisateur écrive le mot « schéma ».
+          // Lit les schémas/figures/pages visuelles R2 en PARALLÈLE et sauvegarde l'OCR en cache D1 SHA-256 (0 ré-analyse sur créations #2, #3, #4+).
           const nativeR2VisualImagesForOpenRouter: Array<{ base64: string; mimeType?: string; name?: string }> = [];
           const canPassR2VisualsNativelyToOpenRouter = Boolean(
             useOpenRouterPowerPath &&
@@ -3782,20 +3816,33 @@ ${combinedTeacherFileContent}
                 }
                 if (visualObjs.length > 0) {
                   const reqPage = userScopeFocus.requestedVisualPageNumber;
-                  const maxVisuals = canPassR2VisualsNativelyToOpenRouter ? 6 : 4;
-                  const chosenObjs = reqPage
+                  const preferredPagesSet = new Set<string>(
+                    (progressiveSlice?.preferredVisualPages || []).map((p) => String(p))
+                  );
+                  const maxVisuals = canPassR2VisualsNativelyToOpenRouter ? 6 : 3;
+                  const prioritized = reqPage
                     ? [
                         ...visualObjs.filter((o: any) => String(o?.customMetadata?.pageNumber || "") === String(reqPage)),
-                        ...visualObjs.slice(0, maxVisuals),
-                      ].slice(0, maxVisuals)
-                    : visualObjs.slice(0, maxVisuals);
+                        ...visualObjs,
+                      ]
+                    : preferredPagesSet.size > 0
+                    ? [
+                        ...visualObjs.filter((o: any) => preferredPagesSet.has(String(o?.customMetadata?.pageNumber || ""))),
+                        ...visualObjs,
+                      ]
+                    : visualObjs;
+                  const dedupedObjs: any[] = [];
                   const seenKeys = new Set<string>();
-                  const visualDescs: string[] = [];
-                  for (const vo of chosenObjs) {
+                  for (const vo of prioritized) {
                     if (!vo?.key || seenKeys.has(vo.key)) continue;
                     seenKeys.add(vo.key);
+                    dedupedObjs.push(vo);
+                    if (dedupedObjs.length >= maxVisuals) break;
+                  }
+
+                  const parallelVisualTasks = dedupedObjs.map(async (vo) => {
                     const obj = await r2Bucket.get(vo.key).catch(() => null);
-                    if (!obj) continue;
+                    if (!obj) return "";
                     const bytes = new Uint8Array(await obj.arrayBuffer());
                     let bin = "";
                     for (let bi = 0; bi < bytes.length; bi += 0x8000) {
@@ -3810,7 +3857,9 @@ ${combinedTeacherFileContent}
                         mimeType: vMime,
                         name: `${docName || "Document"} (${pageTag})`,
                       });
-                    } else if (cfToken && accountId) {
+                      return "";
+                    }
+                    if (cfToken && accountId) {
                       const rep = await runCloudflareVisionAnalysis({
                         targetImage: vB64,
                         docName: `${docName || "Document"} (${pageTag})`,
@@ -3820,12 +3869,27 @@ ${combinedTeacherFileContent}
                         accountId,
                         usageOut: auxAiUsage,
                       });
-                      if (rep) visualDescs.push(`[👁️ SCHÉMA ANALYSÉ — ${pageTag}]\n${rep}`);
+                      if (rep && !isInvalidOcrRefusal(rep)) {
+                        return `[👁️ SCHÉMA ANALYSÉ — ${pageTag}]\n${rep}`;
+                      }
                     }
-                  }
+                    return "";
+                  });
+
+                  const visualDescs = (await Promise.all(parallelVisualTasks)).filter(Boolean);
                   if (visualDescs.length > 0) {
                     extractedVisionReport = visualDescs.join("\n\n");
                     combinedSourceForRouting = [extractedVisionReport, combinedSourceForRouting].filter(Boolean).join("\n\n");
+                    if (db && docFingerprint && !isInvalidOcrRefusal(extractedVisionReport)) {
+                      await saveDocumentVisionOcrCache({
+                        db,
+                        fingerprint: docFingerprint,
+                        userId,
+                        docName: docName || creationTitle,
+                        docCharLen: docContent.length,
+                        visionOcrText: extractedVisionReport,
+                      }).catch(() => {});
+                    }
                   }
                 }
               }
@@ -3849,6 +3913,24 @@ ${combinedTeacherFileContent}
               .join("\n\n");
             docContent = combinedSourceForRouting;
             systemPrompt += `\n\n${scopedBanner}`;
+          } else if (
+            isAgentCreationTask &&
+            !isTeacherGradebook &&
+            !isSellerCenter &&
+            progressiveSlice &&
+            progressiveSlice.active &&
+            progressiveSlice.focusedText.length >= 80
+          ) {
+            combinedSourceForRouting = [
+              extractedVisionReport ? extractedVisionReport.slice(0, 4500) : "",
+              progressiveSlice.focusedText,
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            docContent = combinedSourceForRouting;
+            systemPrompt += `\n\n${progressiveSlice.promptDirective}`;
+          } else if (progressiveSlice && progressiveSlice.active) {
+            systemPrompt += `\n\n${progressiveSlice.promptDirective}`;
           }
 
           // Garde-fou post-Vision/Whisper (0 crédit facturé) : si le média/document attendu n'a rien extrait de lisible,
@@ -3961,15 +4043,20 @@ ${combinedTeacherFileContent}
             }
 
             // Si l'utilisateur a ciblé une petite plage de pages ou une partie précise (< 36K car.),
-            // inutile de générer un Blueprint global sur les autres pages hors portée (plus rapide, plus précis et moins cher !).
-            if (combinedSourceForRouting.length >= 3500 && !userScopeFocus.scoped) {
+            // ou si le découpage progressif par partie est actif sans Blueprint déjà en cache,
+            // inutile de générer un Blueprint global lent (+18s) : la partie ciblée (<= 15K car.) est déjà directement lue en intégralité !
+            const shouldLoadOrBuildBlueprint =
+              combinedSourceForRouting.length >= 3500 &&
+              !userScopeFocus.scoped &&
+              (!progressiveSlice?.active || Boolean(cachedIngestion?.blueprint_json));
+            if (shouldLoadOrBuildBlueprint) {
               try {
                 await emitAsyncStage(2, "Étape 2/4 • Cartographie des notions clés du cours...");
                 const bpRes = await getOrCreateDocumentBlueprint({
                   db,
                   userId,
                   docName: docName || creationTitle,
-                  docContent: combinedSourceForRouting,
+                  docContent: fullSourceBeforeProgressiveSlice || combinedSourceForRouting,
                   cfToken,
                   accountId,
                   roleConfig: delmasRoleConfig,
@@ -3990,7 +4077,9 @@ ${combinedTeacherFileContent}
                   if (bpRes.fromCache) {
                     await emitAsyncStage(2, "Étape 2/4 • Carte Maîtresse récupérée du cache (instantané)");
                   }
-                  systemPrompt += `\n\n${formatBlueprintForPrompt(bpRes.blueprint)}`;
+                  if (!progressiveSlice?.active) {
+                    systemPrompt += `\n\n${formatBlueprintForPrompt(bpRes.blueprint)}`;
+                  }
                   if (!useOpenRouterPowerPath && combinedSourceForRouting.length > 38000) {
                     routedMaxCtxChars = Math.min(routedMaxCtxChars, 42000);
                   }
@@ -3999,7 +4088,12 @@ ${combinedTeacherFileContent}
                 logger.warn("Document blueprint extraction skipped", { event: "blueprint_error", error: bpErr });
               }
             } else {
-              await emitAsyncStage(2, "Étape 2/4 • Structuration pédagogique du document...");
+              await emitAsyncStage(
+                2,
+                progressiveSlice?.active
+                  ? `Étape 2/4 • Analyse ciblée (${progressiveSlice.coverageMeta.partLabel})...`
+                  : "Étape 2/4 • Structuration pédagogique du document..."
+              );
             }
           }
 
@@ -4416,6 +4510,7 @@ CONSIGNES STRICTES DE CONTINUATION :
           // Pour : devoir-complet, exercices-ecrits, resume, carte-mentale, carte-mentale-2,
           //        infographie, pdf (chaque étudiant reçoit toujours une création unique !)
           // ══════════════════════════════════════════════════════════════════════════════
+          const llmPhaseStartedAt = Date.now();
           const normalizedReqCreationType = String(body.requested_type || requestedType || "")
             .toLowerCase()
             .replace(/_/g, "-")
@@ -4433,7 +4528,9 @@ CONSIGNES STRICTES DE CONTINUATION :
             try {
               await emitAsyncStage(
                 3,
-                normalizedReqCreationType === "resume"
+                progressiveSlice?.active
+                  ? `Étape 3/4 • Création ciblée (${progressiveSlice.coverageMeta.partLabel} — ${progressiveSlice.coverageMeta.styleLabel})...`
+                  : normalizedReqCreationType === "resume"
                   ? "Étape 3/4 • Rédaction parallèle (3 branches) par Agent Delmas..."
                   : normalizedReqCreationType === "devoir-complet" || normalizedReqCreationType === "exercices-ecrits"
                   ? "Étape 3/4 • Conception parallèle de l'épreuve 20/20..."
@@ -4447,6 +4544,10 @@ CONSIGNES STRICTES DE CONTINUATION :
                 userPrompt: effectivePrompt,
                 compactSessionMemory,
                 blueprint: resolvedBlueprint,
+                progressiveDirective: progressiveSlice?.promptDirective,
+                maxItems:
+                  progressiveSlice?.coverageMeta?.maxQuestions ||
+                  (normalizedReqCreationType === "carte-memoire" ? 14 : MAX_QCM_VF_QUESTIONS),
                 roleConfig: delmasRoleConfig,
                 cfToken,
                 accountId,
@@ -4755,7 +4856,7 @@ CONSIGNES STRICTES DE CONTINUATION :
 
                 let cfRes: Response | null = null;
                 let directModelUsed = targetModel;
-                if (!answerText && (!isAgentCreationTask || Date.now() - generationStartedAt < 65_000)) {
+                if (!answerText && (!isAgentCreationTask || Date.now() - llmPhaseStartedAt < 105_000)) {
                   // Protocole JSON strict ajouté UNIQUEMENT en repli hors tool-calling (zéro contradiction avec submit_creation_module)
                   const fallbackCfMessages = isAgentCreationTask
                     ? cfMessages.map((msg: any, idx: number) =>
@@ -4776,7 +4877,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                       )
                     : candidateWorkerModels.slice(0, 3);
                   for (const modelCandidate of directFallbackCandidates) {
-                    if (isAgentCreationTask && Date.now() - generationStartedAt >= 68_000) break;
+                    if (isAgentCreationTask && Date.now() - llmPhaseStartedAt >= 110_000) break;
                     try {
                       const candLower = modelCandidate.toLowerCase();
                       const payload: Record<string, any> = {
@@ -5371,6 +5472,27 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                   ? `La génération produite ne correspondait pas suffisamment au contenu réel de « ${docName || "votre document"} » et a été bloquée automatiquement. Aucun crédit n'a été prélevé (remboursement à 100 %). Réessayez ou vérifiez que le fichier est bien lisible.`
                   : "La génération n'a pas pu produire un support fiable et exploitable à partir de ce document. Aucun crédit n'a été prélevé (remboursement automatique à 100 %). Vous pouvez réessayer ou joindre un document plus lisible.",
               };
+            } else if (progressiveSlice?.active && creationRes.creation_data && typeof creationRes.creation_data === "object") {
+              creationRes = {
+                ...creationRes,
+                creation_data: {
+                  ...creationRes.creation_data,
+                  _coverage: progressiveSlice.coverageMeta,
+                },
+              };
+              const generatedConcepts = extractGeneratedConceptSummaries(
+                targetCreationTypeForGate,
+                creationRes.creation_data
+              );
+              await recordProgressiveCreationCoverage({
+                db,
+                userId,
+                docFingerprint,
+                toolType: targetCreationTypeForGate,
+                docName: docName || creationTitle,
+                coverageMeta: progressiveSlice.coverageMeta,
+                generatedConcepts,
+              }).catch(() => {});
             }
           }
 
@@ -6433,11 +6555,29 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             st = "failed";
             await db
               .prepare(
-                "UPDATE ai_creation_runs SET status = 'failed', stage_key = 'failed', progress_percent = 0, progress_text = 'Génération interrompue (délai dépassé). Veuillez relancer.', updated_at = ? WHERE id = ? AND user_id = ?"
+                "UPDATE ai_creation_runs SET status = 'failed', stage_key = 'failed', progress_percent = 0, progress_text = 'Génération interrompue (délai dépassé). Vos crédits ont été automatiquement remboursés.', updated_at = ? WHERE id = ? AND user_id = ?"
               )
               .bind(Date.now(), id, scopedUserId)
               .run()
               .catch(() => {});
+            await refundHeldReservationByCreationId(db, scopedUserId, id, "stale_generation_timeout").catch(() => {});
+            await upsertAiGeneratedContent({
+              db,
+              id,
+              userId: scopedUserId,
+              conversationId: null,
+              toolType: String(runRow.tool_type || "creation"),
+              title: String(runRow.title || "Création interrompue"),
+              contentObj: {
+                status: "failed",
+                refunded: true,
+                credits: 0,
+                error: "La génération a pris trop de temps et a été interrompue. Vos crédits ont été remboursés.",
+                title: runRow.title,
+                toolType: runRow.tool_type,
+              },
+              sourceFileName: null,
+            }).catch(() => {});
           }
           const isTerminalErr = st === "failed" || st === "refunded" || st === "insufficient_credits";
           return new Response(

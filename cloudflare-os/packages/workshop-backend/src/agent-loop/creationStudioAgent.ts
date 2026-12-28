@@ -168,20 +168,20 @@ export function auditCreationQuality(
   if (cType === "questionnaire" || cType === "questionnaire-test") {
     const qs = Array.isArray(d.questions) ? d.questions : [];
     itemCount = qs.length;
-    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 18) : 10;
+    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 12) : 8;
     if (qs.length < minRequired) {
       errors.push(
-        `Seulement ${qs.length} question(s) générée(s) alors qu'au moins ${minRequired} questions complètes et approfondies couvrant tout le document sont attendues (15 à 18 idéalement).`
+        `Seulement ${qs.length} question(s) générée(s) alors qu'au moins ${minRequired} questions complètes et variées sont attendues (10 à 12 maximum).`
       );
     }
     const invalidOpts = qs.filter((q: any) => !Array.isArray(q.options) || q.options.length < 3);
     if (invalidOpts.length > 0) {
       errors.push(`${invalidOpts.length} question(s) doivent avoir 4 propositions distinctes dans "options".`);
     }
-    const weakExpl = qs.filter((q: any) => String(q.explanation || "").trim().length < 30);
+    const weakExpl = qs.filter((q: any) => String(q.explanation || "").trim().length < 25);
     if (qs.length > 0 && weakExpl.length > Math.floor(qs.length * 0.25)) {
       errors.push(
-        `${weakExpl.length} question(s) ont une explication trop courte ou vide dans "explanation" : rédige une vraie justification pédagogique détaillée (>= 35 caractères) pour chaque question.`
+        `${weakExpl.length} question(s) ont une explication trop courte ou vide dans "explanation" : rédige une vraie justification pédagogique détaillée (>= 30 caractères) pour chaque question.`
       );
     }
     if (qs.length >= 6) {
@@ -195,13 +195,13 @@ export function auditCreationQuality(
   } else if (cType === "vrai-ou-faux" || cType === "vrai-ou-faux-test") {
     const affs = Array.isArray(d.affirmations) ? d.affirmations : [];
     itemCount = affs.length;
-    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 18) : 10;
+    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 12) : 8;
     if (affs.length < minRequired) {
       errors.push(
-        `Seulement ${affs.length} affirmation(s) générée(s) alors qu'au moins ${minRequired} affirmations subtiles couvrant tout le document sont attendues.`
+        `Seulement ${affs.length} affirmation(s) générée(s) alors qu'au moins ${minRequired} affirmations subtiles et variées sont attendues (10 à 12 maximum).`
       );
     }
-    const weakExpl = affs.filter((a: any) => String(a.explanation || "").trim().length < 30);
+    const weakExpl = affs.filter((a: any) => String(a.explanation || "").trim().length < 25);
     if (affs.length > 0 && weakExpl.length > Math.floor(affs.length * 0.25)) {
       errors.push(`${weakExpl.length} affirmation(s) manquent d'une justification détaillée dans "explanation".`);
     }
@@ -214,10 +214,10 @@ export function auditCreationQuality(
   } else if (cType === "carte-memoire") {
     const cards = Array.isArray(d.cards) ? d.cards : [];
     itemCount = cards.length;
-    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 25) : 10;
+    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 16) : 8;
     if (cards.length < minRequired) {
       errors.push(
-        `Seulement ${cards.length} carte(s) mémoire générée(s) alors qu'au moins ${minRequired} cartes riches couvrant tout le document sont attendues.`
+        `Seulement ${cards.length} carte(s) mémoire générée(s) alors qu'au moins ${minRequired} cartes riches sont attendues (12 à 15 idéalement).`
       );
     }
     const weakCards = cards.filter(
@@ -424,7 +424,8 @@ export async function runCreationStudioAgentLoop(
       }
 
       // Zéro tolérance sur les fuites d'instruction, QCM/Vrai-Faux/Flashcards trop courts ou cartes mentales superficielles.
-      const minAcceptableForEval = explicitCount ? Math.min(explicitCount, 18) : 10;
+      const maxForFormat = targetType === "carte-memoire" ? 16 : 12;
+      const minAcceptableForEval = explicitCount ? Math.min(explicitCount, maxForFormat) : 8;
       const isEvalFormat =
         targetType === "questionnaire" ||
         targetType === "questionnaire-test" ||
@@ -445,7 +446,7 @@ export async function runCreationStudioAgentLoop(
             : "La création soumise est incomplète ou non conforme aux critères de qualité.",
           validation_errors: errors,
           instruction:
-            "Supprime absolument toute consigne/gabarit interne, exploite l'intégralité du document et de ses schémas/visuels pour enrichir creation_data (15 à 18 questions pour un QCM/Vrai-Faux, 15 à 20 cartes pour Flashcards, >= 24 nœuds sur 4 niveaux pour une Carte Mentale), puis rappelle immédiatement submit_creation_module.",
+            "Supprime absolument toute consigne/gabarit interne, exploite précisément la partie du document fournie et ses visuels pour enrichir creation_data (10 à 12 questions variées MAXIMUM pour un QCM/Vrai-Faux, 12 à 15 cartes pour Flashcards, >= 24 nœuds sur 4 niveaux pour une Carte Mentale), puis rappelle immédiatement submit_creation_module.",
         };
       }
 
@@ -560,8 +561,8 @@ export async function runCreationStudioAgentLoop(
       models: groupModels,
       initialMessages,
       tools,
-      maxSteps: isAgentCreationTask ? 3 : 2,
-      maxTokens: isAgentCreationTask ? 6144 : 4096,
+      maxSteps: 2,
+      maxTokens: isAgentCreationTask ? 4800 : 4096,
       firstStepToolChoice: isAgentCreationTask
         ? (tools.length === 1 ? "required" : { type: "function", function: { name: "submit_creation_module" } })
         : "auto",

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { AffirmationVraiFaux } from './types';
 import { MathText } from '../MathText';
+import { CoverageProgressBar, extractCoverageFromData } from './CoverageProgressBar';
 import { exportVraiOuFauxTestPdf } from '../../utils/exportStudyPdf';
 
 const THEME_STORAGE_KEY = 'studycloud-creation-theme';
@@ -134,7 +135,7 @@ function normalizeAffirmations(input: any): AffirmationVraiFaux[] {
         !/^Affirmation\s*(?:n°\s*\d+)?$/i.test(item.statement)
     );
 
-  return cleaned.slice(0, 18);
+  return cleaned.slice(0, 12);
 }
 
 function getExamMention(percent: number): { label: string; darkClass: string; lightClass: string } {
@@ -408,6 +409,7 @@ export default function VraiOuFauxTest({ data, title }: { data?: any; title?: st
       data-filter={correctionFilter}
       className="w-full max-w-4xl mx-auto p-4 sm:p-6 md:p-8 space-y-5"
     >
+      <CoverageProgressBar coverage={extractCoverageFromData(data)} toolType="vrai-ou-faux-test" isDark={isDark} />
       {/* En-tête collant (sticky) avec barre de progression, chrono, PDF et thème */}
       <div
         id="vrai-faux-test-header"

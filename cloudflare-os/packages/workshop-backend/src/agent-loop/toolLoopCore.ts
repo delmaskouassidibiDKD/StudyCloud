@@ -157,7 +157,7 @@ export function createCloudflareOpenAiRequester(params: {
           lowerM.includes("gemma-4") ||
           lowerM.includes("llama-4-scout") ||
           lowerM.includes("llama-3.3");
-        if (preferAutoToolChoice && typeof toolChoice === "object") {
+        if (preferAutoToolChoice && (typeof toolChoice === "object" || toolChoice === "required")) {
           bodyObj.tool_choice = "auto";
         } else if (
           (lowerM.includes("gpt-oss") || lowerM.includes("glm-4.7")) &&
@@ -172,7 +172,7 @@ export function createCloudflareOpenAiRequester(params: {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 36_000);
+    const timeoutId = setTimeout(() => controller.abort(), 28_000);
     let res: Response;
     try {
       res = await fetch(endpoint, {
@@ -190,7 +190,7 @@ export function createCloudflareOpenAiRequester(params: {
         ok: false,
         status: 504,
         unsupportedTools: false,
-        errorText: fetchErr?.name === "AbortError" ? "Timeout modèle (36s)" : String(fetchErr || "Erreur réseau"),
+        errorText: fetchErr?.name === "AbortError" ? "Timeout modèle (28s)" : String(fetchErr || "Erreur réseau"),
       };
     }
     clearTimeout(timeoutId);

@@ -24,6 +24,7 @@ import {
 import { exportHtmlElementToPdf, exportQuestionnaireTestPdf } from '../../utils/exportStudyPdf';
 import { QuestionQCM } from './types';
 import { MathText } from '../MathText';
+import { CoverageProgressBar, extractCoverageFromData } from './CoverageProgressBar';
 import {
   shuffleOptionsWithCorrectIndex,
   cleanExplanationOfStaticLetterPrefixes
@@ -577,6 +578,7 @@ export default function QuestionnaireTest({ data, title }: { data?: any; title?:
       data-filter={correctionFilter}
       className="w-full max-w-4xl mx-auto p-4 sm:p-6 md:p-8 space-y-5"
     >
+      <CoverageProgressBar coverage={extractCoverageFromData(data)} toolType="questionnaire-test" isDark={isDark} />
       {/* En-tête supérieur avec chronomètre, export PDF et thème */}
       <div id="questionnaire-test-header" className="flex flex-wrap items-center justify-between gap-2.5">
         {!isSubmitted ? (

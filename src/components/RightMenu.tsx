@@ -1049,8 +1049,11 @@ export function RightMenu({
     }
   ], []);
 
-  // Déclenchement de la création lors de l'appui sur une carte
-  const handleSelectCard = (card: CreationProposalCard) => {
+  // Déclenchement de la création lors de l'appui sur une carte (avec option Partie suivante progressive)
+  const handleSelectCard = (
+    card: CreationProposalCard,
+    extraOptions?: { requestedPartIndex?: number | null; partLabel?: string; nextStyleLabel?: string }
+  ) => {
     // 0. Si pas de connexion Internet : le menu reste normal avec les cartes
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setCreationPhase('idle');
@@ -1126,7 +1129,11 @@ export function RightMenu({
     setGeneratingToolTitle(card.title);
     setLiveStage(1);
     setLivePercent(14);
-    setLiveStatusText("Analyse du document et préparation...");
+    setLiveStatusText(
+      extraOptions?.partLabel
+        ? `Analyse ciblée (${extraOptions.partLabel})…`
+        : "Analyse du document et préparation..."
+    );
 
     const effectivePrimaryFileId =
       (activePreviewItem ? resolveItemStableFileId(activePreviewItem) : '') ||
@@ -1140,6 +1147,10 @@ export function RightMenu({
         cardTitle: card.title,
         docName: effectiveDocName,
         primaryFileId: effectivePrimaryFileId || undefined,
+        requestedPartIndex:
+          typeof extraOptions?.requestedPartIndex === 'number' && extraOptions.requestedPartIndex >= 1
+            ? extraOptions.requestedPartIndex
+            : undefined,
         isCreation: true,
         hasDocument: true,
         directLaunch: true,
@@ -1954,6 +1965,19 @@ export function RightMenu({
       }
     };
 
+    const handleLaunchNextCreationPart = (e: any) => {
+      const toolType = e.detail?.toolType || e.detail?.type;
+      if (!toolType) return;
+      const matched = proposalCards.find(c => c.toolType === toolType || c.id === toolType);
+      if (matched) {
+        handleSelectCard(matched, {
+          requestedPartIndex: typeof e.detail?.nextPartIndex === 'number' ? e.detail.nextPartIndex : null,
+          partLabel: typeof e.detail?.partLabel === 'string' ? e.detail.partLabel : undefined,
+          nextStyleLabel: typeof e.detail?.nextStyleLabel === 'string' ? e.detail.nextStyleLabel : undefined,
+        });
+      }
+    };
+
     window.addEventListener('ai-creation-ready', handleCreationReady as any);
     window.addEventListener('studycloud-creation-enqueued', handleCreationEnqueued as any);
     window.addEventListener('studycloud-creation-status-changed', handleCreationStatusChanged as any);
@@ -1962,6 +1986,7 @@ export function RightMenu({
     window.addEventListener('ai-creation-status-update', handleCreationStatus as any);
     window.addEventListener('ai-creation-error', handleCreationError as any);
     window.addEventListener('trigger-creation-generate', handleTriggerCreationGenerate as any);
+    window.addEventListener('studycloud-launch-next-creation-part', handleLaunchNextCreationPart as any);
     window.addEventListener('offline', handleOffline);
 
     // Si l'utilisateur vient de toucher une bannière "Création prête" depuis un autre menu,
@@ -1983,6 +2008,7 @@ export function RightMenu({
       window.removeEventListener('ai-creation-status-update', handleCreationStatus as any);
       window.removeEventListener('ai-creation-error', handleCreationError as any);
       window.removeEventListener('trigger-creation-generate', handleTriggerCreationGenerate as any);
+      window.removeEventListener('studycloud-launch-next-creation-part', handleLaunchNextCreationPart as any);
       window.removeEventListener('offline', handleOffline);
     };
   }, [proposalCards, resolvedDocName]);

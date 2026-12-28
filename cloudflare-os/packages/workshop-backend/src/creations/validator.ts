@@ -228,7 +228,7 @@ export function validateAndFormatCreation(
         decision: 'creation',
         creation_type: (requestedType && requestedType.includes('test')) ? 'questionnaire-test' : 'questionnaire',
         creation_title: qTitle,
-        creation_data: { title: qTitle, questions: fallbackQs.slice(0, 18) },
+        creation_data: { title: qTitle, questions: fallbackQs.slice(0, 12) },
         chat_response: "J'ai conçu votre questionnaire interactif dans l'espace Création !",
       };
     }
@@ -318,7 +318,7 @@ export function validateAndFormatCreation(
     const rawAffs = Array.isArray(payloadData)
       ? payloadData
       : (payloadData?.affirmations || payloadData?.questions || payloadData?.items || payloadData?.statements || payloadData?.data || (Array.isArray(parsed.affirmations) ? parsed.affirmations : []));
-    const cleanAffs = (Array.isArray(rawAffs) ? rawAffs : []).slice(0, 18).map((a: any, idx: number) => {
+    const cleanAffs = (Array.isArray(rawAffs) ? rawAffs : []).slice(0, 12).map((a: any, idx: number) => {
       let isTrue = true;
       if (typeof a.is_true === 'boolean') isTrue = a.is_true;
       else if (typeof a.isTrue === 'boolean') isTrue = a.isTrue;
@@ -340,7 +340,7 @@ export function validateAndFormatCreation(
     const rawQs = Array.isArray(payloadData)
       ? payloadData
       : (payloadData?.questions || (Array.isArray(parsed.questions) ? parsed.questions : []));
-    const cleanQs = (Array.isArray(rawQs) ? rawQs : []).slice(0, 18).map((q: any, idx: number) => {
+    const cleanQs = (Array.isArray(rawQs) ? rawQs : []).slice(0, 12).map((q: any, idx: number) => {
       const opts = Array.isArray(q.options) ? q.options : (Array.isArray(q.choices) ? q.choices : []);
       const rawIdx = q.correct_index !== undefined
         ? q.correct_index
@@ -367,7 +367,7 @@ export function validateAndFormatCreation(
     const rawCards = Array.isArray(payloadData)
       ? payloadData
       : (payloadData?.cards || payloadData?.flashcards || (Array.isArray(parsed.cards) ? parsed.cards : []));
-    const cleanCards = (Array.isArray(rawCards) ? rawCards : []).slice(0, 25).map((c: any, idx: number) => {
+    const cleanCards = (Array.isArray(rawCards) ? rawCards : []).slice(0, 16).map((c: any, idx: number) => {
       const frontText = c.front || c.recto || c.question || c.notion || `Notion ${idx + 1}`;
       const backText = c.back || c.verso || c.answer || c.reponse || c.definition || '';
       const hintText = c.hint || c.indice || '';

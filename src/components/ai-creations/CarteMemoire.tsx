@@ -38,6 +38,7 @@ import {
 } from '../../utils/fsrsStudyEngine';
 import { Flashcard } from './types';
 import { MathText } from '../MathText';
+import { CoverageProgressBar, extractCoverageFromData } from './CoverageProgressBar';
 
 const THEME_STORAGE_KEY = 'studycloud-creation-theme';
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -944,6 +945,7 @@ export default function CarteMemoire({ data }: { data?: any }) {
       data-theme={theme}
       className="w-full max-w-4xl mx-auto p-4 sm:p-6 md:p-8 space-y-5"
     >
+      <CoverageProgressBar coverage={extractCoverageFromData(data)} toolType="carte-memoire" isDark={isDark} />
       {/* En-tête : Compteurs 3 niveaux + Mélanger + Mode Quiz + Thème */}
       <div id="carte-memoire-header" className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">

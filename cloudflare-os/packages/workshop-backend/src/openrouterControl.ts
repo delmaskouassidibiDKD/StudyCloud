@@ -393,6 +393,10 @@ export function resolveOpenRouterApiKey(
   preferredSecretName?: string,
   d1FallbackKeys?: Array<string | undefined>
 ): { apiKey: string; secretNameUsed: string } {
+  const trimmedPref = String(preferredSecretName || "").trim();
+  if (trimmedPref && /^sk-or-v1-/i.test(trimmedPref)) {
+    return { apiKey: trimmedPref, secretNameUsed: "D1_OPENROUTER_KEY" };
+  }
   const candidates = [
     preferredSecretName,
     DEFAULT_OPENROUTER_SECRET_NAME,

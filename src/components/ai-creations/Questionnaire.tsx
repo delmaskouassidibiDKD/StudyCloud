@@ -29,6 +29,7 @@ import {
 } from '../../utils/fsrsStudyEngine';
 import { QuestionQCM } from './types';
 import { MathText } from '../MathText';
+import { CoverageProgressBar, extractCoverageFromData } from './CoverageProgressBar';
 import {
   shuffleOptionsWithCorrectIndex,
   cleanExplanationOfStaticLetterPrefixes
@@ -569,6 +570,7 @@ export default function Questionnaire({ data }: { data?: any }) {
       data-theme={theme}
       className="w-full max-w-4xl mx-auto p-4 sm:p-6 md:p-8 space-y-5"
     >
+      <CoverageProgressBar coverage={extractCoverageFromData(data)} toolType="questionnaire" isDark={isDark} />
       {/* Barre supérieure compacte */}
       <div id="questionnaire-header" className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">

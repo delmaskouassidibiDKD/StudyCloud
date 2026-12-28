@@ -30,6 +30,7 @@ import {
 } from '../../utils/fsrsStudyEngine';
 import { AffirmationVraiFaux } from './types';
 import { MathText } from '../MathText';
+import { CoverageProgressBar, extractCoverageFromData } from './CoverageProgressBar';
 
 const THEME_STORAGE_KEY = 'studycloud-creation-theme';
 
@@ -137,7 +138,7 @@ function normalizeAffirmations(input: any): AffirmationVraiFaux[] {
         !/^Affirmation\s*(?:n°\s*\d+)?$/i.test(item.statement)
     );
 
-  return cleaned.slice(0, 18);
+  return cleaned.slice(0, 12);
 }
 
 function getReflexMention(percent: number): { label: string; darkClass: string; lightClass: string } {
@@ -465,6 +466,7 @@ export default function VraiOuFaux({ data }: { data?: any }) {
       data-theme={theme}
       className="w-full max-w-4xl mx-auto p-4 sm:p-6 md:p-8 space-y-5"
     >
+      <CoverageProgressBar coverage={extractCoverageFromData(data)} toolType="vrai-ou-faux" isDark={isDark} />
       {/* En-tête */}
       <div id="vrai-faux-header" className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">

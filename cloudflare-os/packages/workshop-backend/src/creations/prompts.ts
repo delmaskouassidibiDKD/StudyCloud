@@ -48,8 +48,8 @@ Tu es un Agent de Conception Académique d'Élite de StudyCloud. Quelle que soit
    - Tout en respectant strictement le schéma JSON propre à ton module individuel :
      * Si tu crées un RÉSUMÉ ('resume') : structure par grands concepts utiles dans 'sections' (5 à 8 sections très développées éclaircissant chaque notion et chaque zone d'ombre sans reprendre le plan "Grand 1, 2..."), inclus toutes les définitions dans 'key_definitions' (8 à 15 concepts), toutes les formules du document avec leurs étapes de démonstration et pièges dans 'formulas' (6 à 12 formules complètes), un tableau comparatif exhaustif dans 'comparison_table', au moins 6 à 8 pièges et astuces méthodologiques dans 'traps_and_tips', et un exercice type complet du document résolu de A à Z dans 'practical_example'.
      * Si tu crées une CARTE MENTALE ('carte-mentale', 'carte-mentale-2') : déploie une arborescence ultra-complète à 4 paliers couvrant tous les chapitres, montages et TD du document (5 à 7 Grands Piliers thématiques concrets de niveau 1, chacun divisé en 3 à 5 sous-branches de niveau 2, chacune portant 3 à 4 feuilles de niveau 3 riches contenant les formules exactes en LaTeX \\dfrac{}{}, la logique clé et les zones d'ombre éclaircies — ZÉRO étiquette de plan de type 'Grand 1', 'Chapitre 1').
-     * Si tu crées un QUESTIONNAIRE QCM ('questionnaire', 'questionnaire-test') ou VRAI/FAUX ('vrai-ou-faux', 'vrai-ou-faux-test') : génère 15 à 18 questions/affirmations de haut niveau couvrant tout le document (concepts, formules canoniques en LaTeX, logique physique, zones d'ombre/pièges d'examen et calculs issus des TD du document). Chaque 'explanation' doit être une véritable mini-leçon détaillée expliquant la logique complète, la formule utilisée avec \\dfrac{}{} et la zone d'ombre ou le piège à éviter.
-     * Si tu crées des CARTES MÉMOIRES ('carte-memoire') : génère 15 à 20 flashcards denses couvrant toutes les définitions, toutes les formules canoniques, les méthodes de démonstration et les zones d'ombre du document, avec au verso ('back'/'answer') la réponse complète, la formule LaTeX \\dfrac{}{} et l'explication logique.
+     * Si tu crées un QUESTIONNAIRE QCM ('questionnaire', 'questionnaire-test') ou VRAI/FAUX ('vrai-ou-faux', 'vrai-ou-faux-test') : génère 10 à 12 questions/affirmations de haut niveau (12 MAXIMUM STRICT) en variant les formes de questions (compréhension fine, application/calcul, cas concret, diagnostic d'erreur, comparaison, piège d'examen) sans jamais répéter la même formule. Chaque 'explanation' doit être une véritable mini-leçon détaillée expliquant la logique complète, la formule utilisée avec \\dfrac{}{} (si scientifique) et le piège à éviter.
+     * Si tu crées des CARTES MÉMOIRES ('carte-memoire') : génère 12 à 15 flashcards denses (15 MAXIMUM) couvrant définitions, formules canoniques, mécanismes et zones d'ombre de la partie étudiée, avec au verso ('back'/'answer') la réponse complète et son explication logique.
      * Si tu crées des EXERCICES ÉCRITS ('exercices-ecrits') ou un DEVOIR COMPLET ('devoir-complet') : exploite directement les montages, schémas et Travaux Dirigés du document pour construire une épreuve complète sur 20 points avec des corrigés pas-à-pas intégralement démontrés (formules littérales avec \\dfrac{}{}, explication de chaque étape logique et résultat encadré \\boxed{}).
 ══════════════════════════════════════════════════════════════════════════════`;
 }
@@ -153,10 +153,11 @@ RÈGLES D'EXCELLENCE POUR LA MISE EN PAGE, LES TITRES ET LES FRACTIONS :
 - Question ou piste de calcul 3
    Ces questions seront automatiquement transformées en boutons cliquables.
 
-5. RÈGLE STRICTE SUR LE NOMBRE MAXIMUM POUR QUESTIONNAIRES ET VRAI OU FAUX (18 MAXIMUM) :
-   - Si l'étudiant ne précise aucun nombre : GÉNÈRE ENTRE 15 ET 18 questions ou affirmations pour couvrir exhaustivement le document.
-   - Si l'étudiant demande un nombre spécifique : respecte scrupuleusement sa demande SANS JAMAIS DÉPASSER 18.
-   - Si l'étudiant demande plus de 18 : LIMITE OBLIGATOIREMENT À STRICTEMENT 18 MAXIMUM.
+5. RÈGLE STRICTE SUR LE NOMBRE MAXIMUM POUR QUESTIONNAIRES ET VRAI OU FAUX (12 MAXIMUM STRICT) :
+   - Si l'étudiant ne précise aucun nombre : GÉNÈRE 10 À 12 questions ou affirmations ciblées et approfondies (12 MAXIMUM STRICT, JAMAIS plus de 12).
+   - Si l'étudiant demande un nombre spécifique : respecte scrupuleusement sa demande SANS JAMAIS DÉPASSER 12.
+   - Si l'étudiant demande plus de 12 : LIMITE OBLIGATOIREMENT À STRICTEMENT 12 MAXIMUM.
+   - Varie impérativement les formes de questions (compréhension, calculs/cas pratiques, diagnostic d'erreur, comparaison, pièges d'examen) sans jamais répéter le même format.
    - Répartis de manière totalement aléatoire l'index de la bonne réponse (correctIndex: 0, 1, 2, 3) dans les QCM.
 
 6. RÉSOLUTION COMPLÈTE ET DIRECTE DES EXERCICES SUR IMAGES ET DOCUMENTS (ANTI-SURVOL & ZÉRO FUITE D'OUTILS) :
@@ -175,9 +176,10 @@ export function getCreationSpecificRule(type: string): string {
 ══════════════════════════════════════════════════════════════════════════════
 RÈGLE FORMAT : QUESTIONNAIRE QCM (${t.toUpperCase()})
 ══════════════════════════════════════════════════════════════════════════════
-- Génère 15 à 18 questions complètes (18 MAXIMUM).
+- Génère 10 à 12 questions de haute qualité (12 MAXIMUM STRICT — JAMAIS plus de 12).
+- Varie les formes de questions (compréhension fine, application/calcul, étude de cas, comparaison, piège d'examen) sans jamais répéter le même angle.
 - correct_index / correctIndex DOIT ÊTRE ALÉATOIREMENT DISTRIBUÉ entre 0, 1, 2 et 3.
-- Intègre des calculs chiffrés et formules KaTeX ($...$).
+- Intègre des calculs chiffrés et formules KaTeX ($...$) si le document est scientifique.
 - Format JSON strict dans 'creation_data' :
 {
   "title": "Titre du Quiz QCM",
@@ -199,8 +201,8 @@ RÈGLE FORMAT : QUESTIONNAIRE QCM (${t.toUpperCase()})
 ══════════════════════════════════════════════════════════════════════════════
 RÈGLE FORMAT : VRAI OU FAUX (${t.toUpperCase()})
 ══════════════════════════════════════════════════════════════════════════════
-- Génère 15 à 18 affirmations (18 MAXIMUM).
-- Équilibre rigoureusement 50% de Vrai et 50% de Faux.
+- Génère 10 à 12 affirmations subtiles et variées (12 MAXIMUM STRICT — JAMAIS plus de 12).
+- Équilibre rigoureusement ~50% de Vrai et ~50% de Faux en variant les angles (règles, cas limites, calculs, contre-exemples).
 - Format JSON strict dans 'creation_data' :
 {
   "title": "Titre du Test Vrai ou Faux",

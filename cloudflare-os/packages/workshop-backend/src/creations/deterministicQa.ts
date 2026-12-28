@@ -303,8 +303,80 @@ export function normalizeAndRebalanceCreation(
 
   if (creationType === "questionnaire" || creationType === "questionnaire-test") {
     if (Array.isArray(data.questions)) {
+      data.questions = data.questions.slice(0, 12).map((q: any, idx: number) => {
+        const opts = Array.isArray(q?.options)
+          ? q.options.map((o: any) => String(o || "").trim()).filter(Boolean)
+          : Array.isArray(q?.choices)
+          ? q.choices.map((o: any) => String(o || "").trim()).filter(Boolean)
+          : [];
+        const rawIdx = Number(q?.correct_index ?? q?.correctIndex ?? q?.answerIndex ?? q?.correctAnswer ?? 0);
+        const safeIdx = Number.isFinite(rawIdx) && rawIdx >= 0 && rawIdx < opts.length ? rawIdx : 0;
+        return {
+          ...q,
+          id: q?.id || `q_${idx + 1}`,
+          question: String(q?.question || q?.texte || `Question n°${idx + 1}`).trim(),
+          options: opts,
+          correct_index: safeIdx,
+          correctIndex: safeIdx,
+          answerIndex: safeIdx,
+          correctAnswer: safeIdx,
+          explanation: String(q?.explanation || q?.explication || "").trim(),
+        };
+      });
       diversifyQcmAnswerPositions(data.questions);
     }
+    data.title = data.title || fallbackTitle;
+    return { data, latexFixes: sanitized.fixes };
+  }
+
+  if (creationType === "vrai-ou-faux" || creationType === "vrai-ou-faux-test") {
+    const rawAffs = Array.isArray(data.affirmations)
+      ? data.affirmations
+      : Array.isArray(data.questions)
+      ? data.questions
+      : [];
+    data.affirmations = rawAffs.slice(0, 12).map((a: any, idx: number) => {
+      let isTrue = true;
+      if (typeof a?.is_true === "boolean") isTrue = a.is_true;
+      else if (typeof a?.isTrue === "boolean") isTrue = a.isTrue;
+      else if (typeof a?.reponse === "boolean") isTrue = a.reponse;
+      else if (typeof a?.correctAnswer === "boolean") isTrue = a.correctAnswer;
+      else if (typeof a?.is_true === "string") isTrue = /^(?:true|vrai)$/i.test(a.is_true.trim());
+      else if (typeof a?.isTrue === "string") isTrue = /^(?:true|vrai)$/i.test(a.isTrue.trim());
+      return {
+        ...a,
+        id: a?.id || idx + 1,
+        statement: String(a?.statement || a?.affirmation || a?.question || a?.texte || `Affirmation n°${idx + 1}`).trim(),
+        is_true: isTrue,
+        isTrue,
+        explanation: String(a?.explanation || a?.explication || a?.justification || "").trim(),
+      };
+    });
+    data.title = data.title || fallbackTitle;
+    return { data, latexFixes: sanitized.fixes };
+  }
+
+  if (creationType === "carte-memoire") {
+    const rawCards = Array.isArray(data.cards)
+      ? data.cards
+      : Array.isArray(data.flashcards)
+      ? data.flashcards
+      : [];
+    data.cards = rawCards.slice(0, 16).map((c: any, idx: number) => {
+      const frontText = String(c?.front || c?.recto || c?.question || c?.notion || `Notion ${idx + 1}`).trim();
+      const backText = String(c?.back || c?.verso || c?.answer || c?.reponse || c?.definition || "").trim();
+      return {
+        ...c,
+        id: c?.id || `c_${idx + 1}`,
+        front: frontText,
+        back: backText,
+        question: frontText,
+        answer: backText,
+        hint: String(c?.hint || c?.indice || "").trim(),
+        tag: String(c?.tag || c?.theme || c?.chapitre || "Général").trim(),
+      };
+    });
+    data.title = data.title || fallbackTitle;
     return { data, latexFixes: sanitized.fixes };
   }
 
@@ -774,7 +846,7 @@ export function runDeterministicQaAudit(params: {
   } else if (creationType === "questionnaire" || creationType === "questionnaire-test") {
     const qs = Array.isArray(data.questions) ? data.questions : [];
     itemCount = qs.length;
-    const minReq = explicitCount ? Math.min(explicitCount, 18) : 10;
+    const minReq = explicitCount ? Math.min(explicitCount, 12) : 8;
     if (qs.length < minReq) {
       defects.push({
         code: "QCM_TOO_FEW",
@@ -787,7 +859,7 @@ export function runDeterministicQaAudit(params: {
   } else if (creationType === "vrai-ou-faux" || creationType === "vrai-ou-faux-test") {
     const affs = Array.isArray(data.affirmations) ? data.affirmations : [];
     itemCount = affs.length;
-    const minReq = explicitCount ? Math.min(explicitCount, 18) : 10;
+    const minReq = explicitCount ? Math.min(explicitCount, 12) : 8;
     if (affs.length < minReq) {
       defects.push({
         code: "VF_TOO_FEW",
@@ -800,7 +872,7 @@ export function runDeterministicQaAudit(params: {
   } else if (creationType === "carte-memoire") {
     const cards = Array.isArray(data.cards) ? data.cards : [];
     itemCount = cards.length;
-    const minReq = explicitCount ? Math.min(explicitCount, 25) : 10;
+    const minReq = explicitCount ? Math.min(explicitCount, 16) : 8;
     if (cards.length < minReq) {
       defects.push({
         code: "CARDS_TOO_FEW",

@@ -289,7 +289,7 @@ function parseQuizFromText(rawText: string, safeDocName: string): QuizContent {
   return {
     title: `Quiz : ${safeDocName}`,
     difficulty: 'Moyen',
-    questions: shuffledQuestions.slice(0, 18),
+    questions: shuffledQuestions.slice(0, 12),
   };
 }
 

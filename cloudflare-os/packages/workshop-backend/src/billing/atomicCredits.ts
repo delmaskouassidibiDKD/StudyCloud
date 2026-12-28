@@ -642,3 +642,63 @@ export async function refundCreditReservation(
 
   return true;
 }
+
+/**
+ * Rembourse atomiquement toute réservation encore en état `held` pour un `creationId` + `userId` précis
+ * (utilisé notamment lorsque `/api/ai/creation-status` détecte une génération interrompue / stale > 180s).
+ */
+export async function refundHeldReservationByCreationId(
+  db: any,
+  userId: string,
+  creationId: string,
+  reason = "stale_generation_timeout"
+): Promise<{ refunded: boolean; refundedCredits: number }> {
+  if (!db || !userId || !creationId) return { refunded: false, refundedCredits: 0 };
+  await ensureCreditReservationTable(db);
+
+  const row: any = await db
+    .prepare(
+      `SELECT reservation_id, held_credits, held_from_gift, held_from_purchased
+       FROM ai_credit_reservations
+       WHERE creation_id = ? AND user_id = ? AND status = 'held'
+       LIMIT 1`
+    )
+    .bind(creationId, userId)
+    .first()
+    .catch(() => null);
+
+  if (!row?.reservation_id) return { refunded: false, refundedCredits: 0 };
+
+  const lockRes = await db
+    .prepare(
+      `UPDATE ai_credit_reservations
+       SET status = 'refunded', actual_credits = 0, reason = ?, settled_at = ?
+       WHERE reservation_id = ? AND user_id = ? AND status = 'held'`
+    )
+    .bind(String(reason || "stale_generation_timeout").slice(0, 120), Date.now(), row.reservation_id, userId)
+    .run()
+    .catch(() => null);
+
+  if (Number(lockRes?.meta?.changes || 0) === 0) {
+    return { refunded: false, refundedCredits: 0 };
+  }
+
+  const heldGift = round2(Number(row.held_from_gift || 0));
+  const heldPaid = round2(Number(row.held_from_purchased || 0));
+  await db
+    .prepare(
+      `UPDATE user_ai_credits
+       SET
+         gift_remaining = ROUND(${SQL_EFF_GIFT} + ?, 2),
+         purchased_remaining = ROUND(${SQL_EFF_PAID} + ?, 2),
+         credits_balance = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
+         remaining_credits = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
+         updated_at = datetime('now')
+       WHERE user_id = ?`
+    )
+    .bind(heldGift, heldPaid, heldGift, heldPaid, heldGift, heldPaid, userId)
+    .run()
+    .catch(() => {});
+
+  return { refunded: true, refundedCredits: round2(heldGift + heldPaid) };
+}

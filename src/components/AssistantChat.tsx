@@ -6998,6 +6998,7 @@ export function AssistantChat({
     userPrompt?: string;
     customImageBase64?: string;
     explicitTargetOnly?: boolean;
+    requestedPartIndex?: number | null;
   }): Promise<{ response?: string; creation?: any; async?: boolean; status?: string }> => {
     let activeImageInfo: { base64: string; mimeType: string } | null = params.activeImageInfo || null;
     let activeAudioInfo: { audioBase64: string; mimeType: string } | null = params.activeAudioInfo || null;
@@ -7618,15 +7619,15 @@ export function AssistantChat({
           return "Tu es le Sous-Agent Spécialiste de la Synthèse et des Fiches de Révision Masterclass. Ton rôle exclusif est d'analyser l'intégralité du document joint et de rédiger une fiche de révision d'une richesse exceptionnelle : toutes les définitions, toutes les formules avec \\dfrac{}{} et étapes de démonstration, la logique profonde et toutes les zones d'ombre éclaircies.";
         case 'questionnaire':
         case 'questionnaire-test':
-          return "Tu es le Sous-Agent Spécialiste de la Docimologie et des Évaluations Formatives (QCM). Ton rôle exclusif est de créer 15 à 18 questions d'excellence couvrant tout le document (concepts, formules canoniques en LaTeX, logique, zones d'ombre et calculs de TD) avec des explications détaillées.";
+          return "Tu es le Sous-Agent Spécialiste de la Docimologie et des Évaluations Formatives (QCM). Ton rôle exclusif est de créer 10 à 12 questions d'excellence (12 MAXIMUM) variées et ciblées (concepts, formules canoniques en LaTeX, cas concrets, pièges et calculs) avec des explications détaillées.";
         case 'vrai-ou-faux':
         case 'vrai-ou-faux-test':
-          return "Tu es le Sous-Agent Spécialiste de l'Analyse Critique et des Épreuves Vrai/Faux. Ton rôle exclusif est de tester la précision conceptuelle de l'étudiant sur toutes les subtilités, conditions de validité, formules et zones d'ombre du document.";
+          return "Tu es le Sous-Agent Spécialiste de l'Analyse Critique et des Épreuves Vrai/Faux. Ton rôle exclusif est de tester la précision conceptuelle de l'étudiant avec 10 à 12 affirmations subtiles et variées (12 MAXIMUM) sur les subtilités, conditions de validité, formules et zones d'ombre du document.";
         case 'carte-mentale':
         case 'carte-mentale-2':
           return "Tu es le Sous-Agent Cartographe Conceptuel. Ton rôle exclusif est de décomposer l'intégralité du cours et de ses TD en une arborescence profonde à 4 paliers avec toutes les formules en LaTeX, la logique et les zones d'ombre.";
         case 'carte-memoire':
-          return "Tu es le Sous-Agent Spécialiste de la Mémorisation Active et Répétition Espacée. Ton rôle exclusif est de fabriquer 15 à 20 cartes mémoires (flashcards) ultra-riches couvrant toutes les définitions, formules, démonstrations et zones d'ombre du document.";
+          return "Tu es le Sous-Agent Spécialiste de la Mémorisation Active et Répétition Espacée. Ton rôle exclusif est de fabriquer 12 à 15 cartes mémoires (flashcards) ultra-riches couvrant les définitions, formules, démonstrations et zones d'ombre de la partie étudiée.";
         case 'devoir-complet':
           return "Tu es le Sous-Agent Concepteur d'Épreuves d'Examen et Concours. Ton rôle exclusif est de rédiger un devoir complet sur 20 points exploitant tout le document et ses TD, avec corrigé type démontré pas à pas.";
         case 'exercices-ecrits':
@@ -7783,6 +7784,8 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       delmasMode: isOpenRouterModelId(params.selectedModel) ? 'powerful' : 'standard',
       apiKey: getGeminiApiKey() || undefined,
       requested_type: normTypeEarly,
+      partIndex: typeof params.requestedPartIndex === 'number' && params.requestedPartIndex >= 1 ? params.requestedPartIndex : undefined,
+      requestedPartIndex: typeof params.requestedPartIndex === 'number' && params.requestedPartIndex >= 1 ? params.requestedPartIndex : undefined,
       isAgentCreationTask: true,
       async: false,
       isBackground: false,
@@ -7935,7 +7938,14 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
         }).filter((a: any) => a.statement && a.statement.length > 0 && !/^Affirmation\s*(?:n°\s*\d+)?$/i.test(a.statement));
 
         if (mappedAffs.length > 0) {
-          finalContent = { affirmations: mappedAffs.slice(0, 18) };
+          const prevCoverage =
+            finalContent && typeof finalContent === 'object' && !Array.isArray(finalContent)
+              ? finalContent._coverage
+              : undefined;
+          finalContent = {
+            ...(prevCoverage ? { _coverage: prevCoverage } : {}),
+            affirmations: mappedAffs.slice(0, 12),
+          };
         } else {
           finalContent = null;
         }
@@ -7945,7 +7955,7 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       if (Array.isArray(rawQs) && rawQs.length > 0) {
         finalContent = {
           ...(typeof finalContent === 'object' && !Array.isArray(finalContent) ? finalContent : {}),
-          questions: rawQs.slice(0, 18).map((q: any, idx: number) => {
+          questions: rawQs.slice(0, 12).map((q: any, idx: number) => {
             const opts = Array.isArray(q?.options) ? q.options : (Array.isArray(q?.choices) ? q.choices : []);
             const rawIdx = q?.correct_index !== undefined
               ? q.correct_index
@@ -10708,6 +10718,10 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         userPrompt: typeof detail?.userPrompt === 'string' ? detail.userPrompt.trim() : undefined,
         customImageBase64: detail?.customImageBase64,
         explicitTargetOnly: !isCustomSource && targetDocs.length === 1,
+        requestedPartIndex:
+          typeof detail?.requestedPartIndex === 'number' && detail.requestedPartIndex >= 1
+            ? detail.requestedPartIndex
+            : undefined,
       });
     });
 
