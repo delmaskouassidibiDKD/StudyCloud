@@ -4,6 +4,7 @@ import {
   SUPPORTED_LANGUAGES,
   getCurrentLanguage,
   applyLanguage,
+  ensureGoogleTranslateLoaded,
   LanguageOption,
 } from '../services/languageService';
 
@@ -59,19 +60,22 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
       <div className={`relative notranslate select-none ${className}`} ref={menuRef}>
         <button
           type="button"
-          onClick={() => setIsOpen(!isOpen)}
-          className="flex items-center gap-2 h-8 px-3 rounded-[4px] bg-[#0F172A] hover:bg-[#162033] text-white/85 hover:text-white border border-white/15 text-xs font-semibold transition-colors cursor-pointer"
+          onClick={() => {
+            if (!isOpen) ensureGoogleTranslateLoaded();
+            setIsOpen(!isOpen);
+          }}
+          className="flex items-center gap-2 min-h-10 h-10 px-3 rounded-[4px] bg-[#0F172A] hover:bg-[#162033] text-white/95 hover:text-white border border-white/25 text-xs font-semibold transition-colors cursor-pointer"
           title="Changer de langue / Change language"
           aria-label="Sélectionner la langue"
         >
-          <Globe className="w-3.5 h-3.5 text-white/60 shrink-0" />
+          <Globe className="w-3.5 h-3.5 text-white/80 shrink-0" />
           <span className="font-medium tracking-wide">{currentOption.label}</span>
-          <ChevronDown className={`w-3.5 h-3.5 text-white/55 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`} />
+          <ChevronDown className={`w-3.5 h-3.5 text-white/80 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`} />
         </button>
 
         {isOpen && (
-          <div className="absolute right-0 top-full mt-1.5 w-48 py-1 bg-[#0F172A] border border-white/15 rounded-[4px] shadow-xl z-50 max-h-72 overflow-y-auto no-scrollbar">
-            <div className="px-3 py-1.5 border-b border-white/10 text-[10px] font-bold uppercase tracking-wider text-white/45">
+          <div className="absolute right-0 top-full mt-1.5 w-48 py-1 bg-[#0F172A] border border-white/20 rounded-[4px] shadow-xl z-50 max-h-72 overflow-y-auto no-scrollbar">
+            <div className="px-3 py-1.5 border-b border-white/15 text-[10px] font-bold uppercase tracking-wider text-white/75">
               Langue d'affichage
             </div>
             {SUPPORTED_LANGUAGES.map((lang) => {
@@ -103,7 +107,10 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
     <div className={`flex flex-col items-center justify-center min-w-[56px] sm:min-w-[62px] relative notranslate select-none ${className}`} ref={menuRef}>
       <button
         type="button"
-        onClick={() => setIsOpen(!isOpen)}
+        onClick={() => {
+          if (!isOpen) ensureGoogleTranslateLoaded();
+          setIsOpen(!isOpen);
+        }}
         className={`p-2 sm:p-2.5 rounded-2xl border transition-all cursor-pointer active:scale-95 flex items-center justify-center group ${
           isDarkMode
             ? 'bg-slate-900/70 hover:bg-slate-800/85 text-white border-white/15 backdrop-blur-xl shadow-md hover:border-rose-400/40'

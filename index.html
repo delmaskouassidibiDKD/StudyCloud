@@ -2,12 +2,10 @@
 <html lang="fr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover, interactive-widget=overlays-content" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=overlays-content" />
     <title>StudyCloud - Écosystème Tout-en-Un : Outils &amp; Ressources Web, Cloud, Partage &amp; IA</title>
     
     <!-- PWA Web App Manifest & Balises Mobiles -->
-    <link rel="preconnect" href="https://cliptok.dkd-technologies.com" crossorigin />
-    <link rel="dns-prefetch" href="https://cliptok.dkd-technologies.com" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#070a13" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -231,19 +229,28 @@
           }, 'google_translate_element');
         } catch (e) {}
       }
-      // Charger Google Translate uniquement quand en ligne et après le démarrage (ne ralentit jamais l'ouverture ni le mode hors-ligne)
-      window.addEventListener('load', function() {
+      // Chargement à la demande de Google Translate (0 Ko au chargement initial en français -> TBT & LCP optimaux)
+      window.__loadStudyCloudGoogleTranslate = function() {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        setTimeout(function() {
-          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-          if (document.getElementById('sc-google-translate-script')) return;
-          var s = document.createElement('script');
-          s.id = 'sc-google-translate-script';
-          s.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
-          s.async = true;
-          s.defer = true;
-          document.head.appendChild(s);
-        }, 1200);
+        if (document.getElementById('sc-google-translate-script')) return;
+        var s = document.createElement('script');
+        s.id = 'sc-google-translate-script';
+        s.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+        s.async = true;
+        s.defer = true;
+        document.head.appendChild(s);
+      };
+      // Ne précharger automatiquement que si l'utilisateur a déjà sélectionné une langue autre que le français
+      window.addEventListener('load', function() {
+        try {
+          var savedLang = localStorage.getItem('studycloud_language');
+          var hasForeignCookie = /(?:^|; )googtrans=\/fr\/(?!fr\b)[^;]+/.test(document.cookie || '');
+          if ((savedLang && savedLang !== 'fr') || hasForeignCookie) {
+            setTimeout(function() {
+              if (window.__loadStudyCloudGoogleTranslate) window.__loadStudyCloudGoogleTranslate();
+            }, 300);
+          }
+        } catch (e) {}
       });
     </script>
   </head>
@@ -507,19 +514,7 @@
         }
       }, { passive: false, capture: true });
 
-      // 4. Bloquer le zoom par pincement tactile multi-touch (Touchpad, Écrans tactiles, Mobiles)
-      window.addEventListener('touchstart', function(e) {
-        if (e.touches && e.touches.length > 1) {
-          e.preventDefault();
-        }
-      }, { passive: false, capture: true });
-
-      // 5. Bloquer les gestes de zoom Safari / WebKit
-      ['gesturestart', 'gesturechange', 'gestureend'].forEach(function(event) {
-        window.addEventListener(event, function(e) {
-          e.preventDefault();
-        }, { passive: false, capture: true });
-      });
+      // Zoom pincement & gestes tactiles autorisés pour l'accessibilité mobile (WCAG / Lighthouse)
 
       // 6. Bloquer le double-tap to zoom sur mobile
       var lastTouchEnd = 0;

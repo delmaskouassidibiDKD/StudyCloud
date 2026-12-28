@@ -7,8 +7,8 @@
 
 import { getWorkerApiUrl } from './api';
 import { getCurrentUserId } from './userSync';
-import { FileItem } from '../components/Page1FilesMenuView';
-import { ClasseurCreatedFolder } from '../components/Folder3DModels';
+import type { FileItem } from '../components/Page1FilesMenuView';
+import type { ClasseurCreatedFolder } from '../components/Folder3DModels';
 import { invalidateCloudQueries } from './queryClient';
 import { isMesFichiersItem } from './cloudDataStore';
 

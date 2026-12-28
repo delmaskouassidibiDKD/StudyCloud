@@ -5,8 +5,18 @@
  * - Documents Office / Texte (génération de structure visuelle dynamique)
  */
 
-import * as pdfjsLib from 'pdfjs-dist';
 import { storeThumbnailData, getThumbnailData } from './localFileStorage';
+
+let cachedPdfJsLib: any = null;
+async function getPdfJsLib() {
+  if (!cachedPdfJsLib) {
+    cachedPdfJsLib = await import('pdfjs-dist');
+    if (typeof window !== 'undefined' && !(cachedPdfJsLib as any).GlobalWorkerOptions?.workerSrc) {
+      (cachedPdfJsLib as any).GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
+    }
+  }
+  return cachedPdfJsLib;
+}
 
 export interface AudioMetadataResult {
   title?: string;
@@ -278,11 +288,6 @@ export async function extractAudioMetadataWithTags(fileOrBlob: File | Blob): Pro
   return result;
 }
 
-// Configuration du worker PDF.js local
-if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.workerSrc) {
-  (pdfjsLib as any).GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
-}
-
 const previewMemoryCache = new Map<string, string>();
 
 /**
@@ -438,6 +443,7 @@ export async function generatePdfThumbnail(
   }
 
   try {
+    const pdfjsLib = await getPdfJsLib();
     let loadingTask: any;
 
     if (typeof fileOrUrl === 'string') {

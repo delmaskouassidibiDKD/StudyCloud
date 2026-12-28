@@ -182,6 +182,9 @@ export default defineConfig(({ command }) => {
         maxParallelFileOps: 2,
         output: {
           manualChunks(id) {
+            if (id.includes('vite/preload-helper') || id.includes('commonjsHelpers')) {
+              return 'vendor-react';
+            }
             if (id.includes('node_modules/pdfjs-dist') || id.includes('node_modules/pdf-lib')) {
               return 'vendor-pdf';
             }

@@ -1,5 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import 'katex/dist/katex.min.css';
 import { createPortal } from 'react-dom';
+import { LocalSyncReplication } from './services/localSyncReplication';
+import { clearAllLocalCaches } from './services/localFileStorage';
+
+// Démarre la purge cache local & la réplication cloud uniquement quand l'application complète charge (hors écran de connexion)
+if (typeof window !== 'undefined') {
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    try { clearAllLocalCaches(); } catch (e) { console.warn('[Boot] clearAllLocalCaches warning:', e); }
+  }
+  try { LocalSyncReplication.startAutoReplication(); } catch (e) { console.warn('[Boot] startAutoReplication warning:', e); }
+}
 import { Sidebar } from './components/Sidebar';
 import { useViewerExpandLevel } from './utils/viewerExpandManager';
 import { FolderCard } from './components/FolderCard';

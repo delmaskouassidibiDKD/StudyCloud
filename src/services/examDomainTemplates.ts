@@ -6,7 +6,7 @@
  * ============================================================================
  */
 
-import { NormalizedQuestion, NormalizedSection } from '../components/ai-creations/DevoirComplet';
+import type { NormalizedQuestion, NormalizedSection } from '../components/ai-creations/DevoirComplet';
 
 export type ExamDomain =
   | 'aop_electronics'

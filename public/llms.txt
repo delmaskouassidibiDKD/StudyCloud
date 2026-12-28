@@ -1,0 +1,22 @@
+# StudyCloud
+
+> StudyCloud par DKD Technologies est une plateforme web et PWA tout-en-un de productivité, d'étude, de stockage cloud sécurisé, de partage de fichiers et d'assistance pédagogique par intelligence artificielle (Agent Delmas).
+
+## Présentation
+- Éditeur : DKD Technologies (fondé par Dibi Kouassi Delmas)
+- Langue principale : Français (`fr-FR`), traduction dynamique multi-langues disponible à la demande
+- Type d'application : Application Web Progressive (PWA) accessible sur mobile et ordinateur
+
+## Fonctionnalités principales
+- [Espace StudyCloud](https://studycloud.dkd-technologies.com/) : Authentification sécurisée (Email, Google OAuth, Passkey WebAuthn), gestion de fichiers, classeur 3D, emploi du temps, calendrier, bloc-notes et suivi de notes.
+- Espace Cloud Pro : Stockage cloud privé chiffré par compte, visionneuses intégrées (PDF, Word, PowerPoint, images, audio, vidéo) et gestion de corbeille/versions.
+- Partage sécurisé : Génération de liens protégés pour partager documents et dossiers avec aperçu avant téléchargement.
+- Menu Création & Agent Delmas : Création interactive de QCM, Vrai/Faux, Cartes Mentales, Cartes Mémoires, Fiches de Résumé, Exercices Écrits et Devoirs Complets à partir de documents.
+- Applications métiers intégrées : NoteFlow (établissements et enseignants), MaintPro (GMAO maintenance), Axio / StudyHR (RH) et DKD Store.
+
+## Pages publiques et informations légales
+- [Plan du site XML](https://studycloud.dkd-technologies.com/sitemap.xml) : Index des pages publiques.
+- [Règles robots.txt](https://studycloud.dkd-technologies.com/robots.txt) : Directives d'exploration.
+- [Conditions Générales d'Utilisation](https://studycloud.dkd-technologies.com/terms) : Conditions d'accès et d'utilisation du service.
+- [Politique de Confidentialité](https://studycloud.dkd-technologies.com/privacy) : Protection des données personnelles et sécurité.
+- [Mentions Légales](https://studycloud.dkd-technologies.com/legal) : Informations légales DKD Technologies.

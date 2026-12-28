@@ -1,8 +1,7 @@
 import React, { Component, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import App from './App.tsx';
+import { RootEntry } from './RootEntry';
 import './index.css';
-import 'katex/dist/katex.min.css';
 import { AuthProvider } from './context/AuthContext';
 
 import { purgeVolatileStorage } from './utils/safeStorage';
@@ -97,16 +96,6 @@ document.documentElement.style.setProperty('--app-height', `${initialHeight}px`)
 
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from './services/queryClient';
-import { LocalSyncReplication } from './services/localSyncReplication';
-import { clearAllLocalCaches } from './services/localFileStorage';
-
-// Purge automatique uniquement lorsque l'utilisateur est en ligne (ne jamais effacer les données hors-ligne de l'app installée !)
-if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-  try { clearAllLocalCaches(); } catch (e) { console.warn('[Boot] clearAllLocalCaches warning:', e); }
-}
-try { LocalSyncReplication.startAutoReplication(); } catch (e) { console.warn('[Boot] startAutoReplication warning:', e); }
-
-import { GlobalAudioProvider } from './context/GlobalAudioContext';
 import { initLanguageObserver } from './services/languageService';
 import { initMobileKeyboardManager } from './utils/mobileKeyboardManager';
 import { PwaInstallPrompt } from './components/PwaInstallPrompt';
@@ -122,11 +111,9 @@ if (rootEl) {
       <ErrorBoundary>
         <QueryClientProvider client={queryClient}>
           <AuthProvider>
-            <GlobalAudioProvider>
-              <App />
-              <AppUpdatePrompt />
-              <PwaInstallPrompt />
-            </GlobalAudioProvider>
+            <RootEntry />
+            <AppUpdatePrompt />
+            <PwaInstallPrompt />
           </AuthProvider>
         </QueryClientProvider>
       </ErrorBoundary>

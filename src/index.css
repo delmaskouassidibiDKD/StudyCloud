@@ -35,7 +35,6 @@ body {
   -ms-touch-action: pan-x pan-y;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  transition: background-color 0.25s ease, color 0.25s ease;
 }
 
 /* Verrouillage du fond bleu StudyCloud sur tous les écrans d'authentification/inscription (zéro bande marron sur iPhone) */

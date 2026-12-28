@@ -82,8 +82,20 @@ import {
   sendAgentChatMessage,
 } from './studyAgentService';
 export { getStudyAgentUrl, setStudyAgentUrl };
-import { parseOrBuildAiCreation } from './aiCreationGenerator';
-import { callGoogleGenAi } from './geminiGenAiService';
+
+const callGoogleGenAi = async (
+  ...args: Parameters<typeof import('./geminiGenAiService').callGoogleGenAi>
+) => {
+  const mod = await import('./geminiGenAiService');
+  return mod.callGoogleGenAi(...args);
+};
+
+const parseOrBuildAiCreationAsync = async (
+  ...args: Parameters<typeof import('./aiCreationGenerator').parseOrBuildAiCreation>
+) => {
+  const mod = await import('./aiCreationGenerator');
+  return mod.parseOrBuildAiCreation(...args);
+};
 
 // URL du Worker Cloudflare Workshop Backend (Moteur IA déployé pour StudyCloud)
 export const getAiWorkerUrl = (): string => {
@@ -1014,7 +1026,7 @@ export async function generateDirectAiCreation(params: {
   };
 
   // Helper pour désérialiser et garantir que le contenu est complet et riche
-  const finalizeCreation = (rawData: any, rawTextCandidate: string, modelName: string) => {
+  const finalizeCreation = async (rawData: any, rawTextCandidate: string, modelName: string) => {
     let creationData = rawData;
     if (typeof creationData === 'string') creationData = safeJsonParse(creationData);
 
@@ -1024,7 +1036,7 @@ export async function generateDirectAiCreation(params: {
     const isDataEmpty = !creationData || (typeof creationData === 'object' && Object.keys(creationData).length === 0);
     if (isDataEmpty) {
       try {
-        const built = parseOrBuildAiCreation(
+        const built = await parseOrBuildAiCreationAsync(
           params.toolType as any,
           rawTextCandidate || params.docContent,
           params.docName,
@@ -1098,13 +1110,13 @@ export async function generateDirectAiCreation(params: {
           creationData = { affirmations: mappedAffs.slice(0, 18) };
         } else {
           try {
-            const built = parseOrBuildAiCreation(params.toolType as any, rawTextCandidate || params.docContent, params.docName, params.prompt);
+            const built = await parseOrBuildAiCreationAsync(params.toolType as any, rawTextCandidate || params.docContent, params.docName, params.prompt);
             if (built?.content) creationData = built.content;
           } catch {}
         }
       } else {
         try {
-          const built = parseOrBuildAiCreation(params.toolType as any, rawTextCandidate || params.docContent, params.docName, params.prompt);
+          const built = await parseOrBuildAiCreationAsync(params.toolType as any, rawTextCandidate || params.docContent, params.docName, params.prompt);
           if (built?.content) creationData = built.content;
         } catch {}
       }
@@ -1225,7 +1237,7 @@ export async function generateDirectAiCreation(params: {
   }
 
   // 5. FILET DE SÉCURITÉ GARANTI 100% SANS ÉCHEC : parseOrBuildAiCreation local instantané
-  const localCreation = parseOrBuildAiCreation(
+  const localCreation = await parseOrBuildAiCreationAsync(
     params.toolType as any,
     params.docContent || '',
     params.docName,

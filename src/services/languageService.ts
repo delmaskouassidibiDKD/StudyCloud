@@ -130,6 +130,40 @@ export function purgeGoogleTranslateArtifacts() {
   }
 }
 
+let gtObserverAttached = false;
+
+export function ensureGoogleTranslateLoaded() {
+  if (typeof window === 'undefined') return;
+  try {
+    (window as any).__loadStudyCloudGoogleTranslate?.();
+  } catch {}
+  attachGoogleTranslateArtifactObserver();
+}
+
+function attachGoogleTranslateArtifactObserver() {
+  if (gtObserverAttached || typeof window === 'undefined' || typeof MutationObserver === 'undefined') return;
+  const attach = () => {
+    if (gtObserverAttached) return;
+    const targetNode = document.body || document.documentElement;
+    if (!targetNode) return;
+    gtObserverAttached = true;
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.addedNodes.length > 0) {
+          purgeGoogleTranslateArtifacts();
+          break;
+        }
+      }
+    });
+    observer.observe(targetNode, { childList: true, subtree: true });
+  };
+  if (document.body) {
+    attach();
+  } else {
+    window.addEventListener('DOMContentLoaded', attach, { once: true });
+  }
+}
+
 /**
  * Modifie la langue globale de l'application StudyCloud
  */
@@ -159,7 +193,8 @@ export function applyLanguage(langCode: string, reloadFallback = true) {
     return;
   }
 
-  // Langue étrangère
+  // Langue étrangère : charger Google Translate à la demande puis appliquer
+  ensureGoogleTranslateLoaded();
   setGoogtransCookie(langCode);
   document.documentElement.setAttribute('lang', langCode);
   document.documentElement.removeAttribute('translate');
@@ -168,8 +203,19 @@ export function applyLanguage(langCode: string, reloadFallback = true) {
   document.body?.classList.remove('notranslate');
 
   const ok = triggerCombo(langCode);
-  if (!ok && reloadFallback) {
-    window.location.reload();
+  if (!ok) {
+    // Attendre brièvement le chargement à la demande du script Google Translate avant repli reload
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries++;
+      purgeGoogleTranslateArtifacts();
+      if (triggerCombo(langCode)) {
+        window.clearInterval(timer);
+      } else if (tries >= 12) {
+        window.clearInterval(timer);
+        if (reloadFallback) window.location.reload();
+      }
+    }, 250);
   }
 
   window.dispatchEvent(new CustomEvent('studycloud_language_changed', { detail: { lang: langCode } }));
@@ -179,45 +225,15 @@ export function applyLanguage(langCode: string, reloadFallback = true) {
 }
 
 /**
- * Initialise l'observateur pour s'assurer que les nouveaux menus et modales React soient traduits
- * et élimine tout spinner ou logo Google indésirable.
+ * Initialise l'observateur uniquement si une langue étrangère est active (zéro surcharge TBT au boot en français).
  */
 export function initLanguageObserver() {
   if (typeof window === 'undefined') return;
 
-  // Purge immédiate au démarrage
-  purgeGoogleTranslateArtifacts();
-
-  // Observateur continu pour supprimer immédiatement tout spinner Google Translate injecté
-  if (typeof MutationObserver !== 'undefined') {
-    const attachObserver = () => {
-      const targetNode = document.body || document.documentElement;
-      if (!targetNode) return;
-
-      const observer = new MutationObserver((mutations) => {
-        for (const m of mutations) {
-          if (m.addedNodes.length > 0) {
-            purgeGoogleTranslateArtifacts();
-            break;
-          }
-        }
-      });
-
-      observer.observe(targetNode, {
-        childList: true,
-        subtree: true,
-      });
-    };
-
-    if (document.body) {
-      attachObserver();
-    } else {
-      window.addEventListener('DOMContentLoaded', attachObserver);
-    }
-  }
-
   const current = getCurrentLanguage();
   if (current !== 'fr') {
+    ensureGoogleTranslateLoaded();
+    purgeGoogleTranslateArtifacts();
     document.documentElement.removeAttribute('translate');
     document.documentElement.classList.remove('notranslate');
     document.body?.removeAttribute('translate');
