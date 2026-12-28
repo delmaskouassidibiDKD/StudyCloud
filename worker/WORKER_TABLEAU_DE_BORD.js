@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-27-v85';
+const DASHBOARD_BUILD_VERSION = '2026-12-28-v86';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -83,6 +83,10 @@ function resolveAdminMasterSecret(env = {}) {
 
 function resolveAdminSigningSecret(env = {}) {
   return resolveAdminMasterSecret(env);
+}
+
+function isDashboardAuthLockEnabled(env = {}) {
+  return String(env?.DASHBOARD_AUTH_LOCK_ENABLED ?? 'true').trim().toLowerCase() !== 'false';
 }
 
 async function signDashCsrfHmac(secret, message) {
@@ -420,12 +424,14 @@ async function requireAdminRequestGuard(request, url, env = {}) {
     });
   }
 
-  const sessionValid = await hasValidDashSessionCookie(request, url, env);
-  if (!sessionValid) {
-    return new Response(JSON.stringify({ success: false, error: 'Session administrateur non authentifiée. Connectez-vous au Tableau de Bord.' }), {
-      status: 401,
-      headers: adminJsonHeaders(url),
-    });
+  if (isDashboardAuthLockEnabled(env)) {
+    const sessionValid = await hasValidDashSessionCookie(request, url, env);
+    if (!sessionValid) {
+      return new Response(JSON.stringify({ success: false, error: 'Session administrateur non authentifiée. Connectez-vous au Tableau de Bord.' }), {
+        status: 401,
+        headers: adminJsonHeaders(url),
+      });
+    }
   }
 
   const csrfValid = await hasValidDashCsrfCookie(request, url, env);
@@ -27469,7 +27475,7 @@ export default {
     }
 
     if (request.method === 'GET' && path === '/api/dashboard-version') {
-      const authed = await hasValidDashAdminSession(request, url, env);
+      const authed = !isDashboardAuthLockEnabled(env) || (await hasValidDashAdminSession(request, url, env));
       if (!authed) {
         return new Response(JSON.stringify({ success: false, error: 'Authentification administrateur requise.' }), {
           status: 401,
@@ -27708,8 +27714,8 @@ self.addEventListener('fetch', (event) => {
       });
     }
 
-    // Porte d'authentification obligatoire AVANT le chargement de la page HTML GET / (zéro donnée, zéro cookie CSRF sans session admin)
-    if (!path.startsWith('/api/')) {
+    // Porte d'authentification obligatoire AVANT le chargement de la page HTML GET / (activable via DASHBOARD_AUTH_LOCK_ENABLED)
+    if (!path.startsWith('/api/') && isDashboardAuthLockEnabled(env)) {
       const adminAuthed = await hasValidDashAdminSession(request, url, env);
       if (!adminAuthed) {
         let hasCustomCreds = false;

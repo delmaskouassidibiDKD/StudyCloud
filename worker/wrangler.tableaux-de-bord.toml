@@ -55,4 +55,9 @@ bucket_name = "r2-studycloud-secure"
 [ai]
 binding = "AI"
 
+[vars]
+# Verrouillage temporairement en pause pendant les travaux intérieurs sur le tableau de bord
+# Remettre à "true" (ou supprimer cette ligne) dès que le nouveau système d'accès admin est prêt
+DASHBOARD_AUTH_LOCK_ENABLED = "false"
+
 
