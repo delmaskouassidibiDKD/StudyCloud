@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" fill="none">
+  <defs>
+    <linearGradient id="bg11" x1="0" y1="0" x2="800" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#EEF2F7"/>
+    </linearGradient>
+    <linearGradient id="vanGrad" x1="160" y1="150" x2="640" y2="330" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="orangeGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="450" fill="url(#bg11)"/>
+  <!-- Soft skyline & road -->
+  <rect x="0" y="340" width="800" height="110" fill="#E2E8F0"/>
+  <rect x="0" y="338" width="800" height="4" fill="#CBD5E1"/>
+  <rect x="80" y="388" width="90" height="6" rx="3" fill="#FFFFFF" opacity="0.8"/>
+  <rect x="240" y="388" width="90" height="6" rx="3" fill="#FFFFFF" opacity="0.8"/>
+  <rect x="400" y="388" width="90" height="6" rx="3" fill="#FFFFFF" opacity="0.8"/>
+  <rect x="560" y="388" width="90" height="6" rx="3" fill="#FFFFFF" opacity="0.8"/>
+  <!-- Architectural background silhouettes -->
+  <rect x="65" y="130" width="85" height="208" rx="6" fill="#E2E8F0"/>
+  <rect x="170" y="175" width="70" height="163" rx="6" fill="#E2E8F0"/>
+  <rect x="590" y="110" width="110" height="228" rx="6" fill="#E2E8F0"/>
+  <rect x="715" y="180" width="55" height="158" rx="6" fill="#E2E8F0"/>
+  <!-- Speed accent lines -->
+  <rect x="85" y="215" width="60" height="6" rx="3" fill="#F97316" opacity="0.5"/>
+  <rect x="105" y="235" width="40" height="6" rx="3" fill="#FB923C" opacity="0.4"/>
+  <!-- Ground shadow -->
+  <ellipse cx="425" cy="352" rx="230" ry="16" fill="#0F172A" opacity="0.14"/>
+  <!-- Delivery Van Body -->
+  <path d="M195 162 C195 148 206 138 220 138 H495 C508 138 518 148 518 162 V328 H195 Z" fill="url(#vanGrad)"/>
+  <!-- Cabin -->
+  <path d="M518 192 H598 C610 192 620 200 626 212 L652 260 C656 268 658 276 658 286 V328 H518 Z" fill="#FFFFFF" stroke="#1E293B" stroke-width="5"/>
+  <!-- Cabin Window -->
+  <path d="M535 208 H593 C600 208 606 212 610 219 L630 256 H535 Z" fill="#DBEAFE"/>
+  <!-- Orange Brand Stripe -->
+  <rect x="195" y="284" width="463" height="18" fill="url(#orangeGrad)"/>
+  <!-- Branding inside van panel: Hanger + Washer emblem -->
+  <circle cx="290" cy="212" r="44" fill="#FFFFFF" opacity="0.1"/>
+  <rect x="262" y="182" width="56" height="60" rx="10" fill="#FFFFFF" opacity="0.16" stroke="#FB923C" stroke-width="3"/>
+  <circle cx="290" cy="215" r="16" stroke="#F97316" stroke-width="3.5"/>
+  <circle cx="290" cy="215" r="7" fill="#FB923C" opacity="0.6"/>
+  <!-- Garment rack icon lines next to logo -->
+  <rect x="355" y="192" width="128" height="12" rx="6" fill="#FFFFFF" opacity="0.92"/>
+  <rect x="355" y="216" width="94" height="8" rx="4" fill="#FB923C"/>
+  <rect x="355" y="236" width="112" height="7" rx="3.5" fill="#94A3B8" opacity="0.7"/>
+  <!-- Headlight -->
+  <rect x="646" y="286" width="14" height="16" rx="4" fill="#FDE047"/>
+  <!-- Wheels -->
+  <circle cx="282" cy="332" r="34" fill="#0F172A"/>
+  <circle cx="282" cy="332" r="17" fill="#CBD5E1"/>
+  <circle cx="282" cy="332" r="7" fill="#1E293B"/>
+  <circle cx="578" cy="332" r="34" fill="#0F172A"/>
+  <circle cx="578" cy="332" r="17" fill="#CBD5E1"/>
+  <circle cx="578" cy="332" r="7" fill="#1E293B"/>
+  <!-- Floating Route Pin Badge -->
+  <g transform="translate(570, 82)">
+    <rect width="148" height="64" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="2"/>
+    <circle cx="32" cy="32" r="16" fill="#FFF7ED"/>
+    <path d="M32 22 C27 22 23 26 23 31 C23 37 32 44 32 44 C32 44 41 37 41 31 C41 26 37 22 32 22 Z" fill="#F97316"/>
+    <circle cx="32" cy="31" r="3.5" fill="#FFFFFF"/>
+    <rect x="58" y="22" width="72" height="8" rx="4" fill="#111827"/>
+    <rect x="58" y="38" width="52" height="6" rx="3" fill="#16A34A"/>
+  </g>
+</svg>

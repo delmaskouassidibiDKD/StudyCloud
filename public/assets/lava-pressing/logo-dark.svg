@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 72" fill="none" role="img" aria-label="Lava Pressing">
+  <g transform="translate(6, 4)">
+    <path d="M24 8.5C24 6.2 25.9 4.5 28.2 4.5C30.4 4.5 32 6 32 8C32 9.6 30.8 10.6 29 11.4L28 11.9V14.2" stroke="#FB923C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M28 14.2L9 23.2H47L28 14.2Z" stroke="#FB923C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="#F97316" fill-opacity="0.16"/>
+    <rect x="7" y="22.5" width="42" height="39.5" rx="6" fill="#1F2937" stroke="#334155" stroke-width="1.5"/>
+    <rect x="11.5" y="26.2" width="13" height="3.2" rx="1.6" fill="#475569"/>
+    <circle cx="38.5" cy="27.8" r="1.8" fill="#F97316"/>
+    <circle cx="43.5" cy="27.8" r="1.8" fill="#38BDF8"/>
+    <circle cx="28" cy="44.5" r="12.6" fill="#111827" stroke="#F97316" stroke-width="2.4"/>
+    <circle cx="28" cy="44.5" r="8.6" fill="#0B1220"/>
+    <path d="M20 45.2C22.4 42.6 25.3 42.6 28 44.8C30.7 47 33.6 47 36 44.4C35.8 49.2 32.3 53 28 53C23.7 53 20.2 49.5 20 45.2Z" fill="#38BDF8" fill-opacity="0.9"/>
+    <path d="M21.2 47.4C23.4 45.6 25.8 45.8 28.2 47.4C30.6 49 32.8 49 34.8 47.2C34 50.6 31.2 53 28 53C24.8 53 22 50.6 21.2 47.4Z" fill="#FB923C" fill-opacity="0.78"/>
+    <circle cx="24.5" cy="40.5" r="1.2" fill="#FFFFFF" fill-opacity="0.8"/>
+  </g>
+  <text x="68" y="38" font-family="Inter, Manrope, system-ui, -apple-system, sans-serif" font-size="25" font-weight="800" letter-spacing="-0.6" fill="#FFFFFF">Lava <tspan fill="#FB923C">Pressing</tspan></text>
+  <text x="69" y="54" font-family="Inter, Manrope, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="600" letter-spacing="1.4" fill="#94A3B8">PROPRE · RAPIDE · FIABLE</text>
+</svg>

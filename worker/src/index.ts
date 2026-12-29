@@ -20,6 +20,10 @@ import {
   computeStudyHrStorageForOwner,
 } from './studyHr';
 import {
+  handleLavaPressingRoutes,
+  computeLavaPressingStorageForOwner,
+} from './lavaPressing';
+import {
   handleDriveProRoutes,
   computeDriveProStorageUsage,
   getDriveProShareImportEnabled,
@@ -405,7 +409,7 @@ function securityHeaders(): Record<string, string> {
 function corsHeaders(origin = '*'): Record<string, string> {
   const base: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-StudyCloud-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, X-StudyCloud-Import-Token, X-Verification-Poll-Secret, X-StudyHR-Tenant, x-secure-token, x-original-size-bytes, x-original-size, x-file-id, x-thumbnail-data, x-upload-source, Cache-Control, Pragma',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-StudyCloud-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, X-StudyCloud-Import-Token, X-Verification-Poll-Secret, X-StudyHR-Tenant, X-LP-Staff-Token, X-LP-Client-Token, x-secure-token, x-original-size-bytes, x-original-size, x-file-id, x-thumbnail-data, x-upload-source, Cache-Control, Pragma',
     'Vary': 'Origin',
     ...securityHeaders(),
   };
@@ -7082,7 +7086,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       maintProStorage,
       driveProStorage,
       noteFlowSchoolsStorage,
-      studyHrStorage
+      studyHrStorage,
+      lavaPressingStorage
     ] = await Promise.all([
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM video_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM audio_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
@@ -7207,7 +7212,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       computeNoteFlowSchoolsStorageForOwner(db, userId),
 
       // 16. Module StudyHR (coffre documentaire privé R2 + tables RH D1)
-      computeStudyHrStorageForOwner(db, userId)
+      computeStudyHrStorageForOwner(db, userId),
+
+      // 17. Module Lava Pressing (tables métier D1)
+      computeLavaPressingStorageForOwner(db, userId)
     ]);
 
     const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
@@ -7273,7 +7281,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(maintProStorage?.d1TextBytes || 0) +
                              Number(driveProStorage?.d1TextBytes || 0) +
                              Number(noteFlowSchoolsStorage?.d1TextBytes ?? noteFlowSchoolsStorage?.d1Bytes ?? 0) +
-                             Number(studyHrStorage?.d1TextBytes ?? studyHrStorage?.d1Bytes ?? 0);
+                             Number(studyHrStorage?.d1TextBytes ?? studyHrStorage?.d1Bytes ?? 0) +
+                             Number(lavaPressingStorage?.d1Bytes ?? 0);
 
     const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount - dpR2FilesCount - nfSchoolR2FilesCount - studyHrR2FilesCount) + Number(folderCount?.cnt || 0) +
                         Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) +
@@ -7297,7 +7306,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(maintProStorage?.d1RowsCount || 0) +
                         Number(driveProStorage?.d1RowsCount || 0) +
                         Number(noteFlowSchoolsStorage?.d1RowsCount || 0) +
-                        Number(studyHrStorage?.d1RowsCount || 0);
+                        Number(studyHrStorage?.d1RowsCount || 0) +
+                        Number(lavaPressingStorage?.rowsCount || 0);
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
 
@@ -10218,6 +10228,29 @@ a:hover{transform:translateY(-2px)}
             recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
         });
         if (hrRes) return hrRes;
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE LAVA PRESSING (GESTION PRESSING, BLANCHISSERIE & BOUTIQUE) — /api/pressing/*
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/pressing/')) {
+        const lpRes = await handleLavaPressingRoutes(request, url, path, method, {
+          db: env.DB,
+          bucket: env.BUCKET,
+          rawEnv,
+          origin,
+          jwtSecret: JWT_SECRET,
+          getAuthUser,
+          verifyAdminApiAuth,
+          corsHeaders,
+          jsonResponse,
+          errorResponse,
+          checkStorageQuota: (uid: string, incomingBytes?: number) =>
+            checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid: string) =>
+            recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+        });
+        if (lpRes) return lpRes;
       }
 
       // ----------------------------------------------------------------------

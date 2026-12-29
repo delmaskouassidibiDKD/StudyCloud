@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 72" fill="none" role="img" aria-label="Lava Pressing Monochrome">
+  <g transform="translate(6, 4)">
+    <path d="M24 8.5C24 6.2 25.9 4.5 28.2 4.5C30.4 4.5 32 6 32 8C32 9.6 30.8 10.6 29 11.4L28 11.9V14.2" stroke="#111827" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M28 14.2L9 23.2H47L28 14.2Z" stroke="#111827" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="7" y="22.5" width="42" height="39.5" rx="6" stroke="#111827" stroke-width="2.4"/>
+    <rect x="12" y="26.5" width="12" height="3" rx="1.5" fill="#111827"/>
+    <circle cx="38.5" cy="28" r="1.8" fill="#111827"/>
+    <circle cx="43.5" cy="28" r="1.8" fill="#111827"/>
+    <circle cx="28" cy="44.5" r="11.5" stroke="#111827" stroke-width="2.4"/>
+    <path d="M20.5 45.4C22.8 43 25.5 43 28 45C30.5 47 33.2 47 35.5 44.8" stroke="#111827" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+  <text x="68" y="38" font-family="Inter, Manrope, system-ui, -apple-system, sans-serif" font-size="25" font-weight="800" letter-spacing="-0.6" fill="#111827">Lava Pressing</text>
+  <text x="69" y="54" font-family="Inter, Manrope, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="600" letter-spacing="1.4" fill="#111827">PROPRE · RAPIDE · FIABLE</text>
+</svg>

@@ -281,6 +281,30 @@ export const STUDYCLOUD_UNIFIED_APPS_CATALOG: AppMonetizationSeed[] = [
       },
     ],
   },
+  {
+    app_key: 'lava_pressing',
+    name: 'Lava Pressing (Gestion Pressing & Boutique)',
+    icon: 'LP',
+    description:
+      'Plateforme commerciale complète de gestion de pressing, blanchisserie, commandes, caisse, boutique, QR Codes et espace client dédié.',
+    category: 'pro',
+    billing_scope: 'organization',
+    sort_order: 9,
+    default_features: [
+      {
+        feature_key: 'lava_pressing_portail_client',
+        name: 'Portail Client Personnalisable & QR Codes',
+        description: 'Site public aux couleurs de votre pressing, liens d’activation uniques et suivi temps réel des vêtements.',
+        access_mode: 'included_in_app_plan',
+      },
+      {
+        feature_key: 'lava_pressing_boutique_caisse',
+        name: 'Boutique POS, Stocks & Clôture de Caisse',
+        description: 'Caisse journalière espèces/numérique, ventes boutique, alertes stock et rapports financiers exportables.',
+        access_mode: 'included_in_app_plan',
+      },
+    ],
+  },
 ];
 
 const initializedMonetizationDbs = new WeakSet<object>();

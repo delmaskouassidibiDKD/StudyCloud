@@ -8,6 +8,29 @@ const LazyAuthenticatedAppShell = lazyWithRetry(
   'StudyCloudAppShell'
 );
 
+const LazyLavaPressingClientPortal = lazyWithRetry(
+  () =>
+    import('./components/lavapressing/LavaPressingClientPortal').then((m) => ({
+      default: m.LavaPressingClientPortal,
+    })),
+  'LavaPressingClientPortal'
+);
+
+function detectLavaPressingPortalRoute(): { slug: string; activationToken: string } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const pathname = window.location.pathname || '';
+    const params = new URLSearchParams(window.location.search);
+    const m = pathname.match(/^\/pressing\/([^/]+)\/?$/i);
+    const slug = m ? decodeURIComponent(m[1]).trim() : String(params.get('pressing') || '').trim();
+    if (!slug) return null;
+    const activationToken = String(params.get('activate') || params.get('pressingActivate') || '').trim();
+    return { slug, activationToken };
+  } catch {
+    return null;
+  }
+}
+
 function needsFullAppBeforeAuth(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -58,6 +81,7 @@ const FullAppLoader: React.FC = () => (
  * - Utilisateur connecté ou URL publique / callback -> charge l'application complète en dynamique.
  */
 export function RootEntry() {
+  const pressingPortal = detectLavaPressingPortalRoute();
   const { isAuthenticated, isLoading } = useAuth();
   const mustLoadFullApp = isAuthenticated || needsFullAppBeforeAuth();
 
@@ -75,6 +99,17 @@ export function RootEntry() {
       }
     } catch {}
   }, []);
+
+  if (pressingPortal) {
+    return (
+      <Suspense fallback={<FullAppLoader />}>
+        <LazyLavaPressingClientPortal
+          slug={pressingPortal.slug}
+          activationToken={pressingPortal.activationToken}
+        />
+      </Suspense>
+    );
+  }
 
   if (!mustLoadFullApp && !isLoading) {
     return <AuthPage />;
