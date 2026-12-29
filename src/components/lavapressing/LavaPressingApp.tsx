@@ -77,7 +77,11 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
       const res = await lavaPressingApi.getTenant();
       setTenant(res.tenant);
       setActor(res.actor);
-      setPublicPortalUrl(res.public_portal_url || `${window.location.origin}/pressing/${res.tenant.slug}`);
+      const frontendOrigin =
+        typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('api-worker.')
+          ? window.location.origin
+          : 'https://studycloud.dkd-technologies.com';
+      setPublicPortalUrl(`${frontendOrigin}/pressing/${res.tenant.slug}`);
       if (res.actor?.role === 'driver') {
         setActiveTab('delivery');
       }

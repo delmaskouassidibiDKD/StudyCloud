@@ -98,7 +98,7 @@ function createHarness() {
     if (opts.superAdmin) headers['X-Test-SuperAdmin'] = '1';
     if (opts.ip) headers['CF-Connecting-IP'] = opts.ip;
 
-    const fullUrl = `${origin}${path}`;
+    const fullUrl = `https://api-worker.dkd-technologies.com${path}`;
     const req = new Request(fullUrl, {
       method,
       headers,
@@ -133,6 +133,10 @@ test('Lava Pressing — Suite complète E2E sécurité, multi-tenant, finance, Q
     assert.equal(resA.status, 200);
     tenantA = resA.data.tenant;
     assert.ok(tenantA.slug);
+    assert.ok(
+      String(resA.data.public_portal_url).startsWith('https://studycloud.dkd-technologies.com/pressing/'),
+      `URL publique invalide : ${resA.data.public_portal_url}`
+    );
 
     const resB = await api('GET', '/api/pressing/tenant', { scUser: 'owner_b' });
     assert.equal(resB.status, 200);

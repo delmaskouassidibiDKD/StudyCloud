@@ -10230,6 +10230,14 @@ a:hover{transform:translateY(-2px)}
         if (hrRes) return hrRes;
       }
 
+      // Redirection sécurisée si un lien portail client /pressing/:slug est ouvert sur api-worker
+      if (method === 'GET' && path.startsWith('/pressing/')) {
+        return Response.redirect(
+          `https://studycloud.dkd-technologies.com${path}${url.search || ''}`,
+          302
+        );
+      }
+
       // ----------------------------------------------------------------------
       // MODULE LAVA PRESSING (GESTION PRESSING, BLANCHISSERIE & BOUTIQUE) — /api/pressing/*
       // ----------------------------------------------------------------------

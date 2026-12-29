@@ -705,7 +705,7 @@ export async function handleLavaPressingCoreRoutes(
   // 3. PROFIL, PARAMÈTRES & PERSONNALISATION DU PRESSING (TENANT)
   // --------------------------------------------------------------------------
   if (path === '/api/pressing/tenant' && method === 'GET') {
-    const publicBase = `${url.origin}/pressing/${actor.tenant.slug}`;
+    const publicBase = `${getFrontendBaseUrl(deps)}/pressing/${actor.tenant.slug}`;
     return ok(deps, {
       tenant: actor.tenant,
       actor: {
@@ -820,7 +820,7 @@ export async function handleLavaPressingCoreRoutes(
     const parsed = parseTenantRow(updated);
     return ok(deps, {
       tenant: parsed,
-      public_portal_url: `${url.origin}/pressing/${parsed.slug}`,
+      public_portal_url: `${getFrontendBaseUrl(deps)}/pressing/${parsed.slug}`,
     });
   }
 
@@ -904,7 +904,7 @@ export async function handleLavaPressingCoreRoutes(
     }
     return ok(deps, {
       customers: rows,
-      public_portal_url: `${url.origin}/pressing/${actor.tenant.slug}`,
+      public_portal_url: `${getFrontendBaseUrl(deps)}/pressing/${actor.tenant.slug}`,
     });
   }
 
@@ -974,7 +974,7 @@ export async function handleLavaPressingCoreRoutes(
 
     const qrToken = await ensureActiveCustomerQr(deps.db, actor.tenantId, customerId);
     const act = await createSingleUseActivationToken(deps.db, actor.tenantId, customerId, actor.id, 72);
-    const activationUrl = `${url.origin}/pressing/${actor.tenant.slug}?activate=${encodeURIComponent(act.rawToken)}`;
+    const activationUrl = `${getFrontendBaseUrl(deps)}/pressing/${actor.tenant.slug}?activate=${encodeURIComponent(act.rawToken)}`;
     const whatsappActivationUrl = buildWhatsAppLink(
       phoneNorm,
       `Bonjour ${firstName}, bienvenue chez ${actor.tenant.name} ! Activez votre espace client personnel (suivi de vos vêtements, factures et QR Code) en définissant votre mot de passe ici : ${activationUrl}`
@@ -1152,7 +1152,7 @@ export async function handleLavaPressingCoreRoutes(
     if (!customer) return fail(deps, 'Client introuvable.', 404);
 
     const act = await createSingleUseActivationToken(deps.db, actor.tenantId, customerId, actor.id, 72);
-    const activationUrl = `${url.origin}/pressing/${actor.tenant.slug}?activate=${encodeURIComponent(act.rawToken)}`;
+    const activationUrl = `${getFrontendBaseUrl(deps)}/pressing/${actor.tenant.slug}?activate=${encodeURIComponent(act.rawToken)}`;
     const whatsappUrl = buildWhatsAppLink(
       String(customer.phone_normalized || customer.phone),
       `Bonjour ${customer.first_name}, voici votre lien sécurisé pour activer ou accéder à votre espace client ${actor.tenant.name} : ${activationUrl}`
