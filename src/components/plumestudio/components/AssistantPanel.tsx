@@ -3,6 +3,9 @@ import {
   ArrowUp,
   Camera,
   Check,
+  CheckCircle2,
+  Play,
+  Wrench,
   Copy,
   Feather,
   ImagePlus,
@@ -21,10 +24,12 @@ import {
 } from 'lucide-react';
 import type {
   CreativeDocument,
+  PlumeAiProposedAction,
   ProjectVersion,
   StudioAsset,
   WorkspaceTheme,
 } from '../types/studio';
+import type { PlumeActionExecOutcome } from '../utils/plumeAiActionExecutor';
 
 import heroFeatherImg from '../assets/images/plume_hero_feather_1798568092867.jpg';
 import { AiModelPowerSelector } from '../../AiModelPowerSelector';
@@ -67,6 +72,8 @@ export interface AssistantMessage {
     label: string;
     aspectRatio: '3:4' | '16:9' | '1:1';
   };
+  proposedActions?: PlumeAiProposedAction[];
+  attachedImageForAction?: PendingImageAttachment;
   feedback?: 'up' | 'down' | null;
   error?: boolean;
   errorCode?: string;
@@ -81,6 +88,12 @@ export interface PendingImageAttachment {
 
 interface AssistantPanelProps {
   mode: 'creative' | 'pdf';
+  documentMode?: 'pdf-faithful' | 'docx-faithful' | 'creative';
+  isViewingOriginal?: boolean;
+  onExecuteAiActions?: (
+    actions: PlumeAiProposedAction[],
+    attachedImage?: PendingImageAttachment | null
+  ) => Promise<PlumeActionExecOutcome[]>;
   theme?: WorkspaceTheme;
   documentId: string;
   documentTitle: string;
@@ -294,6 +307,9 @@ function FormattedAssistantText({
 
 export function AssistantPanel({
   mode,
+  documentMode = mode === 'creative' ? 'creative' : 'pdf-faithful',
+  isViewingOriginal = false,
+  onExecuteAiActions,
   theme = 'dark',
   documentId,
   documentTitle,
@@ -330,7 +346,11 @@ export function AssistantPanel({
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [creatingVersion, setCreatingVersion] = useState(false);
-  const [directEditMode, setDirectEditMode] = useState(mode === 'creative');
+  const [autoApplyArms, setAutoApplyArms] = useState(false);
+  const [selectedActionsByMsg, setSelectedActionsByMsg] = useState<Record<string, Record<string, boolean>>>({});
+  const [executingMsgId, setExecutingMsgId] = useState<string | null>(null);
+  const [actionResultsByMsg, setActionResultsByMsg] = useState<Record<string, PlumeActionExecOutcome[]>>({});
+  const [dismissedActionsByMsg, setDismissedActionsByMsg] = useState<Record<string, boolean>>({});
   const [includePageContext, setIncludePageContext] = useState(true);
   const [attachment, setAttachment] = useState<PendingImageAttachment | null>(null);
   const [selectedPassage, setSelectedPassage] = useState<{
@@ -365,8 +385,10 @@ export function AssistantPanel({
     setAttachment(null);
     setSelectedPassage(null);
     setVisualDrawerOpen(false);
-    setDirectEditMode(mode === 'creative');
     setMessages([]);
+    setSelectedActionsByMsg({});
+    setActionResultsByMsg({});
+    setDismissedActionsByMsg({});
 
     if (documentId) {
       plumeStudioApi
@@ -377,6 +399,7 @@ export function AssistantPanel({
             id: String(m.id || `msg-${Math.random()}`),
             role: m.role === 'user' ? 'user' : 'assistant',
             text: String(m.text || ''),
+            proposedActions: Array.isArray(m.proposedActions) ? m.proposedActions : undefined,
             createdAt: String(m.createdAt || new Date().toISOString()),
             feedback: null,
           }));
@@ -696,9 +719,24 @@ export function AssistantPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSelection]);
 
+  const handleExecuteMessageActions = async (
+    msgId: string,
+    actions: PlumeAiProposedAction[],
+    attachedImg?: PendingImageAttachment | null
+  ) => {
+    if (!onExecuteAiActions || actions.length === 0 || executingMsgId) return;
+    setExecutingMsgId(msgId);
+    try {
+      const outcomes = await onExecuteAiActions(actions, attachedImg || null);
+      setActionResultsByMsg((prev) => ({ ...prev, [msgId]: outcomes }));
+    } finally {
+      setExecutingMsgId(null);
+    }
+  };
+
   const sendMessage = async (
     overrideText?: string,
-    forceEdit?: boolean,
+    _forceEdit?: boolean,
     overrideQuote?: { pageNumber: number; sectionTitle?: string; text: string } | null
   ) => {
     const activeQuote = overrideQuote !== undefined ? overrideQuote : selectedPassage;
@@ -707,26 +745,7 @@ export function AssistantPanel({
       rawText || (activeQuote ? 'Analyse ce passage et propose des améliorations.' : '');
     if (!text || streaming) return;
 
-    // If user directly asks the assistant to create a new version, create & activate it automatically!
-    if (onCreateVersionReady && !attachment && !activeQuote && NEW_VERSION_INTENT_REGEX.test(text)) {
-      await runCreateVersionFlow(text);
-      return;
-    }
-
-    const shouldEditDocument =
-      mode === 'creative' &&
-      Boolean(creativeDocument) &&
-      Boolean(onApplyCreativeDocument) &&
-      (forceEdit ?? directEditMode) &&
-      !attachment;
-
     const currentAttachment = attachment;
-    const quoteContextBlock = activeQuote
-      ? `[Passage sélectionné — Page ${activeQuote.pageNumber}${
-          activeQuote.sectionTitle ? ` · ${activeQuote.sectionTitle}` : ''
-        }]\n« ${activeQuote.text} »\n\nDemande de l’utilisateur : `
-      : '';
-    const fullInstruction = `${quoteContextBlock}${text}`;
 
     const userMsg: AssistantMessage = {
       id: `u-${Date.now()}`,
@@ -753,37 +772,16 @@ export function AssistantPanel({
     abortControllerRef.current = controller;
 
     try {
-      if (shouldEditDocument && creativeDocument && onApplyCreativeDocument) {
-        const data = await plumeStudioApi.editDoc({
-          instruction: fullInstruction,
-          document: creativeDocument,
-          modelId: selectedModelId || undefined,
-          powerLevel,
-        });
-        if (data.creditsRemaining !== undefined) {
-          onCreditsUpdated?.(data.creditsRemaining);
-        }
-        onApplyCreativeDocument(data.document);
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  text: `**Document mis à jour en direct**\n\n${data.summaryNote || 'Les modifications ont été appliquées dans l’aperçu à droite.'}`,
-                }
-              : m
-          )
-        );
-        return;
-      }
-
       const pageText = includePageContext ? await getCurrentPageText() : '';
       const documentOutline = getDocumentOutline();
       let accumulated = '';
+      let receivedActions: PlumeAiProposedAction[] = [];
 
       await plumeStudioApi.streamAssistantChat(
         {
           projectId: documentId,
+          documentMode,
+          isViewingOriginal,
           messages: nextHistory.slice(-16).map((m) => ({
             role: m.role,
             text: m.attachedQuote
@@ -815,9 +813,34 @@ export function AssistantPanel({
               prev.map((m) => (m.id === assistantId ? { ...m, text: snapshot } : m))
             );
           },
+          onActions: (actions) => {
+            receivedActions = actions;
+            const selMap: Record<string, boolean> = {};
+            actions.forEach((a) => {
+              selMap[a.id] = true;
+            });
+            setSelectedActionsByMsg((prev) => ({ ...prev, [assistantId]: selMap }));
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      proposedActions: actions,
+                      attachedImageForAction: currentAttachment ?? undefined,
+                      text:
+                        m.text ||
+                        'J’ai préparé les actions ci-dessous pour modifier votre document sans toucher à l’Original.',
+                    }
+                  : m
+              )
+            );
+          },
           onDone: (meta) => {
             if (meta.creditsRemaining !== undefined) {
               onCreditsUpdated?.(meta.creditsRemaining);
+            }
+            if (autoApplyArms && receivedActions.length > 0 && onExecuteAiActions) {
+              void handleExecuteMessageActions(assistantId, receivedActions, currentAttachment);
             }
           },
           onError: (errMsg, errCode) => {
@@ -1076,12 +1099,145 @@ export function AssistantPanel({
                         ? 'Création de la nouvelle version en cours…'
                         : generatingVisual
                           ? 'Création du visuel éditorial…'
-                          : directEditMode && mode === 'creative'
-                            ? 'Mise à jour du document en cours…'
-                            : `Analyse de la page ${currentPage} en cours…`}
+                          : `Analyse de la page ${currentPage} en cours…`}
                     </span>
                   </div>
                 )}
+
+                {msg.proposedActions && msg.proposedActions.length > 0 && !dismissedActionsByMsg[msg.id] && (() => {
+                  const proposed = msg.proposedActions!;
+                  const selMap = selectedActionsByMsg[msg.id] || {};
+                  const isChecked = (aid: string) => selMap[aid] !== false;
+                  const chosenActs = proposed.filter((a) => isChecked(a.id));
+                  const execOutcomes = actionResultsByMsg[msg.id];
+                  const isRunning = executingMsgId === msg.id;
+
+                  return (
+                    <div
+                      className={`rounded-2xl border p-3 space-y-2.5 ${
+                        isLight
+                          ? 'bg-slate-50 border-sky-200 shadow-xs'
+                          : 'bg-[#111826] border-cyan-400/25 shadow-[0_10px_28px_rgba(0,0,0,0.45)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Wrench className={`w-3.5 h-3.5 ${isLight ? 'text-sky-600' : 'text-cyan-300'}`} />
+                          <span className={`text-[11.5px] font-semibold ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                            Actions prêtes ({proposed.length})
+                          </span>
+                        </div>
+                        <span className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
+                          Original préservé à droite
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {proposed.map((act) => {
+                          const outcome = execOutcomes?.find((r) => r.actionId === act.id);
+                          return (
+                            <label
+                              key={act.id}
+                              className={`flex items-start gap-2 p-2 rounded-xl border text-left transition-colors ${
+                                execOutcomes ? 'cursor-default' : 'cursor-pointer'
+                              } ${
+                                isLight
+                                  ? 'bg-white border-slate-200'
+                                  : 'bg-[#0B101A] border-white/[0.08]'
+                              }`}
+                            >
+                              {!execOutcomes ? (
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked(act.id)}
+                                  onChange={(e) =>
+                                    setSelectedActionsByMsg((prev) => ({
+                                      ...prev,
+                                      [msg.id]: {
+                                        ...(prev[msg.id] || {}),
+                                        [act.id]: e.target.checked,
+                                      },
+                                    }))
+                                  }
+                                  className="mt-0.5 accent-cyan-500 shrink-0"
+                                />
+                              ) : (
+                                <CheckCircle2
+                                  className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                                    outcome?.ok ? 'text-emerald-400' : 'text-rose-400'
+                                  }`}
+                                />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className={`text-[11.5px] font-semibold truncate ${isLight ? 'text-slate-900' : 'text-zinc-100'}`}>
+                                    {act.label}
+                                  </span>
+                                  {act.page && (
+                                    <span className={`text-[10px] font-mono shrink-0 ${isLight ? 'text-sky-700' : 'text-cyan-300'}`}>
+                                      p.{act.page}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className={`text-[11px] leading-snug mt-0.5 ${isLight ? 'text-slate-600' : 'text-zinc-400'}`}>
+                                  {outcome ? outcome.message : act.summary}
+                                </p>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+
+                      {!execOutcomes && onExecuteAiActions && (
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={isRunning || chosenActs.length === 0}
+                            onClick={() =>
+                              void handleExecuteMessageActions(
+                                msg.id,
+                                chosenActs,
+                                msg.attachedImageForAction
+                              )
+                            }
+                            className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors disabled:opacity-45 ${
+                              isLight
+                                ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                                : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
+                            }`}
+                          >
+                            {isRunning ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Play className="w-3 h-3 fill-current" />
+                            )}
+                            <span>
+                              {isRunning
+                                ? 'Application…'
+                                : chosenActs.length === proposed.length
+                                  ? `Appliquer (${proposed.length})`
+                                  : `Appliquer la sélection (${chosenActs.length})`}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRunning}
+                            onClick={() =>
+                              setDismissedActionsByMsg((prev) => ({ ...prev, [msg.id]: true }))
+                            }
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+                              isLight
+                                ? 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
+                                : 'bg-white/[0.04] border-white/[0.10] text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            Ignorer
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {msg.generatedVisual && (
                   <div
@@ -1096,12 +1252,13 @@ export function AssistantPanel({
                       alt={msg.generatedVisual.label}
                       className="w-full max-h-[240px] object-contain bg-white"
                     />
-                    {mode === 'creative' && (
+                    {(onApplyVisualToCover || onInsertVisualInCurrentSection) && (
                       <div
                         className={`p-2.5 flex items-center gap-2 border-t ${
                           isLight ? 'border-slate-200' : 'border-white/[0.08]'
                         }`}
                       >
+                        {mode === 'creative' && onApplyVisualToCover && (
                         <button
                           type="button"
                           onClick={() => onApplyVisualToCover?.(msg.generatedVisual!.dataUrl)}
@@ -1113,6 +1270,7 @@ export function AssistantPanel({
                         >
                           Mettre en couverture
                         </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -1404,11 +1562,7 @@ export function AssistantPanel({
                   sendMessage();
                 }
               }}
-              placeholder={
-                mode === 'creative' && directEditMode
-                  ? 'Décrivez la modification ou demandez une nouvelle version…'
-                  : 'Demandez une analyse, une correction ou une nouvelle version…'
-              }
+              placeholder="Discutez ou demandez à l’IA de modifier, dessiner, coller une image ou créer une version…"
               className={`w-full resize-none bg-transparent text-[13px] focus:outline-none leading-relaxed max-h-[140px] ${
                 isLight
                   ? 'text-slate-900 placeholder:text-slate-400'
@@ -1460,82 +1614,65 @@ export function AssistantPanel({
                 <ImagePlus className="w-3.5 h-3.5" />
               </button>
 
-              {mode === 'creative' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setVisualDrawerOpen((v) => !v)}
-                    title="Générer une couverture ou une illustration"
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      visualDrawerOpen
-                        ? isLight
-                          ? 'bg-sky-50 border-sky-200 text-sky-800'
-                          : 'bg-cyan-400/15 border-cyan-300/35 text-cyan-100'
-                        : isLight
-                          ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-                          : 'bg-white/[0.05] border-white/[0.09] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] text-zinc-300 hover:text-white hover:bg-white/[0.10]'
-                    }`}
-                  >
-                    <Palette className="w-3 h-3" />
-                    <span>Visuel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDirectEditMode((v) => !v)}
-                    title="Appliquer directement vos demandes au document à droite"
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      directEditMode
-                        ? isLight
-                          ? 'bg-sky-50 border-sky-200 text-sky-800'
-                          : 'bg-cyan-400/15 border-cyan-300/35 text-cyan-100'
-                        : isLight
-                          ? 'bg-slate-100 border-slate-200 text-slate-500 hover:text-slate-800'
-                          : 'bg-white/[0.05] border-white/[0.09] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.09]'
-                    }`}
-                  >
-                    <PenLine className="w-3 h-3" />
-                    <span>{directEditMode ? 'Édition auto' : 'Discussion'}</span>
-                  </button>
-                </>
-              ) : (
-                <>
-                  {captureCurrentPageImage && (
-                    <button
-                      type="button"
-                      onClick={handleCaptureCurrentPage}
-                      disabled={capturingPage}
-                      title={`Capturer visuellement la page ${currentPage}`}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 ${
-                        isLight
-                          ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                          : 'bg-white/[0.05] hover:bg-white/[0.10] border-white/[0.09] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] text-zinc-200 hover:text-white'
-                      }`}
-                    >
-                      {capturingPage ? (
-                        <Loader2 className={`w-3 h-3 animate-spin ${isLight ? 'text-sky-600' : 'text-cyan-300'}`} />
-                      ) : (
-                        <Camera className={`w-3 h-3 ${isLight ? 'text-slate-500' : 'text-zinc-400'}`} />
-                      )}
-                      <span>Page {currentPage}</span>
-                    </button>
+              <button
+                type="button"
+                onClick={() => setVisualDrawerOpen((v) => !v)}
+                title="Générer un visuel / schéma / couverture IA"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  visualDrawerOpen
+                    ? isLight
+                      ? 'bg-sky-50 border-sky-200 text-sky-800'
+                      : 'bg-cyan-400/15 border-cyan-300/35 text-cyan-100'
+                    : isLight
+                      ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                      : 'bg-white/[0.05] border-white/[0.09] text-zinc-300 hover:text-white hover:bg-white/[0.10]'
+                }`}
+              >
+                <Palette className="w-3 h-3" />
+                <span>Visuel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAutoApplyArms((v) => !v)}
+                title={
+                  autoApplyArms
+                    ? 'Bras IA en mode automatique : applique directement les modifications sur la Version modifiée'
+                    : 'Bras IA avec validation : propose les actions à confirmer en 1 clic'
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  autoApplyArms
+                    ? isLight
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                    : isLight
+                      ? 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900'
+                      : 'bg-white/[0.05] border-white/[0.09] text-zinc-300 hover:text-white hover:bg-white/[0.10]'
+                }`}
+              >
+                <Wrench className="w-3 h-3" />
+                <span>{autoApplyArms ? 'Bras auto' : 'Validation'}</span>
+              </button>
+
+              {captureCurrentPageImage && (
+                <button
+                  type="button"
+                  onClick={handleCaptureCurrentPage}
+                  disabled={capturingPage}
+                  title={`Capturer visuellement la page ${currentPage} pour que l’IA la voie`}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-medium disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 ${
+                    isLight
+                      ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                      : 'bg-white/[0.05] hover:bg-white/[0.10] border-white/[0.09] text-zinc-200 hover:text-white'
+                  }`}
+                >
+                  {capturingPage ? (
+                    <Loader2 className={`w-3 h-3 animate-spin ${isLight ? 'text-sky-600' : 'text-cyan-300'}`} />
+                  ) : (
+                    <Camera className={`w-3 h-3 ${isLight ? 'text-slate-500' : 'text-zinc-400'}`} />
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setIncludePageContext((v) => !v)}
-                    title="Envoyer automatiquement le texte de la page ouverte"
-                    className={`hidden sm:inline-flex items-center px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      includePageContext
-                        ? isLight
-                          ? 'bg-sky-50 border-sky-200 text-sky-800'
-                          : 'bg-cyan-400/15 border-cyan-300/35 text-cyan-100'
-                        : isLight
-                          ? 'bg-slate-100 border-slate-200 text-slate-500 hover:text-slate-800'
-                          : 'bg-white/[0.05] border-white/[0.09] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.09]'
-                    }`}
-                  >
-                    {includePageContext ? 'Lecture auto' : 'Manuel'}
-                  </button>
-                </>
+                  <span className="hidden sm:inline">Voir p.{currentPage}</span>
+                </button>
               )}
             </div>
 

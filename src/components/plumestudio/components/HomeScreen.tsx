@@ -142,6 +142,37 @@ function ProjectPageSheet({ project }: { project: StudioProject }) {
     );
   }
 
+  // Imported Word (.docx) faithful miniature first page
+  if (project.sourceFormat === 'docx' || project.mode === 'docx-imported') {
+    return (
+      <div className="w-[114px] h-[156px] bg-white text-slate-900 shadow-[0_10px_22px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col shrink-0 select-none">
+        <div className="bg-[#1D4ED8] px-2.5 py-1.5 flex items-center justify-between text-white shrink-0">
+          <span className="text-[5px] font-black uppercase tracking-wider">DOCUMENT WORD</span>
+          <span className="text-[4.5px] font-mono">{project.pageCount} p.</span>
+        </div>
+        <div className="flex-1 p-2.5 flex flex-col justify-between">
+          <div className="space-y-1">
+            <p className="text-[6.5px] font-bold text-slate-900 leading-tight line-clamp-3">
+              {project.title}
+            </p>
+            <div className="w-8 h-[1.5px] bg-blue-600" />
+            <p className="text-[4.4px] text-slate-500 line-clamp-2">{project.subtitle}</p>
+          </div>
+          <div className="space-y-1 py-1">
+            <div className="h-[2px] w-full bg-slate-200" />
+            <div className="h-[2px] w-11/12 bg-slate-200" />
+            <div className="h-[2px] w-4/5 bg-slate-200" />
+            <div className="h-[2px] w-full bg-slate-100" />
+          </div>
+          <div className="pt-1 border-t border-slate-200 flex items-center justify-between text-[4px] font-mono text-slate-400">
+            <span className="truncate max-w-[70px]">{project.fileName || 'document.docx'}</span>
+            <span className="font-bold text-blue-600">DOCX</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Imported PDF fallback miniature first page
   return (
     <div className="w-[114px] h-[156px] bg-white text-slate-900 shadow-[0_10px_22px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col shrink-0 select-none">
@@ -1758,7 +1789,7 @@ export function HomeScreen({
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[10.5px] font-semibold uppercase tracking-[0.11em] text-cyan-300/90 truncate">
-                                {project.sourceFormat === 'docx'
+                                {project.sourceFormat === 'docx' || project.mode === 'docx-imported'
                                   ? 'Word importé · Modifiable'
                                   : project.sourceFormat === 'pdf' || project.mode === 'pdf-imported'
                                     ? 'PDF importé · Modifiable'

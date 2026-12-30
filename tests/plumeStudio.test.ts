@@ -17,7 +17,16 @@ import {
   resolvePlumeAiModels,
   sanitizePlumeSvg,
 } from '../worker/src/plumeStudio/aiEngine';
+import {
+  buildPlumeArmsSystemPrompt,
+  createPlumeActionsStreamFilter,
+  extractPlumeActionsFromReply,
+} from '../worker/src/plumeStudio/plumeActions';
 import { STUDYCLOUD_UNIFIED_APPS_CATALOG } from '../worker/src/appMonetization';
+import { PDFDocument } from 'pdf-lib';
+import JSZip from 'jszip';
+import { exportPatchedPdfWithOverlays } from '../src/components/plumestudio/utils/pdfOverlayEngine';
+import { applyWordPatchesToDocxBytes } from '../src/components/plumestudio/utils/wordPatchEngine';
 
 function createD1FromSqlite() {
   const sqlite = new DatabaseSync(':memory:');
@@ -513,5 +522,327 @@ test('Plume Studio — Suite E2E complète (D1, R2, Isolation, Quotas, Facturati
       adminToml.includes('DASHBOARD_AUTH_LOCK_ENABLED = "false"'),
       'DASHBOARD_AUTH_LOCK_ENABLED doit rester à false comme demandé'
     );
+  });
+
+  await t.test('9. Persistance fidèle D1 (versions PDF overlay & Word docx-imported sans décomposition)', async () => {
+    const pdfFaithfulRes = await api('POST', '/api/plume/projects', {
+      scUser: 'user_a',
+      body: {
+        title: 'Contrat Fidèle PDF',
+        subtitle: 'PDF importé intact',
+        category: 'pdf',
+        mode: 'pdf-imported',
+        sourceFormat: 'pdf',
+        fileName: 'contrat.pdf',
+        pageCount: 3,
+        customVersions: [
+          {
+            id: 'ver_pdf_mod',
+            label: 'Version modifiée',
+            description: 'Calques IA et annotations sur le vrai PDF',
+            kind: 'pdf-overlay',
+            faithfulData: {
+              overlays: [
+                {
+                  id: 'ov_1',
+                  page: 1,
+                  kind: 'replace_text',
+                  xPct: 12,
+                  yPct: 20,
+                  wPct: 45,
+                  hPct: 5,
+                  text: 'Date corrigée : 2026',
+                  findText: 'Date : 2024',
+                  color: '#111827',
+                  bgColor: '#FFFFFF',
+                  fontSize: 11,
+                  createdBy: 'ai',
+                },
+              ],
+              insertedPages: [
+                {
+                  id: 'ins_cov',
+                  insertAfterPage: 0,
+                  isCover: true,
+                  title: 'Page de garde officielle',
+                  subtitle: 'DKD Technologies',
+                  accentColor: '#1E3A8A',
+                  body: 'Synthèse ajoutée sans toucher au PDF original.',
+                },
+              ],
+            },
+          },
+        ],
+        activeCustomVersionId: 'ver_pdf_mod',
+      },
+    });
+    assert.equal(pdfFaithfulRes.status, 201);
+    const savedPdfId = pdfFaithfulRes.data.project.id;
+    const reloadedPdf = await api('GET', `/api/plume/projects/${savedPdfId}`, { scUser: 'user_a' });
+    assert.equal(reloadedPdf.status, 200);
+    assert.equal(reloadedPdf.data.project.mode, 'pdf-imported');
+    assert.equal(reloadedPdf.data.project.customVersions[0].kind, 'pdf-overlay');
+    assert.equal(reloadedPdf.data.project.customVersions[0].faithfulData.overlays.length, 1);
+    assert.equal(reloadedPdf.data.project.customVersions[0].faithfulData.insertedPages.length, 1);
+
+    const docxFaithfulRes = await api('POST', '/api/plume/projects', {
+      scUser: 'user_a',
+      body: {
+        title: 'Rapport Word Fidèle',
+        subtitle: 'Word importé intact',
+        category: 'rapport',
+        mode: 'docx-imported',
+        sourceFormat: 'docx',
+        fileName: 'rapport.docx',
+        pageCount: 2,
+        customVersions: [
+          {
+            id: 'ver_docx_mod',
+            label: 'Version modifiée',
+            description: 'Patchs OOXML fidèles',
+            kind: 'docx-faithful',
+            faithfulData: {
+              overlays: [],
+              wordPatches: [
+                {
+                  id: 'wp_1',
+                  kind: 'replace_text',
+                  findText: '2024',
+                  replaceText: '2026',
+                  createdBy: 'ai',
+                  createdAt: '2026-12-30T00:00:00Z',
+                },
+              ],
+            },
+          },
+        ],
+        activeCustomVersionId: 'ver_docx_mod',
+      },
+    });
+    assert.equal(docxFaithfulRes.status, 201);
+    const savedDocxId = docxFaithfulRes.data.project.id;
+    const reloadedDocx = await api('GET', `/api/plume/projects/${savedDocxId}`, { scUser: 'user_a' });
+    assert.equal(reloadedDocx.status, 200);
+    assert.equal(reloadedDocx.data.project.mode, 'docx-imported');
+    assert.equal(reloadedDocx.data.project.customVersions[0].kind, 'docx-faithful');
+    assert.equal(reloadedDocx.data.project.customVersions[0].faithfulData.wordPatches[0].replaceText, '2026');
+  });
+
+  await t.test('10. Bras IA (<PLUME_ACTIONS>) : parsing sécurisé, clamping & filtre SSE temps réel', async () => {
+    const sysPrompt = buildPlumeArmsSystemPrompt({
+      documentTitle: 'Rapport Final',
+      documentMode: 'pdf-faithful',
+      currentPage: 2,
+      totalPages: 5,
+      isViewingOriginal: true,
+      hasAttachedImage: true,
+      documentOutline: 'Page 1 : Garde\nPage 2 : Budget',
+      pageText: 'Budget total 2024 : 10 000 FCFA',
+    });
+    assert.ok(sysPrompt.includes('<PLUME_ACTIONS>'));
+    assert.ok(sysPrompt.includes('REPLACE_TEXT'));
+    assert.ok(sysPrompt.includes('GENERATE_AND_PLACE_IMAGE'));
+    assert.ok(sysPrompt.includes('INSERT_ATTACHED_IMAGE'));
+
+    const rawReply = [
+      'J’ai préparé les corrections sur la page 2 sans altérer votre Original.',
+      '<PLUME_ACTIONS>',
+      JSON.stringify([
+        {
+          type: 'REPLACE_TEXT',
+          label: 'Corriger le montant',
+          page: 2,
+          payload: {
+            findText: '10 000 FCFA',
+            replaceText: '15 000 FCFA',
+            color: '#1E3A8A',
+          },
+        },
+        {
+          // Teste aussi le format aplati sans sous-objet payload (résilience multi-modèles)
+          type: 'DRAW_SHAPE',
+          label: 'Encadrer la conclusion',
+          page: 2,
+          shape: 'rect',
+          xPct: -50,
+          yPct: 120,
+          wPct: 80,
+          hPct: 12,
+          color: 'javascript:alert(1)',
+        },
+        {
+          type: 'HACK_SHELL',
+          label: 'Action inconnue rejetée',
+        },
+      ]),
+      '</PLUME_ACTIONS>',
+    ].join('\n');
+
+    const extracted = extractPlumeActionsFromReply(rawReply, 2);
+    assert.ok(!extracted.cleanText.includes('<PLUME_ACTIONS>'));
+    assert.ok(extracted.cleanText.includes('page 2'));
+    assert.equal(extracted.actions.length, 2, 'Les types inconnus doivent être rejetés');
+    assert.equal(extracted.actions[0].type, 'REPLACE_TEXT');
+    assert.equal(extracted.actions[0].payload.replaceText, '15 000 FCFA');
+    assert.equal(extracted.actions[1].type, 'DRAW_SHAPE');
+    assert.ok(extracted.actions[1].payload.xPct >= 0 && extracted.actions[1].payload.xPct <= 95);
+    assert.ok(extracted.actions[1].payload.yPct >= 0 && extracted.actions[1].payload.yPct <= 95);
+    assert.ok(!String(extracted.actions[1].payload.color || '').includes('javascript:'));
+
+    // Vérifier le filtre SSE quand la balise est découpée sur plusieurs chunks réseau
+    let streamedVisible = '';
+    const filter = createPlumeActionsStreamFilter((delta) => {
+      streamedVisible += delta;
+    });
+    const chunks = [
+      'Bonjour, voici ',
+      'la proposition.\n<PLU',
+      'ME_ACTIONS>[{"type":"ADD_REVIEW_NOTE","page":1,"payload":{"text":"Ok"}}]',
+      '</PLUME_ACTIONS>',
+    ];
+    for (const c of chunks) filter.push(c);
+    filter.flush();
+    assert.equal(streamedVisible.trim(), 'Bonjour, voici la proposition.');
+    assert.ok(!streamedVisible.includes('PLUME_ACTIONS'));
+  });
+
+  await t.test('11. Moteur PDF fidèle (pdf-lib) : fusion calques + page de garde sur vrai binaire PDF', async () => {
+    const basePdf = await PDFDocument.create();
+    basePdf.addPage([595.28, 841.89]);
+    const originalBytes = await basePdf.save();
+
+    const patchedBytes = await exportPatchedPdfWithOverlays(
+      originalBytes,
+      [
+        {
+          id: 'ov_rep',
+          page: 1,
+          kind: 'replace_text',
+          xPct: 10,
+          yPct: 15,
+          wPct: 50,
+          hPct: 6,
+          text: 'Texte corrigé fidèlement',
+          color: '#111827',
+          bgColor: '#FFFFFF',
+          fontSize: 12,
+          createdBy: 'ai',
+        },
+        {
+          id: 'ov_hl',
+          page: 1,
+          kind: 'highlight',
+          xPct: 10,
+          yPct: 25,
+          wPct: 40,
+          hPct: 3,
+          bgColor: '#FDE047',
+          opacity: 0.4,
+          createdBy: 'user',
+        },
+        {
+          id: 'ov_draw',
+          page: 1,
+          kind: 'freehand',
+          xPct: 10,
+          yPct: 35,
+          wPct: 30,
+          hPct: 10,
+          color: '#DC2626',
+          strokeWidth: 2,
+          points: [
+            { xPct: 12, yPct: 36 },
+            { xPct: 25, yPct: 42 },
+            { xPct: 38, yPct: 37 },
+          ],
+          createdBy: 'user',
+        },
+        {
+          id: 'ov_tbl',
+          page: 1,
+          kind: 'table',
+          xPct: 10,
+          yPct: 50,
+          wPct: 80,
+          hPct: 18,
+          table: {
+            headers: ['Indicateur', 'Valeur'],
+            rows: [
+              ['Taux', '98 %'],
+              ['Statut', 'Validé'],
+            ],
+          },
+          createdBy: 'ai',
+        },
+      ],
+      [
+        {
+          id: 'ins_1',
+          insertAfterPage: 0,
+          isCover: true,
+          title: 'Page de Garde',
+          subtitle: 'Rapport Officiel 2026',
+          accentColor: '#1E3A8A',
+          body: 'Page insérée devant le PDF original.',
+        },
+      ]
+    );
+
+    const loaded = await PDFDocument.load(patchedBytes);
+    assert.equal(loaded.getPageCount(), 2, '1 page originale + 1 page de garde insérée = 2 pages');
+  });
+
+  await t.test('12. Moteur Word fidèle (.docx JSZip) : patch OOXML sans casser les styles ni les médias', async () => {
+    const zip = new JSZip();
+    const minimalDocXml = [
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+      '<w:body>',
+      '<w:p><w:r><w:t>Rapport de stage 2024</w:t></w:r></w:p>',
+      '<w:p><w:r><w:t>Introduction initiale intacte.</w:t></w:r></w:p>',
+      '<w:sectPr/>',
+      '</w:body>',
+      '</w:document>',
+    ].join('');
+    zip.file('word/document.xml', minimalDocXml);
+    zip.file('word/styles.xml', '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>');
+    const origBytes = await zip.generateAsync({ type: 'uint8array' });
+
+    const patchedBytes = await applyWordPatchesToDocxBytes(origBytes, [
+      {
+        id: 'wp_r',
+        kind: 'replace_text',
+        findText: '2024',
+        replaceText: '2026',
+        createdBy: 'ai',
+        createdAt: '2026-12-30T00:00:00Z',
+      },
+      {
+        id: 'wp_p',
+        kind: 'append_paragraph',
+        heading: 'Recommandations',
+        text: 'Consolider les indicateurs clés.',
+        createdBy: 'ai',
+        createdAt: '2026-12-30T00:00:00Z',
+      },
+      {
+        id: 'wp_t',
+        kind: 'append_table',
+        table: {
+          headers: ['Critère', 'Résultat'],
+          rows: [['Qualité', 'Conforme']],
+        },
+        createdBy: 'ai',
+        createdAt: '2026-12-30T00:00:00Z',
+      },
+    ]);
+
+    const outZip = await JSZip.loadAsync(patchedBytes);
+    const outDocXml = await outZip.file('word/document.xml')!.async('string');
+    assert.ok(outDocXml.includes('Rapport de stage 2026'), 'Le texte remplacé doit apparaître dans document.xml');
+    assert.ok(outDocXml.includes('Introduction initiale intacte.'), 'Les paragraphes intacts doivent être préservés');
+    assert.ok(outDocXml.includes('Recommandations'), 'Le titre ajouté doit être présent');
+    assert.ok(outDocXml.includes('<w:tbl>') && outDocXml.includes('Conforme'), 'Le tableau ajouté doit être présent');
+    assert.ok(outZip.file('word/styles.xml'), 'Les fichiers annexes styles.xml doivent rester intacts');
   });
 });

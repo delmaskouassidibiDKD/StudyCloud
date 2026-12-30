@@ -7,7 +7,7 @@ export type ProjectCategory =
   | 'devis'
   | 'pdf';
 
-export type ProjectMode = 'creative' | 'pdf-builtin' | 'pdf-imported';
+export type ProjectMode = 'creative' | 'pdf-builtin' | 'pdf-imported' | 'docx-imported';
 
 export type DocumentTheme = 'editorial' | 'moderne' | 'certificat' | 'livre';
 
@@ -163,12 +163,110 @@ export interface StudioAsset {
 
 export type WorkspaceTheme = 'dark' | 'light';
 
+export type PdfOverlayKind =
+  | 'replace_text'
+  | 'text_box'
+  | 'image'
+  | 'rect'
+  | 'highlight'
+  | 'line'
+  | 'arrow'
+  | 'freehand'
+  | 'table';
+
+export interface PdfOverlayItem {
+  id: string;
+  page: number; // 1-indexed page du PDF original
+  kind: PdfOverlayKind;
+  xPct: number; // 0..100 % largeur page
+  yPct: number; // 0..100 % hauteur page
+  wPct: number; // 0..100 %
+  hPct: number; // 0..100 %
+  text?: string;
+  findText?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  color?: string;
+  bgColor?: string;
+  borderColor?: string;
+  borderWidth?: number;
+  opacity?: number;
+  align?: 'left' | 'center' | 'right';
+  imageUrl?: string;
+  caption?: string;
+  points?: Array<{ xPct: number; yPct: number }>;
+  strokeWidth?: number;
+  table?: TableBlockData;
+  createdBy?: 'user' | 'ai';
+}
+
+export interface PdfInsertedPage {
+  id: string;
+  insertAfterPage: number; // 0 = avant page 1 (couverture), N = après page N
+  title: string;
+  subtitle?: string;
+  accentColor?: string;
+  body?: string;
+  bullets?: string[];
+  table?: TableBlockData;
+  imageUrl?: string;
+  isCover?: boolean;
+  author?: string;
+  organization?: string;
+  dateLabel?: string;
+}
+
+export interface WordPatchOp {
+  id: string;
+  kind: 'replace_text' | 'append_paragraph' | 'append_table' | 'insert_image';
+  findText?: string;
+  replaceText?: string;
+  heading?: string;
+  text?: string;
+  table?: TableBlockData;
+  imageUrl?: string;
+  caption?: string;
+  createdBy?: 'user' | 'ai';
+  createdAt: string;
+}
+
+export interface FaithfulVersionPayload {
+  overlays: PdfOverlayItem[];
+  insertedPages?: PdfInsertedPage[];
+  wordPatches?: WordPatchOp[];
+  directParagraphEdits?: Record<number, string>;
+}
+
+export type PlumeAiActionType =
+  | 'REPLACE_TEXT'
+  | 'ADD_TEXT_BOX'
+  | 'DRAW_SHAPE'
+  | 'GENERATE_AND_PLACE_IMAGE'
+  | 'INSERT_ATTACHED_IMAGE'
+  | 'ADD_TABLE_CARD'
+  | 'INSERT_PAGE'
+  | 'CREATE_NEW_VERSION'
+  | 'EDIT_CREATIVE_DOCUMENT'
+  | 'ADD_REVIEW_NOTE';
+
+export interface PlumeAiProposedAction {
+  id: string;
+  type: PlumeAiActionType;
+  label: string;
+  summary: string;
+  page?: number;
+  payload: Record<string, any>;
+}
+
 export interface ProjectVersion {
   id: string;
   label: string;
   description: string;
   createdAt: string;
-  document: CreativeDocument;
+  kind?: 'creative' | 'pdf-overlay' | 'docx-faithful';
+  document?: CreativeDocument;
+  faithfulData?: FaithfulVersionPayload;
 }
 
 export interface StudioProject {

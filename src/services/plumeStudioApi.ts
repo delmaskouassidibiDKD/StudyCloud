@@ -5,7 +5,12 @@
  */
 import { getWorkerApiUrl } from './api';
 import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
-import type { CreativeDocument, StudioAsset, StudioProject } from '../components/plumestudio/types/studio';
+import type {
+  CreativeDocument,
+  PlumeAiProposedAction,
+  StudioAsset,
+  StudioProject,
+} from '../components/plumestudio/types/studio';
 
 export interface PlumeCreditsInfo {
   remaining: number | null;
@@ -217,6 +222,8 @@ export const plumeStudioApi = {
   streamAssistantChat: async (
     payload: {
       projectId?: string;
+      documentMode?: 'pdf-faithful' | 'docx-faithful' | 'creative';
+      isViewingOriginal?: boolean;
       messages: Array<{ role: 'user' | 'assistant'; text: string }>;
       documentTitle: string;
       currentPage: number;
@@ -229,6 +236,7 @@ export const plumeStudioApi = {
     },
     callbacks: {
       onDelta: (text: string) => void;
+      onActions?: (actions: PlumeAiProposedAction[]) => void;
       onDone?: (meta: { creditsDeducted?: number; creditsRemaining?: number | null; engineLabel?: string }) => void;
       onError?: (error: string, code?: string) => void;
     },
@@ -268,6 +276,8 @@ export const plumeStudioApi = {
           const evt = JSON.parse(line.slice(5).trim());
           if (evt.type === 'delta' && typeof evt.text === 'string') {
             callbacks.onDelta(evt.text);
+          } else if (evt.type === 'actions' && Array.isArray(evt.actions)) {
+            callbacks.onActions?.(evt.actions as PlumeAiProposedAction[]);
           } else if (evt.type === 'error') {
             callbacks.onError?.(String(evt.error || 'Erreur IA'), evt.code);
           } else if (evt.type === 'done') {

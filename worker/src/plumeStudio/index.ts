@@ -19,6 +19,11 @@ import {
   serializePlumeModelForClient,
 } from './aiEngine';
 import { computePlumeStudioStorageForOwner, ensurePlumeStudioSchema } from './schema';
+import {
+  buildPlumeArmsSystemPrompt,
+  createPlumeActionsStreamFilter,
+  extractPlumeActionsFromReply,
+} from './plumeActions';
 
 export { computePlumeStudioStorageForOwner, ensurePlumeStudioSchema };
 
@@ -134,16 +139,28 @@ async function hydrateProjectRow(
     ]);
 
     customVersions = (verRes?.results || []).map((v: any) => {
-      let vdoc: any = undefined;
+      let parsed: any = undefined;
       try {
-        vdoc = JSON.parse(String(v.document_json || '{}'));
+        parsed = JSON.parse(String(v.document_json || '{}'));
       } catch {}
+      if (parsed && typeof parsed === 'object' && parsed.__plumeVersionKind) {
+        return {
+          id: String(v.id),
+          label: String(v.label || 'Version'),
+          description: String(v.description || ''),
+          createdAt: String(v.created_at || ''),
+          kind: String(parsed.__plumeVersionKind),
+          document: parsed.document || undefined,
+          faithfulData: parsed.faithfulData || { overlays: [], insertedPages: [], wordPatches: [] },
+        };
+      }
       return {
         id: String(v.id),
         label: String(v.label || 'Version'),
         description: String(v.description || ''),
         createdAt: String(v.created_at || ''),
-        document: vdoc,
+        kind: 'creative',
+        document: parsed,
       };
     });
 
@@ -310,7 +327,12 @@ export async function handlePlumeStudioRoutes(
     const title = String(body.title || body.document?.title || 'Nouveau document').trim().slice(0, 180);
     const subtitle = String(body.subtitle || body.document?.subtitle || '').trim().slice(0, 320);
     const category = String(body.category || body.document?.category || 'rapport').slice(0, 32);
-    const mode = body.mode === 'pdf-imported' ? 'pdf-imported' : 'creative';
+    const mode =
+      body.mode === 'pdf-imported'
+        ? 'pdf-imported'
+        : body.mode === 'docx-imported'
+          ? 'docx-imported'
+          : 'creative';
     const pageCount = Math.max(1, Math.min(2000, Math.round(Number(body.pageCount || 1))));
     const docJson = body.document ? JSON.stringify(body.document) : '';
     const thumb = typeof body.thumbnailDataUrl === 'string' ? body.thumbnailDataUrl.slice(0, 450_000) : '';
@@ -357,10 +379,18 @@ export async function handlePlumeStudioRoutes(
       )
       .run();
 
-    // Synchroniser les versions éventuellement envoyées
+    // Synchroniser les versions éventuellement envoyées (créatives OU fidèles pdf-overlay / docx-faithful)
     if (Array.isArray(body.customVersions)) {
       for (const v of body.customVersions.slice(0, 20)) {
-        if (!v?.id || !v?.document) continue;
+        if (!v?.id || (!v?.document && !v?.faithfulData)) continue;
+        const payloadJson =
+          v.kind === 'pdf-overlay' || v.kind === 'docx-faithful' || v.faithfulData
+            ? JSON.stringify({
+                __plumeVersionKind: v.kind || 'pdf-overlay',
+                faithfulData: v.faithfulData || { overlays: [], insertedPages: [], wordPatches: [] },
+                document: v.document || null,
+              })
+            : JSON.stringify(v.document);
         await deps.db
           .prepare(
             `INSERT INTO plume_project_versions (id, user_id, project_id, label, description, document_json)
@@ -374,7 +404,7 @@ export async function handlePlumeStudioRoutes(
             id,
             String(v.label || 'Version').slice(0, 80),
             String(v.description || '').slice(0, 320),
-            JSON.stringify(v.document)
+            payloadJson
           )
           .run()
           .catch(() => {});
@@ -445,9 +475,17 @@ export async function handlePlumeStudioRoutes(
     if (Array.isArray(body.customVersions)) {
       const keptIds: string[] = [];
       for (const v of body.customVersions.slice(0, 20)) {
-        if (!v?.id || !v?.document) continue;
+        if (!v?.id || (!v?.document && !v?.faithfulData)) continue;
         const vid = String(v.id).slice(0, 64);
         keptIds.push(vid);
+        const payloadJson =
+          v.kind === 'pdf-overlay' || v.kind === 'docx-faithful' || v.faithfulData
+            ? JSON.stringify({
+                __plumeVersionKind: v.kind || 'pdf-overlay',
+                faithfulData: v.faithfulData || { overlays: [], insertedPages: [], wordPatches: [] },
+                document: v.document || null,
+              })
+            : JSON.stringify(v.document);
         await deps.db
           .prepare(
             `INSERT INTO plume_project_versions (id, user_id, project_id, label, description, document_json)
@@ -461,7 +499,7 @@ export async function handlePlumeStudioRoutes(
             projId,
             String(v.label || 'Version').slice(0, 80),
             String(v.description || '').slice(0, 320),
-            JSON.stringify(v.document)
+            payloadJson
           )
           .run()
           .catch(() => {});
@@ -822,22 +860,24 @@ export async function handlePlumeStudioRoutes(
       }
     }
 
-    const systemPrompt = [
-      'Tu es l’assistant éditorial de Plume Studio (StudyCloud), expert en rédaction de rapports de stage (BTS, Licence, Master), mémoires, audits, e-books, CV, certificats, romans, pièces de théâtre et devis commerciaux.',
-      'Réponds toujours en français clair, structuré, concret et direct, avec des points numérotés ou des listes à puces faciles à scanner.',
-      'Quand tu fais référence à une page précise du document ouvert, écris explicitement "Page X" (par exemple "Page 2") afin que l’utilisateur puisse cliquer dessus.',
-      'Ne mentionne jamais de noms de modèles internes ni de plateforme externe.',
-      '',
-      '--- CONTEXTE DU DOCUMENT ACTUELLEMENT OUVERT ---',
-      `Titre du document : ${documentTitle}`,
-      `Page / Section actuellement affichée : Page ${currentPage} sur ${totalPages}`,
-      documentOutline ? `\nPlan / Sommaire du document :\n${documentOutline}` : '',
-      pageText
-        ? `\nContenu de la Page ${currentPage} :\n${pageText}`
-        : `\n(Aucun texte brut extrait pour la Page ${currentPage}.)`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const documentMode =
+      body.documentMode === 'pdf-faithful'
+        ? 'pdf-faithful'
+        : body.documentMode === 'docx-faithful'
+          ? 'docx-faithful'
+          : 'creative';
+    const isViewingOriginal = Boolean(body.isViewingOriginal);
+
+    const systemPrompt = buildPlumeArmsSystemPrompt({
+      documentMode,
+      documentTitle,
+      currentPage,
+      totalPages,
+      isViewingOriginal,
+      hasAttachedImage: visualImages.length > 0,
+      documentOutline,
+      pageText,
+    });
 
     const latestUserPrompt = messages[messages.length - 1].content;
     const history = messages.slice(0, -1);
@@ -869,7 +909,11 @@ export async function handlePlumeStudioRoutes(
     };
 
     const runPromise = (async () => {
-      let streamedAny = false;
+      let streamedVisibleAny = false;
+      const streamFilter = createPlumeActionsStreamFilter((visibleChunk) => {
+        streamedVisibleAny = true;
+        void writeEvent({ type: 'delta', text: visibleChunk });
+      });
       try {
         const res = await executePlumeAiCall({
           db: deps.db,
@@ -883,18 +927,22 @@ export async function handlePlumeStudioRoutes(
           history,
           visualImages: visualImages.length > 0 ? visualImages : undefined,
           onDelta: (chunk) => {
-            streamedAny = true;
-            writeEvent({ type: 'delta', text: chunk });
+            streamFilter.push(chunk);
           },
         });
 
         if (!res.ok) {
           await writeEvent({ type: 'error', error: res.error, code: res.code });
         } else {
-          if (!streamedAny && res.text) {
-            await writeEvent({ type: 'delta', text: res.text });
+          streamFilter.flush();
+          const { cleanText, actions } = extractPlumeActionsFromReply(res.text || '', currentPage);
+          if (!streamedVisibleAny && cleanText) {
+            await writeEvent({ type: 'delta', text: cleanText });
           }
-          if (projectId && res.text) {
+          if (actions.length > 0) {
+            await writeEvent({ type: 'actions', actions });
+          }
+          if (projectId && (cleanText || actions.length > 0)) {
             await deps.db
               .prepare(
                 'INSERT INTO plume_chat_messages (id, user_id, project_id, role, text, meta_json) VALUES (?, ?, ?, ?, ?, ?)'
@@ -904,8 +952,12 @@ export async function handlePlumeStudioRoutes(
                 userId,
                 projectId,
                 'assistant',
-                res.text,
-                JSON.stringify({ engineLabel: res.engineLabel, creditsDeducted: res.creditsDeducted })
+                cleanText || 'Voici les actions prêtes à appliquer sur votre document.',
+                JSON.stringify({
+                  engineLabel: res.engineLabel,
+                  creditsDeducted: res.creditsDeducted,
+                  proposedActions: actions,
+                })
               )
               .run()
               .catch(() => {});
