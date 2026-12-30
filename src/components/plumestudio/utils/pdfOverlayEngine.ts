@@ -347,6 +347,81 @@ function drawTableOnPdfPage(
  * Version modifiée (patchs texte, zones de texte, dessins, formes, tableaux,
  * images collées/générées et pages insérées) sans JAMAIS déformer les pages d'origine.
  */
+/**
+ * Extrait le texte d'une page PDF ligne par ligne (en regroupant les spans par coordonnée Y)
+ * pour que l'assistant IA lise le PDF exactement comme un humain et puisse cibler
+ * précisément n'importe quelle phrase dans `REPLACE_TEXT`.
+ */
+export async function extractStructuredPdfPageText(
+  pdfDoc: PDFDocumentProxy,
+  pageNumber: number
+): Promise<string> {
+  if (pageNumber < 1 || pageNumber > pdfDoc.numPages) return '';
+  try {
+    const page = await pdfDoc.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: 1 });
+    const content = await page.getTextContent();
+
+    interface LineItem {
+      str: string;
+      x: number;
+      y: number;
+      fs: number;
+    }
+    const items: LineItem[] = [];
+    for (const raw of content.items) {
+      if (!('str' in raw) || !raw.str || !raw.str.trim()) continue;
+      const tx = multiplyPdfTransform(viewport.transform, raw.transform);
+      const fs = Math.max(6, Math.hypot(tx[2], tx[3]) || raw.height || 11);
+      items.push({ str: raw.str, x: tx[4], y: tx[5], fs });
+    }
+    if (items.length === 0) return '';
+
+    items.sort((a, b) => (Math.abs(a.y - b.y) > Math.max(a.fs, b.fs) * 0.55 ? a.y - b.y : a.x - b.x));
+
+    const lines: string[] = [];
+    let currentLine: LineItem[] = [];
+    for (const it of items) {
+      const prev = currentLine[currentLine.length - 1];
+      if (!prev || Math.abs(it.y - prev.y) <= Math.max(prev.fs, it.fs) * 0.55) {
+        currentLine.push(it);
+      } else {
+        currentLine.sort((a, b) => a.x - b.x);
+        lines.push(currentLine.map((s) => s.str).join(' ').replace(/\s+/g, ' ').trim());
+        currentLine = [it];
+      }
+    }
+    if (currentLine.length > 0) {
+      currentLine.sort((a, b) => a.x - b.x);
+      lines.push(currentLine.map((s) => s.str).join(' ').replace(/\s+/g, ' ').trim());
+    }
+    return lines.filter(Boolean).join('\n');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Construit un aperçu multi-pages du PDF (jusqu'à 12 pages) pour que l'IA puisse
+ * naviguer et manipuler toutes les pages du document et pas seulement la page courante.
+ */
+export async function extractMultiPagePdfOutline(
+  pdfDoc: PDFDocumentProxy,
+  maxPages = 12
+): Promise<string> {
+  const count = Math.min(pdfDoc.numPages, maxPages);
+  const parts: string[] = [];
+  for (let p = 1; p <= count; p++) {
+    const txt = await extractStructuredPdfPageText(pdfDoc, p);
+    const snippet = txt.split('\n').slice(0, 6).join(' | ').slice(0, 320);
+    parts.push(`Page ${p}: ${snippet || '(page visuelle / image sans texte brut)'}`);
+  }
+  if (pdfDoc.numPages > count) {
+    parts.push(`... (${pdfDoc.numPages - count} page(s) supplémentaires)`);
+  }
+  return parts.join('\n');
+}
+
 export async function exportPatchedPdfWithOverlays(
   originalPdfBytes: Uint8Array,
   overlays: PdfOverlayItem[],
@@ -356,6 +431,24 @@ export async function exportPatchedPdfWithOverlays(
   const regularFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const italicFont = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
+  const boldItalicFont = await pdfDoc.embedFont(StandardFonts.HelveticaBoldOblique);
+  const serifRegular = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const serifBold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
+  const serifItalic = await pdfDoc.embedFont(StandardFonts.TimesRomanItalic);
+  const monoRegular = await pdfDoc.embedFont(StandardFonts.Courier);
+  const monoBold = await pdfDoc.embedFont(StandardFonts.CourierBold);
+
+  const pickPdfFont = (ov: PdfOverlayItem) => {
+    const fam = String(ov.fontFamily || '').toLowerCase();
+    if (fam.includes('times') || fam.includes('georgia') || fam.includes('cambria') || fam.includes('garamond')) {
+      return ov.bold ? serifBold : ov.italic ? serifItalic : serifRegular;
+    }
+    if (fam.includes('courier') || fam.includes('mono')) {
+      return ov.bold ? monoBold : monoRegular;
+    }
+    if (ov.bold && ov.italic) return boldItalicFont;
+    return ov.bold ? boldFont : ov.italic ? italicFont : regularFont;
+  };
 
   const originalPages = pdfDoc.getPages();
 
@@ -489,7 +582,7 @@ export async function exportPatchedPdfWithOverlays(
       }
       const txt = ov.text ?? '';
       if (txt.trim().length > 0) {
-        const font = ov.bold ? boldFont : ov.italic ? italicFont : regularFont;
+        const font = pickPdfFont(ov);
         const size = Math.max(7, Math.min(42, ov.fontSize || (ov.kind === 'replace_text' ? 10.5 : 11.5)));
         const fg = hexToRgbTuple(ov.color || '#0F172A', [0.06, 0.09, 0.16]);
         const padX = ov.kind === 'replace_text' ? 2 : 6;
@@ -498,12 +591,11 @@ export async function exportPatchedPdfWithOverlays(
         let cursorY = pageH - yTop - size - padY;
         for (const line of lines) {
           if (cursorY < 8) break;
+          const lw = font.widthOfTextAtSize(line, size);
           let drawX = x + padX;
           if (ov.align === 'center') {
-            const lw = font.widthOfTextAtSize(line, size);
             drawX = x + Math.max(padX, (w - lw) / 2);
           } else if (ov.align === 'right') {
-            const lw = font.widthOfTextAtSize(line, size);
             drawX = x + Math.max(padX, w - lw - padX);
           }
           page.drawText(line, {
@@ -513,6 +605,22 @@ export async function exportPatchedPdfWithOverlays(
             font,
             color: rgb(fg[0], fg[1], fg[2]),
           });
+          if (ov.underline) {
+            page.drawLine({
+              start: { x: drawX, y: cursorY - 1.5 },
+              end: { x: drawX + lw, y: cursorY - 1.5 },
+              thickness: Math.max(0.6, size * 0.06),
+              color: rgb(fg[0], fg[1], fg[2]),
+            });
+          }
+          if (ov.strikethrough) {
+            page.drawLine({
+              start: { x: drawX, y: cursorY + size * 0.32 },
+              end: { x: drawX + lw, y: cursorY + size * 0.32 },
+              thickness: Math.max(0.6, size * 0.06),
+              color: rgb(fg[0], fg[1], fg[2]),
+            });
+          }
           cursorY -= size * 1.28;
         }
       }

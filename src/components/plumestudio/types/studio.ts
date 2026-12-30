@@ -184,15 +184,18 @@ export interface PdfOverlayItem {
   hPct: number; // 0..100 %
   text?: string;
   findText?: string;
+  fontFamily?: string;
   fontSize?: number;
   bold?: boolean;
   italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
   color?: string;
   bgColor?: string;
   borderColor?: string;
   borderWidth?: number;
   opacity?: number;
-  align?: 'left' | 'center' | 'right';
+  align?: 'left' | 'center' | 'right' | 'justify';
   imageUrl?: string;
   caption?: string;
   points?: Array<{ xPct: number; yPct: number }>;

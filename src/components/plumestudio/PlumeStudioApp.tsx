@@ -52,12 +52,17 @@ import type {
 } from './types/studio';
 import type { ReportSection, UserNote } from './types/notes';
 import { renderPdfFirstPageThumbnail } from './utils/documentImporter';
-import { exportPatchedPdfWithOverlays } from './utils/pdfOverlayEngine';
+import {
+  exportPatchedPdfWithOverlays,
+  extractMultiPagePdfOutline,
+  extractStructuredPdfPageText,
+} from './utils/pdfOverlayEngine';
 import { executePlumeAiActions } from './utils/plumeAiActionExecutor';
 import { applyFormatToRange, resolveBlockRuns } from './utils/richTextRuns';
 import { triggerPdfDownload } from './utils/pdfPatchEngine';
-import { PdfInteractivePageCanvas, type PdfDrawTool } from './components/PdfInteractivePageCanvas';
+import { PdfInteractivePageCanvas } from './components/PdfInteractivePageCanvas';
 import { WordFaithfulWorkspace } from './components/WordFaithfulWorkspace';
+import { WordStyleRibbon, type WordRibbonFormatState } from './components/WordStyleRibbon';
 import { NavigationSidebar, type SidebarTab } from './components/NavigationSidebar';
 import { ReviewPanel } from './components/ReviewPanel';
 import {
@@ -90,7 +95,7 @@ if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.wor
   (pdfjsLib as any).GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
 }
 
-const WORKSPACE_THEME_STORAGE_KEY = 'plume-studio-workspace-theme-v1';
+const WORKSPACE_THEME_STORAGE_KEY = 'plume-studio-workspace-theme-v2';
 
 type ViewMode = 'single' | 'continuous';
 type MobileStudioPane = 'assistant' | 'preview';
@@ -102,8 +107,6 @@ const EMPTY_FAITHFUL_DATA: FaithfulVersionPayload = {
   insertedPages: [],
   wordPatches: [],
 };
-
-const DRAW_PALETTE = ['#0F172A', '#1E3A8A', '#DC2626', '#15803D', '#EA580C', '#7C3AED'];
 
 export interface PlumeStudioAppProps {
   onBack?: () => void;
@@ -120,9 +123,9 @@ export interface PlumeStudioAppProps {
 function loadSavedWorkspaceTheme(): WorkspaceTheme {
   try {
     const raw = localStorage.getItem(WORKSPACE_THEME_STORAGE_KEY);
-    return raw === 'light' ? 'light' : 'dark';
+    return raw === 'dark' ? 'dark' : 'light';
   } catch {
-    return 'dark';
+    return 'light';
   }
 }
 
@@ -195,12 +198,20 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
   const overlayImageInputRef = useRef<HTMLInputElement | null>(null);
   const documentStageRef = useRef<HTMLDivElement | null>(null);
 
-  // Faithful PDF visual editor toolbar state
-  const [pdfTool, setPdfTool] = useState<PdfDrawTool>('select');
-  const [pdfColor, setPdfColor] = useState('#1E3A8A');
-  const [pdfBgColor] = useState('#FFFFFF');
-  const [pdfFontSize] = useState(11);
+  // Word-style ribbon format state for faithful PDF editing (zéro outil de pointage)
+  const [pdfRibbonFormat, setPdfRibbonFormat] = useState<WordRibbonFormatState>({
+    fontFamily: 'Calibri',
+    fontSize: 11,
+    bold: false,
+    italic: false,
+    underline: false,
+    strikethrough: false,
+    color: '#0F172A',
+    bgColor: 'transparent',
+    align: 'left',
+  });
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const pdfOutlineCacheRef = useRef<{ doc: PDFDocumentProxy | null; text: string }>({ doc: null, text: '' });
 
   // PDF & Word binary state (stored in Cloudflare R2)
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -749,6 +760,85 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
     [activeFaithfulData, updateActiveFaithfulData]
   );
 
+  const selectedPdfOverlay = useMemo(
+    () => (activeFaithfulData.overlays || []).find((o) => o.id === selectedOverlayId) || null,
+    [activeFaithfulData.overlays, selectedOverlayId]
+  );
+
+  useEffect(() => {
+    if (!selectedPdfOverlay) return;
+    setPdfRibbonFormat({
+      fontFamily: selectedPdfOverlay.fontFamily || 'Calibri',
+      fontSize: Math.round(selectedPdfOverlay.fontSize || 11),
+      bold: Boolean(selectedPdfOverlay.bold),
+      italic: Boolean(selectedPdfOverlay.italic),
+      underline: Boolean(selectedPdfOverlay.underline),
+      strikethrough: Boolean(selectedPdfOverlay.strikethrough),
+      color: selectedPdfOverlay.color || '#0F172A',
+      bgColor: selectedPdfOverlay.bgColor || 'transparent',
+      align: selectedPdfOverlay.align || 'left',
+    });
+  }, [selectedPdfOverlay]);
+
+  const handlePdfRibbonFormatChange = useCallback(
+    (patch: Partial<WordRibbonFormatState>) => {
+      setPdfRibbonFormat((prev) => ({ ...prev, ...patch }));
+      if (selectedOverlayId) {
+        handleUpdatePdfOverlay(selectedOverlayId, patch);
+      }
+    },
+    [selectedOverlayId, handleUpdatePdfOverlay]
+  );
+
+  const handleInsertWordTextOnPdf = useCallback(() => {
+    const id = `ov_txt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    handleAddPdfOverlay({
+      id,
+      page: currentPage,
+      kind: 'text_box',
+      xPct: 10,
+      yPct: 76,
+      wPct: 80,
+      hPct: 6,
+      text: 'Nouveau texte…',
+      fontFamily: pdfRibbonFormat.fontFamily,
+      fontSize: pdfRibbonFormat.fontSize,
+      bold: pdfRibbonFormat.bold,
+      italic: pdfRibbonFormat.italic,
+      underline: pdfRibbonFormat.underline,
+      strikethrough: pdfRibbonFormat.strikethrough,
+      color: pdfRibbonFormat.color,
+      bgColor: 'transparent',
+      align: pdfRibbonFormat.align,
+      createdBy: 'user',
+    });
+    setSelectedOverlayId(id);
+  }, [currentPage, pdfRibbonFormat, handleAddPdfOverlay]);
+
+  const handleInsertWordTableOnPdf = useCallback(() => {
+    const id = `ov_tbl_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    handleAddPdfOverlay({
+      id,
+      page: currentPage,
+      kind: 'table',
+      xPct: 8,
+      yPct: 50,
+      wPct: 84,
+      hPct: 14,
+      borderColor: '#1E3A8A',
+      fontFamily: pdfRibbonFormat.fontFamily,
+      table: {
+        headers: ['Désignation', 'Détails', 'Valeur'],
+        rows: [
+          ['Élément 1', 'Description', '—'],
+          ['Élément 2', 'Description', '—'],
+        ],
+      },
+      createdBy: 'user',
+    });
+    setSelectedOverlayId(id);
+  }, [currentPage, pdfRibbonFormat.fontFamily, handleAddPdfOverlay]);
+
   // --------------------------------------------------------------------------
   // PROJECT LIFECYCLE ACTIONS (100 % FAITHFUL IMPORT — ZERO DECOMPOSITION!)
   // --------------------------------------------------------------------------
@@ -761,7 +851,6 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
     setAssistantOpen(true);
     setMobilePane('preview');
     setSelectedOverlayId(null);
-    setPdfTool('select');
     setError(null);
   };
 
@@ -1405,7 +1494,6 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
         createdBy: 'user',
       });
       setSelectedOverlayId(id);
-      setPdfTool('select');
     },
     [isFaithfulPdfView, handleUploadAssetFileToCloud, handleAddPdfOverlay, currentPage]
   );
@@ -1664,15 +1752,9 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
     if (cached !== undefined) return cached;
 
     try {
-      const page = await pdfDoc.getPage(pageNum);
-      const content = await page.getTextContent();
-      const raw = content.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      rawPageTextCacheRef.current.set(pageNum, raw);
-      return raw;
+      const structured = await extractStructuredPdfPageText(pdfDoc, pageNum);
+      rawPageTextCacheRef.current.set(pageNum, structured);
+      return structured;
     } catch {
       return '';
     }
@@ -1889,14 +1971,22 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
     [activeSections]
   );
 
-  const getDocumentOutline = useCallback(() => {
+  const getDocumentOutline = useCallback(async () => {
     if (!activeProject) return '';
     if (isShowingCreativeView && activeEditableDocument) {
       return activeEditableDocument.sections.map((s, idx) => `Page ${idx + 1} : ${s.title}`).join('\n');
     }
     if (isFaithfulDocxView) return `${activeProject.title} (Document Word fidèle)`;
+    if (pdfDoc) {
+      if (pdfOutlineCacheRef.current.doc === pdfDoc && pdfOutlineCacheRef.current.text) {
+        return pdfOutlineCacheRef.current.text;
+      }
+      const digest = await extractMultiPagePdfOutline(pdfDoc, 12);
+      pdfOutlineCacheRef.current = { doc: pdfDoc, text: digest };
+      return digest;
+    }
     return `${activeProject.title} (${totalPages} pages PDF)`;
-  }, [activeProject, isShowingCreativeView, activeEditableDocument, isFaithfulDocxView, totalPages]);
+  }, [activeProject, isShowingCreativeView, activeEditableDocument, isFaithfulDocxView, pdfDoc, totalPages]);
 
   const handlePageDimensions = useCallback((dims: { width: number; height: number }) => {
     basePageWidthRef.current = dims.width;
@@ -2244,6 +2334,7 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                 documentMode={activeDocumentMode}
                 isViewingOriginal={isViewingOriginal}
                 onExecuteAiActions={handleExecuteAiActions}
+                onUndoLastAiEdit={isShowingCreativeView ? handleUndoCreative : handleUndoFaithful}
                 theme={workspaceTheme}
                 documentId={activeProject.id}
                 documentTitle={activeProject.title}
@@ -2315,7 +2406,7 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
               isLight ? 'bg-slate-100' : 'bg-[#0A0D13]/70'
             }`}
           >
-            <div className="h-9 px-1 mb-2 flex items-center justify-between gap-3 shrink-0">
+            <div className="h-7 px-1 mb-1 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2">
                 <div
                   className={`flex items-center gap-1 p-0.5 rounded-xl border ${
@@ -2451,11 +2542,15 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
               ) : isFaithfulDocxView ? (
                 <WordFaithfulWorkspace
                   theme={workspaceTheme}
+                  cloudStatus={cloudSyncState}
                   title={activeProject.title}
                   fileName={activeProject.fileName || `${activeProject.title}.docx`}
                   originalBytes={docxBytes}
                   loading={loadingBinary}
                   editable={!isViewingOriginal}
+                  isExpanded={expandStage >= 2}
+                  onToggleExpand={handleCycleExpandStage}
+                  onSwitchToModified={() => ensureEditableFaithfulVersion()}
                   versionBar={versionStrip}
                   faithfulData={activeFaithfulData}
                   onChangeFaithfulData={(next) => updateActiveFaithfulData(next, true)}
@@ -2464,187 +2559,91 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                 />
               ) : (
                 <>
-                  {/* VUE PDF 100 % FIDÈLE (Version modifiée devant à gauche, Original verrouillé à droite) */}
-                  <header
-                    className={`min-h-12 shrink-0 border-b px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 transition-colors ${
-                      isLight ? 'bg-white border-slate-200' : 'bg-[#121722]/95 border-white/[0.08]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`text-sm font-bold tracking-tight whitespace-nowrap truncate max-w-[200px] ${
-                          isLight ? 'text-slate-900' : 'text-white'
-                        }`}
-                      >
-                        {activeProject.title}
-                      </span>
-                      {isViewingOriginal ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30 shrink-0">
-                          <Lock className="w-2.5 h-2.5" />
-                          <span>Original verrouillé</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 shrink-0">
-                          <span>Édition fidèle active</span>
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {versionStrip}
-
-                      <button
-                        type="button"
-                        onClick={handleDownloadPdf}
-                        disabled={!pdfBytes || exportingPdf}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 ${
-                          isLight
-                            ? 'text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300'
-                            : 'text-[#0B0E14] bg-white hover:bg-zinc-100 shadow-[0_6px_18px_rgba(255,255,255,0.16)]'
-                        }`}
-                      >
-                        {exportingPdf ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <PdfFileIcon className="w-4 h-4 shrink-0" />
-                        )}
-                        <span>
-                          {exportingPdf
-                            ? 'Export…'
-                            : isViewingOriginal
-                              ? 'PDF Original'
-                              : 'Télécharger PDF'}
-                        </span>
-                      </button>
-                    </div>
-                  </header>
-
-                  {/* BARRE D'OUTILS D'ÉDITION VISUELLE DIRECTE SUR LE VRAI PDF (Version modifiée) */}
-                  {!isViewingOriginal ? (
-                    <div
-                      className={`shrink-0 border-b px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 ${
-                        isLight ? 'bg-sky-50/70 border-sky-200' : 'bg-[#0C121D] border-cyan-500/20'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center gap-1">
-                        {(
-                          [
-                            ['select', 'Sélection', MousePointer2],
-                            ['write', 'Écrire', Type],
-                            ['replace', 'Remplacer texte', PenLine],
-                            ['draw', 'Dessiner', Pencil],
-                            ['highlight', 'Surligner', Highlighter],
-                            ['rect', 'Cadre', Square],
-                            ['arrow', 'Flèche', ArrowUpRight],
-                          ] as const
-                        ).map(([toolId, label, Icon]) => (
-                          <button
-                            key={toolId}
-                            type="button"
-                            onClick={() => setPdfTool(toolId)}
-                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors border ${
-                              pdfTool === toolId
-                                ? isLight
-                                  ? 'bg-sky-600 text-white border-sky-600'
-                                  : 'bg-cyan-400 text-slate-950 border-cyan-300 font-semibold'
-                                : isLight
-                                  ? 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                  : 'bg-white/[0.05] text-zinc-200 border-white/[0.09] hover:bg-white/[0.11]'
-                            }`}
-                          >
-                            <Icon className="w-3 h-3" />
-                            <span>{label}</span>
-                          </button>
-                        ))}
-
-                        <button
-                          type="button"
-                          onClick={() => overlayImageInputRef.current?.click()}
-                          title="Importer ou coller (Ctrl+V) une image sur cette page"
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
-                            isLight
-                              ? 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                              : 'bg-white/[0.05] text-zinc-200 border-white/[0.09] hover:bg-white/[0.11]'
-                          }`}
-                        >
-                          <ImagePlus className="w-3 h-3 text-cyan-400" />
-                          <span>Image</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleInsertBlankPdfPage(false)}
-                          title="Insérer une nouvelle page après la page courante"
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
-                            isLight
-                              ? 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                              : 'bg-white/[0.05] text-zinc-200 border-white/[0.09] hover:bg-white/[0.11]'
-                          }`}
-                        >
-                          <FilePlus2 className="w-3 h-3 text-emerald-400" />
-                          <span>+ Page</span>
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <div className="flex items-center gap-1">
-                          {DRAW_PALETTE.map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              onClick={() => setPdfColor(c)}
-                              title={`Couleur ${c}`}
-                              className={`w-4 h-4 rounded-full border-2 transition-transform ${
-                                pdfColor === c ? 'border-cyan-400 scale-115' : 'border-white/30'
-                              }`}
-                              style={{ backgroundColor: c }}
-                            />
-                          ))}
-                        </div>
-
-                        <div className="flex items-center gap-0.5 pl-1 border-l border-white/10">
-                          <button
-                            type="button"
-                            disabled={!canUndoFaithful}
-                            onClick={handleUndoFaithful}
-                            title="Annuler (Ctrl+Z)"
-                            className="p-1 rounded hover:bg-white/10 disabled:opacity-30"
-                          >
-                            <Undo2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!canRedoFaithful}
-                            onClick={handleRedoFaithful}
-                            title="Rétablir (Ctrl+Y)"
-                            className="p-1 rounded hover:bg-white/10 disabled:opacity-30"
-                          >
-                            <Redo2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className={`shrink-0 border-b px-3.5 py-1.5 text-[11px] flex items-center justify-between gap-2 ${
-                        isLight
-                          ? 'bg-amber-50 border-amber-200 text-amber-900'
-                          : 'bg-amber-950/25 border-amber-500/20 text-amber-200'
-                      }`}
-                    >
-                      <span>
-                        Vous consultez le fichier <strong>Original</strong> (verrouillé et intact). Basculez sur{' '}
-                        <strong>Version modifiée</strong> à gauche pour écrire, dessiner ou laisser l’IA modifier.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => ensureEditableFaithfulVersion()}
-                        className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 font-semibold text-[11px] hover:bg-amber-300 shrink-0"
-                      >
-                        Ouvrir Version modifiée
-                      </button>
-                    </div>
-                  )}
+                  {/* EN-TÊTE + RUBAN MICROSOFT WORD (STYLE MENU MOYENNE — ZÉRO POINTAGE NI CARRÉ) */}
+                  <WordStyleRibbon
+                    theme={workspaceTheme}
+                    formatKind="pdf"
+                    title={activeProject.title}
+                    cloudStatus={cloudSyncState}
+                    isViewingOriginal={isViewingOriginal}
+                    onSwitchToModified={() => ensureEditableFaithfulVersion()}
+                    versionBar={versionStrip}
+                    canUndo={canUndoFaithful}
+                    canRedo={canRedoFaithful}
+                    onUndo={handleUndoFaithful}
+                    onRedo={handleRedoFaithful}
+                    formatEnabled={!isViewingOriginal && Boolean(selectedPdfOverlay)}
+                    formatState={pdfRibbonFormat}
+                    onFormatChange={handlePdfRibbonFormatChange}
+                    onClearFormat={
+                      selectedOverlayId
+                        ? () =>
+                            handlePdfRibbonFormatChange({
+                              bold: false,
+                              italic: false,
+                              underline: false,
+                              strikethrough: false,
+                              color: '#0F172A',
+                              bgColor: selectedPdfOverlay?.kind === 'replace_text' ? '#FFFFFF' : 'transparent',
+                              align: 'left',
+                            })
+                        : undefined
+                    }
+                    canInsert={!isViewingOriginal}
+                    onInsertText={handleInsertWordTextOnPdf}
+                    onInsertImage={() => overlayImageInputRef.current?.click()}
+                    onInsertTable={handleInsertWordTableOnPdf}
+                    onInsertPage={() => handleInsertBlankPdfPage(false)}
+                    onInsertCover={() => handleInsertBlankPdfPage(true)}
+                    canDeleteSelected={!isViewingOriginal && Boolean(selectedOverlayId)}
+                    onDeleteSelected={selectedOverlayId ? () => handleDeletePdfOverlay(selectedOverlayId) : undefined}
+                    zoomPercent={Math.round(scale * 100)}
+                    onZoomOut={() => setScale((s) => Math.max(0.55, Number((s - 0.15).toFixed(2))))}
+                    onZoomIn={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
+                    onZoomReset={handleFitWidth}
+                    onExportPdf={handleDownloadPdf}
+                    exportingPdf={exportingPdf}
+                    pdfButtonLabel={isViewingOriginal ? 'Original' : 'PDF'}
+                    onPrint={() => window.print()}
+                    isExpanded={expandStage >= 2}
+                    onToggleExpand={handleCycleExpandStage}
+                    showPageNav
+                    currentPage={currentPage}
+                    totalPages={totalPages}
+                    onPrevPage={() => goToPage(currentPage - 1)}
+                    onNextPage={() => goToPage(currentPage + 1)}
+                    onJumpPage={goToPage}
+                    viewMode={viewMode}
+                    onViewModeChange={setViewMode}
+                    showNavBtn={hideInternalNavigation}
+                    onOpenNav={() => setMobileNavOpen(true)}
+                    searchQuery={searchQuery}
+                    onSearchQueryChange={(q) => {
+                      setSearchQuery(q);
+                      if (!q.trim()) setSearchMatches([]);
+                    }}
+                    onSearchSubmit={() => void runSearch(searchQuery)}
+                    searchStatusText={
+                      searching
+                        ? '…'
+                        : searchMatches.length > 0
+                          ? `${activeMatchIdx + 1}/${searchMatches.length}`
+                          : undefined
+                    }
+                    onSearchPrev={() => {
+                      const n = (activeMatchIdx - 1 + searchMatches.length) % searchMatches.length;
+                      setActiveMatchIdx(n);
+                      goToPage(searchMatches[n]);
+                    }}
+                    onSearchNext={() => {
+                      const n = (activeMatchIdx + 1) % searchMatches.length;
+                      setActiveMatchIdx(n);
+                      goToPage(searchMatches[n]);
+                    }}
+                    onToggleNotes={() => setNotesDrawerOpen((v) => !v)}
+                    notesCount={openNotesCount}
+                    notesActive={notesDrawerOpen}
+                  />
 
                   <div className="flex-1 flex min-h-0 relative">
                     {!hideInternalNavigation && (
@@ -2694,202 +2693,14 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
 
                     <main
                       className={`flex-1 flex flex-col min-w-0 min-h-0 ${
-                        isLight ? 'bg-slate-100' : 'bg-[#0A0D13]'
+                        isLight ? 'bg-[#E5E9F0]' : 'bg-[#0A0D13]'
                       }`}
                     >
-                      {/* PDF Navigation & Zoom Toolbar */}
-                      <div
-                        className={`shrink-0 border-b px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 ${
-                          isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#0F141E] border-white/[0.07]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setMobileNavOpen(true)}
-                            className={`${
-                              hideInternalNavigation ? 'inline-flex' : 'md:hidden inline-flex'
-                            } items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border ${
-                              isLight
-                                ? 'text-slate-700 bg-white border-slate-200'
-                                : 'text-zinc-200 bg-white/[0.06] border-white/[0.09]'
-                            }`}
-                          >
-                            <PanelLeft className="w-3.5 h-3.5" />
-                            <span>Pages</span>
-                          </button>
-
-                          <div
-                            className={`flex items-center border rounded-lg ${
-                              isLight ? 'border-slate-200 bg-white' : 'border-white/[0.10] bg-[#141924]'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => goToPage(currentPage - 1)}
-                              disabled={currentPage <= 1}
-                              className="p-1.5 disabled:opacity-30"
-                            >
-                              <ChevronLeft className="w-4 h-4" />
-                            </button>
-                            <form
-                              onSubmit={(e) => {
-                                e.preventDefault();
-                                const p = parseInt(pageInput, 10);
-                                if (!Number.isNaN(p)) goToPage(p);
-                                else setPageInput(String(currentPage));
-                              }}
-                              className="flex items-center px-1.5 border-x border-white/[0.08] text-xs"
-                            >
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                value={pageInput}
-                                onChange={(e) => setPageInput(e.target.value)}
-                                className="w-8 text-center font-mono bg-transparent focus:outline-none"
-                              />
-                              <span className="font-mono text-zinc-500 pr-1">/ {totalPages}</span>
-                            </form>
-                            <button
-                              type="button"
-                              onClick={() => goToPage(currentPage + 1)}
-                              disabled={currentPage >= totalPages}
-                              className="p-1.5 disabled:opacity-30"
-                            >
-                              <ChevronRight className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            void runSearch(searchQuery);
-                          }}
-                          className="flex items-center gap-1 flex-1 max-w-[210px] min-w-[130px]"
-                        >
-                          <div className="relative flex-1">
-                            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
-                            <input
-                              type="text"
-                              value={searchQuery}
-                              onChange={(e) => {
-                                setSearchQuery(e.target.value);
-                                if (!e.target.value.trim()) setSearchMatches([]);
-                              }}
-                              placeholder="Chercher dans le PDF…"
-                              className={`w-full pl-8 pr-6 py-1 text-xs border rounded-lg focus:outline-none ${
-                                isLight
-                                  ? 'bg-white border-slate-200 text-slate-900'
-                                  : 'bg-[#141924] border-white/[0.10] text-zinc-100'
-                              }`}
-                            />
-                            {searchQuery && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSearchQuery('');
-                                  setSearchMatches([]);
-                                }}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
-                          {searching ? (
-                            <span className="text-[11px]">…</span>
-                          ) : searchMatches.length > 0 ? (
-                            <div className="flex items-center gap-0.5 text-[11px] font-mono shrink-0">
-                              <span>
-                                {activeMatchIdx + 1}/{searchMatches.length}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const n = (activeMatchIdx - 1 + searchMatches.length) % searchMatches.length;
-                                  setActiveMatchIdx(n);
-                                  goToPage(searchMatches[n]);
-                                }}
-                                className="p-0.5"
-                              >
-                                <ChevronLeft className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const n = (activeMatchIdx + 1) % searchMatches.length;
-                                  setActiveMatchIdx(n);
-                                  goToPage(searchMatches[n]);
-                                }}
-                                className="p-0.5"
-                              >
-                                <ChevronRight className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ) : null}
-                        </form>
-
-                        <div className="flex items-center gap-1.5">
-                          <div
-                            className={`flex items-center border rounded-lg ${
-                              isLight ? 'border-slate-200 bg-white' : 'border-white/[0.10] bg-[#141924]'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setScale((s) => Math.max(0.55, Number((s - 0.15).toFixed(2))))}
-                              className="p-1.5"
-                            >
-                              <ZoomOut className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="px-1.5 text-xs font-mono tabular-nums border-x border-white/[0.08]">
-                              {Math.round(scale * 100)}%
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
-                              className="p-1.5"
-                            >
-                              <ZoomIn className="w-3.5 h-3.5" />
-                            </button>
-                            <button type="button" onClick={handleFitWidth} className="p-1.5 border-l border-white/[0.08]">
-                              <Maximize2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-
-                          <div
-                            className={`hidden sm:flex items-center p-0.5 rounded-lg border ${
-                              isLight ? 'bg-slate-200/75 border-slate-200' : 'bg-[#090C12] border-white/[0.08]'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setViewMode('single')}
-                              className={`px-2 py-1 text-xs font-medium rounded-md ${
-                                viewMode === 'single' ? versionTabActiveClass : versionTabIdleClass
-                              }`}
-                            >
-                              Page
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setViewMode('continuous')}
-                              className={`px-2 py-1 text-xs font-medium rounded-md ${
-                                viewMode === 'continuous' ? versionTabActiveClass : versionTabIdleClass
-                              }`}
-                            >
-                              Continu
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
                       {/* Stage PDF Fidèle + Pages ajoutées */}
                       <div
                         ref={viewportRef}
                         className={`flex-1 overflow-auto px-4 py-5 lg:px-6 lg:py-6 ${
-                          isLight ? 'bg-[#ECEFF4]' : 'dark-scroll bg-[#090C12]'
+                          isLight ? 'bg-[#E5E9F0]' : 'dark-scroll bg-[#090C12]'
                         }`}
                       >
                         {!isViewingOriginal && insertedPages.length > 0 && (
@@ -2965,10 +2776,9 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                                 sectionTitle={getSectionTitleForPdfPage(Math.min(currentPage, pdfDoc.numPages))}
                                 scale={scale}
                                 editable={!isViewingOriginal}
-                                activeTool={pdfTool}
-                                activeColor={pdfColor}
-                                activeBgColor={pdfBgColor}
-                                activeFontSize={pdfFontSize}
+                                defaultFontFamily={pdfRibbonFormat.fontFamily}
+                                defaultFontSize={pdfRibbonFormat.fontSize}
+                                defaultColor={pdfRibbonFormat.color}
                                 overlays={isViewingOriginal ? [] : activeFaithfulData.overlays}
                                 selectedOverlayId={selectedOverlayId}
                                 onSelectOverlay={setSelectedOverlayId}
@@ -3023,10 +2833,9 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                                     scale={scale}
                                     lazy
                                     editable={!isViewingOriginal}
-                                    activeTool={pdfTool}
-                                    activeColor={pdfColor}
-                                    activeBgColor={pdfBgColor}
-                                    activeFontSize={pdfFontSize}
+                                    defaultFontFamily={pdfRibbonFormat.fontFamily}
+                                    defaultFontSize={pdfRibbonFormat.fontSize}
+                                    defaultColor={pdfRibbonFormat.color}
                                     overlays={isViewingOriginal ? [] : activeFaithfulData.overlays}
                                     selectedOverlayId={selectedOverlayId}
                                     onSelectOverlay={setSelectedOverlayId}

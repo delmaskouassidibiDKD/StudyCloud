@@ -21,8 +21,10 @@ import {
 import { computePlumeStudioStorageForOwner, ensurePlumeStudioSchema } from './schema';
 import {
   buildPlumeArmsSystemPrompt,
+  buildPlumeNativeTools,
   createPlumeActionsStreamFilter,
   extractPlumeActionsFromReply,
+  mergePlumeActions,
 } from './plumeActions';
 
 export { computePlumeStudioStorageForOwner, ensurePlumeStudioSchema };
@@ -902,17 +904,25 @@ export async function handlePlumeStudioRoutes(
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
 
-    const writeEvent = async (payload: Record<string, unknown>) => {
-      try {
-        await writer.write(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
-      } catch {}
+    // File d'écriture strictement sérialisée : zéro perte de chunk ni fermeture prématurée
+    let writeChain: Promise<void> = Promise.resolve();
+    const enqueueWrite = (payload: Record<string, unknown>) => {
+      const bytes = encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
+      writeChain = writeChain.then(() => writer.write(bytes)).catch(() => {});
+      return writeChain;
     };
+
+    const { tools: plumeTools, collectedActions } = buildPlumeNativeTools({
+      defaultPage: currentPage,
+      documentMode,
+      hasAttachedImage: visualImages.length > 0,
+    });
 
     const runPromise = (async () => {
       let streamedVisibleAny = false;
       const streamFilter = createPlumeActionsStreamFilter((visibleChunk) => {
         streamedVisibleAny = true;
-        void writeEvent({ type: 'delta', text: visibleChunk });
+        enqueueWrite({ type: 'delta', text: visibleChunk });
       });
       try {
         const res = await executePlumeAiCall({
@@ -926,23 +936,32 @@ export async function handlePlumeStudioRoutes(
           userPrompt: latestUserPrompt,
           history,
           visualImages: visualImages.length > 0 ? visualImages : undefined,
+          tools: plumeTools,
+          maxSteps: 4,
           onDelta: (chunk) => {
             streamFilter.push(chunk);
           },
         });
 
         if (!res.ok) {
-          await writeEvent({ type: 'error', error: res.error, code: res.code });
+          await enqueueWrite({ type: 'error', error: res.error, code: res.code });
         } else {
           streamFilter.flush();
-          const { cleanText, actions } = extractPlumeActionsFromReply(res.text || '', currentPage);
-          if (!streamedVisibleAny && cleanText) {
-            await writeEvent({ type: 'delta', text: cleanText });
+          const { cleanText, actions: tagActions } = extractPlumeActionsFromReply(res.text || '', currentPage);
+          const mergedActions = mergePlumeActions(collectedActions, tagActions);
+          const finalText =
+            cleanText ||
+            (mergedActions.length > 0
+              ? `J’ai préparé ${mergedActions.length} modification(s) sur votre Version modifiée (l’Original reste intact à droite).`
+              : '');
+
+          if (!streamedVisibleAny && finalText) {
+            await enqueueWrite({ type: 'delta', text: finalText });
           }
-          if (actions.length > 0) {
-            await writeEvent({ type: 'actions', actions });
+          if (mergedActions.length > 0) {
+            await enqueueWrite({ type: 'actions', actions: mergedActions });
           }
-          if (projectId && (cleanText || actions.length > 0)) {
+          if (projectId && (finalText || mergedActions.length > 0)) {
             await deps.db
               .prepare(
                 'INSERT INTO plume_chat_messages (id, user_id, project_id, role, text, meta_json) VALUES (?, ?, ?, ?, ?, ?)'
@@ -952,17 +971,17 @@ export async function handlePlumeStudioRoutes(
                 userId,
                 projectId,
                 'assistant',
-                cleanText || 'Voici les actions prêtes à appliquer sur votre document.',
+                finalText,
                 JSON.stringify({
                   engineLabel: res.engineLabel,
                   creditsDeducted: res.creditsDeducted,
-                  proposedActions: actions,
+                  proposedActions: mergedActions,
                 })
               )
               .run()
               .catch(() => {});
           }
-          await writeEvent({
+          await enqueueWrite({
             type: 'done',
             creditsDeducted: res.creditsDeducted,
             creditsRemaining: res.creditsRemaining,
@@ -970,15 +989,15 @@ export async function handlePlumeStudioRoutes(
           });
         }
       } catch (err: any) {
-        await writeEvent({ type: 'error', error: err?.message || 'Erreur lors de la réponse IA.' });
+        await enqueueWrite({ type: 'error', error: err?.message || 'Erreur lors de la réponse IA.' });
       } finally {
+        await writeChain.catch(() => {});
         try {
           await writer.close();
         } catch {}
       }
     })();
 
-    // Ensure runPromise progresses immediately while returning SSE Response
     void runPromise;
 
     const headers = new Headers(deps.corsHeaders(deps.origin));

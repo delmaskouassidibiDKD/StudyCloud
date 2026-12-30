@@ -1,25 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUp,
   Camera,
   Check,
   CheckCircle2,
-  Play,
-  Wrench,
   Copy,
-  Feather,
   ImagePlus,
   Loader2,
   MessageSquarePlus,
   Mic,
   MicOff,
   Palette,
-  PenLine,
+  Play,
   Plus,
   Quote,
+  Send,
   Square,
-  ThumbsDown,
-  ThumbsUp,
+  Undo2,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
@@ -30,13 +27,9 @@ import type {
   WorkspaceTheme,
 } from '../types/studio';
 import type { PlumeActionExecOutcome } from '../utils/plumeAiActionExecutor';
-
-import heroFeatherImg from '../assets/images/plume_hero_feather_1798568092867.jpg';
 import { AiModelPowerSelector } from '../../AiModelPowerSelector';
 import type { AiPowerLevel, AppAiModelOption } from '../../../services/appAiModelsService';
 import { plumeStudioApi, type PlumeCreditsInfo } from '../../../services/plumeStudioApi';
-
-const HERO_FEATHER_SRC = heroFeatherImg;
 
 export interface PendingVersionRequest {
   id: number;
@@ -52,8 +45,12 @@ export interface PendingDocumentSelection {
   immediateAction?: 'correct' | 'improve';
 }
 
-const NEW_VERSION_INTENT_REGEX =
-  /\b(?:cr[ée]e?r?|fais|faites|g[ée]n[èe]re?r?|ajoute?r?|pr[ée]pare?r?|produi(?:s|re)|donne)\b.{0,45}\b(?:nouvelle\s+version|autre\s+version|version\s+(?:courte|longue|condens[ée]e?|r[ée]sum[ée]e?|synth[ée]tique|anglaise?|francaise?|fran[çc]aise?|jury|pro|commerciale?|alternative|bis|2|3|4))\b|\bnouvelle\s+version\b/i;
+export interface PendingImageAttachment {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  data: string;
+  previewUrl: string;
+  label: string;
+}
 
 export interface AssistantMessage {
   id: string;
@@ -74,16 +71,8 @@ export interface AssistantMessage {
   };
   proposedActions?: PlumeAiProposedAction[];
   attachedImageForAction?: PendingImageAttachment;
-  feedback?: 'up' | 'down' | null;
   error?: boolean;
   errorCode?: string;
-}
-
-export interface PendingImageAttachment {
-  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
-  data: string;
-  previewUrl: string;
-  label: string;
 }
 
 interface AssistantPanelProps {
@@ -94,31 +83,28 @@ interface AssistantPanelProps {
     actions: PlumeAiProposedAction[],
     attachedImage?: PendingImageAttachment | null
   ) => Promise<PlumeActionExecOutcome[]>;
+  onUndoLastAiEdit?: () => void;
   theme?: WorkspaceTheme;
   documentId: string;
   documentTitle: string;
   currentPage: number;
   totalPages: number;
   getCurrentPageText: () => Promise<string>;
-  getDocumentOutline: () => string;
+  getDocumentOutline: () => string | Promise<string>;
   captureCurrentPageImage?: () => Promise<PendingImageAttachment | null>;
   onJumpToPage: (page: number) => void;
   onAddNoteFromAssistant?: (page: number, text: string) => void;
-  // Creative Studio live edit & visual callbacks
   creativeDocument?: CreativeDocument;
   onApplyCreativeDocument?: (nextDoc: CreativeDocument) => void;
   onSaveGeneratedAsset?: (asset: StudioAsset) => void;
   onApplyVisualToCover?: (dataUrl: string) => void;
   onInsertVisualInCurrentSection?: (dataUrl: string, caption: string) => void;
-  // Multi-version creation callbacks (works for both PDF & Creative projects)
   pendingVersionRequest?: PendingVersionRequest | null;
   onConsumePendingVersionRequest?: () => void;
   onCreateVersionReady?: (version: ProjectVersion) => void;
   onVersionCreatingChange?: (busy: boolean) => void;
-  // Highlighted passage sent from active document
   pendingSelection?: PendingDocumentSelection | null;
   onConsumePendingSelection?: () => void;
-  // StudyCloud Unified AI SDK & Credits
   aiModels?: AppAiModelOption[];
   selectedModelId?: string;
   powerLevel?: AiPowerLevel;
@@ -142,8 +128,6 @@ interface BrowserSpeechRecognition {
 
 type SpeechRecognitionCtor = new () => BrowserSpeechRecognition;
 
-// Historique des échanges 100 % stocké dans D1 (/api/plume/projects/:id/chat)
-
 function renderInlineTokens(
   text: string,
   totalPages: number,
@@ -158,17 +142,11 @@ function renderInlineTokens(
   let idx = 0;
 
   while ((match = tokenRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
-    }
-
+    if (match.index > lastIndex) nodes.push(text.slice(lastIndex, match.index));
     const full = match[0];
     if (full.startsWith('**') && full.endsWith('**')) {
       nodes.push(
-        <strong
-          key={`${keyPrefix}-b-${idx++}`}
-          className={`font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}
-        >
+        <strong key={`${keyPrefix}-b-${idx++}`} className={`font-semibold ${isLight ? 'text-slate-950' : 'text-white'}`}>
           {full.slice(2, -2)}
         </strong>
       );
@@ -176,7 +154,7 @@ function renderInlineTokens(
       nodes.push(
         <code
           key={`${keyPrefix}-c-${idx++}`}
-          className={`px-1.5 py-0.5 rounded font-mono text-[12px] ${
+          className={`px-1 py-0.5 rounded font-mono text-[12px] ${
             isLight ? 'bg-slate-100 text-slate-900' : 'bg-white/[0.08] text-zinc-100'
           }`}
         >
@@ -191,10 +169,8 @@ function renderInlineTokens(
             key={`${keyPrefix}-p-${idx++}`}
             type="button"
             onClick={() => onJumpToPage(pageNum)}
-            className={`inline font-medium underline underline-offset-2 transition-colors cursor-pointer ${
-              isLight
-                ? 'text-sky-700 hover:text-sky-900 decoration-sky-500/50'
-                : 'text-cyan-300 hover:text-cyan-200 decoration-cyan-400/50'
+            className={`inline font-semibold underline underline-offset-2 cursor-pointer ${
+              isLight ? 'text-blue-700 hover:text-blue-900' : 'text-cyan-300 hover:text-cyan-200'
             }`}
           >
             {full}
@@ -206,14 +182,10 @@ function renderInlineTokens(
     } else {
       nodes.push(full);
     }
-
     lastIndex = tokenRegex.lastIndex;
   }
 
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-
+  if (lastIndex < text.length) nodes.push(text.slice(lastIndex));
   return nodes;
 }
 
@@ -234,19 +206,14 @@ function FormattedAssistantText({
   lines.forEach((rawLine, lineIdx) => {
     const trimmed = rawLine.trim();
     if (!trimmed) {
-      blocks.push(<div key={`sp-${lineIdx}`} className="h-2" />);
+      blocks.push(<div key={`sp-${lineIdx}`} className="h-1.5" />);
       return;
     }
 
     const headingMatch = trimmed.match(/^#{1,3}\s+(.+)$/);
     if (headingMatch) {
       blocks.push(
-        <p
-          key={`h-${lineIdx}`}
-          className={`font-semibold text-[13.5px] pt-1.5 pb-0.5 ${
-            isLight ? 'text-slate-950' : 'text-white'
-          }`}
-        >
+        <p key={`h-${lineIdx}`} className={`font-bold text-[13.5px] pt-1 ${isLight ? 'text-slate-950' : 'text-white'}`}>
           {renderInlineTokens(headingMatch[1], totalPages, onJumpToPage, `h-${lineIdx}`, isLight)}
         </p>
       );
@@ -256,12 +223,8 @@ function FormattedAssistantText({
     const numMatch = trimmed.match(/^(\d+\.)\s+(.+)$/);
     if (numMatch) {
       blocks.push(
-        <div key={`ol-${lineIdx}`} className="flex items-start gap-2 pl-0.5">
-          <span
-            className={`font-semibold tabular-nums shrink-0 ${
-              isLight ? 'text-slate-800' : 'text-zinc-200'
-            }`}
-          >
+        <div key={`ol-${lineIdx}`} className="flex items-start gap-2">
+          <span className={`font-semibold tabular-nums shrink-0 ${isLight ? 'text-slate-800' : 'text-zinc-200'}`}>
             {numMatch[1]}
           </span>
           <span className="flex-1">
@@ -276,9 +239,7 @@ function FormattedAssistantText({
     if (bulletMatch) {
       blocks.push(
         <div key={`ul-${lineIdx}`} className="flex items-start gap-2 pl-1">
-          <span className={`${isLight ? 'text-slate-400' : 'text-zinc-400'} shrink-0 leading-relaxed`}>
-            •
-          </span>
+          <span className={isLight ? 'text-slate-400' : 'text-zinc-400'}>•</span>
           <span className="flex-1">
             {renderInlineTokens(bulletMatch[1], totalPages, onJumpToPage, `ul-${lineIdx}`, isLight)}
           </span>
@@ -288,29 +249,32 @@ function FormattedAssistantText({
     }
 
     blocks.push(
-      <p key={`p-${lineIdx}`} className="leading-[1.6]">
+      <p key={`p-${lineIdx}`} className="leading-[1.62]">
         {renderInlineTokens(trimmed, totalPages, onJumpToPage, `p-${lineIdx}`, isLight)}
       </p>
     );
   });
 
   return (
-    <div
-      className={`space-y-1 text-[13px] tracking-[0.005em] ${
-        isLight ? 'text-slate-700' : 'text-[#E4E6EB]'
-      }`}
-    >
+    <div className={`chat-selectable select-text space-y-1 text-[13.5px] ${isLight ? 'text-slate-800' : 'text-zinc-100'}`}>
       {blocks}
     </div>
   );
 }
 
+/**
+ * Assistant IA Plume Studio — Messages utilisateur ET réponses IA écrits directement
+ * dans le fond de la page (AUCUNE grosse bulle sombre ni boîte autour du texte),
+ * champ de saisie sobre ancré en bas avec remontée clavier mobile, Auto-Vision PDF
+ * et exécution directe fiable sur la Version modifiée (Original préservé à droite).
+ */
 export function AssistantPanel({
   mode,
   documentMode = mode === 'creative' ? 'creative' : 'pdf-faithful',
   isViewingOriginal = false,
   onExecuteAiActions,
-  theme = 'dark',
+  onUndoLastAiEdit,
+  theme = 'light',
   documentId,
   documentTitle,
   currentPage,
@@ -321,7 +285,6 @@ export function AssistantPanel({
   onJumpToPage,
   onAddNoteFromAssistant,
   creativeDocument,
-  onApplyCreativeDocument,
   onSaveGeneratedAsset,
   onApplyVisualToCover,
   onInsertVisualInCurrentSection,
@@ -342,16 +305,17 @@ export function AssistantPanel({
 }: AssistantPanelProps) {
   const isLight = theme === 'light';
   const hasPurchasedCredits = creditsInfo ? creditsInfo.paid > 0 : true;
+
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [creatingVersion, setCreatingVersion] = useState(false);
-  const [autoApplyArms, setAutoApplyArms] = useState(false);
+  // Action directe activée par défaut pour que l'IA manipule immédiatement la Version modifiée (Original toujours intact!)
+  const [autoApplyArms, setAutoApplyArms] = useState(true);
   const [selectedActionsByMsg, setSelectedActionsByMsg] = useState<Record<string, Record<string, boolean>>>({});
   const [executingMsgId, setExecutingMsgId] = useState<string | null>(null);
   const [actionResultsByMsg, setActionResultsByMsg] = useState<Record<string, PlumeActionExecOutcome[]>>({});
   const [dismissedActionsByMsg, setDismissedActionsByMsg] = useState<Record<string, boolean>>({});
-  const [includePageContext, setIncludePageContext] = useState(true);
   const [attachment, setAttachment] = useState<PendingImageAttachment | null>(null);
   const [selectedPassage, setSelectedPassage] = useState<{
     pageNumber: number;
@@ -360,15 +324,15 @@ export function AssistantPanel({
   } | null>(null);
   const [capturingPage, setCapturingPage] = useState(false);
 
-  // Bespoke visual generator popover inside composer
   const [visualDrawerOpen, setVisualDrawerOpen] = useState(false);
   const [visualPrompt, setVisualPrompt] = useState('');
-  const [visualRatio, setVisualRatio] = useState<'3:4' | '16:9' | '1:1'>('3:4');
+  const [visualRatio, setVisualRatio] = useState<'3:4' | '16:9' | '1:1'>('16:9');
   const [generatingVisual, setGeneratingVisual] = useState(false);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notedId, setNotedId] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
+  const [keyboardOffset, setKeyboardOffset] = useState(0);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -378,6 +342,28 @@ export function AssistantPanel({
   const handledVersionReqIdRef = useRef<number | null>(null);
   const handledSelectionReqIdRef = useRef<number | null>(null);
 
+  // Remontée fluide du champ de saisie au-dessus du clavier virtuel mobile
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return;
+    const updateKb = () => {
+      if (window.innerWidth >= 1024) {
+        setKeyboardOffset(0);
+        return;
+      }
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const diff = Math.max(0, Math.round(window.innerHeight - vv.height - (vv.offsetTop || 0)));
+      setKeyboardOffset(diff > 75 ? diff : 0);
+    };
+    window.visualViewport.addEventListener('resize', updateKb);
+    window.visualViewport.addEventListener('scroll', updateKb);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', updateKb);
+      window.visualViewport?.removeEventListener('scroll', updateKb);
+    };
+  }, []);
+
+  // Chargement historique D1 du projet
   useEffect(() => {
     let active = true;
     abortControllerRef.current?.abort();
@@ -401,7 +387,6 @@ export function AssistantPanel({
             text: String(m.text || ''),
             proposedActions: Array.isArray(m.proposedActions) ? m.proposedActions : undefined,
             createdAt: String(m.createdAt || new Date().toISOString()),
-            feedback: null,
           }));
           setMessages(loaded);
         })
@@ -423,15 +408,14 @@ export function AssistantPanel({
     const ta = textareaRef.current;
     if (!ta) return;
     ta.style.height = 'auto';
-    ta.style.height = `${Math.min(140, Math.max(40, ta.scrollHeight))}px`;
+    ta.style.height = `${Math.min(132, Math.max(38, ta.scrollHeight))}px`;
   }, [input]);
 
   const speechSupported =
     typeof window !== 'undefined' &&
     Boolean(
       (window as unknown as { SpeechRecognition?: SpeechRecognitionCtor }).SpeechRecognition ||
-        (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor })
-          .webkitSpeechRecognition
+        (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor }).webkitSpeechRecognition
     );
 
   const toggleVoiceInput = () => {
@@ -443,43 +427,38 @@ export function AssistantPanel({
     }
     const Ctor =
       (window as unknown as { SpeechRecognition?: SpeechRecognitionCtor }).SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor })
-        .webkitSpeechRecognition;
+      (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor }).webkitSpeechRecognition;
     if (!Ctor) return;
-
-    const recognition = new Ctor();
-    recognition.lang = 'fr-FR';
-    recognition.continuous = false;
-    recognition.interimResults = false;
-    recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript?.trim();
-      if (transcript) {
-        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
-      }
+    const rec = new Ctor();
+    rec.lang = 'fr-FR';
+    rec.continuous = false;
+    rec.interimResults = false;
+    rec.onresult = (event) => {
+      const tr = event.results?.[0]?.[0]?.transcript?.trim();
+      if (tr) setInput((prev) => (prev ? `${prev} ${tr}` : tr));
     };
-    recognition.onerror = () => setListening(false);
-    recognition.onend = () => setListening(false);
-    recognitionRef.current = recognition;
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
     setListening(true);
-    recognition.start();
+    rec.start();
   };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return;
-    if (file.size > 5 * 1024 * 1024) return;
-
+    if (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = result.indexOf(',');
-      if (commaIdx === -1) return;
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const idx = res.indexOf(',');
+      if (idx === -1) return;
       setAttachment({
         mimeType: file.type as PendingImageAttachment['mimeType'],
-        data: result.slice(commaIdx + 1),
-        previewUrl: result,
+        data: res.slice(idx + 1),
+        previewUrl: res,
         label: file.name,
       });
     };
@@ -505,15 +484,11 @@ export function AssistantPanel({
     const userMsg: AssistantMessage = {
       id: `u-vis-${Date.now()}`,
       role: 'user',
-      text: `Créer un visuel (${visualRatio}) : ${cleaned}`,
+      text: `Générer un visuel (${visualRatio}) : ${cleaned}`,
       createdAt: new Date().toISOString(),
     };
     const assistantId = `a-vis-${Date.now() + 1}`;
-    setMessages((prev) => [
-      ...prev,
-      userMsg,
-      { id: assistantId, role: 'assistant', text: '', createdAt: new Date().toISOString() },
-    ]);
+    setMessages((prev) => [...prev, userMsg, { id: assistantId, role: 'assistant', text: '', createdAt: new Date().toISOString() }]);
     setVisualPrompt('');
     setVisualDrawerOpen(false);
     setGeneratingVisual(true);
@@ -527,9 +502,7 @@ export function AssistantPanel({
         modelId: selectedModelId || undefined,
         powerLevel,
       });
-      if (data.creditsRemaining !== undefined) {
-        onCreditsUpdated?.(data.creditsRemaining);
-      }
+      if (data.creditsRemaining !== undefined) onCreditsUpdated?.(data.creditsRemaining);
 
       const asset: StudioAsset = {
         id: data.id || `vis-${Date.now()}`,
@@ -546,12 +519,8 @@ export function AssistantPanel({
           m.id === assistantId
             ? {
                 ...m,
-                text: 'Voici votre visuel enregistré dans le cloud. Vous pouvez le placer en couverture ou l’insérer directement dans la page active.',
-                generatedVisual: {
-                  dataUrl: asset.dataUrl,
-                  label: asset.label,
-                  aspectRatio: asset.aspectRatio,
-                },
+                text: 'Visuel créé et sauvegardé dans votre espace cloud. Cliquez ci-dessous pour le placer sur le document.',
+                generatedVisual: { dataUrl: asset.dataUrl, label: asset.label, aspectRatio: asset.aspectRatio },
               }
             : m
         )
@@ -560,12 +529,7 @@ export function AssistantPanel({
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantId
-            ? {
-                ...m,
-                text: err?.message || 'Erreur lors de la création du visuel.',
-                error: true,
-                errorCode: err?.code,
-              }
+            ? { ...m, text: err?.message || 'Erreur lors de la création du visuel.', error: true, errorCode: err?.code }
             : m
         )
       );
@@ -574,47 +538,29 @@ export function AssistantPanel({
     }
   };
 
-  const handleStopStreaming = () => {
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
-    setStreaming(false);
-    setCreatingVersion(false);
-    onVersionCreatingChange?.(false);
-  };
-
   const runCreateVersionFlow = async (instruction: string, requestedLabel?: string) => {
     const cleaned = instruction.trim();
     if (!cleaned || streaming) return;
 
-    const displayPrompt = requestedLabel
-      ? `Créer une nouvelle version « ${requestedLabel} » : ${cleaned}`
-      : `Créer une nouvelle version : ${cleaned}`;
-
     const userMsg: AssistantMessage = {
       id: `u-ver-${Date.now()}`,
       role: 'user',
-      text: displayPrompt,
+      text: requestedLabel
+        ? `Créer une nouvelle version « ${requestedLabel} » : ${cleaned}`
+        : `Créer une nouvelle version : ${cleaned}`,
       createdAt: new Date().toISOString(),
     };
     const assistantId = `a-ver-${Date.now() + 1}`;
-    setMessages((prev) => [
-      ...prev,
-      userMsg,
-      { id: assistantId, role: 'assistant', text: '', createdAt: new Date().toISOString(), feedback: null },
-    ]);
+    setMessages((prev) => [...prev, userMsg, { id: assistantId, role: 'assistant', text: '', createdAt: new Date().toISOString() }]);
     setInput('');
     setAttachment(null);
     setStreaming(true);
     setCreatingVersion(true);
     onVersionCreatingChange?.(true);
 
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
     try {
       const pageText = !creativeDocument ? await getCurrentPageText() : '';
-      const outline = !creativeDocument ? getDocumentOutline() : '';
-
+      const outline = !creativeDocument ? await Promise.resolve(getDocumentOutline()) : '';
       const data = await plumeStudioApi.createVersion({
         instruction: cleaned,
         versionLabel: requestedLabel,
@@ -625,15 +571,14 @@ export function AssistantPanel({
         modelId: selectedModelId || undefined,
         powerLevel,
       });
-      if (data.creditsRemaining !== undefined) {
-        onCreditsUpdated?.(data.creditsRemaining);
-      }
+      if (data.creditsRemaining !== undefined) onCreditsUpdated?.(data.creditsRemaining);
 
       const newVersion: ProjectVersion = {
         id: `ver_${Date.now()}`,
         label: data.versionLabel || requestedLabel || 'Nouvelle version',
         description: cleaned,
         createdAt: new Date().toISOString(),
+        kind: 'creative',
         document: data.document,
       };
       onCreateVersionReady?.(newVersion);
@@ -643,48 +588,36 @@ export function AssistantPanel({
           m.id === assistantId
             ? {
                 ...m,
-                text: `**Nouvelle version « ${newVersion.label} » créée et ouverte**\n\n${data.summaryNote || 'Vous pouvez basculer entre vos versions depuis la barre en haut et la télécharger en Word ou en PDF.'}`,
+                text: `**Nouvelle version « ${newVersion.label} » créée et affichée à gauche devant l’Original.**\n\n${data.summaryNote || ''}`,
               }
             : m
         )
       );
     } catch (err: any) {
-      if (err?.name !== 'AbortError') {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  text: err?.message || 'Impossible de créer cette version. Réessayez.',
-                  error: true,
-                  errorCode: err?.code,
-                }
-              : m
-          )
-        );
-      }
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? { ...m, text: err?.message || 'Impossible de créer cette version.', error: true, errorCode: err?.code }
+            : m
+        )
+      );
     } finally {
-      abortControllerRef.current = null;
       setStreaming(false);
       setCreatingVersion(false);
       onVersionCreatingChange?.(false);
     }
   };
 
-  // Trigger version creation automatically when sent from the "+" popover next to Versions
   useEffect(() => {
-    if (!pendingVersionRequest) return;
-    if (handledVersionReqIdRef.current === pendingVersionRequest.id) return;
+    if (!pendingVersionRequest || handledVersionReqIdRef.current === pendingVersionRequest.id) return;
     handledVersionReqIdRef.current = pendingVersionRequest.id;
     onConsumePendingVersionRequest?.();
     void runCreateVersionFlow(pendingVersionRequest.instruction, pendingVersionRequest.label);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingVersionRequest]);
 
-  // Handle highlighted passage sent from the active document
   useEffect(() => {
-    if (!pendingSelection) return;
-    if (handledSelectionReqIdRef.current === pendingSelection.id) return;
+    if (!pendingSelection || handledSelectionReqIdRef.current === pendingSelection.id) return;
     handledSelectionReqIdRef.current = pendingSelection.id;
     onConsumePendingSelection?.();
 
@@ -693,29 +626,16 @@ export function AssistantPanel({
       sectionTitle: pendingSelection.sectionTitle,
       text: pendingSelection.text,
     };
-
     if (pendingSelection.immediateAction === 'correct') {
-      void sendMessage(
-        'Corrige les fautes d’orthographe, de grammaire et améliore la clarté de ce passage, puis propose une version propre.',
-        undefined,
-        quote
-      );
+      void sendMessage('Corrige les fautes et remplace ce passage directement dans le document.', quote);
       return;
     }
-
     if (pendingSelection.immediateAction === 'improve') {
-      void sendMessage(
-        'Analyse ce passage et propose des formulations plus professionnelles et percutantes.',
-        undefined,
-        quote
-      );
+      void sendMessage('Reformule ce passage de façon plus claire et professionnelle dans le document.', quote);
       return;
     }
-
     setSelectedPassage(quote);
-    window.setTimeout(() => {
-      textareaRef.current?.focus();
-    }, 40);
+    window.setTimeout(() => textareaRef.current?.focus(), 40);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSelection]);
 
@@ -736,17 +656,14 @@ export function AssistantPanel({
 
   const sendMessage = async (
     overrideText?: string,
-    _forceEdit?: boolean,
     overrideQuote?: { pageNumber: number; sectionTitle?: string; text: string } | null
   ) => {
     const activeQuote = overrideQuote !== undefined ? overrideQuote : selectedPassage;
     const rawText = (overrideText ?? input).trim();
-    const text =
-      rawText || (activeQuote ? 'Analyse ce passage et propose des améliorations.' : '');
+    const text = rawText || (activeQuote ? 'Analyse et améliore ce passage.' : '');
     if (!text || streaming) return;
 
     const currentAttachment = attachment;
-
     const userMsg: AssistantMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
@@ -759,10 +676,7 @@ export function AssistantPanel({
 
     const assistantId = `a-${Date.now() + 1}`;
     const nextHistory = [...messages, userMsg];
-    setMessages([
-      ...nextHistory,
-      { id: assistantId, role: 'assistant', text: '', createdAt: new Date().toISOString(), feedback: null },
-    ]);
+    setMessages([...nextHistory, { id: assistantId, role: 'assistant', text: '', createdAt: new Date().toISOString() }]);
     setInput('');
     setAttachment(null);
     setSelectedPassage(null);
@@ -772,8 +686,15 @@ export function AssistantPanel({
     abortControllerRef.current = controller;
 
     try {
-      const pageText = includePageContext ? await getCurrentPageText() : '';
-      const documentOutline = getDocumentOutline();
+      const pageText = await getCurrentPageText();
+      const documentOutline = await Promise.resolve(getDocumentOutline());
+
+      // Auto-Vision : si la page PDF active a très peu de texte (scan/image), on la capture automatiquement pour que l'IA la voie !
+      let effectiveImage = currentAttachment;
+      if (!effectiveImage && documentMode === 'pdf-faithful' && pageText.trim().length < 40 && captureCurrentPageImage) {
+        effectiveImage = await captureCurrentPageImage().catch(() => null);
+      }
+
       let accumulated = '';
       let receivedActions: PlumeAiProposedAction[] = [];
 
@@ -795,12 +716,8 @@ export function AssistantPanel({
           totalPages,
           pageText,
           documentOutline,
-          imageAttachment: currentAttachment
-            ? {
-                mimeType: currentAttachment.mimeType,
-                data: currentAttachment.data,
-                label: currentAttachment.label,
-              }
+          imageAttachment: effectiveImage
+            ? { mimeType: effectiveImage.mimeType, data: effectiveImage.data, label: effectiveImage.label }
             : null,
           modelId: selectedModelId || undefined,
           powerLevel,
@@ -809,9 +726,7 @@ export function AssistantPanel({
           onDelta: (chunk) => {
             accumulated += chunk;
             const snapshot = accumulated;
-            setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, text: snapshot } : m))
-            );
+            setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text: snapshot } : m)));
           },
           onActions: (actions) => {
             receivedActions = actions;
@@ -829,16 +744,14 @@ export function AssistantPanel({
                       attachedImageForAction: currentAttachment ?? undefined,
                       text:
                         m.text ||
-                        'J’ai préparé les actions ci-dessous pour modifier votre document sans toucher à l’Original.',
+                        `J’ai préparé ${actions.length} modification(s) sur votre Version modifiée.`,
                     }
                   : m
               )
             );
           },
           onDone: (meta) => {
-            if (meta.creditsRemaining !== undefined) {
-              onCreditsUpdated?.(meta.creditsRemaining);
-            }
+            if (meta.creditsRemaining !== undefined) onCreditsUpdated?.(meta.creditsRemaining);
             if (autoApplyArms && receivedActions.length > 0 && onExecuteAiActions) {
               void handleExecuteMessageActions(assistantId, receivedActions, currentAttachment);
             }
@@ -847,12 +760,7 @@ export function AssistantPanel({
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
-                  ? {
-                      ...m,
-                      text: accumulated ? `${accumulated}\n\n${errMsg}` : errMsg,
-                      error: true,
-                      errorCode: errCode,
-                    }
+                  ? { ...m, text: accumulated ? `${accumulated}\n\n${errMsg}` : errMsg, error: true, errorCode: errCode }
                   : m
               )
             );
@@ -867,7 +775,7 @@ export function AssistantPanel({
             m.id === assistantId
               ? {
                   ...m,
-                  text: err?.message || 'Impossible de joindre l’assistant. Vérifiez votre connexion et réessayez.',
+                  text: err?.message || 'Impossible de joindre l’assistant. Vérifiez votre connexion.',
                   error: true,
                   errorCode: err?.code,
                 }
@@ -886,86 +794,38 @@ export function AssistantPanel({
     setStreaming(false);
     setMessages([]);
     setAttachment(null);
-    if (documentId) {
-      plumeStudioApi.clearChatHistory(documentId).catch(() => {});
-    }
+    if (documentId) plumeStudioApi.clearChatHistory(documentId).catch(() => {});
   };
 
   const handleCopy = async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
+    } catch {}
     setCopiedId(id);
     window.setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1800);
   };
 
   const handleSaveAsNote = (id: string, text: string) => {
     if (!onAddNoteFromAssistant) return;
-    const summary = text.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 220);
-    onAddNoteFromAssistant(currentPage, summary);
+    onAddNoteFromAssistant(currentPage, text.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 220));
     setNotedId(id);
     window.setTimeout(() => setNotedId((curr) => (curr === id ? null : curr)), 1800);
   };
 
-  const handleFeedback = (id: string, vote: 'up' | 'down') => {
-    setMessages((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, feedback: m.feedback === vote ? null : vote } : m))
-    );
-  };
+  const pageBg = isLight ? 'bg-white text-slate-800' : 'bg-[#0E131D] text-zinc-100';
+  const borderCol = isLight ? 'border-slate-200' : 'border-slate-800';
 
   return (
-    <aside
-      className={`flex flex-col h-full bg-transparent select-none ${
-        isLight ? 'text-slate-800' : 'text-[#E6E9F0]'
-      }`}
-    >
-      {/* Sculpted Left-Pane Header */}
-      <div
-        className={`h-12 px-4 flex items-center justify-between shrink-0 border-b ${
-          isLight ? 'border-slate-200' : 'border-white/[0.07]'
-        }`}
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div
-            className={`w-7 h-7 rounded-lg border flex items-center justify-center overflow-hidden shrink-0 ${
-              isLight
-                ? 'bg-slate-900 border-slate-800 shadow-xs'
-                : 'bg-[#141A24] border-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_12px_rgba(0,0,0,0.45)]'
-            }`}
-          >
-            <img
-              src={HERO_FEATHER_SRC}
-              alt="Plume Studio"
-              referrerPolicy="no-referrer"
-              className="w-6 h-6 object-contain mix-blend-screen"
-            />
-          </div>
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className={`text-[13px] font-semibold tracking-tight truncate ${
-                isLight ? 'text-slate-900' : 'text-white'
-              }`}
-            >
-              Assistant Plume
-            </span>
-            <span className={isLight ? 'text-slate-300 text-xs' : 'text-zinc-600 text-xs'} aria-hidden="true">
-              ·
-            </span>
-            <span
-              className={`text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 ${
-                isLight ? 'text-slate-500' : 'text-zinc-400'
-              }`}
-            >
-              Page {currentPage}/{totalPages}
-            </span>
-          </div>
+    <aside className={`flex flex-col h-full ${pageBg}`}>
+      {/* En-tête sobre du panneau Assistant */}
+      <div className={`h-11 px-3.5 flex items-center justify-between shrink-0 border-b ${borderCol}`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`text-[13px] font-bold tracking-tight truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
+            Assistant Plume
+          </span>
+          <span className={`text-[11px] font-mono tabular-nums ${isLight ? 'text-slate-400' : 'text-zinc-500'}`}>
+            p.{currentPage}/{totalPages}
+          </span>
         </div>
 
         <button
@@ -973,102 +833,165 @@ export function AssistantPanel({
           onClick={handleResetChat}
           title="Nouvelle discussion"
           aria-label="Nouvelle discussion"
-          className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-all ${
+          className={`h-7 px-2 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
             isLight
-              ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 shadow-xs'
-              : 'bg-gradient-to-b from-[#1A202D] to-[#121620] hover:from-[#222939] hover:to-[#171C28] border-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_10px_rgba(0,0,0,0.4)] text-zinc-300 hover:text-white'
+              ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-zinc-200'
           }`}
         >
           <Plus className="w-3.5 h-3.5" />
+          <span>Nouveau</span>
         </button>
       </div>
 
-      {/* Conversation Thread */}
+      {/* ===================================================================== */}
+      {/* FLUX DE CONVERSATION — ÉCRIT DIRECTEMENT DANS LE FOND DE LA PAGE      */}
+      {/* (ZÉRO bulle sombre, ZÉRO boîte autour des messages utilisateur ou IA)  */}
+      {/* ===================================================================== */}
       <div
         ref={scrollRef}
-        className={`flex-1 overflow-y-auto px-4 py-4 space-y-5 ${isLight ? '' : 'dark-scroll'}`}
+        className={`flex-1 min-h-0 overflow-y-auto px-4 py-4 ${isLight ? '' : 'dark-scroll'}`}
+        style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset + 24}px` } : undefined}
       >
-        {messages.map((msg, idx) => {
-            const isLastWorking =
-              (streaming || generatingVisual) &&
-              idx === messages.length - 1 &&
-              msg.role === 'assistant';
+        {messages.length === 0 ? (
+          <div className="py-10 px-2 space-y-3">
+            <p className={`text-[13.5px] font-semibold ${isLight ? 'text-slate-900' : 'text-white'}`}>
+              Comment puis-je vous aider sur « {documentTitle} » ?
+            </p>
+            <p className={`text-[12.5px] leading-relaxed ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
+              Posez une question ou demandez directement de corriger un texte, rédiger un paragraphe,
+              insérer un tableau, coller une image ou ajouter une page de garde. Votre{' '}
+              <strong>Original</strong> reste toujours intact à droite.
+            </p>
+            <div className="pt-2 space-y-1.5">
+              {[
+                'Corrige les fautes et améliore la clarté de cette page',
+                'Ajoute une page de garde professionnelle devant ce document',
+                'Insère un tableau récapitulatif propre sur cette page',
+              ].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => void sendMessage(s)}
+                  className={`block w-full text-left px-2.5 py-2 rounded-md text-[12px] font-medium transition cursor-pointer border ${
+                    isLight
+                      ? 'border-slate-200 hover:border-blue-400 hover:bg-blue-50/40 text-slate-700'
+                      : 'border-slate-800 hover:border-cyan-500/50 hover:bg-white/[0.04] text-zinc-300'
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+            {messages.map((msg, idx) => {
+              const isLastWorking =
+                (streaming || generatingVisual) && idx === messages.length - 1 && msg.role === 'assistant';
 
-            if (msg.role === 'user') {
-              return (
-                <div key={msg.id} className="flex flex-col items-end gap-1.5">
-                  {msg.attachedPreviewUrl && (
-                    <img
-                      src={msg.attachedPreviewUrl}
-                      alt={msg.attachedLabel || 'Pièce jointe'}
-                      className={`max-w-[160px] max-h-[120px] rounded-xl border object-cover shadow-md ${
-                        isLight ? 'border-slate-200' : 'border-white/15'
-                      }`}
-                    />
-                  )}
-                  {msg.attachedQuote && (
-                    <div
-                      className={`max-w-[90%] rounded-[2px] border-l-2 px-2.5 py-2 text-[11.5px] space-y-1 ${
-                        isLight
-                          ? 'bg-sky-50/90 border-sky-600 text-slate-700'
-                          : 'bg-[#121826] border-cyan-400 text-zinc-300'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onJumpToPage(msg.attachedQuote!.pageNumber)}
-                        className={`inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.08em] hover:underline ${
-                          isLight ? 'text-sky-700' : 'text-cyan-300'
+              if (msg.role === 'user') {
+                return (
+                  <div key={msg.id} className="py-3.5 first:pt-0 space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`text-[11px] font-bold uppercase tracking-wider ${
+                          isLight ? 'text-blue-700' : 'text-cyan-400'
                         }`}
                       >
-                        <Quote className="w-2.5 h-2.5" />
-                        <span>
-                          Page {msg.attachedQuote.pageNumber}
-                          {msg.attachedQuote.sectionTitle
-                            ? ` · ${msg.attachedQuote.sectionTitle}`
-                            : ''}
-                        </span>
-                      </button>
-                      <p className="italic line-clamp-3 leading-snug">
-                        « {msg.attachedQuote.text} »
-                      </p>
+                        Vous
+                      </span>
                     </div>
-                  )}
-                  <div
-                    className={`max-w-[90%] rounded-2xl rounded-tr-sm px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap border ${
-                      isLight
-                        ? 'bg-slate-900 text-white border-slate-800 shadow-sm'
-                        : 'bg-gradient-to-b from-[#1E2534] to-[#161C28] border-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),0_8px_20px_rgba(0,0,0,0.4)] text-zinc-100'
-                    }`}
-                  >
-                    {msg.text}
-                  </div>
-                </div>
-              );
-            }
 
-            return (
-              <div key={msg.id} className="space-y-2.5">
-                {msg.text ? (
-                  <div
-                    className={
-                      msg.error
-                        ? isLight
-                          ? 'text-red-700 bg-red-50 border border-red-200 rounded-xl p-3 text-[13px]'
-                          : 'text-red-300 bg-red-950/35 border border-red-500/25 rounded-xl p-3 text-[13px]'
-                        : ''
-                    }
-                  >
-                    {msg.error ? (
-                      <div className="space-y-2">
+                    {msg.attachedPreviewUrl && (
+                      <img
+                        src={msg.attachedPreviewUrl}
+                        alt={msg.attachedLabel || 'Image jointe'}
+                        className={`max-w-[160px] max-h-[110px] rounded border object-cover ${borderCol}`}
+                      />
+                    )}
+
+                    {msg.attachedQuote && (
+                      <div
+                        className={`border-l-2 pl-2.5 py-0.5 text-[12px] space-y-0.5 ${
+                          isLight ? 'border-blue-600 text-slate-600' : 'border-cyan-400 text-zinc-400'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onJumpToPage(msg.attachedQuote!.pageNumber)}
+                          className={`inline-flex items-center gap-1 text-[10.5px] font-bold uppercase cursor-pointer hover:underline ${
+                            isLight ? 'text-blue-700' : 'text-cyan-300'
+                          }`}
+                        >
+                          <Quote className="w-3 h-3" />
+                          <span>Page {msg.attachedQuote.pageNumber}</span>
+                        </button>
+                        <p className="italic line-clamp-2">« {msg.attachedQuote.text} »</p>
+                      </div>
+                    )}
+
+                    {/* Message utilisateur écrit directement dans le fond de la page (sans bulle ni boîte) */}
+                    <p
+                      className={`chat-selectable select-text text-[13.5px] leading-[1.6] whitespace-pre-wrap ${
+                        isLight ? 'text-slate-900' : 'text-white'
+                      }`}
+                    >
+                      {msg.text}
+                    </p>
+                  </div>
+                );
+              }
+
+              return (
+                <div key={msg.id} className="py-3.5 first:pt-0 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`text-[11px] font-bold uppercase tracking-wider ${
+                        isLight ? 'text-slate-500' : 'text-zinc-400'
+                      }`}
+                    >
+                      Assistant Plume
+                    </span>
+                    {!isLastWorking && msg.text && !msg.error && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(msg.id, msg.text)}
+                          className={`inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded cursor-pointer ${
+                            isLight ? 'text-slate-500 hover:text-slate-900' : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {copiedId === msg.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedId === msg.id ? 'Copié' : 'Copier'}</span>
+                        </button>
+                        {onAddNoteFromAssistant && (
+                          <button
+                            type="button"
+                            onClick={() => handleSaveAsNote(msg.id, msg.text)}
+                            className={`inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded cursor-pointer ${
+                              isLight ? 'text-slate-500 hover:text-slate-900' : 'text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            <MessageSquarePlus className="w-3 h-3" />
+                            <span>{notedId === msg.id ? 'Ajoutée' : 'Note'}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Réponse IA écrite directement dans le fond de la page (AUCUN cadre entouré) */}
+                  {msg.text ? (
+                    msg.error ? (
+                      <div className="space-y-2 text-[13px] text-red-600 dark:text-red-400">
                         <p className="leading-relaxed">{msg.text}</p>
                         {onOpenPricing &&
-                          (msg.errorCode === 'INSUFFICIENT_CREDITS' ||
-                            msg.errorCode === 'PAID_CREDITS_REQUIRED') && (
+                          (msg.errorCode === 'INSUFFICIENT_CREDITS' || msg.errorCode === 'PAID_CREDITS_REQUIRED') && (
                             <button
                               type="button"
                               onClick={() => onOpenPricing('ai')}
-                              className="inline-flex items-center px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-semibold text-xs hover:bg-amber-300 transition-colors"
+                              className="px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
                             >
                               Recharger mes crédits IA
                             </button>
@@ -1081,329 +1004,182 @@ export function AssistantPanel({
                         onJumpToPage={onJumpToPage}
                         isLight={isLight}
                       />
-                    )}
-                  </div>
-                ) : (
-                  <div
-                    className={`flex items-center gap-2 text-xs py-1 ${
-                      isLight ? 'text-slate-500' : 'text-zinc-400'
-                    }`}
-                  >
-                    <Loader2
-                      className={`w-3.5 h-3.5 animate-spin ${
-                        isLight ? 'text-sky-600' : 'text-cyan-300'
-                      }`}
-                    />
-                    <span>
-                      {creatingVersion
-                        ? 'Création de la nouvelle version en cours…'
-                        : generatingVisual
-                          ? 'Création du visuel éditorial…'
-                          : `Analyse de la page ${currentPage} en cours…`}
-                    </span>
-                  </div>
-                )}
+                    )
+                  ) : (
+                    <div className={`flex items-center gap-2 text-xs py-1 ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                      <span>
+                        {creatingVersion
+                          ? 'Création de la nouvelle version…'
+                          : generatingVisual
+                            ? 'Création du visuel…'
+                            : `Analyse et traitement de la page ${currentPage}…`}
+                      </span>
+                    </div>
+                  )}
 
-                {msg.proposedActions && msg.proposedActions.length > 0 && !dismissedActionsByMsg[msg.id] && (() => {
-                  const proposed = msg.proposedActions!;
-                  const selMap = selectedActionsByMsg[msg.id] || {};
-                  const isChecked = (aid: string) => selMap[aid] !== false;
-                  const chosenActs = proposed.filter((a) => isChecked(a.id));
-                  const execOutcomes = actionResultsByMsg[msg.id];
-                  const isRunning = executingMsgId === msg.id;
+                  {/* Suivi / Validation des Bras IA exécutés sur le document */}
+                  {msg.proposedActions && msg.proposedActions.length > 0 && !dismissedActionsByMsg[msg.id] && (() => {
+                    const proposed = msg.proposedActions!;
+                    const selMap = selectedActionsByMsg[msg.id] || {};
+                    const isChecked = (aid: string) => selMap[aid] !== false;
+                    const chosenActs = proposed.filter((a) => isChecked(a.id));
+                    const execOutcomes = actionResultsByMsg[msg.id];
+                    const isRunning = executingMsgId === msg.id;
 
-                  return (
-                    <div
-                      className={`rounded-2xl border p-3 space-y-2.5 ${
-                        isLight
-                          ? 'bg-slate-50 border-sky-200 shadow-xs'
-                          : 'bg-[#111826] border-cyan-400/25 shadow-[0_10px_28px_rgba(0,0,0,0.45)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <Wrench className={`w-3.5 h-3.5 ${isLight ? 'text-sky-600' : 'text-cyan-300'}`} />
-                          <span className={`text-[11.5px] font-semibold ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                            Actions prêtes ({proposed.length})
-                          </span>
-                        </div>
-                        <span className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
-                          Original préservé à droite
-                        </span>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        {proposed.map((act) => {
-                          const outcome = execOutcomes?.find((r) => r.actionId === act.id);
-                          return (
-                            <label
-                              key={act.id}
-                              className={`flex items-start gap-2 p-2 rounded-xl border text-left transition-colors ${
-                                execOutcomes ? 'cursor-default' : 'cursor-pointer'
-                              } ${
+                    return (
+                      <div
+                        className={`rounded-lg border p-2.5 space-y-2 ${
+                          isLight ? 'bg-slate-50 border-slate-300' : 'bg-slate-900/70 border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Wrench className="w-3.5 h-3.5 text-blue-600" />
+                            <span className={`text-[11.5px] font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                              {execOutcomes
+                                ? `Actions appliquées (${execOutcomes.filter((r) => r.ok).length}/${execOutcomes.length})`
+                                : `Modifications prêtes (${proposed.length})`}
+                            </span>
+                          </div>
+                          {execOutcomes && onUndoLastAiEdit && (
+                            <button
+                              type="button"
+                              onClick={onUndoLastAiEdit}
+                              className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded border cursor-pointer ${
                                 isLight
-                                  ? 'bg-white border-slate-200'
-                                  : 'bg-[#0B101A] border-white/[0.08]'
+                                  ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                  : 'bg-slate-800 border-slate-600 text-zinc-200 hover:bg-slate-700'
                               }`}
                             >
-                              {!execOutcomes ? (
-                                <input
-                                  type="checkbox"
-                                  checked={isChecked(act.id)}
-                                  onChange={(e) =>
-                                    setSelectedActionsByMsg((prev) => ({
-                                      ...prev,
-                                      [msg.id]: {
-                                        ...(prev[msg.id] || {}),
-                                        [act.id]: e.target.checked,
-                                      },
-                                    }))
-                                  }
-                                  className="mt-0.5 accent-cyan-500 shrink-0"
-                                />
-                              ) : (
-                                <CheckCircle2
-                                  className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
-                                    outcome?.ok ? 'text-emerald-400' : 'text-rose-400'
-                                  }`}
-                                />
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className={`text-[11.5px] font-semibold truncate ${isLight ? 'text-slate-900' : 'text-zinc-100'}`}>
+                              <Undo2 className="w-3 h-3" />
+                              <span>Annuler</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="space-y-1">
+                          {proposed.map((act) => {
+                            const outcome = execOutcomes?.find((r) => r.actionId === act.id);
+                            return (
+                              <label
+                                key={act.id}
+                                className="flex items-start gap-2 text-[12px] py-0.5 cursor-pointer"
+                              >
+                                {!execOutcomes ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked(act.id)}
+                                    onChange={(e) =>
+                                      setSelectedActionsByMsg((prev) => ({
+                                        ...prev,
+                                        [msg.id]: { ...(prev[msg.id] || {}), [act.id]: e.target.checked },
+                                      }))
+                                    }
+                                    className="mt-0.5 accent-blue-600 shrink-0"
+                                  />
+                                ) : (
+                                  <CheckCircle2
+                                    className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                                      outcome?.ok ? 'text-emerald-600' : 'text-red-500'
+                                    }`}
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <span className={`font-semibold ${isLight ? 'text-slate-900' : 'text-zinc-100'}`}>
                                     {act.label}
                                   </span>
                                   {act.page && (
-                                    <span className={`text-[10px] font-mono shrink-0 ${isLight ? 'text-sky-700' : 'text-cyan-300'}`}>
+                                    <span className="ml-1.5 text-[10.5px] font-mono text-blue-600 dark:text-cyan-400">
                                       p.{act.page}
                                     </span>
                                   )}
+                                  <p className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-zinc-400'}`}>
+                                    {outcome ? outcome.message : act.summary}
+                                  </p>
                                 </div>
-                                <p className={`text-[11px] leading-snug mt-0.5 ${isLight ? 'text-slate-600' : 'text-zinc-400'}`}>
-                                  {outcome ? outcome.message : act.summary}
-                                </p>
-                              </div>
-                            </label>
-                          );
-                        })}
-                      </div>
+                              </label>
+                            );
+                          })}
+                        </div>
 
-                      {!execOutcomes && onExecuteAiActions && (
-                        <div className="flex items-center gap-2 pt-0.5">
+                        {!execOutcomes && onExecuteAiActions && (
+                          <div className="flex items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              disabled={isRunning || chosenActs.length === 0}
+                              onClick={() =>
+                                void handleExecuteMessageActions(msg.id, chosenActs, msg.attachedImageForAction)
+                              }
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
+                            >
+                              {isRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3 h-3 fill-current" />}
+                              <span>{isRunning ? 'Application…' : `Appliquer (${chosenActs.length})`}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRunning}
+                              onClick={() => setDismissedActionsByMsg((prev) => ({ ...prev, [msg.id]: true }))}
+                              className={`px-2.5 py-1.5 rounded-md text-xs font-semibold border cursor-pointer ${
+                                isLight
+                                  ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                                  : 'bg-slate-800 border-slate-700 text-zinc-300 hover:bg-slate-700'
+                              }`}
+                            >
+                              Ignorer
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {msg.generatedVisual && (
+                    <div className={`rounded-lg overflow-hidden border ${borderCol}`}>
+                      <img
+                        src={msg.generatedVisual.dataUrl}
+                        alt={msg.generatedVisual.label}
+                        className="w-full max-h-[220px] object-contain bg-white"
+                      />
+                      {(onApplyVisualToCover || onInsertVisualInCurrentSection) && (
+                        <div className={`p-2 flex items-center gap-2 border-t ${borderCol}`}>
+                          {mode === 'creative' && onApplyVisualToCover && (
+                            <button
+                              type="button"
+                              onClick={() => onApplyVisualToCover?.(msg.generatedVisual!.dataUrl)}
+                              className={`flex-1 px-2.5 py-1.5 rounded-md border text-[11.5px] font-semibold cursor-pointer ${
+                                isLight ? 'bg-white border-slate-300 text-slate-700' : 'bg-slate-800 border-slate-700 text-zinc-100'
+                              }`}
+                            >
+                              Couverture
+                            </button>
+                          )}
                           <button
                             type="button"
-                            disabled={isRunning || chosenActs.length === 0}
                             onClick={() =>
-                              void handleExecuteMessageActions(
-                                msg.id,
-                                chosenActs,
-                                msg.attachedImageForAction
-                              )
+                              onInsertVisualInCurrentSection?.(msg.generatedVisual!.dataUrl, msg.generatedVisual!.label)
                             }
-                            className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors disabled:opacity-45 ${
-                              isLight
-                                ? 'bg-sky-600 hover:bg-sky-700 text-white'
-                                : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
-                            }`}
+                            className="flex-1 px-2.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11.5px] font-bold cursor-pointer"
                           >
-                            {isRunning ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Play className="w-3 h-3 fill-current" />
-                            )}
-                            <span>
-                              {isRunning
-                                ? 'Application…'
-                                : chosenActs.length === proposed.length
-                                  ? `Appliquer (${proposed.length})`
-                                  : `Appliquer la sélection (${chosenActs.length})`}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isRunning}
-                            onClick={() =>
-                              setDismissedActionsByMsg((prev) => ({ ...prev, [msg.id]: true }))
-                            }
-                            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
-                              isLight
-                                ? 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
-                                : 'bg-white/[0.04] border-white/[0.10] text-zinc-400 hover:text-white'
-                            }`}
-                          >
-                            Ignorer
+                            Insérer dans la page
                           </button>
                         </div>
                       )}
                     </div>
-                  );
-                })()}
-
-                {msg.generatedVisual && (
-                  <div
-                    className={`rounded-2xl overflow-hidden border ${
-                      isLight
-                        ? 'border-slate-200 bg-white shadow-sm'
-                        : 'border-white/[0.11] bg-[#141923] shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_12px_28px_rgba(0,0,0,0.5)]'
-                    }`}
-                  >
-                    <img
-                      src={msg.generatedVisual.dataUrl}
-                      alt={msg.generatedVisual.label}
-                      className="w-full max-h-[240px] object-contain bg-white"
-                    />
-                    {(onApplyVisualToCover || onInsertVisualInCurrentSection) && (
-                      <div
-                        className={`p-2.5 flex items-center gap-2 border-t ${
-                          isLight ? 'border-slate-200' : 'border-white/[0.08]'
-                        }`}
-                      >
-                        {mode === 'creative' && onApplyVisualToCover && (
-                        <button
-                          type="button"
-                          onClick={() => onApplyVisualToCover?.(msg.generatedVisual!.dataUrl)}
-                          className={`flex-1 px-2.5 py-1.5 rounded-xl border text-[11.5px] font-medium transition-all ${
-                            isLight
-                              ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                              : 'bg-gradient-to-b from-[#1D2432] to-[#151A25] hover:from-[#252D3F] hover:to-[#1A202E] border-white/[0.10] text-zinc-100'
-                          }`}
-                        >
-                          Mettre en couverture
-                        </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onInsertVisualInCurrentSection?.(
-                              msg.generatedVisual!.dataUrl,
-                              msg.generatedVisual!.label
-                            )
-                          }
-                          className={`flex-1 px-2.5 py-1.5 rounded-xl text-[11.5px] font-semibold transition-colors ${
-                            isLight
-                              ? 'bg-slate-900 hover:bg-slate-800 text-white'
-                              : 'bg-white hover:bg-zinc-100 text-[#0B0E14] shadow-[0_4px_12px_rgba(255,255,255,0.14)]'
-                          }`}
-                        >
-                          Insérer dans la page
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {!isLastWorking && msg.text && !msg.error && (
-                  <div
-                    className={`flex items-center gap-1 pt-0.5 ${
-                      isLight ? 'text-slate-400' : 'text-zinc-500'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleFeedback(msg.id, 'up')}
-                      title="Utile"
-                      aria-label="Marquer comme utile"
-                      className={`p-1.5 rounded-lg transition-colors ${
-                        msg.feedback === 'up'
-                          ? isLight
-                            ? 'text-sky-600 bg-sky-50'
-                            : 'text-cyan-300 bg-white/[0.08]'
-                          : isLight
-                            ? 'hover:text-slate-700 hover:bg-slate-100'
-                            : 'hover:text-zinc-200 hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      <ThumbsUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleFeedback(msg.id, 'down')}
-                      title="À améliorer"
-                      aria-label="Marquer comme à améliorer"
-                      className={`p-1.5 rounded-lg transition-colors ${
-                        msg.feedback === 'down'
-                          ? isLight
-                            ? 'text-amber-600 bg-amber-50'
-                            : 'text-amber-400 bg-white/[0.08]'
-                          : isLight
-                            ? 'hover:text-slate-700 hover:bg-slate-100'
-                            : 'hover:text-zinc-200 hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      <ThumbsDown className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(msg.id, msg.text)}
-                      title="Copier"
-                      aria-label="Copier la réponse"
-                      className={`p-1.5 rounded-lg transition-colors ${
-                        isLight
-                          ? 'hover:text-slate-700 hover:bg-slate-100'
-                          : 'hover:text-zinc-200 hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      {copiedId === msg.id ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                    {onAddNoteFromAssistant && (
-                      <button
-                        type="button"
-                        onClick={() => handleSaveAsNote(msg.id, msg.text)}
-                        title={`Enregistrer comme note sur la page ${currentPage}`}
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] transition-colors ml-1 ${
-                          isLight
-                            ? 'hover:text-slate-700 hover:bg-slate-100'
-                            : 'hover:text-zinc-200 hover:bg-white/[0.06]'
-                        }`}
-                      >
-                        {notedId === msg.id ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-500" />
-                            <span className="text-emerald-500">Ajoutée</span>
-                          </>
-                        ) : (
-                          <>
-                            <MessageSquarePlus className="w-3 h-3" />
-                            <span>En note</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Inline Visual Generator Drawer (when opened in Creative mode) */}
+      {/* Générateur de visuel IA dépliable */}
       {visualDrawerOpen && (
-        <form
-          onSubmit={handleGenerateVisual}
-          className={`mx-3.5 mb-2 p-3.5 rounded-2xl border space-y-2.5 shrink-0 ${
-            isLight
-              ? 'bg-white border-slate-200 shadow-lg'
-              : 'bg-gradient-to-b from-[#1A202D] to-[#131722] border-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),0_14px_32px_rgba(0,0,0,0.55)]'
-          }`}
-        >
+        <form onSubmit={handleGenerateVisual} className={`mx-3 mb-2 p-3 rounded-lg border space-y-2 shrink-0 ${borderCol} ${isLight ? 'bg-slate-50' : 'bg-slate-900'}`}>
           <div className="flex items-center justify-between">
-            <span className={`text-xs font-semibold ${isLight ? 'text-slate-900' : 'text-white'}`}>
-              Créer une illustration / couverture
-            </span>
-            <button
-              type="button"
-              onClick={() => setVisualDrawerOpen(false)}
-              aria-label="Fermer"
-              className={`p-1 rounded-lg ${
-                isLight
-                  ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
-                  : 'text-zinc-400 hover:text-white hover:bg-white/[0.07]'
-              }`}
-            >
+            <span className="text-xs font-bold">Générer un visuel / schéma IA</span>
+            <button type="button" onClick={() => setVisualDrawerOpen(false)} className="p-1 cursor-pointer">
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -1411,34 +1187,24 @@ export function AssistantPanel({
             type="text"
             value={visualPrompt}
             onChange={(e) => setVisualPrompt(e.target.value)}
-            placeholder="Ex. : Couverture élégante bleu nuit et or sur le commerce digital…"
-            className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${
-              isLight
-                ? 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-sky-500'
-                : 'bg-[#0D1119] border-white/[0.10] text-zinc-100 placeholder:text-zinc-500 focus:border-cyan-400/50'
+            placeholder="Décrivez le schéma, la couverture ou l'illustration…"
+            className={`w-full px-2.5 py-1.5 rounded border text-xs focus:outline-none focus:border-blue-500 ${
+              isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-slate-950 border-slate-700 text-white'
             }`}
           />
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1">
-              {(
-                [
-                  ['3:4', 'Couverture'],
-                  ['16:9', 'Bannière'],
-                  ['1:1', 'Sceau'],
-                ] as const
-              ).map(([r, label]) => (
+              {([['16:9', 'Bannière'], ['3:4', 'Couverture'], ['1:1', 'Carré']] as const).map(([r, label]) => (
                 <button
                   key={r}
                   type="button"
                   onClick={() => setVisualRatio(r)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors border ${
+                  className={`px-2 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
                     visualRatio === r
-                      ? isLight
-                        ? 'bg-sky-50 text-sky-800 border-sky-200'
-                        : 'bg-cyan-400/15 text-cyan-100 border-cyan-300/35'
+                      ? 'bg-blue-600 text-white border-blue-600'
                       : isLight
-                        ? 'text-slate-600 hover:text-slate-900 bg-slate-100 border-slate-200'
-                        : 'text-zinc-400 hover:text-zinc-200 bg-white/[0.05] border-white/[0.07]'
+                        ? 'bg-white border-slate-300 text-slate-700'
+                        : 'bg-slate-800 border-slate-700 text-zinc-300'
                   }`}
                 >
                   {label}
@@ -1448,284 +1214,202 @@ export function AssistantPanel({
             <button
               type="submit"
               disabled={!visualPrompt.trim() || generatingVisual}
-              className={`px-3.5 py-1.5 rounded-xl disabled:opacity-40 text-xs font-semibold transition-colors ${
-                isLight
-                  ? 'bg-slate-900 hover:bg-slate-800 text-white'
-                  : 'bg-white hover:bg-zinc-100 text-[#0B0E14] shadow-[0_4px_12px_rgba(255,255,255,0.14)]'
-              }`}
+              className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
             >
-              Générer
+              Créer
             </button>
           </div>
         </form>
       )}
 
-      {/* Bottom Docked Heavy Sculpted Composer */}
-      <div className="p-3.5 pt-2 shrink-0">
-        <div
-          className={`rounded-[18px] border transition-colors px-3.5 py-3 ${
-            isLight
-              ? 'bg-white border-slate-200 focus-within:border-sky-500 shadow-[0_8px_24px_rgba(15,23,42,0.08)]'
-              : 'bg-gradient-to-b from-[#181D27]/95 to-[#131720]/95 border-white/[0.11] focus-within:border-cyan-400/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.10),0_16px_40px_rgba(0,0,0,0.55)]'
+      {/* ===================================================================== */}
+      {/* CHAMP DE SAISIE SOBRE ANCRÉ AU BAS DE LA PAGE (STYLE FOND PROPRE)     */}
+      {/* ===================================================================== */}
+      <div
+        className={`shrink-0 border-t px-3 py-2.5 space-y-2 ${borderCol} ${isLight ? 'bg-[#f8fafc]' : 'bg-[#0B0F18]'}`}
+        style={{
+          transform: keyboardOffset > 0 ? `translateY(-${keyboardOffset}px)` : undefined,
+          transition: 'transform 0.16s ease-out',
+        }}
+      >
+        {attachment && (
+          <div className={`flex items-center gap-2 rounded-md p-1.5 pr-2 border ${borderCol} ${isLight ? 'bg-white' : 'bg-slate-900'}`}>
+            <img src={attachment.previewUrl} alt={attachment.label} className="w-8 h-8 rounded object-cover shrink-0" />
+            <span className="text-xs truncate flex-1">{attachment.label}</span>
+            <button type="button" onClick={() => setAttachment(null)} className="p-1 cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {selectedPassage && (
+          <div className={`flex items-start justify-between gap-2 border-l-2 pl-2 py-0.5 text-xs ${isLight ? 'border-blue-600 text-slate-600' : 'border-cyan-400 text-zinc-300'}`}>
+            <p className="italic line-clamp-2 flex-1">
+              Page {selectedPassage.pageNumber} : « {selectedPassage.text} »
+            </p>
+            <button type="button" onClick={() => setSelectedPassage(null)} className="p-0.5 cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              void sendMessage();
+            }
+          }}
+          placeholder="Écrivez à l’assistant pour modifier, corriger ou enrichir ce document…"
+          className={`w-full resize-none bg-transparent text-[13.5px] leading-relaxed focus:outline-none max-h-[132px] ${
+            isLight ? 'text-slate-900 placeholder:text-slate-400' : 'text-white placeholder:text-zinc-500'
           }`}
-        >
-          {attachment && (
-            <div
-              className={`mb-2.5 flex items-center gap-2 rounded-xl p-1.5 pr-2 border ${
-                isLight
-                  ? 'bg-slate-50 border-slate-200'
-                  : 'bg-[#0F131C] border-white/[0.09]'
-              }`}
-            >
-              <img
-                src={attachment.previewUrl}
-                alt={attachment.label}
-                className="w-9 h-9 rounded-lg object-cover shrink-0 border border-white/10"
-              />
-              <span className={`text-xs truncate flex-1 ${isLight ? 'text-slate-700' : 'text-zinc-200'}`}>
-                {attachment.label}
-              </span>
-              <button
-                type="button"
-                onClick={() => setAttachment(null)}
-                aria-label="Retirer l’image"
-                className={`p-1 rounded-md transition-colors ${
-                  isLight
-                    ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-200'
-                    : 'text-zinc-400 hover:text-white hover:bg-white/10'
-                }`}
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
+        />
 
-          {selectedPassage && (
-            <div
-              className={`mb-2.5 rounded-[2px] border-l-2 border border-white/[0.08] px-2.5 py-2 flex items-start justify-between gap-2 ${
-                isLight
-                  ? 'bg-sky-50 border-slate-200 border-l-sky-600'
-                  : 'bg-[#101624] border-l-cyan-400'
-              }`}
-            >
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-1.5">
-                  <Quote
-                    className={`w-3 h-3 shrink-0 ${isLight ? 'text-sky-600' : 'text-cyan-300'}`}
-                  />
-                  <span
-                    className={`text-[10.5px] font-semibold uppercase tracking-[0.07em] truncate ${
-                      isLight ? 'text-sky-700' : 'text-cyan-300'
-                    }`}
-                  >
-                    Page {selectedPassage.pageNumber}
-                    {selectedPassage.sectionTitle ? ` · ${selectedPassage.sectionTitle}` : ''}
-                  </span>
-                </div>
-                <p
-                  className={`text-[11.5px] italic line-clamp-2 leading-snug ${
-                    isLight ? 'text-slate-700' : 'text-zinc-300'
-                  }`}
-                >
-                  « {selectedPassage.text} »
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedPassage(null)}
-                aria-label="Retirer le passage sélectionné"
-                className={`p-1 rounded-[2px] shrink-0 transition-colors ${
-                  isLight
-                    ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-200'
-                    : 'text-zinc-400 hover:text-white hover:bg-white/10'
-                }`}
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          <div className="flex items-start gap-2.5">
-            <Feather
-              className={`w-3.5 h-3.5 mt-1 shrink-0 ${
-                isLight ? 'text-sky-600' : 'text-cyan-300'
-              }`}
-            />
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  sendMessage();
-                }
-              }}
-              placeholder="Discutez ou demandez à l’IA de modifier, dessiner, coller une image ou créer une version…"
-              className={`w-full resize-none bg-transparent text-[13px] focus:outline-none leading-relaxed max-h-[140px] ${
-                isLight
-                  ? 'text-slate-900 placeholder:text-slate-400'
-                  : 'text-zinc-100 placeholder:text-zinc-500'
-              }`}
+        {aiModels.length > 0 && onSelectModel && onSelectPowerLevel && (
+          <div className="flex items-center justify-between gap-2">
+            <AiModelPowerSelector
+              models={aiModels}
+              selectedModelId={selectedModelId}
+              powerLevel={powerLevel}
+              onSelectModel={onSelectModel}
+              onSelectPowerLevel={onSelectPowerLevel}
+              hasPurchasedCredits={hasPurchasedCredits}
+              onRequirePaidCredits={() => onOpenPricing?.('ai')}
+              disabled={streaming}
+              direction="up"
+              align="left"
+              compact
+              theme={isLight ? 'adaptive' : 'dark'}
+              fallbackLabel="IA Plume"
             />
           </div>
+        )}
 
-          {aiModels.length > 0 && onSelectModel && onSelectPowerLevel && (
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <AiModelPowerSelector
-                models={aiModels}
-                selectedModelId={selectedModelId}
-                powerLevel={powerLevel}
-                onSelectModel={onSelectModel}
-                onSelectPowerLevel={onSelectPowerLevel}
-                hasPurchasedCredits={hasPurchasedCredits}
-                onRequirePaidCredits={() => onOpenPricing?.('ai')}
-                disabled={streaming}
-                direction="up"
-                align="left"
-                compact
-                theme={isLight ? 'adaptive' : 'dark'}
-                fallbackLabel="IA Plume"
-              />
-            </div>
-          )}
+        <div className="flex items-center justify-between gap-1.5 pt-0.5">
+          <div className="flex items-center gap-1 min-w-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={handleImageUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Joindre une image"
+              className={`h-7 px-2 rounded border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                isLight
+                  ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-zinc-200'
+              }`}
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+            </button>
 
-          <div className="mt-2.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={handleImageUpload}
-                className="hidden"
-              />
+            <button
+              type="button"
+              onClick={() => setVisualDrawerOpen((v) => !v)}
+              title="Générer un visuel IA"
+              className={`h-7 px-2 rounded border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                visualDrawerOpen
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : isLight
+                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-zinc-200'
+              }`}
+            >
+              <Palette className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Visuel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAutoApplyArms((v) => !v)}
+              title={
+                autoApplyArms
+                  ? 'Action directe activée : l’IA modifie immédiatement la Version modifiée'
+                  : 'Validation manuelle : l’IA propose les actions avant d’appliquer'
+              }
+              className={`h-7 px-2 rounded border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                autoApplyArms
+                  ? isLight
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : 'bg-emerald-950/60 border-emerald-600 text-emerald-300'
+                  : isLight
+                    ? 'bg-white border-slate-300 text-slate-600'
+                    : 'bg-slate-800 border-slate-700 text-zinc-300'
+              }`}
+            >
+              <Wrench className="w-3 h-3" />
+              <span>{autoApplyArms ? 'Direct' : 'Validation'}</span>
+            </button>
+
+            {captureCurrentPageImage && (
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                title="Joindre une image"
-                aria-label="Joindre une image"
-                className={`w-7 h-7 rounded-full border flex items-center justify-center transition-colors shrink-0 ${
+                onClick={handleCaptureCurrentPage}
+                disabled={capturingPage}
+                title={`Envoyer une capture visuelle de la page ${currentPage} à l’IA`}
+                className={`h-7 px-2 rounded border text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer ${
                   isLight
-                    ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-600 hover:text-slate-900'
-                    : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.09)] text-zinc-300 hover:text-white'
+                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-zinc-200'
                 }`}
               >
-                <ImagePlus className="w-3.5 h-3.5" />
+                {capturingPage ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">p.{currentPage}</span>
               </button>
+            )}
+          </div>
 
+          <div className="flex items-center gap-1.5 shrink-0">
+            {speechSupported && (
               <button
                 type="button"
-                onClick={() => setVisualDrawerOpen((v) => !v)}
-                title="Générer un visuel / schéma / couverture IA"
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  visualDrawerOpen
-                    ? isLight
-                      ? 'bg-sky-50 border-sky-200 text-sky-800'
-                      : 'bg-cyan-400/15 border-cyan-300/35 text-cyan-100'
+                onClick={toggleVoiceInput}
+                title={listening ? 'Arrêter la dictée' : 'Dicter au micro'}
+                className={`w-7 h-7 rounded border flex items-center justify-center cursor-pointer ${
+                  listening
+                    ? 'bg-red-600 border-red-600 text-white'
                     : isLight
-                      ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-                      : 'bg-white/[0.05] border-white/[0.09] text-zinc-300 hover:text-white hover:bg-white/[0.10]'
+                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-zinc-200'
                 }`}
               >
-                <Palette className="w-3 h-3" />
-                <span>Visuel</span>
+                {listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
               </button>
+            )}
 
+            {streaming ? (
               <button
                 type="button"
-                onClick={() => setAutoApplyArms((v) => !v)}
-                title={
-                  autoApplyArms
-                    ? 'Bras IA en mode automatique : applique directement les modifications sur la Version modifiée'
-                    : 'Bras IA avec validation : propose les actions à confirmer en 1 clic'
-                }
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  autoApplyArms
-                    ? isLight
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                      : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
-                    : isLight
-                      ? 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900'
-                      : 'bg-white/[0.05] border-white/[0.09] text-zinc-300 hover:text-white hover:bg-white/[0.10]'
-                }`}
+                onClick={() => {
+                  abortControllerRef.current?.abort();
+                  setStreaming(false);
+                }}
+                title="Arrêter"
+                className="h-7 px-3 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
               >
-                <Wrench className="w-3 h-3" />
-                <span>{autoApplyArms ? 'Bras auto' : 'Validation'}</span>
+                <Square className="w-3 h-3 fill-current" />
+                <span>Stop</span>
               </button>
-
-              {captureCurrentPageImage && (
-                <button
-                  type="button"
-                  onClick={handleCaptureCurrentPage}
-                  disabled={capturingPage}
-                  title={`Capturer visuellement la page ${currentPage} pour que l’IA la voie`}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-medium disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 ${
-                    isLight
-                      ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                      : 'bg-white/[0.05] hover:bg-white/[0.10] border-white/[0.09] text-zinc-200 hover:text-white'
-                  }`}
-                >
-                  {capturingPage ? (
-                    <Loader2 className={`w-3 h-3 animate-spin ${isLight ? 'text-sky-600' : 'text-cyan-300'}`} />
-                  ) : (
-                    <Camera className={`w-3 h-3 ${isLight ? 'text-slate-500' : 'text-zinc-400'}`} />
-                  )}
-                  <span className="hidden sm:inline">Voir p.{currentPage}</span>
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {speechSupported && (
-                <button
-                  type="button"
-                  onClick={toggleVoiceInput}
-                  title={listening ? 'Arrêter la dictée' : 'Dicter au micro'}
-                  aria-label={listening ? 'Arrêter la dictée' : 'Dicter au micro'}
-                  className={`w-7 h-7 rounded-full border flex items-center justify-center transition-colors ${
-                    listening
-                      ? 'bg-red-500/20 border-red-400/40 text-red-400'
-                      : isLight
-                        ? 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-200'
-                        : 'bg-white/[0.05] border-white/[0.09] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.11]'
-                  }`}
-                >
-                  {listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                </button>
-              )}
-
-              {streaming ? (
-                <button
-                  type="button"
-                  onClick={handleStopStreaming}
-                  title="Arrêter"
-                  aria-label="Arrêter"
-                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                    isLight
-                      ? 'bg-slate-900 text-white hover:bg-slate-800'
-                      : 'bg-white text-[#0B0E14] hover:bg-zinc-200 shadow-[0_4px_14px_rgba(255,255,255,0.2)]'
-                  }`}
-                >
-                  <Square className="w-3 h-3 fill-current" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => sendMessage()}
-                  disabled={!input.trim() && !selectedPassage}
-                  title="Envoyer"
-                  aria-label="Envoyer le message"
-                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
-                    isLight
-                      ? 'bg-slate-900 text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400'
-                      : 'bg-white text-[#0B0E14] hover:bg-zinc-100 disabled:bg-white/[0.08] disabled:text-zinc-600 shadow-[0_4px_14px_rgba(255,255,255,0.18)] disabled:shadow-none'
-                  }`}
-                >
-                  <ArrowUp className="w-4 h-4" />
-                </button>
-              )}
-            </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void sendMessage()}
+                disabled={!input.trim() && !selectedPassage}
+                className="h-7 px-3 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Send className="w-3 h-3" />
+                <span>Envoyer</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

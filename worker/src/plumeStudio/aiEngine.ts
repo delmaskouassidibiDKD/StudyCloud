@@ -315,6 +315,8 @@ export async function executePlumeAiCall(params: {
   userPrompt: string;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   visualImages?: EdgeVisualInput[];
+  tools?: Record<string, any>;
+  maxSteps?: number;
   maxTokens?: number;
   temperature?: number;
   onDelta?: (chunk: string) => void;
@@ -324,6 +326,7 @@ export async function executePlumeAiCall(params: {
   error?: string;
   code?: string;
   text: string;
+  toolCallCount?: number;
   creditsDeducted: number;
   creditsRemaining: number | null;
   engineLabel: string;
@@ -386,11 +389,23 @@ export async function executePlumeAiCall(params: {
     };
   }
 
+  const isDocJsonAction =
+    params.action === 'generate_doc' || params.action === 'edit_doc' || params.action === 'create_version';
   const maxTokensByPower =
     params.maxTokens ||
-    (powerLevel === 'ultra' ? 6500 : powerLevel === 'puissant' ? 4500 : 3200);
+    (isDocJsonAction
+      ? powerLevel === 'ultra'
+        ? 7600
+        : powerLevel === 'puissant'
+          ? 6400
+          : 5400
+      : powerLevel === 'ultra'
+        ? 6500
+        : powerLevel === 'puissant'
+          ? 4500
+          : 3400);
 
-  // 4. Exécution via Vercel AI SDK unifié (`generateWithEdgeAiSdk`)
+  // 4. Exécution via Vercel AI SDK unifié (`generateWithEdgeAiSdk`) + outils natifs Plume
   let genRes: EdgeGenerateResult = await generateWithEdgeAiSdk({
     rawEnv,
     selectedModel: chosen,
@@ -400,6 +415,8 @@ export async function executePlumeAiCall(params: {
     userPrompt: params.userPrompt,
     history: params.history || [],
     visualImages: params.visualImages,
+    tools: params.tools,
+    maxSteps: params.maxSteps ?? (params.tools ? 4 : undefined),
     maxTokens: maxTokensByPower,
     temperature: params.temperature ?? 0.35,
     onDelta: params.onDelta,
@@ -421,6 +438,8 @@ export async function executePlumeAiCall(params: {
         userPrompt: params.userPrompt,
         history: params.history || [],
         visualImages: params.visualImages,
+        tools: params.tools,
+        maxSteps: params.maxSteps ?? (params.tools ? 4 : undefined),
         maxTokens: maxTokensByPower,
         temperature: params.temperature ?? 0.35,
         onDelta: params.onDelta,
@@ -428,7 +447,8 @@ export async function executePlumeAiCall(params: {
     }
   }
 
-  if (!genRes.ok || !genRes.text.trim()) {
+  const hasToolCalls = Number(genRes.toolCallCount || 0) > 0;
+  if (!genRes.ok || (!genRes.text.trim() && !hasToolCalls)) {
     return {
       ok: false,
       status: 502,
@@ -448,13 +468,14 @@ export async function executePlumeAiCall(params: {
     chosen,
     params.action,
     Math.max(1, genRes.promptTokens || Math.ceil((params.systemPrompt.length + params.userPrompt.length) / 4)),
-    Math.max(1, genRes.completionTokens || Math.ceil(genRes.text.length / 4))
+    Math.max(1, genRes.completionTokens || Math.ceil((genRes.text.length || 200) / 4))
   );
 
   return {
     ok: true,
     status: 200,
     text: genRes.text,
+    toolCallCount: genRes.toolCallCount || 0,
     creditsDeducted: billing.creditsDeducted,
     creditsRemaining: billing.creditsRemaining,
     engineLabel: chosen.nickname || chosen.name,
@@ -498,6 +519,41 @@ export function extractJsonObjectFromAiText(raw: string): Record<string, unknown
     const slice = s.slice(firstBrace, lastBrace + 1);
     const balanced = tryParse(slice);
     if (balanced) return balanced;
+  }
+
+  // 4. Réparation douce si le JSON a été légèrement tronqué en fin de réponse
+  if (firstBrace !== -1) {
+    let partial = s.slice(firstBrace).replace(/```[\s\S]*$/g, '').trim();
+    partial = partial.replace(/,\s*$/, '');
+    let inStr = false;
+    let esc = false;
+    const stack: string[] = [];
+    for (let i = 0; i < partial.length; i++) {
+      const ch = partial[i];
+      if (esc) {
+        esc = false;
+        continue;
+      }
+      if (ch === '\\' && inStr) {
+        esc = true;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = !inStr;
+        continue;
+      }
+      if (inStr) continue;
+      if (ch === '{') stack.push('}');
+      else if (ch === '[') stack.push(']');
+      else if ((ch === '}' || ch === ']') && stack.length > 0 && stack[stack.length - 1] === ch) {
+        stack.pop();
+      }
+    }
+    if (inStr) partial += '"';
+    partial = partial.replace(/,\s*$/, '');
+    while (stack.length > 0) partial += stack.pop();
+    const repaired = tryParse(partial);
+    if (repaired) return repaired;
   }
 
   return null;

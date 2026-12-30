@@ -190,15 +190,15 @@ export async function executePlumeAiActions(
             xPct: Number(p.xPct ?? 10),
             yPct: Number(p.yPct ?? 74),
             wPct: Number(p.wPct ?? 80),
-            hPct: Number(p.hPct ?? 11),
+            hPct: Number(p.hPct ?? 8),
             text,
+            fontFamily: p.fontFamily || 'Calibri',
             fontSize: Number(p.fontSize ?? 11),
             bold: Boolean(p.bold),
             italic: Boolean(p.italic),
+            underline: Boolean(p.underline),
             color: p.color || '#0F172A',
-            bgColor: p.bgColor || '#FFFFFF',
-            borderColor: p.borderColor || '#CBD5E1',
-            borderWidth: p.borderColor ? 1.2 : 0.8,
+            bgColor: p.bgColor && p.bgColor !== '#FFFFFF' ? p.bgColor : 'transparent',
             align: p.align || 'left',
             createdBy: 'ai',
           };
@@ -207,7 +207,7 @@ export async function executePlumeAiActions(
             overlays: [...(workingFaithful.overlays || []), ov],
           });
           jumpTargetPage = targetPage;
-          results.push({ actionId: act.id, ok: true, message: `Texte ajouté sur la Page ${targetPage}.` });
+          results.push({ actionId: act.id, ok: true, message: `Texte écrit sur la Page ${targetPage}.` });
         } else if (ctx.documentMode === 'docx-faithful') {
           commitFaithful({
             ...workingFaithful,

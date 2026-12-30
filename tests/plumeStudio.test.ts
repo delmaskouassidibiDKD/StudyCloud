@@ -19,8 +19,10 @@ import {
 } from '../worker/src/plumeStudio/aiEngine';
 import {
   buildPlumeArmsSystemPrompt,
+  buildPlumeNativeTools,
   createPlumeActionsStreamFilter,
   extractPlumeActionsFromReply,
+  mergePlumeActions,
 } from '../worker/src/plumeStudio/plumeActions';
 import { STUDYCLOUD_UNIFIED_APPS_CATALOG } from '../worker/src/appMonetization';
 import { PDFDocument } from 'pdf-lib';
@@ -844,5 +846,83 @@ test('Plume Studio — Suite E2E complète (D1, R2, Isolation, Quotas, Facturati
     assert.ok(outDocXml.includes('Recommandations'), 'Le titre ajouté doit être présent');
     assert.ok(outDocXml.includes('<w:tbl>') && outDocXml.includes('Conforme'), 'Le tableau ajouté doit être présent');
     assert.ok(outZip.file('word/styles.xml'), 'Les fichiers annexes styles.xml doivent rester intacts');
+  });
+
+  await t.test('13. Outils natifs SDK IA, réparation JSON tronqué, ruban Word & PDF sans pointage/carrés', async () => {
+    // 1. Outils natifs Vercel AI SDK (exécutables directement sur PDF / Word / Créatif)
+    const { tools, collectedActions } = buildPlumeNativeTools({
+      defaultPage: 2,
+      documentMode: 'pdf-faithful',
+      hasAttachedImage: true,
+    });
+    assert.ok(tools.plume_replace_text && tools.plume_add_text && tools.plume_add_table && tools.plume_insert_page);
+    assert.ok(tools.plume_insert_attached_image);
+
+    const execRes = await tools.plume_replace_text.execute(
+      { page: 2, findText: 'Ancien titre', replaceText: 'Nouveau titre officiel', bold: true },
+      { toolCallId: 'tc_1', messages: [] }
+    );
+    assert.equal(execRes.ok, true);
+    assert.equal(collectedActions.length, 1);
+    assert.equal(collectedActions[0].type, 'REPLACE_TEXT');
+    assert.equal(collectedActions[0].payload.replaceText, 'Nouveau titre officiel');
+
+    // Déduplication propre entre outil natif et fallback <PLUME_ACTIONS>
+    const dupTag = extractPlumeActionsFromReply(
+      'OK\n```plume_actions\n[{"type":"REPLACE_TEXT","page":2,"payload":{"page":2,"findText":"Ancien titre","replaceText":"Nouveau titre officiel","bold":true}}]\n```',
+      2
+    );
+    assert.equal(dupTag.actions.length, 1);
+    const merged = mergePlumeActions(collectedActions, dupTag.actions);
+    assert.equal(merged.length, 1, 'Les actions identiques outil natif + balise doivent être dédupliquées');
+
+    // 2. Réparation JSON tronqué sur generate-doc
+    const truncated = extractJsonObjectFromAiText('{"title":"Rapport Pro","category":"rapport","sections":[{"title":"Intro","blocks":[{"type":"paragraph","text":"Bonjour"');
+    assert.ok(truncated && truncated.title === 'Rapport Pro', 'Le JSON légèrement tronqué doit être réparé');
+
+    // 3. Export PDF avec police serif + souligné + barré (Ruban Word)
+    const basePdf = await PDFDocument.create();
+    basePdf.addPage([595.28, 841.89]);
+    const styledPdf = await exportPatchedPdfWithOverlays(await basePdf.save(), [
+      {
+        id: 'ov_word_style',
+        page: 1,
+        kind: 'replace_text',
+        xPct: 10,
+        yPct: 15,
+        wPct: 60,
+        hPct: 5,
+        text: 'Titre formaté style Word',
+        fontFamily: 'Times New Roman',
+        fontSize: 14,
+        bold: true,
+        underline: true,
+        strikethrough: true,
+        color: '#1E3A8A',
+        bgColor: '#FFFFFF',
+      },
+    ]);
+    assert.equal((await PDFDocument.load(styledPdf)).getPageCount(), 1);
+
+    // 4. Contrats UI : Ruban Word style Menu Moyenne, zéro pointage/carré PDF, chat écrit dans le fond de page
+    const ribbonSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'plumestudio', 'components', 'WordStyleRibbon.tsx'),
+      'utf8'
+    );
+    assert.ok(ribbonSrc.includes('Police & Couleurs') && ribbonSrc.includes('Alignement') && ribbonSrc.includes('Insertion'));
+
+    const pdfCanvasSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'plumestudio', 'components', 'PdfInteractivePageCanvas.tsx'),
+      'utf8'
+    );
+    assert.ok(!pdfCanvasSrc.includes('draftBox'), 'Aucun outil de pointage / tracé de carré ne doit rester sur le PDF');
+    assert.ok(!pdfCanvasSrc.includes('cursor-crosshair'), 'Aucun curseur crosshair de pointage ne doit rester');
+
+    const chatSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'plumestudio', 'components', 'AssistantPanel.tsx'),
+      'utf8'
+    );
+    assert.ok(!chatSrc.includes('from-[#1E2534]'), 'Aucune bulle sombre entourée sur les messages utilisateur');
+    assert.ok(chatSrc.includes('chat-selectable'), 'Les messages doivent être sélectionnables dans le fond de la page');
   });
 });

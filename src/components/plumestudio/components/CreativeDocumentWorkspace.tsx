@@ -43,6 +43,7 @@ import {
 } from '../utils/richTextRuns';
 import { PdfFileIcon, WordFileIcon } from './FileFormatIcons';
 import { StudioCertificateFrame, StudioDocumentCover } from './StudioCoverRenderer';
+import { WordStyleRibbon, type WordRibbonFormatState } from './WordStyleRibbon';
 import {
   RichTextEditable,
   restoreCharacterRange,
@@ -139,6 +140,17 @@ export function CreativeDocumentWorkspace({
   const [exportingWord, setExportingWord] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [activeTextTarget, setActiveTextTarget] = useState<ActiveTextTarget | null>(null);
+  const [ribbonStyle, setRibbonStyle] = useState<WordRibbonFormatState>({
+    fontFamily: 'Calibri',
+    fontSize: 12,
+    bold: false,
+    italic: false,
+    underline: false,
+    strikethrough: false,
+    color: '#1E293B',
+    bgColor: 'transparent',
+    align: 'left',
+  });
 
   const imageUploadRef = useRef<HTMLInputElement | null>(null);
   const sectionRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -839,77 +851,57 @@ export function CreativeDocumentWorkspace({
         className="hidden"
       />
 
-      {/* Sculpted Document Header — Synced Light / Dark Theme */}
-      <header
-        className={`h-13 shrink-0 border-b px-3.5 lg:px-4 flex items-center justify-between gap-3 transition-colors ${
-          isLight
-            ? 'bg-white border-slate-200'
-            : 'bg-[#121722]/95 border-white/[0.08]'
-        }`}
-      >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen(true)}
-            aria-label="Ouvrir la navigation"
-            className={`${hideNavigation ? 'inline-flex' : 'md:hidden'} p-1.5 rounded-lg transition-colors ${
-              isLight
-                ? 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                : 'text-zinc-300 hover:bg-white/[0.08]'
-            }`}
-          >
-            <PanelLeft className="w-4 h-4" />
-          </button>
-          <input
-            type="text"
-            value={doc.title}
-            onChange={(e) => updateMeta({ title: e.target.value })}
-            aria-label="Titre du document"
-            className={`text-sm font-bold tracking-tight bg-transparent focus:outline-none rounded-lg px-2 py-1 truncate w-full max-w-[320px] transition-colors ${
-              isLight
-                ? 'text-slate-900 focus:bg-slate-100'
-                : 'text-white focus:bg-white/[0.06]'
-            }`}
-          />
-        </div>
+      {/* En-tête + Ruban Microsoft Word (style Menu Moyenne) */}
+      <WordStyleRibbon
+        theme={theme}
+        formatKind="creative"
+        title={doc.title}
+        editableTitle
+        onChangeTitle={(val) => updateMeta({ title: val })}
+        versionBar={versionBar}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={onUndo}
+        onRedo={onRedo}
+        formatEnabled={Boolean(activeTextTarget)}
+        formatState={ribbonStyle}
+        onFormatChange={(patch) => {
+          setRibbonStyle((prev) => ({ ...prev, ...patch }));
+          if (patch.bold !== undefined) applyInlineStyleToActiveText({ bold: patch.bold });
+          if (patch.italic !== undefined) applyInlineStyleToActiveText({ italic: patch.italic });
+          if (patch.underline !== undefined) applyInlineStyleToActiveText({ underline: patch.underline });
+          if (patch.color) applyInlineStyleToActiveText({ color: patch.color });
+          if (patch.bgColor) {
+            applyInlineStyleToActiveText({
+              highlight: patch.bgColor === 'transparent' ? null : patch.bgColor,
+            });
+          }
+          if (patch.align) applyBlockAlignToActiveText(patch.align);
+        }}
+        onClearFormat={clearActiveTextFormatting}
+        canInsert
+        onInsertText={() => addBlock(Math.max(0, activeSectionIndex), 'paragraph')}
+        onInsertImage={() => imageUploadRef.current?.click()}
+        onInsertTable={() => addBlock(Math.max(0, activeSectionIndex), 'table')}
+        onInsertPage={addSection}
+        zoomPercent={Math.round(zoom * 100)}
+        onZoomOut={() => setZoom((z) => Math.max(0.7, Number((z - 0.1).toFixed(2))))}
+        onZoomIn={() => setZoom((z) => Math.min(1.25, Number((z + 0.1).toFixed(2))))}
+        onZoomReset={() => setZoom(1)}
+        onExportWord={handleExportWord}
+        exportingWord={exportingWord}
+        onExportPdf={handleExportPdf}
+        exportingPdf={exportingPdf}
+        onPrint={() => window.print()}
+        showNavBtn={hideNavigation}
+        onOpenNav={() => setMobileNavOpen(true)}
+      />
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleExportWord}
-            disabled={exportingWord}
-            className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-xl border disabled:opacity-45 transition-all whitespace-nowrap shrink-0 ${
-              isLight
-                ? 'text-slate-800 bg-white hover:bg-slate-50 border-slate-200 shadow-xs'
-                : 'text-zinc-100 bg-gradient-to-b from-[#1D2433] to-[#141924] hover:from-[#252E42] hover:to-[#19202F] border-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_12px_rgba(0,0,0,0.45)]'
-            }`}
-          >
-            {exportingWord ? (
-              <Loader2 className={`w-4 h-4 animate-spin ${isLight ? 'text-blue-600' : 'text-cyan-300'}`} />
-            ) : (
-              <WordFileIcon className="w-4 h-4 shrink-0" />
-            )}
-            <span>{exportingWord ? 'Export…' : 'Télécharger en Word'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportPdf}
-            disabled={exportingPdf}
-            className={`inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-xl disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 ${
-              isLight
-                ? 'text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 shadow-xs'
-                : 'text-[#0B0E14] bg-white hover:bg-zinc-100 shadow-[0_6px_18px_rgba(255,255,255,0.16)]'
-            }`}
-          >
-            {exportingPdf ? (
-              <Loader2 className="w-4 h-4 animate-spin text-red-600" />
-            ) : (
-              <PdfFileIcon className="w-4 h-4 shrink-0" />
-            )}
-            <span>{exportingPdf ? 'Export…' : 'Télécharger le PDF'}</span>
-          </button>
+      {exportError && (
+        <div className="px-3.5 py-1.5 bg-red-50 border-b border-red-200 text-xs font-semibold text-red-700 shrink-0">
+          {exportError}
         </div>
-      </header>
+      )}
 
       <div className="flex-1 flex min-h-0 relative">
         {!hideNavigation && <div className="hidden md:flex h-full">{renderSidebarContent()}</div>}
@@ -928,325 +920,13 @@ export function CreativeDocumentWorkspace({
 
         <main
           className={`flex-1 flex flex-col min-w-0 min-h-0 ${
-            isLight ? 'bg-slate-100' : 'bg-[#0A0D13]'
+            isLight ? 'bg-[#E5E9F0]' : 'bg-[#0A0D13]'
           }`}
         >
-          {/* Compact Page + Version Toolbar */}
-          <div
-            className={`shrink-0 border-b px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 transition-colors ${
-              isLight
-                ? 'bg-slate-50 border-slate-200'
-                : 'bg-[#0F141E] border-white/[0.07]'
-            }`}
-          >
-            <div
-              className={`flex flex-wrap items-center gap-2 text-xs ${
-                isLight ? 'text-slate-600' : 'text-zinc-400'
-              }`}
-            >
-              {/* Undo / Redo (Ctrl+Z / Ctrl+Y) */}
-              {(onUndo || onRedo) && (
-                <div
-                  className={`flex items-center border rounded-lg ${
-                    isLight
-                      ? 'border-slate-200 bg-white'
-                      : 'border-white/[0.10] bg-[#141924]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={onUndo}
-                    disabled={!canUndo}
-                    title="Annuler (Ctrl+Z)"
-                    aria-label="Annuler la dernière modification"
-                    className={`p-1.5 transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${
-                      isLight
-                        ? 'text-slate-600 hover:text-slate-950 hover:bg-slate-100'
-                        : 'text-zinc-300 hover:text-white hover:bg-white/[0.07]'
-                    }`}
-                  >
-                    <Undo2 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onRedo}
-                    disabled={!canRedo}
-                    title="Rétablir (Ctrl+Y)"
-                    aria-label="Rétablir la modification annulée"
-                    className={`p-1.5 border-l transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${
-                      isLight
-                        ? 'border-slate-200 text-slate-600 hover:text-slate-950 hover:bg-slate-100'
-                        : 'border-white/[0.08] text-zinc-300 hover:text-white hover:bg-white/[0.07]'
-                    }`}
-                  >
-                    <Redo2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-
-              <span
-                className={`font-mono tabular-nums font-medium ${
-                  isLight ? 'text-slate-800' : 'text-zinc-200'
-                }`}
-              >
-                {doc.orientation === 'landscape' ? 'A4 Paysage' : 'A4 Portrait'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>Édition directe activée</span>
-              {exportError && (
-                <span className={isLight ? 'text-red-600 font-medium' : 'text-red-400 font-medium'}>
-                  {exportError}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {versionBar}
-              <div
-                className={`flex items-center border rounded-lg ${
-                  isLight
-                    ? 'border-slate-200 bg-white'
-                    : 'border-white/[0.10] bg-[#141924]'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.max(0.7, Number((z - 0.1).toFixed(2))))}
-                  aria-label="Zoom arrière"
-                  className={`p-1.5 transition-colors ${
-                    isLight
-                      ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <span
-                  className={`px-2 text-xs font-mono tabular-nums border-x ${
-                    isLight
-                      ? 'text-slate-800 border-slate-200'
-                      : 'text-zinc-200 border-white/[0.08]'
-                  }`}
-                >
-                  {Math.round(zoom * 100)}%
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.min(1.25, Number((z + 0.1).toFixed(2))))}
-                  aria-label="Zoom avant"
-                  className={`p-1.5 transition-colors ${
-                    isLight
-                      ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Dedicated Text Formatting Toolbar (strictly for document text — Bold, Italic, Underline, Highlight, Color, Alignment) */}
-          <div
-            className={`shrink-0 border-b px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2 transition-colors select-none ${
-              isLight
-                ? 'bg-white border-slate-200 text-slate-700'
-                : 'bg-[#121722] border-white/[0.07] text-zinc-200'
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className={`text-[10.5px] font-semibold uppercase tracking-[0.09em] pr-1 hidden sm:inline ${
-                  isLight ? 'text-slate-400' : 'text-zinc-500'
-                }`}
-              >
-                Texte
-              </span>
-
-              {/* Bold / Italic / Underline */}
-              <div
-                className={`flex items-center border rounded-[2px] ${
-                  isLight ? 'border-slate-200 bg-slate-50' : 'border-white/[0.10] bg-[#0D1119]'
-                }`}
-              >
-                <button
-                  type="button"
-                  disabled={!activeTextTarget}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyInlineStyleToActiveText({ bold: true })}
-                  title="Gras (Ctrl+B)"
-                  aria-label="Mettre en gras"
-                  className={`p-1.5 transition-colors disabled:opacity-35 ${
-                    isLight ? 'hover:bg-slate-200/70' : 'hover:bg-white/[0.08]'
-                  }`}
-                >
-                  <Bold className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!activeTextTarget}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyInlineStyleToActiveText({ italic: true })}
-                  title="Italique (Ctrl+I)"
-                  aria-label="Mettre en italique"
-                  className={`p-1.5 border-x transition-colors disabled:opacity-35 ${
-                    isLight
-                      ? 'border-slate-200 hover:bg-slate-200/70'
-                      : 'border-white/[0.08] hover:bg-white/[0.08]'
-                  }`}
-                >
-                  <Italic className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!activeTextTarget}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyInlineStyleToActiveText({ underline: true })}
-                  title="Souligner (Ctrl+U)"
-                  aria-label="Souligner le texte"
-                  className={`p-1.5 transition-colors disabled:opacity-35 ${
-                    isLight ? 'hover:bg-slate-200/70' : 'hover:bg-white/[0.08]'
-                  }`}
-                >
-                  <Underline className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* Text Color Swatches */}
-              <div
-                className={`flex items-center gap-1 px-2 py-1 border rounded-[2px] ${
-                  isLight ? 'border-slate-200 bg-slate-50' : 'border-white/[0.10] bg-[#0D1119]'
-                }`}
-              >
-                <span
-                  className={`text-[10.5px] font-bold pr-1 ${
-                    isLight ? 'text-slate-500' : 'text-zinc-400'
-                  }`}
-                >
-                  A
-                </span>
-                {TEXT_COLOR_SWATCHES.map((sw) => (
-                  <button
-                    key={sw.hex}
-                    type="button"
-                    disabled={!activeTextTarget}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => applyInlineStyleToActiveText({ color: sw.hex })}
-                    title={`Couleur du texte : ${sw.label}`}
-                    aria-label={`Couleur ${sw.label}`}
-                    style={{ backgroundColor: sw.hex }}
-                    className={`w-4 h-4 rounded-[2px] border transition-transform hover:scale-110 disabled:opacity-35 ${
-                      isLight ? 'border-slate-300' : 'border-white/25'
-                    }`}
-                  />
-                ))}
-              </div>
-
-              {/* Highlight Marker Swatches */}
-              <div
-                className={`flex items-center gap-1 px-2 py-1 border rounded-[2px] ${
-                  isLight ? 'border-slate-200 bg-slate-50' : 'border-white/[0.10] bg-[#0D1119]'
-                }`}
-              >
-                <Highlighter
-                  className={`w-3.5 h-3.5 mr-0.5 ${isLight ? 'text-amber-600' : 'text-amber-300'}`}
-                />
-                {HIGHLIGHT_SWATCHES.map((sw) => (
-                  <button
-                    key={sw.hex}
-                    type="button"
-                    disabled={!activeTextTarget}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => applyInlineStyleToActiveText({ highlight: sw.hex })}
-                    title={`Surligner : ${sw.label}`}
-                    aria-label={`Surligner en ${sw.label}`}
-                    style={{ backgroundColor: sw.hex }}
-                    className="w-4 h-4 rounded-[2px] border border-slate-400/60 transition-transform hover:scale-110 disabled:opacity-35"
-                  />
-                ))}
-                <button
-                  type="button"
-                  disabled={!activeTextTarget}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyInlineStyleToActiveText({ highlight: null })}
-                  title="Retirer le surlignage"
-                  aria-label="Retirer le surlignage"
-                  className={`ml-0.5 px-1 text-[10px] font-medium rounded-[2px] disabled:opacity-35 ${
-                    isLight
-                      ? 'text-slate-500 hover:bg-slate-200'
-                      : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'
-                  }`}
-                >
-                  ×
-                </button>
-              </div>
-
-              {/* Text Alignment */}
-              <div
-                className={`hidden sm:flex items-center border rounded-[2px] ${
-                  isLight ? 'border-slate-200 bg-slate-50' : 'border-white/[0.10] bg-[#0D1119]'
-                }`}
-              >
-                {(
-                  [
-                    ['left', AlignLeft, 'Aligner à gauche'],
-                    ['center', AlignCenter, 'Centrer'],
-                    ['right', AlignRight, 'Aligner à droite'],
-                    ['justify', AlignJustify, 'Justifier'],
-                  ] as const
-                ).map(([alignKey, Icon, label]) => (
-                  <button
-                    key={alignKey}
-                    type="button"
-                    disabled={!activeTextTarget}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => applyBlockAlignToActiveText(alignKey)}
-                    title={label}
-                    aria-label={label}
-                    className={`p-1.5 transition-colors disabled:opacity-35 ${
-                      isLight ? 'hover:bg-slate-200/70' : 'hover:bg-white/[0.08]'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                  </button>
-                ))}
-              </div>
-
-              {/* Clear Formatting */}
-              <button
-                type="button"
-                disabled={!activeTextTarget}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={clearActiveTextFormatting}
-                title="Effacer la mise en forme du texte"
-                aria-label="Effacer la mise en forme"
-                className={`p-1.5 rounded-[2px] border transition-colors disabled:opacity-35 ${
-                  isLight
-                    ? 'border-slate-200 bg-slate-50 hover:bg-slate-200/70 text-slate-600'
-                    : 'border-white/[0.10] bg-[#0D1119] hover:bg-white/[0.08] text-zinc-300'
-                }`}
-              >
-                <RemoveFormatting className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <span
-              className={`text-[10.5px] hidden xl:inline ${
-                isLight ? 'text-slate-400' : 'text-zinc-500'
-              }`}
-            >
-              {activeTextTarget
-                ? activeTextTarget.hasRangeSelection
-                  ? 'Sélection prête à formater'
-                  : 'Cliquez ou surlignez un mot pour formater'
-                : 'Cliquez sur un texte de la page pour le modifier'}
-            </span>
-          </div>
-
           {/* Live A4 Paper Stage */}
           <div
             className={`flex-1 overflow-auto px-4 py-6 lg:px-8 lg:py-8 ${
-              isLight ? 'bg-[#ECEFF4]' : 'dark-scroll bg-[#090C12]'
+              isLight ? 'bg-[#E5E9F0]' : 'dark-scroll bg-[#090C12]'
             }`}
             style={
               isLight

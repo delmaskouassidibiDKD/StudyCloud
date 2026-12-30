@@ -1,13 +1,15 @@
 /**
  * ============================================================================
- * PLUME STUDIO — "BRAS IA" (ACTIONS STRUCTURÉES EXÉCUTABLES STYLE MAINTPRO)
+ * PLUME STUDIO — "BRAS IA" NATIFS VERCEL AI SDK + FALLBACK BALISES
  * ============================================================================
- * Donne à l'assistant Plume Studio de véritables bras pour agir sur :
- *  - Les vrais PDF importés (sans jamais les décomposer !)
+ * Donne à l'assistant Plume Studio de véritables outils natifs exécutables sur :
+ *  - Les vrais PDF importés (sans jamais les décomposer, zéro carré ni boîte !)
  *  - Les vrais fichiers Word (.docx) importés (sans casser leur mise en page !)
  *  - Les documents créatifs (rapports, mémoires, CV, e-books, certificats, devis)
- * Compatible 100 % avec TOUS les modèles du Tableau de bord Admin.
+ * Compatible 100 % avec TOUS les modèles du Tableau de bord Admin (Cloudflare Workers AI,
+ * OpenRouter, Gemini, Claude, OpenAI, DeepSeek, Mistral, Llama, Gemma 4).
  */
+import { jsonSchema, tool } from 'ai';
 
 export const ALLOWED_PLUME_ACTION_TYPES = new Set([
   'REPLACE_TEXT',
@@ -32,7 +34,6 @@ export interface SanitizedPlumeAction {
 }
 
 const ACTIONS_OPEN_TAG = '<PLUME_ACTIONS>';
-const ACTIONS_CLOSE_TAG = '</PLUME_ACTIONS>';
 
 export function buildPlumeArmsSystemPrompt(params: {
   documentMode: 'pdf-faithful' | 'docx-faithful' | 'creative';
@@ -46,61 +47,42 @@ export function buildPlumeArmsSystemPrompt(params: {
 }): string {
   const modeDesc =
     params.documentMode === 'pdf-faithful'
-      ? 'VRAI PDF IMPORTÉ (mode fidèle : la mise en page originale est préservée à 100 %, les modifications s’appliquent sur la Version modifiée par-dessus les vraies pages sans jamais détruire ni décomposer le fichier).'
+      ? 'VRAI PDF IMPORTÉ (mode fidèle style Word : tu PEUX modifier, corriger, remplacer le texte exact en place, écrire de nouveaux paragraphes, ajouter des tableaux, insérer des images ou ajouter des pages/couvertures sur la Version modifiée tout en préservant l’Original intact à droite).'
       : params.documentMode === 'docx-faithful'
-        ? 'VRAI DOCUMENT WORD (.docx) IMPORTÉ (mode fidèle : les styles, logos et tableaux d’origine sont préservés, les modifications s’appliquent dans la Version modifiée tout en gardant l’Original intact à droite).'
+        ? 'VRAI DOCUMENT WORD (.docx) IMPORTÉ (mode fidèle : tu PEUX remplacer du texte, ajouter des paragraphes, tableaux et images dans la Version modifiée en gardant 100 % des styles et l’Original intact à droite).'
         : 'DOCUMENT CRÉATIF PLUME STUDIO (rapport, mémoire, e-book, CV, certificat, roman ou devis éditable par sections et exportable PDF/Word).';
 
   return [
-    'Tu es l’assistant éditorial intelligent de Plume Studio (StudyCloud), doté de véritables BRAS (actions exécutables directement sur le document de l’utilisateur, exactement comme dans MaintPro).',
+    'Tu es l’assistant éditorial intelligent de Plume Studio (StudyCloud), doté de véritables OUTILS / BRAS pour manipuler directement les PDF, documents Word et rapports de l’utilisateur.',
     'Réponds toujours en français clair, naturel, structuré et direct. Ne mentionne jamais de noms de modèles internes ni de plateforme externe.',
-    'Quand tu cites une page précise, écris explicitement "Page X" (ex. "Page 2") pour qu’elle soit cliquable.',
+    'IMPORTANT : Tu AS parfaitement la capacité de manipuler et modifier les PDF et fichiers Word grâce à tes outils ! Ne dis JAMAIS « je ne peux pas modifier les PDF » ou « je ne peux pas éditer ce fichier ».',
+    'Quand tu cites une page précise, écris explicitement « Page X » (ex. « Page 2 »).',
     '',
-    '=== RÈGLE D’OR SUR TES BRAS (ACTIONS EXÉCUTABLES) ===',
-    '- Si l’utilisateur pose une simple QUESTION, demande une explication, un avis ou une relecture sans demander d’appliquer une modification : réponds normalement SANS ajouter de bloc <PLUME_ACTIONS>.',
-    '- Si l’utilisateur demande de MODIFIER, CORRIGER, ÉCRIRE, REMPLACER, DESSINER, SURLIGNER, ENCADRER, COLLER UNE IMAGE, GÉNÉRER UN VISUEL/SCHÉMA, AJOUTER UN TABLEAU, AJOUTER UNE PAGE/COUVERTURE ou CRÉER UNE NOUVELLE VERSION : explique brièvement en français ce que tu proposes de faire, PUIS ajoute tout à la fin de ta réponse un UNIQUE bloc strict :',
+    '=== COMMENT UTILISER TES BRAS SUR LE DOCUMENT ===',
+    '- Si l’utilisateur pose une simple QUESTION, demande un résumé, une explication ou un avis sans demander de modification : réponds simplement en français, sans appeler d’outil de modification.',
+    '- Si l’utilisateur demande de MODIFIER, CORRIGER, REMPLACER UN TEXTE, ÉCRIRE UN PARAGRAPHE, AJOUTER UN TABLEAU, COLLER/GÉNÉRER UNE IMAGE, AJOUTER UNE PAGE/COUVERTURE ou CRÉER UNE NOUVELLE VERSION :',
+    '  1. Appelle directement le ou les outils appropriés (`plume_replace_text`, `plume_add_text`, `plume_add_table`, `plume_insert_page`, `plume_generate_image`, `plume_insert_attached_image`, `plume_create_version`, `plume_edit_creative_doc`, `plume_add_note`), PUIS confirme clairement en français ce que tu as fait.',
+    '  2. Si les outils natifs ne sont pas disponibles sur ton moteur, ajoute en toute fin de réponse un bloc strict (sans ```json autour) parmi les types : REPLACE_TEXT, ADD_TEXT_BOX, ADD_TABLE_CARD, INSERT_PAGE, GENERATE_AND_PLACE_IMAGE, INSERT_ATTACHED_IMAGE, CREATE_NEW_VERSION, EDIT_CREATIVE_DOCUMENT, ADD_REVIEW_NOTE :',
     '<PLUME_ACTIONS>',
-    '[{"type":"...","label":"Titre court","summary":"Explication claire de l’action","page":1,"payload":{...}}]',
+    '[{"type":"REPLACE_TEXT","label":"Corriger le titre","summary":"Remplace l’ancien texte sur la page 1","page":1,"payload":{"page":1,"findText":"texte exact actuel","replaceText":"nouveau texte"}}]',
     '</PLUME_ACTIONS>',
-    '- Ne mets JAMAIS de markdown ```json autour du JSON à l’intérieur de <PLUME_ACTIONS>...</PLUME_ACTIONS>.',
-    '- Respecte l’intégrité du document : sur un PDF ou Word importé, ne propose JAMAIS de décomposer ou réécrire tout le fichier ; utilise des actions chirurgicales précises (REPLACE_TEXT, ADD_TEXT_BOX, DRAW_SHAPE, ADD_TABLE_CARD, GENERATE_AND_PLACE_IMAGE, INSERT_ATTACHED_IMAGE, INSERT_PAGE).',
+    '- Pour REPLACE_TEXT sur un PDF : copie exactement une ligne ou une phrase du « Contenu de la Page » ci-dessous dans `findText` pour un remplacement propre et invisible en place.',
+    '- Pour ADD_TEXT_BOX : écris naturellement comme dans Word (sans cadre ni carré).',
     params.isViewingOriginal
-      ? '- Note : l’utilisateur regarde actuellement l’onglet Original (verrouillé). Tes actions basculeront automatiquement sur sa « Version modifiée » (à gauche) pour laisser l’Original intact.'
+      ? '- Note : l’utilisateur regarde actuellement l’onglet Original (verrouillé). Tes modifications basculeront automatiquement sur « Version modifiée » (à gauche) afin de laisser l’Original intact.'
       : '',
     params.hasAttachedImage
-      ? '- L’utilisateur a JOINT UNE IMAGE dans ce message ! S’il demande de la coller/insérer/placer dans le document ou en couverture, utilise INSERT_ATTACHED_IMAGE.'
+      ? '- L’utilisateur a JOINT UNE IMAGE dans ce message ! S’il demande de la coller/insérer dans le document ou en couverture, utilise `plume_insert_attached_image` (ou INSERT_ATTACHED_IMAGE).'
       : '',
-    '',
-    '=== CATALOGUE DE TES 10 BRAS DISPONIBLES ===',
-    '1. REPLACE_TEXT : Remplace un texte exact existant en place sans casser le design.',
-    '   payload: { "page": 1, "findText": "texte exact actuel", "replaceText": "nouveau texte", "bold": false, "color": "#0F172A", "bgColor": "#FFFFFF" }',
-    '2. ADD_TEXT_BOX : Écrit un nouveau texte (titre, paragraphe, mention, signature, encadré) sur la page (coordonnées en % de 0 à 100).',
-    '   payload: { "page": 1, "xPct": 10, "yPct": 78, "wPct": 80, "hPct": 10, "text": "Contenu à écrire", "fontSize": 11, "bold": false, "color": "#0F172A", "bgColor": "#FFFFFF", "borderColor": "#1E3A8A", "align": "left" }',
-    '3. DRAW_SHAPE : Dessine un encadré, bandeau, surlignage, ligne ou flèche sur la page.',
-    '   payload: { "page": 1, "shape": "rect"|"highlight"|"line"|"arrow", "xPct": 8, "yPct": 20, "wPct": 84, "hPct": 8, "color": "#1E3A8A", "bgColor": "#EFF6FF", "borderColor": "#1E3A8A", "text": "Texte optionnel dans le cadre", "opacity": 0.9 }',
-    '4. GENERATE_AND_PLACE_IMAGE : Génère un beau visuel/schéma/couverture/sceau SVG et le colle directement sur la page (ou en couverture).',
-    '   payload: { "page": 1, "prompt": "description précise du visuel", "aspectRatio": "16:9"|"3:4"|"1:1", "target": "page"|"cover", "xPct": 15, "yPct": 40, "wPct": 70, "hPct": 32, "caption": "Légende" }',
-    '5. INSERT_ATTACHED_IMAGE : Colle l’image jointe par l’utilisateur directement sur la page ou en couverture.',
-    '   payload: { "page": 1, "target": "page"|"cover", "xPct": 18, "yPct": 35, "wPct": 64, "hPct": 35, "caption": "Image insérée" }',
-    '6. ADD_TABLE_CARD : Ajoute un tableau propre (devis FCFA, bilan, planning, synthèse) sur la page.',
-    '   payload: { "page": 1, "xPct": 8, "yPct": 45, "wPct": 84, "headers": ["Col 1", "Col 2"], "rows": [["Val 1", "Val 2"]], "accentColor": "#1E3A8A", "title": "Titre tableau" }',
-    '7. INSERT_PAGE : Insère une nouvelle page pro (page de garde si isCover=true et insertAfterPage=0, ou page de rapport/bilan après la page N).',
-    '   payload: { "insertAfterPage": 0, "isCover": true, "title": "Titre", "subtitle": "Sous-titre", "organization": "Organisation", "author": "Auteur", "dateLabel": "2026", "body": "Texte", "bullets": ["Point 1"], "accentColor": "#1E3A8A" }',
-    '8. CREATE_NEW_VERSION : Crée une nouvelle version nommée (qui s’affichera devant l’Original à gauche).',
-    '   payload: { "versionLabel": "Version corrigée", "instruction": "Consigne précise pour cette version" }',
-    '9. EDIT_CREATIVE_DOCUMENT : (Pour document créatif) Applique une modification complète de sections/style/contenu.',
-    '   payload: { "instruction": "Description exacte des modifications à appliquer au document créatif" }',
-    '10. ADD_REVIEW_NOTE : Enregistre une note de révision sur une page précise.',
-    '   payload: { "page": 1, "text": "Remarque à retenir" }',
     '',
     '--- CONTEXTE DU DOCUMENT ACTUELLEMENT OUVERT ---',
     `Mode du document : ${modeDesc}`,
     `Titre du document : ${params.documentTitle}`,
     `Page / Section actuellement affichée : Page ${params.currentPage} sur ${params.totalPages}`,
-    params.documentOutline ? `\nPlan / Sommaire :\n${params.documentOutline}` : '',
+    params.documentOutline ? `\nPlan / Aperçu des pages du document :\n${params.documentOutline}` : '',
     params.pageText
-      ? `\nContenu textuel de la Page ${params.currentPage} :\n${params.pageText}`
-      : `\n(Aucun texte brut extrait pour la Page ${params.currentPage}.)`,
+      ? `\nContenu exact de la Page ${params.currentPage} (ligne par ligne) :\n${params.pageText}`
+      : `\n(Page ${params.currentPage} sans texte brut extractible — analyse visuelle active si image jointe.)`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -119,14 +101,21 @@ function safeHex(v: unknown, fallback?: string): string | undefined {
   return /^#[0-9a-fA-F]{6}$/.test(s) ? s : fallback;
 }
 
-function sanitizeActionItem(raw: any, idx: number, defaultPage: number): SanitizedPlumeAction | null {
+export function sanitizePlumeActionItem(
+  raw: any,
+  idx: number,
+  defaultPage: number
+): SanitizedPlumeAction | null {
   if (!raw || typeof raw !== 'object') return null;
   const type = String(raw.type || '').trim().toUpperCase();
   if (!ALLOWED_PLUME_ACTION_TYPES.has(type)) return null;
 
   const rawPayload =
     raw.payload && typeof raw.payload === 'object' ? { ...raw, ...raw.payload } : raw;
-  const page = Math.max(1, Math.min(2000, Math.round(Number(raw.page ?? rawPayload.page ?? defaultPage) || defaultPage)));
+  const page = Math.max(
+    1,
+    Math.min(2000, Math.round(Number(raw.page ?? rawPayload.page ?? defaultPage) || defaultPage))
+  );
   const label = String(raw.label || type.replace(/_/g, ' ')).trim().slice(0, 90);
   const summary = String(raw.summary || label).trim().slice(0, 260);
   const payload: Record<string, any> = {};
@@ -138,30 +127,36 @@ function sanitizeActionItem(raw: any, idx: number, defaultPage: number): Sanitiz
     payload.page = page;
     payload.findText = findText;
     payload.replaceText = replaceText;
+    if (rawPayload.fontFamily) payload.fontFamily = String(rawPayload.fontFamily).slice(0, 40);
     if (rawPayload.color) payload.color = safeHex(rawPayload.color, '#0F172A');
     if (rawPayload.bgColor) payload.bgColor = safeHex(rawPayload.bgColor, '#FFFFFF');
     if (rawPayload.bold !== undefined) payload.bold = Boolean(rawPayload.bold);
+    if (rawPayload.italic !== undefined) payload.italic = Boolean(rawPayload.italic);
+    if (rawPayload.underline !== undefined) payload.underline = Boolean(rawPayload.underline);
     if (rawPayload.fontSize !== undefined) payload.fontSize = clampNum(rawPayload.fontSize, 7, 36, 10.5);
   } else if (type === 'ADD_TEXT_BOX') {
     const text = String(rawPayload.text || '').trim().slice(0, 4000);
     if (!text) return null;
     payload.page = page;
-    payload.xPct = clampNum(rawPayload.xPct, 1, 90, 10);
-    payload.yPct = clampNum(rawPayload.yPct, 1, 92, 75);
-    payload.wPct = clampNum(rawPayload.wPct, 8, 96, 80);
-    payload.hPct = clampNum(rawPayload.hPct, 3, 60, 10);
+    payload.xPct = clampNum(rawPayload.xPct, 2, 88, 10);
+    payload.yPct = clampNum(rawPayload.yPct, 2, 92, 75);
+    payload.wPct = clampNum(rawPayload.wPct, 10, 92, 80);
+    payload.hPct = clampNum(rawPayload.hPct, 3, 60, 8);
     payload.text = text;
+    if (rawPayload.fontFamily) payload.fontFamily = String(rawPayload.fontFamily).slice(0, 40);
     payload.fontSize = clampNum(rawPayload.fontSize, 7, 36, 11);
     payload.bold = Boolean(rawPayload.bold);
     payload.italic = Boolean(rawPayload.italic);
+    payload.underline = Boolean(rawPayload.underline);
     payload.color = safeHex(rawPayload.color, '#0F172A');
-    payload.bgColor = safeHex(rawPayload.bgColor, '#FFFFFF');
-    if (rawPayload.borderColor) payload.borderColor = safeHex(rawPayload.borderColor);
-    payload.align = ['left', 'center', 'right'].includes(String(rawPayload.align)) ? rawPayload.align : 'left';
+    payload.bgColor = safeHex(rawPayload.bgColor, 'transparent');
+    payload.align = ['left', 'center', 'right', 'justify'].includes(String(rawPayload.align))
+      ? rawPayload.align
+      : 'left';
   } else if (type === 'DRAW_SHAPE') {
     const shape = ['rect', 'highlight', 'line', 'arrow'].includes(String(rawPayload.shape))
       ? String(rawPayload.shape)
-      : 'rect';
+      : 'highlight';
     payload.page = page;
     payload.shape = shape;
     payload.xPct = clampNum(rawPayload.xPct, 0, 95, 8);
@@ -169,10 +164,10 @@ function sanitizeActionItem(raw: any, idx: number, defaultPage: number): Sanitiz
     payload.wPct = clampNum(rawPayload.wPct, -95, 96, 84);
     payload.hPct = clampNum(rawPayload.hPct, -95, 90, 8);
     payload.color = safeHex(rawPayload.color, '#1E3A8A');
-    payload.bgColor = safeHex(rawPayload.bgColor, shape === 'highlight' ? '#FEF08A' : '#EFF6FF');
+    payload.bgColor = safeHex(rawPayload.bgColor, shape === 'highlight' ? '#FEF08A' : 'transparent');
     payload.borderColor = safeHex(rawPayload.borderColor, '#1E3A8A');
     if (rawPayload.text) payload.text = String(rawPayload.text).trim().slice(0, 1000);
-    payload.opacity = clampNum(rawPayload.opacity, 0.1, 1, shape === 'highlight' ? 0.45 : 0.94);
+    payload.opacity = clampNum(rawPayload.opacity, 0.1, 1, shape === 'highlight' ? 0.42 : 0.94);
   } else if (type === 'GENERATE_AND_PLACE_IMAGE') {
     const prompt = String(rawPayload.prompt || '').trim().slice(0, 800);
     if (!prompt) return null;
@@ -197,13 +192,18 @@ function sanitizeActionItem(raw: any, idx: number, defaultPage: number): Sanitiz
     payload.caption = String(rawPayload.caption || 'Image insérée').trim().slice(0, 120);
   } else if (type === 'ADD_TABLE_CARD') {
     const headers = Array.isArray(rawPayload.headers)
-      ? rawPayload.headers.map((h: any) => String(h || '').trim().slice(0, 60)).filter(Boolean).slice(0, 8)
+      ? rawPayload.headers
+          .map((h: any) => String(h || '').trim().slice(0, 60))
+          .filter(Boolean)
+          .slice(0, 8)
       : [];
     const rows = Array.isArray(rawPayload.rows)
       ? rawPayload.rows
           .filter((r: any) => Array.isArray(r))
           .slice(0, 20)
-          .map((r: any[]) => r.slice(0, Math.max(1, headers.length)).map((c: any) => String(c ?? '').trim().slice(0, 120)))
+          .map((r: any[]) =>
+            r.slice(0, Math.max(1, headers.length)).map((c: any) => String(c ?? '').trim().slice(0, 120))
+          )
       : [];
     if (headers.length === 0) return null;
     payload.page = page;
@@ -215,7 +215,10 @@ function sanitizeActionItem(raw: any, idx: number, defaultPage: number): Sanitiz
     payload.accentColor = safeHex(rawPayload.accentColor, '#1E3A8A');
     if (rawPayload.title) payload.title = String(rawPayload.title).trim().slice(0, 120);
   } else if (type === 'INSERT_PAGE') {
-    payload.insertAfterPage = Math.max(0, Math.min(2000, Math.round(Number(rawPayload.insertAfterPage ?? page) || 0)));
+    payload.insertAfterPage = Math.max(
+      0,
+      Math.min(2000, Math.round(Number(rawPayload.insertAfterPage ?? page) || 0))
+    );
     payload.isCover = Boolean(rawPayload.isCover);
     payload.title = String(rawPayload.title || 'Nouvelle page').trim().slice(0, 160);
     if (rawPayload.subtitle) payload.subtitle = String(rawPayload.subtitle).trim().slice(0, 260);
@@ -224,13 +227,18 @@ function sanitizeActionItem(raw: any, idx: number, defaultPage: number): Sanitiz
     if (rawPayload.dateLabel) payload.dateLabel = String(rawPayload.dateLabel).trim().slice(0, 60);
     if (rawPayload.body) payload.body = String(rawPayload.body).trim().slice(0, 4500);
     if (Array.isArray(rawPayload.bullets)) {
-      payload.bullets = rawPayload.bullets.map((b: any) => String(b || '').trim().slice(0, 240)).filter(Boolean).slice(0, 16);
+      payload.bullets = rawPayload.bullets
+        .map((b: any) => String(b || '').trim().slice(0, 240))
+        .filter(Boolean)
+        .slice(0, 16);
     }
     if (rawPayload.table && Array.isArray(rawPayload.table.headers)) {
       payload.table = {
         headers: rawPayload.table.headers.map((h: any) => String(h || '').slice(0, 60)).slice(0, 8),
         rows: Array.isArray(rawPayload.table.rows)
-          ? rawPayload.table.rows.slice(0, 15).map((r: any) => (Array.isArray(r) ? r.map((c: any) => String(c ?? '').slice(0, 100)) : []))
+          ? rawPayload.table.rows
+              .slice(0, 15)
+              .map((r: any) => (Array.isArray(r) ? r.map((c: any) => String(c ?? '').slice(0, 100)) : []))
           : [],
       };
     }
@@ -262,49 +270,299 @@ function sanitizeActionItem(raw: any, idx: number, defaultPage: number): Sanitiz
 }
 
 /**
- * Extrait et valide les actions <PLUME_ACTIONS>...</PLUME_ACTIONS> de la réponse IA
- * et renvoie le texte visible parfaitement nettoyé (zéro JSON brut affiché à l'utilisateur).
+ * Construit la suite d'outils natifs Vercel AI SDK (compatible 100 % Workers AI,
+ * Gemma 4, Llama 3.3, GPT-OSS, OpenRouter, Claude, Gemini, OpenAI) qui enregistre
+ * chaque manipulation demandée sur le PDF, le Word ou le document créatif.
+ */
+export function buildPlumeNativeTools(opts: {
+  defaultPage: number;
+  documentMode: 'pdf-faithful' | 'docx-faithful' | 'creative';
+  hasAttachedImage: boolean;
+}) {
+  const collected: SanitizedPlumeAction[] = [];
+
+  const enqueue = (type: string, label: string, summary: string, payload: Record<string, any>) => {
+    const clean = sanitizePlumeActionItem(
+      { type, label, summary, page: payload.page ?? opts.defaultPage, payload },
+      collected.length,
+      opts.defaultPage
+    );
+    if (!clean) {
+      return { ok: false, error: 'Paramètres insuffisants pour cette action.' };
+    }
+    collected.push(clean);
+    return {
+      ok: true,
+      actionId: clean.id,
+      queued: true,
+      message: `Action « ${clean.label} » prête sur la Page ${clean.page ?? opts.defaultPage} (Original conservé intact).`,
+    };
+  };
+
+  const tools: Record<string, any> = {
+    plume_replace_text: tool({
+      description:
+        'Remplace un texte existant en place sur une page du PDF, du document Word ou du document créatif, sans altérer le reste de la mise en page.',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          page: { type: 'number', description: 'Numéro de page (1-indexé)' },
+          findText: { type: 'string', description: 'Texte exact existant à remplacer' },
+          replaceText: { type: 'string', description: 'Nouveau texte corrigé ou remplacé' },
+          bold: { type: 'boolean', description: 'Mettre en gras (optionnel)' },
+          color: { type: 'string', description: 'Couleur hex #0F172A (optionnel)' },
+          label: { type: 'string', description: 'Titre court de la modification' },
+        },
+        required: ['findText', 'replaceText'],
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'REPLACE_TEXT',
+          args.label || 'Remplacer un texte',
+          `« ${String(args.findText).slice(0, 40)} » → « ${String(args.replaceText).slice(0, 50)} »`,
+          args
+        ),
+    }),
+
+    plume_add_text: tool({
+      description:
+        'Écrit un nouveau texte, paragraphe, titre, mention ou signature directement sur une page du document (comme dans Word, sans boîte).',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          page: { type: 'number', description: 'Numéro de page (1-indexé)' },
+          text: { type: 'string', description: 'Texte complet à écrire sur la page' },
+          xPct: { type: 'number', description: 'Position horizontale en % (0..90, défaut 10)' },
+          yPct: { type: 'number', description: 'Position verticale en % (0..92, défaut 74)' },
+          wPct: { type: 'number', description: 'Largeur en % (défaut 80)' },
+          fontSize: { type: 'number', description: 'Taille de police en pt (défaut 11)' },
+          bold: { type: 'boolean' },
+          color: { type: 'string', description: 'Couleur hex (ex: #0F172A ou #1E3A8A)' },
+          align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
+          label: { type: 'string' },
+        },
+        required: ['text'],
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'ADD_TEXT_BOX',
+          args.label || 'Ajouter un texte',
+          String(args.text || '').slice(0, 110),
+          args
+        ),
+    }),
+
+    plume_add_table: tool({
+      description:
+        'Ajoute un tableau structuré (bilan, devis FCFA, planning, comparaison) proprement sur une page du PDF, du Word ou du document créatif.',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          page: { type: 'number' },
+          title: { type: 'string' },
+          headers: { type: 'array', items: { type: 'string' } },
+          rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+          xPct: { type: 'number' },
+          yPct: { type: 'number' },
+          accentColor: { type: 'string' },
+        },
+        required: ['headers', 'rows'],
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'ADD_TABLE_CARD',
+          args.title || 'Insérer un tableau',
+          `Tableau (${Array.isArray(args.headers) ? args.headers.length : 0} col. × ${
+            Array.isArray(args.rows) ? args.rows.length : 0
+          } lignes)`,
+          args
+        ),
+    }),
+
+    plume_insert_page: tool({
+      description:
+        'Insère une nouvelle page A4 complète dans le document (page de garde si isCover=true et insertAfterPage=0, ou nouvelle page de contenu/rapport après la page N).',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          insertAfterPage: { type: 'number', description: '0 pour page de garde en début, ou N après page N' },
+          isCover: { type: 'boolean' },
+          title: { type: 'string' },
+          subtitle: { type: 'string' },
+          organization: { type: 'string' },
+          author: { type: 'string' },
+          dateLabel: { type: 'string' },
+          body: { type: 'string' },
+          bullets: { type: 'array', items: { type: 'string' } },
+          accentColor: { type: 'string' },
+        },
+        required: ['title'],
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'INSERT_PAGE',
+          args.isCover ? 'Ajouter une page de garde' : `Insérer page « ${String(args.title).slice(0, 35)} »`,
+          args.subtitle || args.body?.slice(0, 110) || args.title,
+          args
+        ),
+    }),
+
+    plume_generate_image: tool({
+      description:
+        'Génère une illustration, un schéma, une couverture ou un sceau vectoriel et le place directement sur le document.',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          page: { type: 'number' },
+          prompt: { type: 'string', description: 'Description détaillée du visuel à créer' },
+          aspectRatio: { type: 'string', enum: ['16:9', '3:4', '1:1'] },
+          target: { type: 'string', enum: ['page', 'cover'] },
+          caption: { type: 'string' },
+        },
+        required: ['prompt'],
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'GENERATE_AND_PLACE_IMAGE',
+          args.caption || 'Générer et placer un visuel',
+          String(args.prompt || '').slice(0, 110),
+          args
+        ),
+    }),
+
+    plume_create_version: tool({
+      description:
+        'Crée une nouvelle version nommée du document (ex: Version jury, Version courte, Version anglaise) placée devant l’Original.',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          versionLabel: { type: 'string', description: 'Nom court de la version (max 28 car.)' },
+          instruction: { type: 'string', description: 'Consignes complètes pour cette nouvelle version' },
+        },
+        required: ['versionLabel', 'instruction'],
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'CREATE_NEW_VERSION',
+          `Créer version « ${String(args.versionLabel).slice(0, 26)} »`,
+          String(args.instruction || '').slice(0, 120),
+          args
+        ),
+    }),
+
+    plume_add_note: tool({
+      description: 'Enregistre une note de révision ou un rappel lié à une page précise du document.',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          page: { type: 'number' },
+          text: { type: 'string' },
+        },
+        required: ['text'],
+      }),
+      execute: async (args: any) =>
+        enqueue('ADD_REVIEW_NOTE', 'Ajouter une note de révision', String(args.text || '').slice(0, 110), args),
+    }),
+  };
+
+  if (opts.hasAttachedImage) {
+    tools.plume_insert_attached_image = tool({
+      description:
+        'Colle l’image jointe par l’utilisateur dans ce message directement sur une page du document ou en couverture.',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          page: { type: 'number' },
+          target: { type: 'string', enum: ['page', 'cover'] },
+          caption: { type: 'string' },
+          xPct: { type: 'number' },
+          yPct: { type: 'number' },
+          wPct: { type: 'number' },
+          hPct: { type: 'number' },
+        },
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'INSERT_ATTACHED_IMAGE',
+          'Coller l’image jointe dans le document',
+          args.caption || `Placement sur la Page ${args.page ?? opts.defaultPage}`,
+          args
+        ),
+    });
+  }
+
+  if (opts.documentMode === 'creative') {
+    tools.plume_edit_creative_doc = tool({
+      description:
+        'Modifie directement le contenu, les sections ou le style global du document créatif ouvert.',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          instruction: { type: 'string', description: 'Modification complète à appliquer au document' },
+          label: { type: 'string' },
+        },
+        required: ['instruction'],
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'EDIT_CREATIVE_DOCUMENT',
+          args.label || 'Mettre à jour le document',
+          String(args.instruction || '').slice(0, 120),
+          args
+        ),
+    });
+  }
+
+  return { tools, collectedActions: collected };
+}
+
+/**
+ * Extrait et valide les actions structurées d'une réponse IA (fallback balises `<PLUME_ACTIONS>`
+ * ou blocs fenced ```plume_actions / ```actions) et retourne le texte visible nettoyé.
  */
 export function extractPlumeActionsFromReply(
   rawText: string,
   defaultPage = 1
 ): { cleanText: string; actions: SanitizedPlumeAction[] } {
-  const src = String(rawText || '');
-  const openIdx = src.indexOf(ACTIONS_OPEN_TAG);
-  if (openIdx === -1) {
-    return { cleanText: src.trim(), actions: [] };
+  const text = String(rawText || '');
+  const tagRx = /<PLUME_ACTIONS>([\s\S]*?)(?:<\/PLUME_ACTIONS>|$)/i;
+  const fenceRx = /```(?:plume_actions|actions)\s*([\s\S]*?)```/i;
+
+  const match = tagRx.exec(text) || fenceRx.exec(text);
+  if (!match) {
+    return { cleanText: text.trim(), actions: [] };
   }
 
-  const closeIdx = src.indexOf(ACTIONS_CLOSE_TAG, openIdx + ACTIONS_OPEN_TAG.length);
-  const jsonPart =
-    closeIdx !== -1
-      ? src.slice(openIdx + ACTIONS_OPEN_TAG.length, closeIdx)
-      : src.slice(openIdx + ACTIONS_OPEN_TAG.length);
+  const cleanText = text
+    .replace(tagRx, '')
+    .replace(fenceRx, '')
+    .replace(/```(?:json)?\s*```/gi, '')
+    .trim();
 
-  const before = src.slice(0, openIdx).trim();
-  const after = closeIdx !== -1 ? src.slice(closeIdx + ACTIONS_CLOSE_TAG.length).trim() : '';
-  const cleanText = [before, after].filter(Boolean).join('\n\n').trim();
+  const inner = String(match[1] || '')
+    .replace(/^```(?:json)?/i, '')
+    .replace(/```$/i, '')
+    .trim();
 
   let parsed: any = null;
   try {
-    const cleaned = jsonPart
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/```$/i, '')
-      .replace(/,\s*([}\]])/g, '$1')
-      .trim();
-    const startArr = cleaned.indexOf('[');
-    const endArr = cleaned.lastIndexOf(']');
-    if (startArr !== -1 && endArr > startArr) {
-      parsed = JSON.parse(cleaned.slice(startArr, endArr + 1));
-    }
+    parsed = JSON.parse(inner.replace(/,\s*([}\]])/g, '$1'));
   } catch {
-    parsed = null;
+    const start = inner.indexOf('[');
+    const end = inner.lastIndexOf(']');
+    if (start !== -1 && end > start) {
+      try {
+        parsed = JSON.parse(inner.slice(start, end + 1).replace(/,\s*([}\]])/g, '$1'));
+      } catch {
+        parsed = null;
+      }
+    }
   }
 
   const actions: SanitizedPlumeAction[] = [];
   if (Array.isArray(parsed)) {
     for (let i = 0; i < Math.min(parsed.length, 12); i++) {
-      const clean = sanitizeActionItem(parsed[i], i, defaultPage);
+      const clean = sanitizePlumeActionItem(parsed[i], i, defaultPage);
       if (clean) actions.push(clean);
     }
   }
@@ -312,31 +570,53 @@ export function extractPlumeActionsFromReply(
   return { cleanText, actions };
 }
 
+export function mergePlumeActions(
+  nativeActions: SanitizedPlumeAction[],
+  tagActions: SanitizedPlumeAction[]
+): SanitizedPlumeAction[] {
+  const out: SanitizedPlumeAction[] = [];
+  const seen = new Set<string>();
+  for (const act of [...nativeActions, ...tagActions]) {
+    const sig = `${act.type}::${act.page ?? 1}::${JSON.stringify(act.payload)}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(act);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
 /**
  * Filtre SSE temps réel : stream le texte visible immédiatement tout en retenant
- * silencieusement tout ce qui commence par `<PLUME_ACTIONS>` jusqu'à la fin.
+ * silencieusement tout ce qui commence par `<PLUME_ACTIONS>` (insensible à la casse)
+ * ou ```plume_actions jusqu'à la fin.
  */
 export function createPlumeActionsStreamFilter(onVisibleDelta: (chunk: string) => void) {
   let pending = '';
   let insideActions = false;
-  const tagLen = ACTIONS_OPEN_TAG.length;
+  const markers = ['<plume_actions>', '```plume_actions', '```actions'];
+  const keepTail = 18;
 
   return {
     push(chunk: string) {
       if (insideActions || !chunk) return;
       pending += chunk;
-      const openIdx = pending.indexOf(ACTIONS_OPEN_TAG);
-      if (openIdx !== -1) {
-        const visibleBefore = pending.slice(0, openIdx);
+      const lower = pending.toLowerCase();
+      let foundIdx = -1;
+      for (const m of markers) {
+        const idx = lower.indexOf(m);
+        if (idx !== -1 && (foundIdx === -1 || idx < foundIdx)) foundIdx = idx;
+      }
+      if (foundIdx !== -1) {
+        const visibleBefore = pending.slice(0, foundIdx);
         if (visibleBefore) onVisibleDelta(visibleBefore);
         pending = '';
         insideActions = true;
         return;
       }
-      // Keep tail of length (tagLen - 1) in case `<PLUME_ACTIONS>` is split across chunks
-      if (pending.length > tagLen) {
-        const safeOut = pending.slice(0, pending.length - tagLen);
-        pending = pending.slice(pending.length - tagLen);
+      if (pending.length > keepTail) {
+        const safeOut = pending.slice(0, pending.length - keepTail);
+        pending = pending.slice(pending.length - keepTail);
         if (safeOut) onVisibleDelta(safeOut);
       }
     },
