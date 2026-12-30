@@ -1615,79 +1615,127 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
   );
 
   // --------------------------------------------------------------------------
-  // BINARY LOADING ENGINE FROM CLOUDFLARE R2 (PDF & DOCX)
+  // BINARY LOADING ENGINE FROM CLOUDFLARE R2 (PDF & DOCX — ZÉRO RECHARGEMENT À L'ÉDITION)
   // --------------------------------------------------------------------------
   const loadingTaskRef = useRef<pdfjsLib.PDFDocumentLoadingTask | null>(null);
   const loadRequestIdRef = useRef(0);
+  const loadedBinaryKeyRef = useRef<string | null>(null);
 
-  const loadCloudBinary = useCallback(async () => {
-    if (!activeProject || (!isPdfProject && !isDocxProject)) return;
-    const requestId = ++loadRequestIdRef.current;
-
-    setLoadingBinary(true);
-    setError(null);
-    if (isPdfProject) {
-      setPdfDoc(null);
-      setSearchMatches([]);
-      setActiveMatchIdx(0);
-      pageTextCacheRef.current.clear();
-      rawPageTextCacheRef.current.clear();
-      const prevTask = loadingTaskRef.current;
-      loadingTaskRef.current = null;
-      if (prevTask) {
-        queueMicrotask(() => {
-          prevTask.destroy().catch(() => {});
-        });
-      }
-    }
-
-    try {
-      let bytes = binaryMemoryCacheRef.current.get(activeProject.id) || null;
-      if (!bytes) {
-        bytes = await plumeStudioApi.downloadProjectBinary(activeProject.id);
-        if (bytes) binaryMemoryCacheRef.current.set(activeProject.id, bytes);
-      }
-      if (!bytes) {
-        throw new Error('Fichier original introuvable dans votre espace cloud. Réimportez-le.');
-      }
-
-      if (requestId !== loadRequestIdRef.current) return;
-
-      if (isDocxProject) {
-        setDocxBytes(bytes);
-        setLoadingBinary(false);
-        return;
-      }
-
-      setPdfBytes(bytes);
-      const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(bytes) });
-      loadingTaskRef.current = loadingTask;
-      const loadedDoc = await loadingTask.promise;
-
-      if (requestId !== loadRequestIdRef.current) {
-        loadingTask.destroy().catch(() => {});
-        return;
-      }
-
-      setPdfDoc(loadedDoc);
-      setTotalPages(loadedDoc.numPages);
-      setCurrentPage((prev) => Math.max(1, Math.min(prev, loadedDoc.numPages)));
-      setLoadingBinary(false);
-    } catch (err: unknown) {
-      if (requestId !== loadRequestIdRef.current) return;
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('Transport destroyed') || msg.includes('Worker was destroyed')) return;
-      setError(err instanceof Error ? err.message : 'Erreur lors du chargement du document.');
-      setLoadingBinary(false);
-    }
-  }, [activeProject, isPdfProject, isDocxProject]);
+  const binaryProjectId = activeProject && (isPdfProject || isDocxProject) ? activeProject.id : null;
+  const binaryKind: 'pdf' | 'docx' | null = isDocxProject ? 'docx' : isPdfProject ? 'pdf' : null;
+  const binaryTargetKey = binaryProjectId && binaryKind ? `${binaryProjectId}::${binaryKind}` : null;
 
   useEffect(() => {
-    if (isPdfProject || isDocxProject) {
-      loadCloudBinary();
+    setLastServerRender(null);
+  }, [activeProjectId]);
+
+  const loadCloudBinary = useCallback(
+    async (forceReload = false) => {
+      if (!binaryProjectId || !binaryKind) return;
+      const targetKey = `${binaryProjectId}::${binaryKind}`;
+      if (!forceReload && loadedBinaryKeyRef.current === targetKey) {
+        return;
+      }
+
+      const requestId = ++loadRequestIdRef.current;
+      loadedBinaryKeyRef.current = targetKey;
+
+      setLoadingBinary(true);
+      setError(null);
+      if (binaryKind === 'pdf') {
+        setPdfDoc(null);
+        setSearchMatches([]);
+        setActiveMatchIdx(0);
+        pageTextCacheRef.current.clear();
+        rawPageTextCacheRef.current.clear();
+        pdfOutlineCacheRef.current = { doc: null, text: '' };
+        const prevTask = loadingTaskRef.current;
+        loadingTaskRef.current = null;
+        if (prevTask) {
+          queueMicrotask(() => {
+            prevTask.destroy().catch(() => {});
+          });
+        }
+      } else {
+        setDocxBytes(null);
+      }
+
+      try {
+        let bytes = forceReload ? null : binaryMemoryCacheRef.current.get(binaryProjectId) || null;
+        if (!bytes) {
+          bytes = await plumeStudioApi.downloadProjectBinary(binaryProjectId);
+          if (bytes) binaryMemoryCacheRef.current.set(binaryProjectId, bytes);
+        }
+        if (!bytes) {
+          throw new Error('Fichier original introuvable dans votre espace cloud. Réimportez-le.');
+        }
+
+        if (requestId !== loadRequestIdRef.current) return;
+
+        if (binaryKind === 'docx') {
+          setDocxBytes(bytes);
+          setLoadingBinary(false);
+          return;
+        }
+
+        setPdfBytes(bytes);
+        const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(bytes) });
+        loadingTaskRef.current = loadingTask;
+        const loadedDoc = await loadingTask.promise;
+
+        if (requestId !== loadRequestIdRef.current) {
+          loadingTask.destroy().catch(() => {});
+          return;
+        }
+
+        // Calculer le zoom optimal AVANT d'afficher les pages (1 seule passe de rendu au lieu de 2)
+        try {
+          const firstPage = await loadedDoc.getPage(1);
+          const vp1 = firstPage.getViewport({ scale: 1 });
+          if (vp1.width > 0) basePageWidthRef.current = vp1.width;
+          const container = viewportRef.current;
+          if (container) {
+            const avail = container.clientWidth - 56;
+            if (avail > 280) {
+              const ideal = Math.min(1.18, Math.max(0.62, avail / basePageWidthRef.current));
+              setScale(Number(ideal.toFixed(2)));
+            }
+          }
+        } catch {}
+
+        if (requestId !== loadRequestIdRef.current) {
+          loadingTask.destroy().catch(() => {});
+          return;
+        }
+
+        setPdfDoc(loadedDoc);
+        setTotalPages(loadedDoc.numPages);
+        setCurrentPage((prev) => Math.max(1, Math.min(prev, loadedDoc.numPages)));
+        setLoadingBinary(false);
+      } catch (err: unknown) {
+        if (requestId !== loadRequestIdRef.current) return;
+        loadedBinaryKeyRef.current = null;
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('Transport destroyed') || msg.includes('Worker was destroyed')) return;
+        setError(err instanceof Error ? err.message : 'Erreur lors du chargement du document.');
+        setLoadingBinary(false);
+      }
+    },
+    [binaryProjectId, binaryKind]
+  );
+
+  // Ne charger le binaire QUE quand on ouvre un autre projet PDF/DOCX (jamais lors des éditions/versions !)
+  useEffect(() => {
+    if (!binaryTargetKey) {
+      loadedBinaryKeyRef.current = null;
+      setPdfDoc(null);
+      setDocxBytes(null);
+      return;
     }
+    void loadCloudBinary(false);
     return () => {
       loadRequestIdRef.current += 1;
+      loadedBinaryKeyRef.current = null;
       const task = loadingTaskRef.current;
       loadingTaskRef.current = null;
       if (task) {
@@ -1696,7 +1744,7 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
         });
       }
     };
-  }, [isPdfProject, isDocxProject, loadCloudBinary]);
+  }, [binaryTargetKey, loadCloudBinary]);
 
   const goToPage = useCallback(
     (targetPage: number) => {
@@ -1726,7 +1774,12 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
     setScale(Number(idealScale.toFixed(2)));
   }, []);
 
+  // Réajuster le zoom uniquement quand l'utilisateur agrandit/réduit explicitement les panneaux
+  const prevLayoutRef = useRef<string>(`${assistantOpen}::${expandStage}`);
   useEffect(() => {
+    const sig = `${assistantOpen}::${expandStage}`;
+    if (prevLayoutRef.current === sig) return;
+    prevLayoutRef.current = sig;
     if (isFaithfulPdfView && !loadingBinary && pdfDoc) {
       const timer = window.setTimeout(() => {
         const container = viewportRef.current;
@@ -1734,11 +1787,11 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
           const availableWidth = container.clientWidth - 56;
           if (availableWidth > 280) {
             const maxCap = expandStage === 2 ? 1.55 : expandStage === 1 ? 1.38 : 1.18;
-            const initial = Math.min(maxCap, Math.max(0.62, availableWidth / basePageWidthRef.current));
-            setScale(Number(initial.toFixed(2)));
+            const nextScale = Number(Math.min(maxCap, Math.max(0.62, availableWidth / basePageWidthRef.current)).toFixed(2));
+            setScale((prev) => (Math.abs(nextScale - prev) >= 0.04 ? nextScale : prev));
           }
         }
-      }, 70);
+      }, 90);
       return () => window.clearTimeout(timer);
     }
   }, [isFaithfulPdfView, loadingBinary, pdfDoc, assistantOpen, expandStage]);
@@ -2527,7 +2580,7 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                 <button
                   type="button"
                   onClick={() => {
-                    if (isPdfProject || isDocxProject) loadCloudBinary();
+                    if (isPdfProject || isDocxProject) void loadCloudBinary(true);
                   }}
                   title="Recharger l’aperçu"
                   className={`p-1.5 rounded-full border transition-colors ${
@@ -2578,6 +2631,9 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                 <CreativeDocumentWorkspace
                   projectId={activeProject.id}
                   theme={workspaceTheme}
+                  cloudStatus={cloudSyncState}
+                  isExpanded={expandStage >= 2}
+                  onToggleExpand={handleCycleExpandStage}
                   hideNavigation={hideInternalNavigation}
                   versionBar={versionStrip}
                   canUndo={canUndoCreative}
@@ -2762,26 +2818,42 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                       >
                         {!isViewingOriginal && insertedPages.length > 0 && (
                           <div className="max-w-[680px] mx-auto mb-5 space-y-2">
-                            <p className="text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
+                            <p
+                              className={`text-[11px] font-semibold uppercase tracking-wider ${
+                                isLight ? 'text-blue-700' : 'text-cyan-400'
+                              }`}
+                            >
                               Pages ajoutées dans cette version ({insertedPages.length} — incluses dans le PDF téléchargé)
                             </p>
                             {insertedPages.map((np) => (
                               <div
                                 key={np.id}
-                                className="rounded-xl border border-cyan-400/25 bg-[#121926] p-3 text-left flex items-start justify-between gap-3"
+                                className={`rounded-xl border p-3 text-left flex items-start justify-between gap-3 ${
+                                  isLight
+                                    ? 'border-blue-200 bg-white shadow-xs'
+                                    : 'border-cyan-400/25 bg-[#121926]'
+                                }`}
                               >
                                 <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-white">
+                                  <p className={`text-xs font-semibold ${isLight ? 'text-slate-900' : 'text-white'}`}>
                                     {np.isCover ? 'Page de garde : ' : `Après p.${np.insertAfterPage} : `}
                                     {np.title}
                                   </p>
-                                  {np.subtitle && <p className="text-[11px] text-zinc-400 mt-0.5">{np.subtitle}</p>}
-                                  {np.body && <p className="text-[11px] text-zinc-300 line-clamp-2 mt-1">{np.body}</p>}
+                                  {np.subtitle && (
+                                    <p className={`text-[11px] mt-0.5 ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
+                                      {np.subtitle}
+                                    </p>
+                                  )}
+                                  {np.body && (
+                                    <p className={`text-[11px] line-clamp-2 mt-1 ${isLight ? 'text-slate-700' : 'text-zinc-300'}`}>
+                                      {np.body}
+                                    </p>
+                                  )}
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteInsertedPage(np.id)}
-                                  className="p-1 text-zinc-400 hover:text-red-400 shrink-0"
+                                  className="p-1 text-slate-400 hover:text-red-500 shrink-0 cursor-pointer"
                                   title="Supprimer cette page ajoutée"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -2792,23 +2864,39 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                         )}
 
                         {loadingBinary && (
-                          <div className="max-w-[640px] mx-auto rounded-xl border border-white/[0.09] bg-[#121722] shadow-2xl p-10 space-y-5">
-                            <div className="h-4 w-44 rounded animate-pulse mx-auto bg-white/[0.08]" />
-                            <div className="h-28 w-full rounded animate-pulse bg-white/[0.05]" />
-                            <p className="text-center text-xs pt-4 text-zinc-400">
+                          <div
+                            className={`max-w-[640px] mx-auto rounded-xl border p-10 space-y-5 ${
+                              isLight
+                                ? 'border-slate-200 bg-white shadow-md'
+                                : 'border-white/[0.09] bg-[#121722] shadow-2xl'
+                            }`}
+                          >
+                            <div className={`h-4 w-44 rounded animate-pulse mx-auto ${isLight ? 'bg-slate-200' : 'bg-white/[0.08]'}`} />
+                            <div className={`h-28 w-full rounded animate-pulse ${isLight ? 'bg-slate-100' : 'bg-white/[0.05]'}`} />
+                            <p className={`text-center text-xs pt-4 ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
                               Chargement du document PDF fidèle depuis le cloud StudyCloud…
                             </p>
                           </div>
                         )}
 
                         {error && !loadingBinary && (
-                          <div className="max-w-md mx-auto border border-white/[0.11] bg-[#141924] rounded-2xl p-6 text-center space-y-3 shadow-2xl">
-                            <p className="text-sm font-semibold text-red-400">Impossible d’afficher le PDF</p>
-                            <p className="text-xs text-zinc-400">{error}</p>
+                          <div
+                            className={`max-w-md mx-auto border rounded-2xl p-6 text-center space-y-3 ${
+                              isLight
+                                ? 'border-red-200 bg-white shadow-md'
+                                : 'border-white/[0.11] bg-[#141924] shadow-2xl'
+                            }`}
+                          >
+                            <p className={`text-sm font-semibold ${isLight ? 'text-red-600' : 'text-red-400'}`}>
+                              Impossible d’afficher le PDF
+                            </p>
+                            <p className={`text-xs ${isLight ? 'text-slate-600' : 'text-zinc-400'}`}>{error}</p>
                             <button
                               type="button"
-                              onClick={loadCloudBinary}
-                              className="px-4 py-2 text-xs font-semibold rounded-xl bg-white text-[#0B0E14]"
+                              onClick={() => void loadCloudBinary(true)}
+                              className={`px-4 py-2 text-xs font-semibold rounded-xl cursor-pointer ${
+                                isLight ? 'bg-blue-600 text-white hover:bg-blue-700' : 'bg-white text-[#0B0E14]'
+                              }`}
                             >
                               Réessayer
                             </button>
@@ -2817,17 +2905,17 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
 
                         {!loadingBinary && !error && pdfDoc && viewMode === 'single' && (
                           <div className="flex flex-col items-center">
-                            <div className="mb-3 text-xs font-mono tabular-nums text-zinc-400">
+                            <div className={`mb-3 text-xs font-mono tabular-nums ${isLight ? 'text-slate-600' : 'text-zinc-400'}`}>
                               Page PDF {currentPage} / {totalPages}
                               {!isViewingOriginal && activeFaithfulData.overlays.filter((o) => o.page === currentPage).length > 0 && (
-                                <span className="ml-2 text-cyan-300">
+                                <span className={`ml-2 font-semibold ${isLight ? 'text-blue-700' : 'text-cyan-300'}`}>
                                   · {activeFaithfulData.overlays.filter((o) => o.page === currentPage).length} modif(s) sur cette page
                                 </span>
                               )}
                             </div>
                             <div className={`${pdfPaperShadowClass} rounded-xs overflow-visible`}>
                               <PdfInteractivePageCanvas
-                                key={`${activeProject.id}-${activeCustomVersion?.id || 'orig'}-single-${Math.min(currentPage, pdfDoc.numPages)}`}
+                                key={`${activeProject.id}-single-${Math.min(currentPage, pdfDoc.numPages)}`}
                                 pdfDoc={pdfDoc}
                                 pageNumber={Math.min(currentPage, pdfDoc.numPages)}
                                 sectionTitle={getSectionTitleForPdfPage(Math.min(currentPage, pdfDoc.numPages))}
@@ -2850,7 +2938,11 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                                 type="button"
                                 onClick={() => goToPage(currentPage - 1)}
                                 disabled={currentPage <= 1}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border rounded-xl disabled:opacity-35 bg-[#151B27] border-white/[0.11] text-zinc-100"
+                                className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border rounded-xl disabled:opacity-35 cursor-pointer transition ${
+                                  isLight
+                                    ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800 shadow-2xs'
+                                    : 'bg-[#151B27] border-white/[0.11] text-zinc-100'
+                                }`}
                               >
                                 <ChevronLeft className="w-3.5 h-3.5" />
                                 <span>Page précédente</span>
@@ -2859,7 +2951,11 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                                 type="button"
                                 onClick={() => goToPage(currentPage + 1)}
                                 disabled={currentPage >= totalPages}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border rounded-xl disabled:opacity-35 bg-[#151B27] border-white/[0.11] text-zinc-100"
+                                className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border rounded-xl disabled:opacity-35 cursor-pointer transition ${
+                                  isLight
+                                    ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800 shadow-2xs'
+                                    : 'bg-[#151B27] border-white/[0.11] text-zinc-100'
+                                }`}
                               >
                                 <span>Page suivante</span>
                                 <ChevronRight className="w-3.5 h-3.5" />
@@ -2872,14 +2968,14 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                           <div className="flex flex-col items-center gap-7">
                             {pageNumbers.map((pageNum) => (
                               <div
-                                key={`${activeProject.id}-${activeCustomVersion?.id || 'orig'}-${pageNum}`}
+                                key={`${activeProject.id}-cont-${pageNum}`}
                                 ref={(el) => {
                                   if (el) pageElementsRef.current.set(pageNum, el);
                                   else pageElementsRef.current.delete(pageNum);
                                 }}
                                 className="flex flex-col items-center scroll-mt-4"
                               >
-                                <div className="mb-2 text-[11px] font-mono tabular-nums text-zinc-400">
+                                <div className={`mb-2 text-[11px] font-mono tabular-nums ${isLight ? 'text-slate-600' : 'text-zinc-400'}`}>
                                   Page PDF {pageNum}
                                 </div>
                                 <div className={`${pdfPaperShadowClass} rounded-xs overflow-visible`}>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 
@@ -23,7 +23,7 @@ interface PdfPageCanvasProps {
   onPageDimensions?: (dims: { width: number; height: number }) => void;
 }
 
-export function PdfPageCanvas({
+function PdfPageCanvasImpl({
   pdfDoc,
   pageNumber,
   sectionTitle,
@@ -36,6 +36,12 @@ export function PdfPageCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
+  const onVisibleRef = useRef(onVisible);
+  const onPageDimensionsRef = useRef(onPageDimensions);
+  const lastRenderedKeyRef = useRef<string>('');
+
+  onVisibleRef.current = onVisible;
+  onPageDimensionsRef.current = onPageDimensions;
 
   const [shouldRender, setShouldRender] = useState(!lazy);
   const [rendered, setRendered] = useState(false);
@@ -64,12 +70,12 @@ export function PdfPageCanvas({
     }
 
     let activeObserver: IntersectionObserver | null = null;
-    if (onVisible) {
+    if (onVisibleRef.current) {
       activeObserver = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
             if (entry.isIntersecting && entry.intersectionRatio >= 0.45) {
-              onVisible(pageNumber);
+              onVisibleRef.current?.(pageNumber);
             }
           }
         },
@@ -82,12 +88,13 @@ export function PdfPageCanvas({
       loadObserver.disconnect();
       activeObserver?.disconnect();
     };
-  }, [lazy, onVisible, pageNumber]);
+  }, [lazy, pageNumber]);
 
   useEffect(() => {
     if (!shouldRender) return;
     if (pdfDoc.loadingTask.destroyed || pageNumber < 1 || pageNumber > pdfDoc.numPages) return;
 
+    const renderKey = `${pageNumber}@${scale.toFixed(3)}`;
     let cancelled = false;
 
     const renderPage = async () => {
@@ -97,35 +104,32 @@ export function PdfPageCanvas({
 
         const baseViewport = page.getViewport({ scale: 1 });
         setPageRatio(baseViewport.height / baseViewport.width);
-        onPageDimensions?.({ width: baseViewport.width, height: baseViewport.height });
+        onPageDimensionsRef.current?.({ width: baseViewport.width, height: baseViewport.height });
 
         const viewport = page.getViewport({ scale });
         const canvas = canvasRef.current;
         if (!canvas || cancelled || pdfDoc.loadingTask.destroyed) return;
 
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const context = canvas.getContext('2d');
-        if (!context) return;
+        const cssWidth = Math.floor(viewport.width);
+        const cssHeight = Math.floor(viewport.height);
 
-        // Cancel any previous render still running on this canvas
+        // Rendu offscreen pour éviter tout flash blanc lors d'un changement de zoom
+        const bufferCanvas = document.createElement('canvas');
+        bufferCanvas.width = Math.floor(viewport.width * dpr);
+        bufferCanvas.height = Math.floor(viewport.height * dpr);
+        const bufferCtx = bufferCanvas.getContext('2d');
+        if (!bufferCtx) return;
+
         if (renderTaskRef.current) {
           try {
             renderTaskRef.current.cancel();
-          } catch {
-            // Ignore cancel errors
-          }
+          } catch {}
           renderTaskRef.current = null;
         }
 
-        const cssWidth = Math.floor(viewport.width);
-        const cssHeight = Math.floor(viewport.height);
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${cssWidth}px`;
-        canvas.style.height = `${cssHeight}px`;
-
         const renderTask = page.render({
-          canvasContext: context,
+          canvasContext: bufferCtx,
           viewport,
           transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
         });
@@ -133,12 +137,23 @@ export function PdfPageCanvas({
         renderTaskRef.current = renderTask;
         await renderTask.promise;
 
-        if (!cancelled && !pdfDoc.loadingTask.destroyed) {
-          setViewportDims({ width: cssWidth, height: cssHeight });
-          setRendered(true);
+        if (cancelled || pdfDoc.loadingTask.destroyed) return;
+
+        // Copier instantanément le rendu terminé vers le canvas visible (0 clignotement)
+        canvas.width = bufferCanvas.width;
+        canvas.height = bufferCanvas.height;
+        canvas.style.width = `${cssWidth}px`;
+        canvas.style.height = `${cssHeight}px`;
+        const visCtx = canvas.getContext('2d');
+        if (visCtx) {
+          visCtx.drawImage(bufferCanvas, 0, 0);
         }
 
-        // Build aligned transparent text layer so users can highlight passages directly on PDF pages
+        lastRenderedKeyRef.current = renderKey;
+        setViewportDims({ width: cssWidth, height: cssHeight });
+        setRendered(true);
+
+        // Build aligned transparent text layer so users can highlight & click text directly
         try {
           const textContent = await page.getTextContent();
           if (cancelled || pdfDoc.loadingTask.destroyed) return;
@@ -184,22 +199,23 @@ export function PdfPageCanvas({
       }
     };
 
-    setRendered(false);
-    setTextSpans([]);
-    renderPage();
+    // Ne jamais vider l'image existante si c'est juste un changement de zoom sur la même page
+    if (!lastRenderedKeyRef.current.startsWith(`${pageNumber}@`)) {
+      setRendered(false);
+      setTextSpans([]);
+    }
+    void renderPage();
 
     return () => {
       cancelled = true;
       if (renderTaskRef.current) {
         try {
           renderTaskRef.current.cancel();
-        } catch {
-          // Ignore cancel errors
-        }
+        } catch {}
         renderTaskRef.current = null;
       }
     };
-  }, [pdfDoc, pageNumber, scale, shouldRender, onPageDimensions]);
+  }, [pdfDoc, pageNumber, scale, shouldRender]);
 
   const estimatedWidth = Math.floor(595 * scale);
   const estimatedHeight = Math.floor(estimatedWidth * pageRatio);
@@ -260,3 +276,5 @@ export function PdfPageCanvas({
     </div>
   );
 }
+
+export const PdfPageCanvas = memo(PdfPageCanvasImpl);

@@ -353,6 +353,23 @@ export function PdfInteractivePageCanvas({
                     setEditingId(null);
                     if (ov.kind === 'text_box' && !(ov.text || '').trim()) {
                       onDeleteOverlay(ov.id);
+                      return;
+                    }
+                    // Si l'utilisateur a cliqué sur une ligne PDF sans la modifier ni la formater,
+                    // retirer le calque inutile pour préserver le rendu vectoriel net d'origine
+                    if (
+                      ov.kind === 'replace_text' &&
+                      ov.createdBy === 'user' &&
+                      ov.findText &&
+                      (ov.text || '').trim() === ov.findText.trim() &&
+                      !ov.bold &&
+                      !ov.italic &&
+                      !ov.underline &&
+                      !ov.strikethrough &&
+                      (!ov.color || ov.color === '#0F172A') &&
+                      (!ov.bgColor || ov.bgColor === '#FFFFFF')
+                    ) {
+                      onDeleteOverlay(ov.id);
                     }
                   }}
                   placeholder="Écrivez ici…"

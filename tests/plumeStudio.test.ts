@@ -1279,4 +1279,60 @@ test('Plume Studio — Suite E2E complète (D1, R2, Isolation, Quotas, Facturati
       'Workflow CI/CD LOT 2 requis'
     );
   });
+
+  await t.test('18. Anti-rechargement & stabilité UI : 0 reload PDF/Word à l’édition, 0 reset chat, rendu live chirurgical', async () => {
+    const appSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'plumestudio', 'PlumeStudioApp.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      appSrc.includes('loadedBinaryKeyRef') && appSrc.includes('[binaryProjectId, binaryKind]'),
+      'loadCloudBinary ne doit dépendre que de [binaryProjectId, binaryKind], jamais de activeProject entier'
+    );
+    assert.ok(
+      !appSrc.includes('[activeProject, isPdfProject, isDocxProject]'),
+      'activeProject ne doit plus figurer dans les dépendances de loadCloudBinary'
+    );
+    assert.ok(
+      !appSrc.includes('${activeCustomVersion?.id || \'orig\'}-single-') &&
+        !appSrc.includes('${activeCustomVersion?.id || \'orig\'}-${pageNum}'),
+      'Les clés React des pages PDF ne doivent pas contenir activeCustomVersion?.id (zéro remontage au changement de version)'
+    );
+
+    const pdfCanvasSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'plumestudio', 'components', 'PdfPageCanvas.tsx'),
+      'utf8'
+    );
+    assert.ok(pdfCanvasSrc.includes('export const PdfPageCanvas = memo('), 'PdfPageCanvas doit être mémoïsé');
+    assert.ok(pdfCanvasSrc.includes('bufferCanvas'), 'PdfPageCanvas doit utiliser un canvas offscreen anti-flash');
+    assert.ok(
+      pdfCanvasSrc.includes('[pdfDoc, pageNumber, scale, shouldRender]'),
+      'Le rendu canvas ne doit pas dépendre des callbacks onPageDimensions/onVisible'
+    );
+
+    const wordWsSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'plumestudio', 'components', 'WordFaithfulWorkspace.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      wordWsSrc.includes('skipNextRenderSigRef') && wordWsSrc.includes('replaceChildren'),
+      'WordFaithfulWorkspace doit faire un swap offscreen et ne pas recharger le DOM après sauvegarde locale'
+    );
+    assert.ok(!wordWsSrc.includes("containerRef.current.innerHTML = ''"), 'Ne plus vider brutalement le DOM Word');
+
+    const chatSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'plumestudio', 'components', 'AssistantPanel.tsx'),
+      'utf8'
+    );
+    assert.ok(!chatSrc.includes('}, [documentId, mode]);'), 'Le chat IA ne doit pas se vider quand le mode de vue change');
+
+    const creativeWsSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'plumestudio', 'components', 'CreativeDocumentWorkspace.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      creativeWsSrc.includes('highlightRows') && creativeWsSrc.includes('block.widthCm'),
+      'L’aperçu créatif doit refléter en direct highlightRows et widthCm'
+    );
+  });
 });

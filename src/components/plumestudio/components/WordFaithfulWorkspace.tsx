@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderAsync } from 'docx-preview';
 import { Check, Loader2, RotateCcw, Save, Trash2 } from 'lucide-react';
 import type { FaithfulVersionPayload, StudioAsset, WorkspaceTheme } from '../types/studio';
@@ -41,8 +41,19 @@ export function WordFaithfulWorkspace({
   onExtractedTextChange,
 }: WordFaithfulWorkspaceProps) {
   const isLight = theme === 'light';
+  const scrollWrapRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const onExtractedTextChangeRef = useRef(onExtractedTextChange);
+  onExtractedTextChangeRef.current = onExtractedTextChange;
+
+  // Empêche le re-rendu brutal du DOM après une sauvegarde manuelle (le DOM contient déjà les saisies !)
+  const skipNextRenderSigRef = useRef<string | null>(null);
+  const lastRenderedSigRef = useRef<string>('');
+  const lastOriginalBytesRef = useRef<Uint8Array | null>(null);
+  const hasRenderedOnceRef = useRef(false);
+  const renderSeqRef = useRef(0);
+
   const [rendering, setRendering] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(100);
@@ -62,58 +73,114 @@ export function WordFaithfulWorkspace({
     align: 'left',
   });
 
-  const wordPatches = faithfulData.wordPatches || [];
-  const directEdits = faithfulData.directParagraphEdits || {};
-  const imageInserts = wordPatches.filter((p) => p.kind === 'insert_image' && p.imageUrl);
+  const wordPatches = useMemo(() => faithfulData.wordPatches || [], [faithfulData.wordPatches]);
+  const directEdits = useMemo(
+    () => faithfulData.directParagraphEdits || {},
+    [faithfulData.directParagraphEdits]
+  );
+  const imageInserts = useMemo(
+    () => wordPatches.filter((p) => p.kind === 'insert_image' && p.imageUrl),
+    [wordPatches]
+  );
 
-  const renderFaithfulWord = useCallback(async () => {
-    if (!containerRef.current || !originalBytes) return;
-    setRendering(true);
-    setRenderError(null);
-    try {
-      const effectiveBytes = editable
-        ? await applyWordPatchesToDocxBytes(originalBytes, wordPatches, directEdits)
-        : originalBytes;
+  // Empreinte stable du contenu effectif à dessiner (ignore les re-renders parent sans changement réel)
+  const contentRenderSig = useMemo(() => {
+    if (!editable) return 'ORIGINAL';
+    const textPatches = wordPatches.filter((p) => p.kind !== 'insert_image');
+    return `EDIT::${JSON.stringify(textPatches)}::${JSON.stringify(directEdits)}`;
+  }, [editable, wordPatches, directEdits]);
 
-      containerRef.current.innerHTML = '';
-      const ab = effectiveBytes.buffer.slice(
-        effectiveBytes.byteOffset,
-        effectiveBytes.byteOffset + effectiveBytes.byteLength
-      ) as ArrayBuffer;
+  const renderFaithfulWord = useCallback(
+    async (force = false) => {
+      if (!containerRef.current || !originalBytes) return;
 
-      await renderAsync(ab, containerRef.current, undefined, {
-        className: 'plume-docx',
-        inWrapper: true,
-        ignoreWidth: false,
-        ignoreHeight: false,
-        breakPages: true,
-        renderHeaders: true,
-        renderFooters: true,
-        renderAltChunks: false,
-        experimental: false,
-      });
-
-      const wrapper = containerRef.current.querySelector('.plume-docx-wrapper') as HTMLElement | null;
-      if (wrapper) {
-        wrapper.style.background = 'transparent';
-        wrapper.style.padding = '16px';
-        wrapper.setAttribute('contenteditable', editable ? 'true' : 'false');
-        wrapper.style.outline = 'none';
+      const sameBytes = lastOriginalBytesRef.current === originalBytes;
+      if (!force && sameBytes && lastRenderedSigRef.current === contentRenderSig) {
+        // Mettre simplement à jour contenteditable sans toucher au DOM
+        const existingWrapper = containerRef.current.querySelector('.plume-docx-wrapper') as HTMLElement | null;
+        if (existingWrapper) {
+          existingWrapper.setAttribute('contenteditable', editable ? 'true' : 'false');
+        }
+        return;
       }
 
-      if (onExtractedTextChange) {
-        onExtractedTextChange((containerRef.current.innerText || '').trim().slice(0, 24000));
+      if (!force && sameBytes && skipNextRenderSigRef.current === contentRenderSig) {
+        skipNextRenderSigRef.current = null;
+        lastRenderedSigRef.current = contentRenderSig;
+        return;
       }
-      setIsDirty(false);
-    } catch (err: any) {
-      setRenderError(err?.message || 'Impossible de formater ce document Word (.docx).');
-    } finally {
-      setRendering(false);
-    }
-  }, [originalBytes, editable, wordPatches, directEdits, onExtractedTextChange]);
+
+      const seq = ++renderSeqRef.current;
+      // N'afficher le spinner pleine page que lors du tout premier chargement, jamais pendant une édition !
+      if (!hasRenderedOnceRef.current || !sameBytes) {
+        setRendering(true);
+      }
+      setRenderError(null);
+
+      try {
+        const effectiveBytes = editable
+          ? await applyWordPatchesToDocxBytes(originalBytes, wordPatches, directEdits)
+          : originalBytes;
+
+        if (seq !== renderSeqRef.current || !containerRef.current) return;
+
+        // Rendu offscreen puis swap atomique en préservant scrollTop (ZÉRO flash blanc !)
+        const offscreen = document.createElement('div');
+        const ab = effectiveBytes.buffer.slice(
+          effectiveBytes.byteOffset,
+          effectiveBytes.byteOffset + effectiveBytes.byteLength
+        ) as ArrayBuffer;
+
+        await renderAsync(ab, offscreen, undefined, {
+          className: 'plume-docx',
+          inWrapper: true,
+          ignoreWidth: false,
+          ignoreHeight: false,
+          breakPages: true,
+          renderHeaders: true,
+          renderFooters: true,
+          renderAltChunks: false,
+          experimental: false,
+        });
+
+        if (seq !== renderSeqRef.current || !containerRef.current) return;
+
+        const prevScrollTop = scrollWrapRef.current?.scrollTop ?? 0;
+        containerRef.current.replaceChildren(...Array.from(offscreen.childNodes));
+
+        const wrapper = containerRef.current.querySelector('.plume-docx-wrapper') as HTMLElement | null;
+        if (wrapper) {
+          wrapper.style.background = 'transparent';
+          wrapper.style.padding = '16px';
+          wrapper.setAttribute('contenteditable', editable ? 'true' : 'false');
+          wrapper.style.outline = 'none';
+        }
+
+        if (scrollWrapRef.current && sameBytes) {
+          scrollWrapRef.current.scrollTop = prevScrollTop;
+        }
+
+        lastOriginalBytesRef.current = originalBytes;
+        lastRenderedSigRef.current = contentRenderSig;
+        hasRenderedOnceRef.current = true;
+
+        onExtractedTextChangeRef.current?.((containerRef.current.innerText || '').trim().slice(0, 24000));
+        setIsDirty(false);
+      } catch (err: any) {
+        if (seq === renderSeqRef.current) {
+          setRenderError(err?.message || 'Impossible de formater ce document Word (.docx).');
+        }
+      } finally {
+        if (seq === renderSeqRef.current) {
+          setRendering(false);
+        }
+      }
+    },
+    [originalBytes, editable, wordPatches, directEdits, contentRenderSig]
+  );
 
   useEffect(() => {
-    void renderFaithfulWord();
+    void renderFaithfulWord(false);
   }, [renderFaithfulWord]);
 
   const handleRibbonFormat = (patch: Partial<WordRibbonFormatState>) => {
@@ -160,13 +227,14 @@ export function WordFaithfulWorkspace({
         idx++;
       }
     }
+    const textPatches = wordPatches.filter((p) => p.kind !== 'insert_image');
+    skipNextRenderSigRef.current = `EDIT::${JSON.stringify(textPatches)}::${JSON.stringify(nextMap)}`;
+
     onChangeFaithfulData({
       ...faithfulData,
       directParagraphEdits: nextMap,
     });
-    if (onExtractedTextChange) {
-      onExtractedTextChange((containerRef.current.innerText || '').trim().slice(0, 24000));
-    }
+    onExtractedTextChangeRef.current?.((containerRef.current.innerText || '').trim().slice(0, 24000));
     setIsDirty(false);
     setSavedPulse(true);
     window.setTimeout(() => setSavedPulse(false), 2200);
@@ -185,6 +253,23 @@ export function WordFaithfulWorkspace({
     } finally {
       setDownloading(false);
     }
+  };
+
+  const handleInsertParagraph = () => {
+    if (!editable) return;
+    onChangeFaithfulData({
+      ...faithfulData,
+      wordPatches: [
+        ...wordPatches,
+        {
+          id: `wp_txt_${Date.now()}`,
+          kind: 'append_paragraph',
+          text: 'Nouveau paragraphe ajouté dans le document Word.',
+          createdBy: 'user',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
   };
 
   const handleInsertTable = () => {
@@ -282,6 +367,7 @@ export function WordFaithfulWorkspace({
           } catch {}
         }}
         canInsert={editable}
+        onInsertText={handleInsertParagraph}
         onInsertImage={() => imageInputRef.current?.click()}
         onInsertTable={handleInsertTable}
         zoomPercent={zoom}
@@ -298,7 +384,7 @@ export function WordFaithfulWorkspace({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => void renderFaithfulWord()}
+                onClick={() => void renderFaithfulWord(true)}
                 className="h-7 px-2 flex items-center gap-1 rounded-md border border-red-300 bg-red-50 text-red-700 text-[11px] font-bold cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
@@ -323,8 +409,11 @@ export function WordFaithfulWorkspace({
       />
 
       {/* Zone papier Word haute fidélité */}
-      <div className={`flex-1 overflow-auto px-4 py-6 ${isLight ? 'bg-[#E5E9F0]' : 'dark-scroll bg-[#0A0E17]'}`}>
-        {(loading || rendering) && (
+      <div
+        ref={scrollWrapRef}
+        className={`flex-1 overflow-auto px-4 py-6 ${isLight ? 'bg-[#E5E9F0]' : 'dark-scroll bg-[#0A0E17]'}`}
+      >
+        {(loading || rendering) && !hasRenderedOnceRef.current && (
           <div className="max-w-lg mx-auto py-16 text-center space-y-3">
             <Loader2 className="w-6 h-6 animate-spin text-blue-600 mx-auto" />
             <p className="text-xs text-slate-500">Chargement fidèle du document Word (.docx)…</p>

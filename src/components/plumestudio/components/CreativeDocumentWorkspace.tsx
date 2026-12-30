@@ -55,6 +55,9 @@ import {
 interface CreativeDocumentWorkspaceProps {
   projectId?: string;
   theme?: WorkspaceTheme;
+  cloudStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  isExpanded?: boolean;
+  onToggleExpand?: () => void;
   hideNavigation?: boolean;
   versionBar?: React.ReactNode;
   canUndo?: boolean;
@@ -122,6 +125,9 @@ function slugifyFilename(title: string): string {
 export function CreativeDocumentWorkspace({
   projectId,
   theme = 'dark',
+  cloudStatus = 'saved',
+  isExpanded = false,
+  onToggleExpand,
   hideNavigation = false,
   versionBar,
   canUndo = false,
@@ -918,6 +924,9 @@ export function CreativeDocumentWorkspace({
         title={doc.title}
         editableTitle
         onChangeTitle={(val) => updateMeta({ title: val })}
+        cloudStatus={cloudStatus}
+        isExpanded={isExpanded}
+        onToggleExpand={onToggleExpand}
         versionBar={versionBar}
         canUndo={canUndo}
         canRedo={canRedo}
@@ -1280,7 +1289,18 @@ export function CreativeDocumentWorkspace({
                               )}
 
                               {block.type === 'quote' && (
-                                <div className="rounded-md bg-slate-50 border border-slate-200 px-4 py-3">
+                                <div
+                                  className="rounded-md bg-slate-50 border border-slate-200 border-l-4 px-4 py-3"
+                                  style={{ borderLeftColor: block.accentColor || doc.accentColor }}
+                                >
+                                  {block.title && (
+                                    <p
+                                      className="text-xs font-bold mb-1"
+                                      style={{ color: block.accentColor || doc.accentColor }}
+                                    >
+                                      {block.title}
+                                    </p>
+                                  )}
                                   <RichTextEditable
                                     sectionIndex={sIdx}
                                     blockIndex={bIdx}
@@ -1349,13 +1369,21 @@ export function CreativeDocumentWorkspace({
 
                               {block.type === 'table' && block.table && (
                                 <div className="overflow-x-auto">
-                                  <table className="w-full border-collapse border border-slate-900 text-xs">
+                                  {block.table.title && (
+                                    <p
+                                      className="text-xs font-bold mb-1.5"
+                                      style={{ color: doc.accentColor }}
+                                    >
+                                      {block.table.title}
+                                    </p>
+                                  )}
+                                  <table className="w-full border-collapse border border-slate-300 text-xs">
                                     <thead>
-                                      <tr className="bg-slate-100">
+                                      <tr style={{ backgroundColor: doc.accentColor, color: '#FFFFFF' }}>
                                         {block.table.headers.map((h, hIdx) => (
                                           <th
                                             key={hIdx}
-                                            className="border border-slate-900 px-2.5 py-2 text-left font-bold text-slate-900"
+                                            className="border border-white/25 px-2.5 py-2 text-left font-bold text-white"
                                           >
                                             <input
                                               type="text"
@@ -1367,41 +1395,52 @@ export function CreativeDocumentWorkspace({
                                                   table: { ...block.table!, headers: nextHeaders },
                                                 });
                                               }}
-                                              className="w-full bg-transparent font-bold focus:outline-none"
+                                              className="w-full bg-transparent font-bold text-white focus:outline-none"
                                             />
                                           </th>
                                         ))}
                                       </tr>
                                     </thead>
                                     <tbody>
-                                      {block.table.rows.map((row, rIdx) => (
-                                        <tr key={rIdx}>
-                                          {row.map((cell, cIdx) => (
-                                            <td
-                                              key={cIdx}
-                                              className="border border-slate-800 px-2.5 py-1.5 text-slate-800 font-mono tabular-nums"
-                                            >
-                                              <input
-                                                type="text"
-                                                value={cell}
-                                                onChange={(e) => {
-                                                  const nextRows = block.table!.rows.map((r, ri) =>
-                                                    ri === rIdx
-                                                      ? r.map((c, ci) =>
-                                                          ci === cIdx ? e.target.value : c
-                                                        )
-                                                      : r
-                                                  );
-                                                  updateBlock(sIdx, bIdx, {
-                                                    table: { ...block.table!, rows: nextRows },
-                                                  });
-                                                }}
-                                                className="w-full bg-transparent font-sans focus:outline-none"
-                                              />
-                                            </td>
-                                          ))}
-                                        </tr>
-                                      ))}
+                                      {block.table.rows.map((row, rIdx) => {
+                                        const isHl = block.table!.highlightRows?.includes(rIdx);
+                                        return (
+                                          <tr
+                                            key={rIdx}
+                                            style={
+                                              isHl
+                                                ? { backgroundColor: block.table!.highlightColor || '#FEF08A', fontWeight: 700 }
+                                                : undefined
+                                            }
+                                            className={!isHl && rIdx % 2 === 1 ? 'bg-slate-50' : ''}
+                                          >
+                                            {row.map((cell, cIdx) => (
+                                              <td
+                                                key={cIdx}
+                                                className="border border-slate-300 px-2.5 py-1.5 text-slate-800 font-mono tabular-nums"
+                                              >
+                                                <input
+                                                  type="text"
+                                                  value={cell}
+                                                  onChange={(e) => {
+                                                    const nextRows = block.table!.rows.map((r, ri) =>
+                                                      ri === rIdx
+                                                        ? r.map((c, ci) =>
+                                                            ci === cIdx ? e.target.value : c
+                                                          )
+                                                        : r
+                                                    );
+                                                    updateBlock(sIdx, bIdx, {
+                                                      table: { ...block.table!, rows: nextRows },
+                                                    });
+                                                  }}
+                                                  className={`w-full bg-transparent font-sans focus:outline-none ${isHl ? 'font-bold' : ''}`}
+                                                />
+                                              </td>
+                                            ))}
+                                          </tr>
+                                        );
+                                      })}
                                     </tbody>
                                   </table>
                                   <button
@@ -1423,11 +1462,27 @@ export function CreativeDocumentWorkspace({
                               )}
 
                               {block.type === 'image' && block.imageUrl && (
-                                <div className="py-2 flex flex-col items-center gap-2">
+                                <div
+                                  className={`py-2 flex flex-col gap-2 ${
+                                    block.align === 'left'
+                                      ? 'items-start'
+                                      : block.align === 'right'
+                                        ? 'items-end'
+                                        : 'items-center'
+                                  }`}
+                                >
                                   <img
                                     src={block.imageUrl}
                                     alt={block.caption || 'Illustration'}
-                                    className="max-h-[280px] w-auto max-w-full rounded border border-slate-200 object-contain"
+                                    style={{
+                                      width: block.widthCm
+                                        ? `${Math.min(100, Math.round((block.widthCm / 17) * 100))}%`
+                                        : undefined,
+                                      maxHeight: block.maxHeightCm
+                                        ? `${Math.round(block.maxHeightCm * 28)}px`
+                                        : '280px',
+                                    }}
+                                    className="w-auto max-w-full rounded border border-slate-200 object-contain"
                                   />
                                   <input
                                     type="text"

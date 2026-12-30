@@ -397,7 +397,7 @@ export function AssistantPanel({
     return () => {
       active = false;
     };
-  }, [documentId, mode]);
+  }, [documentId]);
 
   useEffect(() => {
     const el = scrollRef.current;
