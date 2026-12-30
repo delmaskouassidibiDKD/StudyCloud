@@ -8,6 +8,7 @@ import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh'
 import type {
   CreativeDocument,
   PlumeAiProposedAction,
+  PlumeServerRenderResult,
   StudioAsset,
   StudioProject,
 } from '../components/plumestudio/types/studio';
@@ -151,6 +152,27 @@ export const plumeStudioApi = {
       method: 'PUT',
       body: { notes },
     }),
+
+  extractProjectMedia: (projectId: string) =>
+    jsonFetch<{ extractedCount: number; assets: StudioAsset[] }>(
+      `/api/plume/projects/${encodeURIComponent(projectId)}/extract-media`,
+      { method: 'POST', body: {} }
+    ),
+
+  renderProject: (
+    projectId: string,
+    payload: {
+      format?: 'both' | 'pdf' | 'docx';
+      document?: CreativeDocument;
+      runVisionQa?: boolean;
+      modelId?: string;
+      powerLevel?: string;
+    } = {}
+  ) =>
+    jsonFetch<PlumeServerRenderResult>(
+      `/api/plume/projects/${encodeURIComponent(projectId)}/render`,
+      { method: 'POST', body: payload }
+    ),
 
   // ---- 5 ACTIONS IA SDK STUDYCLOUD ----
   generateDoc: (payload: {

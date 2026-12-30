@@ -973,7 +973,13 @@ export async function exportCreativeToDocx(doc: CreativeDocument): Promise<Uint8
   const mediaEntries: Array<{ name: string; data: Uint8Array; rId: string }> = [];
   let imgCounter = 0;
 
-  const embedImageParagraph = async (dataUrl: string, caption?: string): Promise<string> => {
+  const contentWidthTwips = doc.orientation === 'landscape' ? 14570 : 9638;
+
+  const embedImageParagraph = async (
+    dataUrl: string,
+    caption?: string,
+    opts?: { widthCm?: number; maxHeightCm?: number; align?: 'left' | 'center' | 'right' }
+  ): Promise<string> => {
     const raster = await rasterizeDataUrlToPngBytes(dataUrl, 1100);
     if (!raster) return '';
     imgCounter += 1;
@@ -982,29 +988,38 @@ export async function exportCreativeToDocx(doc: CreativeDocument): Promise<Uint8
     mediaEntries.push({ name: mediaPath, data: raster.bytes, rId });
 
     const maxWidthEmu = doc.orientation === 'landscape' ? 6_200_000 : 5_400_000;
-    const maxHeightEmu = 3_600_000;
+    const requestedWidthEmu =
+      typeof opts?.widthCm === 'number' && Number.isFinite(opts.widthCm)
+        ? Math.max(1_260_000, Math.min(maxWidthEmu, Math.round(opts.widthCm * 360_000)))
+        : maxWidthEmu;
+    const maxHeightEmu =
+      typeof opts?.maxHeightCm === 'number' && Number.isFinite(opts.maxHeightCm)
+        ? Math.max(1_080_000, Math.min(5_400_000, Math.round(opts.maxHeightCm * 360_000)))
+        : 3_780_000;
     const aspect = raster.width / Math.max(1, raster.height);
-    let cx = maxWidthEmu;
+    let cx = requestedWidthEmu;
     let cy = Math.round(cx / aspect);
     if (cy > maxHeightEmu) {
       cy = maxHeightEmu;
       cx = Math.round(cy * aspect);
     }
 
-    const drawXml = `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="140" w:after="100"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${imgCounter}" name="Image ${imgCounter}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${imgCounter}" name="image${imgCounter}.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rId}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+    const jcVal = opts?.align === 'left' ? 'left' : opts?.align === 'right' ? 'right' : 'center';
+    const drawXml = `<w:p><w:pPr><w:jc w:val="${jcVal}"/>${caption ? '<w:keepNext/>' : ''}<w:keepLines/><w:spacing w:before="80" w:after="60"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${imgCounter}" name="Image ${imgCounter}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${imgCounter}" name="image${imgCounter}.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rId}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
 
     const capXml = caption
-      ? `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="160"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="64748B"/><w:sz w:val="19"/></w:rPr><w:t>${xmlEsc(caption)}</w:t></w:r></w:p>`
+      ? `<w:p><w:pPr><w:jc w:val="${jcVal}"/><w:spacing w:before="40" w:after="60"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="475569"/><w:sz w:val="19"/></w:rPr><w:t xml:space="preserve">${xmlEsc(caption)}</w:t></w:r></w:p>`
       : '';
-    return drawXml + capXml;
+    // Conteneur verrouillé en ligne (tableau sans bordures insécable) — Secret n°3
+    return `<w:tbl><w:tblPr><w:tblW w:w="${contentWidthTwips}" w:type="dxa"/><w:jc w:val="${jcVal}"/><w:tblLayout w:type="fixed"/><w:tblBorders><w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="${contentWidthTwips}"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="${contentWidthTwips}" w:type="dxa"/></w:tcPr>${drawXml}${capXml}</w:tc></w:tr></w:tbl><w:p><w:pPr><w:spacing w:after="100"/></w:pPr></w:p>`;
   };
 
   const bodyParts: string[] = [];
-  const pCentered = (text: string, sizeHalfPt: number, bold = false, color = '0F172A', italic = false, after = 140) =>
-    `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="${after}"/></w:pPr><w:r><w:rPr>${bold ? '<w:b/>' : ''}${italic ? '<w:i/>' : ''}<w:color w:val="${color}"/><w:sz w:val="${sizeHalfPt}"/></w:rPr><w:t xml:space="preserve">${xmlEsc(text)}</w:t></w:r></w:p>`;
+  const pCentered = (text: string, sizeHalfPt: number, bold = false, color = '0F172A', italic = false, after = 140, keepNext = false) =>
+    `<w:p><w:pPr>${keepNext ? '<w:keepNext/><w:keepLines/>' : ''}<w:jc w:val="center"/><w:spacing w:after="${after}"/></w:pPr><w:r><w:rPr>${bold ? '<w:b/>' : ''}${italic ? '<w:i/>' : ''}<w:color w:val="${color}"/><w:sz w:val="${sizeHalfPt}"/></w:rPr><w:t xml:space="preserve">${xmlEsc(text)}</w:t></w:r></w:p>`;
 
-  const pNormal = (text: string, sizeHalfPt = 22, bold = false, color = '111827', italic = false, before = 0, after = 120, pageBreakBefore = false) =>
-    `<w:p><w:pPr>${pageBreakBefore ? '<w:pageBreakBefore/>' : ''}<w:spacing w:before="${before}" w:after="${after}" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr>${bold ? '<w:b/>' : ''}${italic ? '<w:i/>' : ''}<w:color w:val="${color}"/><w:sz w:val="${sizeHalfPt}"/></w:rPr><w:t xml:space="preserve">${xmlEsc(text)}</w:t></w:r></w:p>`;
+  const pNormal = (text: string, sizeHalfPt = 22, bold = false, color = '111827', italic = false, before = 0, after = 120, pageBreakBefore = false, keepNext = false) =>
+    `<w:p><w:pPr>${pageBreakBefore ? '<w:pageBreakBefore/>' : ''}${keepNext ? '<w:keepNext/><w:keepLines/>' : ''}<w:spacing w:before="${before}" w:after="${after}" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr>${bold ? '<w:b/>' : ''}${italic ? '<w:i/>' : ''}<w:color w:val="${color}"/><w:sz w:val="${sizeHalfPt}"/></w:rPr><w:t xml:space="preserve">${xmlEsc(text)}</w:t></w:r></w:p>`;
 
   const pRichRuns = (
     runs: TextRun[],
@@ -1014,7 +1029,8 @@ export async function exportCreativeToDocx(doc: CreativeDocument): Promise<Uint8
     defaultItalic = false,
     before = 0,
     after = 120,
-    align?: BlockTextStyle['align']
+    align?: BlockTextStyle['align'],
+    keepNext = false
   ) => {
     const jc =
       align === 'center'
@@ -1040,7 +1056,7 @@ export async function exportCreativeToDocx(doc: CreativeDocument): Promise<Uint8
         return `<w:r><w:rPr>${isBold ? '<w:b/>' : ''}${isItalic ? '<w:i/>' : ''}${isUnderline ? '<w:u w:val="single"/>' : ''}<w:color w:val="${col}"/>${shd}<w:sz w:val="${sizeHalfPt}"/></w:rPr>${inner}</w:r>`;
       })
       .join('');
-    return `<w:p><w:pPr>${jc}<w:spacing w:before="${before}" w:after="${after}" w:line="276" w:lineRule="auto"/></w:pPr>${runXml}</w:p>`;
+    return `<w:p><w:pPr>${keepNext ? '<w:keepNext/><w:keepLines/>' : ''}${jc}<w:spacing w:before="${before}" w:after="${after}" w:line="276" w:lineRule="auto"/></w:pPr>${runXml}</w:p>`;
   };
 
   if (doc.showCover && doc.category !== 'certificat') {
@@ -1077,9 +1093,9 @@ export async function exportCreativeToDocx(doc: CreativeDocument): Promise<Uint8
       sIdx > 0 && (doc.category === 'ebook' || doc.category === 'fiction' || doc.category === 'rapport');
 
     if (doc.category !== 'certificat') {
-      bodyParts.push(pNormal(sec.title, 32, true, accentHex, false, 160, 80, breakBefore));
+      bodyParts.push(pNormal(sec.title, 32, true, accentHex, false, 160, 80, breakBefore, true));
       if (sec.subtitle) {
-        bodyParts.push(pNormal(sec.subtitle, 21, false, '64748B', true, 0, 120));
+        bodyParts.push(pNormal(sec.subtitle, 21, false, '64748B', true, 0, 120, false, true));
       }
     }
 
@@ -1096,7 +1112,8 @@ export async function exportCreativeToDocx(doc: CreativeDocument): Promise<Uint8
             Boolean(blk.style?.italic),
             doc.category === 'certificat' ? 0 : 140,
             doc.category === 'certificat' ? 160 : 80,
-            doc.category === 'certificat' ? 'center' : blk.style?.align
+            doc.category === 'certificat' ? 'center' : blk.style?.align,
+            true
           )
         );
       } else if (blk.type === 'paragraph' && blk.text) {
@@ -1143,27 +1160,47 @@ export async function exportCreativeToDocx(doc: CreativeDocument): Promise<Uint8
         );
       } else if (blk.type === 'dialogue') {
         const head = `${(blk.speaker || 'PERSONNAGE').toUpperCase()}${blk.stageDirection ? ` (${blk.stageDirection})` : ''}`;
-        bodyParts.push(pNormal(head, 21, true, accentHex, false, 120, 40));
+        bodyParts.push(pNormal(head, 21, true, accentHex, false, 120, 40, false, true));
         if (blk.text) {
           const runs = resolveBlockRuns(blk.text, blk.runs);
           const col = blk.style?.color ? blk.style.color.replace('#', '') : '111827';
           bodyParts.push(pRichRuns(runs, 22, false, col, false, 0, 120, blk.style?.align));
         }
       } else if (blk.type === 'table' && blk.table && blk.table.headers.length > 0) {
-        const { headers, rows } = blk.table;
-        const makeRow = (cells: string[], isHeader: boolean) =>
-          `<w:tr>${cells
-            .map(
-              (c) =>
-                `<w:tc><w:tcPr>${isHeader ? '<w:shd w:val="clear" w:color="auto" w:fill="E2E8F0"/>' : ''}<w:tcMar><w:top w:w="90" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:rPr>${isHeader ? '<w:b/>' : ''}<w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">${xmlEsc(c || '')}</w:t></w:r></w:p></w:tc>`
-            )
-            .join('')}</w:tr>`;
+        const { headers, rows, highlightRows, highlightColor, title } = blk.table;
+        const colCount = headers.length;
+        const baseW = Math.floor(contentWidthTwips / colCount);
+        const colWidths = Array.from({ length: colCount }, (_, i) =>
+          i === colCount - 1 ? contentWidthTwips - baseW * (colCount - 1) : baseW
+        );
+        const hlSet = new Set(Array.isArray(highlightRows) ? highlightRows : []);
+        const hlHex = (highlightColor || '#FEF08A').replace('#', '').toUpperCase();
+        if (title) {
+          bodyParts.push(pNormal(title, 22, true, accentHex, false, 120, 60, false, true));
+        }
+        const makeRow = (cells: string[], isHeader: boolean, rowIdx = -1) => {
+          const isHl = !isHeader && hlSet.has(rowIdx);
+          const fill = isHeader ? accentHex : isHl ? hlHex : rowIdx % 2 === 1 ? 'F8FAFC' : 'FFFFFF';
+          const textColor = isHeader ? 'FFFFFF' : '111827';
+          const trPr = isHeader ? '<w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>' : '<w:trPr><w:cantSplit/></w:trPr>';
+          return `<w:tr>${trPr}${Array.from({ length: colCount }, (_, cIdx) => {
+            const c = cells[cIdx] || '';
+            return `<w:tc><w:tcPr><w:tcW w:w="${colWidths[cIdx]}" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="${fill}"/><w:tcMar><w:top w:w="90" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:rPr>${isHeader || isHl ? '<w:b/>' : ''}<w:color w:val="${textColor}"/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">${xmlEsc(c)}</w:t></w:r></w:p></w:tc>`;
+          }).join('')}</w:tr>`;
+        };
 
-        const tblXml = `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="6" w:color="111827"/><w:left w:val="single" w:sz="6" w:color="111827"/><w:bottom w:val="single" w:sz="6" w:color="111827"/><w:right w:val="single" w:sz="6" w:color="111827"/><w:insideH w:val="single" w:sz="4" w:color="334155"/><w:insideV w:val="single" w:sz="4" w:color="334155"/></w:tblBorders></w:tblPr>${makeRow(headers, true)}${rows.map((r) => makeRow(r, false)).join('')}</w:tbl>`;
+        const tblGrid = `<w:tblGrid>${colWidths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
+        const tblXml = `<w:tbl><w:tblPr><w:tblW w:w="${contentWidthTwips}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders><w:top w:val="single" w:sz="8" w:color="${accentHex}"/><w:left w:val="single" w:sz="4" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="8" w:color="${accentHex}"/><w:right w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:color="CBD5E1"/></w:tblBorders></w:tblPr>${tblGrid}${makeRow(headers, true)}${rows.map((r, rIdx) => makeRow(r, false, rIdx)).join('')}</w:tbl>`;
         bodyParts.push(tblXml);
         bodyParts.push('<w:p><w:pPr><w:spacing w:after="100"/></w:pPr></w:p>');
       } else if (blk.type === 'image' && blk.imageUrl) {
-        bodyParts.push(await embedImageParagraph(blk.imageUrl, blk.caption));
+        bodyParts.push(
+          await embedImageParagraph(blk.imageUrl, blk.caption, {
+            widthCm: blk.widthCm,
+            maxHeightCm: blk.maxHeightCm,
+            align: blk.align,
+          })
+        );
       } else if (blk.type === 'signature' && blk.signature) {
         const sig = blk.signature;
         if (sig.placeAndDate) {

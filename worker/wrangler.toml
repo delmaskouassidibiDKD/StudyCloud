@@ -87,3 +87,10 @@ binding = "AI"
 binding = "WORKSHOP_BACKEND"
 service = "workshop-backend"
 
+# ==============================================================================
+# Liaison Cloudflare Browser Rendering (Chromium Headless PDF + QA Visuel Plume)
+# ==============================================================================
+[browser]
+binding = "BROWSER"
+
+

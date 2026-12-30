@@ -27,9 +27,11 @@ import type {
   DocBlock,
   DocumentTheme,
   PageOrientation,
+  PlumeServerRenderResult,
   StudioAsset,
   WorkspaceTheme,
 } from '../types/studio';
+import { plumeStudioApi } from '../../../services/plumeStudioApi';
 import {
   exportCreativeToDocx,
   exportCreativeToPdf,
@@ -51,6 +53,7 @@ import {
 } from './RichTextEditable';
 
 interface CreativeDocumentWorkspaceProps {
+  projectId?: string;
   theme?: WorkspaceTheme;
   hideNavigation?: boolean;
   versionBar?: React.ReactNode;
@@ -67,6 +70,8 @@ interface CreativeDocumentWorkspaceProps {
   onUploadAssetFile?: (file: File) => Promise<StudioAsset | null>;
   onApplyAssetToCover: (dataUrl: string) => void;
   onInsertAssetInSection: (sectionIdx: number, dataUrl: string, caption: string) => void;
+  lastServerRender?: PlumeServerRenderResult | null;
+  onServerRenderCompleted?: (res: PlumeServerRenderResult) => void;
 }
 
 type LeftTab = 'sommaire' | 'visuels' | 'style';
@@ -115,6 +120,7 @@ function slugifyFilename(title: string): string {
 }
 
 export function CreativeDocumentWorkspace({
+  projectId,
   theme = 'dark',
   hideNavigation = false,
   versionBar,
@@ -131,6 +137,8 @@ export function CreativeDocumentWorkspace({
   onUploadAssetFile,
   onApplyAssetToCover,
   onInsertAssetInSection,
+  lastServerRender,
+  onServerRenderCompleted,
 }: CreativeDocumentWorkspaceProps) {
   const isLight = theme === 'light';
   const [leftTab, setLeftTab] = useState<LeftTab>('sommaire');
@@ -139,6 +147,8 @@ export function CreativeDocumentWorkspace({
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingWord, setExportingWord] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [localRenderRes, setLocalRenderRes] = useState<PlumeServerRenderResult | null>(null);
+  const activeRenderRes = localRenderRes || lastServerRender || null;
   const [activeTextTarget, setActiveTextTarget] = useState<ActiveTextTarget | null>(null);
   const [ribbonStyle, setRibbonStyle] = useState<WordRibbonFormatState>({
     fontFamily: 'Calibri',
@@ -380,11 +390,41 @@ export function CreativeDocumentWorkspace({
     reader.readAsDataURL(file);
   };
 
+  const triggerDirectUrlDownload = (signedUrl: string, fileName: string) => {
+    const a = window.document.createElement('a');
+    a.href = signedUrl;
+    a.download = fileName;
+    a.rel = 'noopener noreferrer';
+    window.document.body.appendChild(a);
+    a.click();
+    window.document.body.removeChild(a);
+  };
+
   const handleExportPdf = async () => {
     if (exportingPdf) return;
     setExportingPdf(true);
     setExportError(null);
     try {
+      if (projectId) {
+        try {
+          const rendered = await plumeStudioApi.renderProject(projectId, {
+            format: 'pdf',
+            document: doc,
+            runVisionQa: false,
+          });
+          if (rendered?.ok && rendered.pdfUrl) {
+            setLocalRenderRes(rendered);
+            onServerRenderCompleted?.(rendered);
+            triggerDirectUrlDownload(
+              rendered.pdfUrl,
+              rendered.pdfArtifact?.fileName || `${slugifyFilename(doc.title)}.pdf`
+            );
+            return;
+          }
+        } catch {
+          // Fallback local fluide si la compilation serveur est indisponible
+        }
+      }
       const bytes = await exportCreativeToPdf(doc);
       triggerFileDownload(bytes, `${slugifyFilename(doc.title)}.pdf`, 'application/pdf');
     } catch {
@@ -399,6 +439,26 @@ export function CreativeDocumentWorkspace({
     setExportingWord(true);
     setExportError(null);
     try {
+      if (projectId) {
+        try {
+          const rendered = await plumeStudioApi.renderProject(projectId, {
+            format: 'docx',
+            document: doc,
+            runVisionQa: false,
+          });
+          if (rendered?.ok && rendered.docxUrl) {
+            setLocalRenderRes(rendered);
+            onServerRenderCompleted?.(rendered);
+            triggerDirectUrlDownload(
+              rendered.docxUrl,
+              rendered.docxArtifact?.fileName || `${slugifyFilename(doc.title)}.docx`
+            );
+            return;
+          }
+        } catch {
+          // Fallback OOXML client amélioré (tblHeader + cantSplit + inline lock)
+        }
+      }
       const bytes = await exportCreativeToDocx(doc);
       triggerFileDownload(
         bytes,
@@ -900,6 +960,61 @@ export function CreativeDocumentWorkspace({
       {exportError && (
         <div className="px-3.5 py-1.5 bg-red-50 border-b border-red-200 text-xs font-semibold text-red-700 shrink-0">
           {exportError}
+        </div>
+      )}
+
+      {activeRenderRes?.qaReport && (
+        <div
+          className={`px-3.5 py-1.5 border-b text-[11px] flex flex-wrap items-center justify-between gap-2 shrink-0 ${
+            isLight
+              ? 'bg-emerald-50/90 border-emerald-200 text-emerald-900'
+              : 'bg-emerald-950/40 border-emerald-500/25 text-emerald-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2 font-medium">
+            <span className="font-semibold">
+              Compilation Pro ({activeRenderRes.engine}) · QA {activeRenderRes.qaReport.score}/100
+            </span>
+            <span className="opacity-80">
+              {activeRenderRes.qaReport.pageCount} page(s)
+              {activeRenderRes.qaReport.blankPagesRemoved > 0
+                ? ` · ${activeRenderRes.qaReport.blankPagesRemoved} page(s) blanche(s) retirée(s)`
+                : ' · 0 page blanche'}
+            </span>
+            {activeRenderRes.qaReport.autoFixesApplied?.length > 0 && (
+              <span className="opacity-80">
+                · {activeRenderRes.qaReport.autoFixesApplied.length} ajustement(s) auto
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {activeRenderRes.pdfUrl && (
+              <a
+                href={activeRenderRes.pdfUrl}
+                download={activeRenderRes.pdfArtifact?.fileName || `${slugifyFilename(doc.title)}.pdf`}
+                className="underline font-semibold hover:opacity-80"
+              >
+                PDF compilé
+              </a>
+            )}
+            {activeRenderRes.docxUrl && (
+              <a
+                href={activeRenderRes.docxUrl}
+                download={activeRenderRes.docxArtifact?.fileName || `${slugifyFilename(doc.title)}.docx`}
+                className="underline font-semibold hover:opacity-80"
+              >
+                Word OOXML Pro
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setLocalRenderRes(null)}
+              className="opacity-65 hover:opacity-100 text-xs font-bold px-1"
+              aria-label="Fermer le rapport QA"
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
 

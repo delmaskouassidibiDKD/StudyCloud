@@ -102,6 +102,22 @@ export async function ensurePlumeStudioSchema(db: any): Promise<void> {
     )`,
     `CREATE INDEX IF NOT EXISTS idx_plume_notes_proj ON plume_notes(user_id, project_id, page_number ASC)`,
 
+    // 5b. Artefacts compilés côté serveur (.pdf Chromium/LibreOffice + .docx OOXML Pro + rapport QA)
+    `CREATE TABLE IF NOT EXISTS plume_compiled_artifacts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      format TEXT NOT NULL,
+      engine TEXT NOT NULL DEFAULT 'edge',
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      r2_key TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      qa_json TEXT DEFAULT '{}',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_plume_compiled_proj ON plume_compiled_artifacts(user_id, project_id, format, created_at DESC)`,
+
     // 6. Enregistrement automatique dans ai_apps_registry pour le Tableau de bord Admin IA
     `INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order)
      VALUES ('plume-studio', 'Plume Studio', 'Rédaction & Rapports IA', 'Studio professionnel de rédaction de rapports, mémoires, e-books, CV, certificats, romans et devis avec export PDF/Word.', 'PLUME', 1, 1, 10)`,
@@ -124,7 +140,7 @@ export async function computePlumeStudioStorageForOwner(
 ): Promise<{ d1Bytes: number; r2Bytes: number; filesCount: number; rowsCount: number }> {
   if (!db || !userId) return { d1Bytes: 0, r2Bytes: 0, filesCount: 0, rowsCount: 0 };
   try {
-    const [projRes, verRes, assetRes, chatRes, noteRes] = await Promise.all([
+    const [projRes, verRes, assetRes, chatRes, noteRes, compiledRes] = await Promise.all([
       db
         .prepare(
           `SELECT COUNT(*) as cnt,
@@ -169,22 +185,35 @@ export async function computePlumeStudioStorageForOwner(
         .bind(userId)
         .first()
         .catch(() => ({ cnt: 0, textBytes: 0 })),
+      db
+        .prepare(
+          `SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as r2Bytes,
+            COALESCE(SUM(LENGTH(COALESCE(file_name,'')) + LENGTH(COALESCE(qa_json,'')) + LENGTH(COALESCE(r2_key,''))), 0) as textBytes
+           FROM plume_compiled_artifacts WHERE user_id = ?`
+        )
+        .bind(userId)
+        .first()
+        .catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
     ]);
 
-    const r2Bytes = Number(projRes?.binBytes || 0) + Number(assetRes?.r2Bytes || 0);
-    const filesCount = Number(projRes?.binFiles || 0) + Number(assetRes?.cnt || 0);
+    const r2Bytes =
+      Number(projRes?.binBytes || 0) + Number(assetRes?.r2Bytes || 0) + Number(compiledRes?.r2Bytes || 0);
+    const filesCount =
+      Number(projRes?.binFiles || 0) + Number(assetRes?.cnt || 0) + Number(compiledRes?.cnt || 0);
     const rowsCount =
       Number(projRes?.cnt || 0) +
       Number(verRes?.cnt || 0) +
       Number(assetRes?.cnt || 0) +
       Number(chatRes?.cnt || 0) +
-      Number(noteRes?.cnt || 0);
+      Number(noteRes?.cnt || 0) +
+      Number(compiledRes?.cnt || 0);
     const d1Bytes =
       Number(projRes?.textBytes || 0) +
       Number(verRes?.textBytes || 0) +
       Number(assetRes?.textBytes || 0) +
       Number(chatRes?.textBytes || 0) +
-      Number(noteRes?.textBytes || 0);
+      Number(noteRes?.textBytes || 0) +
+      Number(compiledRes?.textBytes || 0);
 
     return { d1Bytes, r2Bytes, filesCount, rowsCount };
   } catch {

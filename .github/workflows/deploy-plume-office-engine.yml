@@ -1,0 +1,67 @@
+name: Deploy Plume Office Engine (LOT 2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: "Cible de déploiement (build-only ou cloud-run)"
+        required: true
+        default: "build-only"
+        type: choice
+        options:
+          - build-only
+          - cloud-run
+      gcp_region:
+        description: "Région Google Cloud Run (si cloud-run)"
+        required: false
+        default: "europe-west1"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image (LibreOffice + Carlito/Caladea/Liberation + PyMuPDF)
+        run: |
+          docker build -t plume-office-engine:ci ./services/plume-office-engine
+
+      - name: Smoke test container /health (soffice + pdftoppm + fonts)
+        run: |
+          docker run -d --name plume-office-smoke -p 8080:8080 -e PLUME_OFFICE_SECRET=ci-test-secret plume-office-engine:ci
+          sleep 4
+          curl -fsS http://127.0.0.1:8080/health | grep -q '"ok":true'
+          docker rm -f plume-office-smoke
+
+  deploy-cloud-run:
+    needs: build-and-verify
+    if: ${{ github.event.inputs.deploy_target == 'cloud-run' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Deploy to Cloud Run
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: plume-office-engine
+          region: ${{ github.event.inputs.gcp_region }}
+          source: ./services/plume-office-engine
+          flags: >-
+            --memory=2Gi
+            --cpu=2
+            --timeout=120
+            --min-instances=0
+            --max-instances=4
+            --allow-unauthenticated
+            --set-env-vars=PLUME_OFFICE_SECRET=${{ secrets.PLUME_OFFICE_ENGINE_SECRET }}

@@ -25,10 +25,17 @@ import {
   mergePlumeActions,
 } from '../worker/src/plumeStudio/plumeActions';
 import { STUDYCLOUD_UNIFIED_APPS_CATALOG } from '../worker/src/appMonetization';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import JSZip from 'jszip';
 import { exportPatchedPdfWithOverlays } from '../src/components/plumestudio/utils/pdfOverlayEngine';
 import { applyWordPatchesToDocxBytes } from '../src/components/plumestudio/utils/wordPatchEngine';
+import {
+  buildRichDocumentHtml,
+  compileCreativeDocToDocx,
+  extractDocxEmbeddedImages,
+} from '../worker/src/plumeStudio/ooxmlCompiler';
+import { applySurgicalDocumentPatches } from '../worker/src/plumeStudio/surgicalPatcher';
+import { stripAccidentalBlankPdfPages } from '../worker/src/plumeStudio/documentQaLoop';
 
 function createD1FromSqlite() {
   const sqlite = new DatabaseSync(':memory:');
@@ -924,5 +931,352 @@ test('Plume Studio — Suite E2E complète (D1, R2, Isolation, Quotas, Facturati
     );
     assert.ok(!chatSrc.includes('from-[#1E2534]'), 'Aucune bulle sombre entourée sur les messages utilisateur');
     assert.ok(chatSrc.includes('chat-selectable'), 'Les messages doivent être sélectionnables dans le fond de la page');
+  });
+
+  await t.test('14. LOT 1 — Compilateur OOXML Pro serveur (w:pgBorders, w:tblHeader, w:keepNext, images inline) + extract-media', async () => {
+    // 1x1 PNG valide en base64
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const pngDataUrl = `data:image/png;base64,${tinyPngBase64}`;
+
+    const sampleDoc = {
+      title: 'Rapport BTS Électrotechnique 2026',
+      subtitle: 'Étude et câblage du coffret industriel',
+      author: 'Kouassi Delmas',
+      organization: 'DKD Technologies',
+      dateLabel: 'Décembre 2026',
+      category: 'rapport',
+      theme: 'moderne',
+      orientation: 'portrait' as const,
+      showBorder: true,
+      borderStyle: 'double' as const,
+      showCover: true,
+      accentColor: '#1E3A8A',
+      fontFamily: 'Carlito',
+      marginsCm: 2.2,
+      sections: [
+        {
+          id: 'sec-1',
+          title: 'Chapitre 1 : Présentation & Chiffrage',
+          blocks: [
+            { id: 'blk-h1', type: 'heading' as const, text: '1.1 Bilan financier' },
+            { id: 'blk-p1', type: 'paragraph' as const, text: 'Le coût global validé s’élève à 4 950 000 FCFA TTC.' },
+            {
+              id: 'blk-t1',
+              type: 'table' as const,
+              table: {
+                title: 'Devis estimatif',
+                headers: ['Désignation', 'Qté', 'Montant'],
+                rows: [
+                  ['Coffret TGBT', '1', '3 200 000 FCFA'],
+                  ['Total Général', '—', '4 950 000 FCFA'],
+                ],
+                highlightRows: [1],
+                highlightColor: '#FEF08A',
+              },
+            },
+            {
+              id: 'blk-img1',
+              type: 'image' as const,
+              imageUrl: pngDataUrl,
+              widthCm: 12.5,
+              align: 'center' as const,
+              caption: 'Figure 1 : Coffret principal installé',
+            },
+          ],
+        },
+      ],
+    };
+
+    const docxBytes = await compileCreativeDocToDocx(sampleDoc);
+    assert.equal(docxBytes[0], 0x50);
+    assert.equal(docxBytes[1], 0x4b);
+
+    const zip = await JSZip.loadAsync(docxBytes);
+    const docXml = await zip.file('word/document.xml')!.async('string');
+    assert.ok(docXml.includes('<w:pgBorders') && docXml.includes('w:val="double"'), 'Bordures double filet requises');
+    assert.ok(docXml.includes('<w:tblHeader/>'), 'En-têtes de tableau répétés w:tblHeader requis');
+    assert.ok(docXml.includes('<w:cantSplit/>'), 'Lignes insécables w:cantSplit requises');
+    assert.ok(docXml.includes('w:tblLayout w:type="fixed"') && docXml.includes('<w:tblGrid>'), 'Colonnes verrouillées requises');
+    assert.ok(docXml.includes('<w:keepNext/>'), 'Anti-titres orphelins & légende collée w:keepNext requis');
+    assert.ok(docXml.includes('w:fill="FEF08A"'), 'Surlignage jaune sur la ligne Total requis');
+    assert.ok(docXml.includes('<wp:inline'), 'Images verrouillées en ligne wp:inline requises');
+    assert.ok(!docXml.includes('<wp:anchor'), 'AUCUNE image flottante wp:anchor autorisée (Secret n°3)');
+
+    // Vérifier aussi la génération HTML5 @page pour Chromium Headless
+    const html = buildRichDocumentHtml(sampleDoc);
+    assert.ok(html.includes('@page') && html.includes('display: table-header-group') && html.includes('break-after: avoid'));
+
+    // Vérifier l'extraction de médias embarqués word/media/* directement + via route API /extract-media
+    const extracted = await extractDocxEmbeddedImages(docxBytes);
+    assert.equal(extracted.length, 1, '1 image PNG embarquée doit être extraite');
+    assert.equal(extracted[0].mimeType, 'image/png');
+
+    // Créer un projet docx-imported, uploader le docx généré puis appeler /extract-media
+    const projRes = await api('POST', '/api/plume/projects', {
+      scUser: 'user_a',
+      body: {
+        title: 'Word Avec Photos',
+        mode: 'docx-imported',
+        sourceFormat: 'docx',
+        fileName: 'rapport_photos.docx',
+      },
+    });
+    assert.equal(projRes.status, 201);
+    const docxProjId = projRes.data.project.id;
+
+    const fd = new FormData();
+    fd.append(
+      'file',
+      new File([docxBytes], 'rapport_photos.docx', {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      })
+    );
+    const binUp = await api('POST', `/api/plume/projects/${docxProjId}/binary`, { scUser: 'user_a', formData: fd });
+    assert.equal(binUp.status, 201);
+
+    const mediaRes = await api('POST', `/api/plume/projects/${docxProjId}/extract-media`, {
+      scUser: 'user_a',
+      body: {},
+    });
+    assert.equal(mediaRes.status, 201);
+    assert.equal(mediaRes.data.extractedCount, 1);
+    assert.ok(mediaRes.data.assets[0].id.startsWith('pas_'));
+    assert.ok(mediaRes.data.assets[0].dataUrl.includes('/api/plume/assets/'));
+  });
+
+  await t.test('15. LOT 1 — 5 Outils chirurgicaux IA (Secrets n°1, n°3, n°4) : patch ciblé sans altérer le reste', async () => {
+    const { tools, collectedActions } = buildPlumeNativeTools({
+      defaultPage: 1,
+      documentMode: 'creative',
+      hasAttachedImage: false,
+    });
+    assert.ok(
+      tools.update_block &&
+        tools.move_or_resize_image &&
+        tools.update_theme &&
+        tools.insert_card_or_table &&
+        tools.render_document,
+      'Les 5 outils chirurgicaux doivent être exposés au SDK IA'
+    );
+
+    await tools.update_block.execute(
+      {
+        section_id: 'sec-2',
+        block_id: 'blk-2a',
+        text: 'Conclusion mise à jour avec précision.',
+        style: { bold: true, color: '#1E3A8A' },
+      },
+      { toolCallId: 'c1', messages: [] }
+    );
+    await tools.move_or_resize_image.execute(
+      { image_id: 'blk-img-coffret', target_section: 'sec-3', width_cm: 11.5, align: 'center', caption: 'Photo coffret déplacée' },
+      { toolCallId: 'c2', messages: [] }
+    );
+    await tools.update_theme.execute(
+      { accent_color: '#0F766E', border_style: 'double', margins: 2.4, font_family: 'Carlito' },
+      { toolCallId: 'c3', messages: [] }
+    );
+    await tools.insert_card_or_table.execute(
+      {
+        section_id: 'sec-2',
+        kind: 'table',
+        title: 'Récapitulatif coûts',
+        headers: ['Poste', 'Montant'],
+        rows: [
+          ['Câblage', '1 200 000 FCFA'],
+          ['Total', '1 200 000 FCFA'],
+        ],
+        highlight_rows: [1],
+        highlight_color: '#FEF08A',
+      },
+      { toolCallId: 'c4', messages: [] }
+    );
+    await tools.render_document.execute({ format: 'both', run_vision_qa: false }, { toolCallId: 'c5', messages: [] });
+    assert.equal(collectedActions.length, 5);
+
+    const reportDoc = {
+      title: 'Rapport 40 pages',
+      accentColor: '#1E3A8A',
+      showBorder: false,
+      sections: [
+        {
+          id: 'sec-1',
+          title: 'Budget & Équipe (Intouchable)',
+          blocks: [
+            { id: 'blk-1a', type: 'paragraph' as const, text: 'Responsable : Kouassi Delmas — Budget validé : 4 950 000 FCFA.' },
+            { id: 'blk-img-coffret', type: 'image' as const, imageUrl: 'data:image/png;base64,AAA', caption: 'Coffret' },
+          ],
+        },
+        {
+          id: 'sec-2',
+          title: 'Analyse',
+          blocks: [{ id: 'blk-2a', type: 'paragraph' as const, text: 'Ancien brouillon.' }],
+        },
+        {
+          id: 'sec-3',
+          title: 'Annexes',
+          blocks: [{ id: 'blk-3a', type: 'paragraph' as const, text: 'Liste des schémas.' }],
+        },
+      ],
+    };
+
+    const patched = applySurgicalDocumentPatches(reportDoc, collectedActions);
+    assert.equal(patched.modified, true);
+    // Secret n°1 & n°4 : Section 1 chiffres & noms propres 100 % INTACTS !
+    assert.equal(
+      patched.document.sections[0].blocks[0].text,
+      'Responsable : Kouassi Delmas — Budget validé : 4 950 000 FCFA.',
+      'Les sections non ciblées, chiffres et noms propres doivent rester strictement intacts'
+    );
+    // Bloc ciblé modifié chirurgicalement
+    assert.equal(patched.document.sections[1].blocks[0].text, 'Conclusion mise à jour avec précision.');
+    assert.equal(patched.document.sections[1].blocks[0].style?.bold, true);
+    // Tableau inséré avec ligne Total surlignée
+    assert.equal(patched.document.sections[1].blocks[1].type, 'table');
+    assert.deepEqual(patched.document.sections[1].blocks[1].table?.highlightRows, [1]);
+    // Image déplacée de sec-1 vers sec-3 à 11.5 cm
+    assert.equal(patched.document.sections[0].blocks.some((b) => b.id === 'blk-img-coffret'), false);
+    const movedImg = patched.document.sections[2].blocks.find((b) => b.id === 'blk-img-coffret');
+    assert.ok(movedImg && movedImg.widthCm === 11.5 && movedImg.caption === 'Photo coffret déplacée');
+    // Thème mis à jour
+    assert.equal(patched.document.accentColor, '#0F766E');
+    assert.equal(patched.document.borderStyle, 'double');
+    assert.equal(patched.document.showBorder, true);
+  });
+
+  await t.test('16. LOT 1 — Boucle QA (suppression pages blanches), route /render, artefacts R2 signés & purge DELETE', async () => {
+    // 1. Vérifier que stripAccidentalBlankPdfPages retire réellement une page blanche accidentelle
+    const pdfWithBlank = await PDFDocument.create();
+    const font = await pdfWithBlank.embedFont(StandardFonts.Helvetica);
+    const p1 = pdfWithBlank.addPage([595, 842]);
+    p1.drawText('Page 1 : Rapport officiel StudyCloud', { x: 50, y: 780, size: 14, font });
+    pdfWithBlank.addPage([595, 842]); // Page 2 accidentellement vide !
+    const p3 = pdfWithBlank.addPage([595, 842]);
+    p3.drawText('Page 3 : Conclusion valide', { x: 50, y: 780, size: 14, font });
+    const rawWithBlank = new Uint8Array(await pdfWithBlank.save());
+
+    const qaBlankRes = await stripAccidentalBlankPdfPages(rawWithBlank);
+    assert.equal(qaBlankRes.blankPagesRemoved, 1, 'La page blanche accidentelle doit être retirée automatiquement');
+    assert.equal(qaBlankRes.pageCount, 2, 'Le PDF propre doit contenir exactement 2 pages');
+
+    // 2. Route POST /api/plume/projects/:id/render -> génère PDF + DOCX en R2 + URLs signées + rapport QA
+    const createRes = await api('POST', '/api/plume/projects', {
+      scUser: 'user_a',
+      body: {
+        title: 'Rapport Compilé Serveur',
+        category: 'rapport',
+        mode: 'creative',
+        document: {
+          title: 'Rapport Compilé Serveur',
+          subtitle: 'Test E2E compilation',
+          author: 'Delmas',
+          organization: 'DKD',
+          dateLabel: '2026',
+          category: 'rapport',
+          theme: 'moderne',
+          orientation: 'portrait',
+          showBorder: true,
+          showCover: false,
+          accentColor: '#1E3A8A',
+          sections: [
+            {
+              id: 'sec-r1',
+              title: 'Synthèse',
+              blocks: [
+                { id: 'blk-r1', type: 'paragraph', text: 'Contenu compilé et vérifié côté serveur.' },
+                {
+                  id: 'blk-r2',
+                  type: 'table',
+                  table: {
+                    headers: ['Indicateur', 'Valeur'],
+                    rows: [['Disponibilité', '99,9 %']],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    assert.equal(createRes.status, 201);
+    const renderProjId = createRes.data.project.id;
+
+    const renderRes = await api('POST', `/api/plume/projects/${renderProjId}/render`, {
+      scUser: 'user_a',
+      body: { format: 'both', runVisionQa: false },
+    });
+    assert.equal(renderRes.status, 200);
+    assert.equal(renderRes.data.ok, true);
+    assert.ok(renderRes.data.pdfUrl && renderRes.data.docxUrl);
+    assert.ok(renderRes.data.qaReport && renderRes.data.qaReport.score >= 90);
+    assert.equal(renderRes.data.qaReport.blankPagesRemoved, 0);
+
+    // Télécharger les 2 artefacts compilés via leurs URLs signées sans cookie ni Bearer
+    const pdfPath = new URL(renderRes.data.pdfUrl).pathname + new URL(renderRes.data.pdfUrl).search;
+    const docxPath = new URL(renderRes.data.docxUrl).pathname + new URL(renderRes.data.docxUrl).search;
+
+    const pdfDl = await api('GET', pdfPath);
+    assert.equal(pdfDl.status, 200);
+    const pdfArr = pdfDl.bytes!;
+    assert.equal(String.fromCharCode(...pdfArr.slice(0, 4)), '%PDF');
+
+    const docxDl = await api('GET', docxPath);
+    assert.equal(docxDl.status, 200);
+    const docxArr = docxDl.bytes!;
+    assert.equal(docxArr[0], 0x50);
+    assert.equal(docxArr[1], 0x4b);
+
+    // Vérifier comptabilisation stockage + purge propre lors de DELETE
+    const beforeDel = await computePlumeStudioStorageForOwner(db, 'user_a');
+    assert.ok(beforeDel.r2Bytes >= pdfArr.byteLength + docxArr.byteLength);
+
+    const delRes = await api('DELETE', `/api/plume/projects/${renderProjId}`, { scUser: 'user_a' });
+    assert.equal(delRes.status, 200);
+    const compiledLeft = await db
+      .prepare('SELECT COUNT(*) as c FROM plume_compiled_artifacts WHERE project_id = ?')
+      .bind(renderProjId)
+      .first();
+    assert.equal(Number(compiledLeft?.c || 0), 0, 'Les artefacts compilés doivent être purgés avec le projet');
+    assert.ok(bucket.store.size >= 0);
+  });
+
+  await t.test('17. LOT 2 — Microservice Linux (LibreOffice + polices Carlito/Caladea/Liberation + pdftoppm) & sécurité config', async () => {
+    const dockerfile = fs.readFileSync(
+      path.join(process.cwd(), 'services', 'plume-office-engine', 'Dockerfile'),
+      'utf8'
+    );
+    assert.ok(dockerfile.includes('libreoffice-writer'), 'LibreOffice Writer requis');
+    assert.ok(dockerfile.includes('fonts-crosextra-carlito'), 'Police Carlito (Calibri) requise (Secret n°2)');
+    assert.ok(dockerfile.includes('fonts-crosextra-caladea'), 'Police Caladea (Cambria) requise (Secret n°2)');
+    assert.ok(dockerfile.includes('fonts-liberation'), 'Police Liberation (Arial/Times) requise (Secret n°2)');
+    assert.ok(dockerfile.includes('poppler-utils'), 'poppler-utils (pdftoppm) requis pour le contrôle visuel');
+    assert.ok(dockerfile.includes('fc-cache'), 'Mise à jour du cache polices fc-cache requise');
+
+    const appPy = fs.readFileSync(
+      path.join(process.cwd(), 'services', 'plume-office-engine', 'app.py'),
+      'utf8'
+    );
+    assert.ok(appPy.includes('/convert-docx-to-pdf') && appPy.includes('soffice') && appPy.includes('pdftoppm'));
+    assert.ok(appPy.includes('/render-html-pdf') && appPy.includes('WeasyPrint') || appPy.includes('weasyprint'));
+    assert.ok(appPy.includes('/extract') && appPy.includes('fitz') && appPy.includes('pdfplumber'));
+    assert.ok(appPy.includes('PLUME_OFFICE_SECRET'), 'Authentification Bearer requise');
+
+    const wranglerToml = fs.readFileSync(path.join(process.cwd(), 'worker', 'wrangler.toml'), 'utf8');
+    assert.ok(wranglerToml.includes('[browser]') && wranglerToml.includes('binding = "BROWSER"'), 'Binding Cloudflare Browser Rendering requis');
+
+    const dashWrangler = fs.readFileSync(
+      path.join(process.cwd(), 'worker', 'wrangler.tableaux-de-bord.toml'),
+      'utf8'
+    );
+    assert.ok(
+      dashWrangler.includes('DASHBOARD_AUTH_LOCK_ENABLED = "false"'),
+      'DASHBOARD_AUTH_LOCK_ENABLED doit rester false'
+    );
+
+    assert.ok(
+      fs.existsSync(path.join(process.cwd(), '.github', 'workflows', 'deploy-plume-office-engine.yml')),
+      'Workflow CI/CD LOT 2 requis'
+    );
   });
 });

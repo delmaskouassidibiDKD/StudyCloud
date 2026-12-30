@@ -14,8 +14,11 @@ export type DocumentTheme = 'editorial' | 'moderne' | 'certificat' | 'livre';
 export type PageOrientation = 'portrait' | 'landscape';
 
 export interface TableBlockData {
+  title?: string;
   headers: string[];
   rows: string[][];
+  highlightRows?: number[];
+  highlightColor?: string;
 }
 
 export interface SignatureBlockData {
@@ -55,6 +58,7 @@ export interface DocBlock {
     | 'table'
     | 'image'
     | 'signature';
+  title?: string;
   text?: string;
   runs?: TextRun[];
   style?: BlockTextStyle;
@@ -63,7 +67,12 @@ export interface DocBlock {
   items?: string[];
   table?: TableBlockData;
   imageUrl?: string;
+  imageId?: string;
+  widthCm?: number;
+  maxHeightCm?: number;
+  align?: 'left' | 'center' | 'right';
   caption?: string;
+  accentColor?: string;
   signature?: SignatureBlockData;
 }
 
@@ -141,15 +150,47 @@ export interface CreativeDocument {
   theme: DocumentTheme;
   orientation: PageOrientation;
   showBorder: boolean;
+  borderStyle?: 'double' | 'single' | 'none';
   showCover: boolean;
   accentColor: string;
   secondaryColor?: string;
+  fontFamily?: string;
+  marginsCm?: { top: number; right: number; bottom: number; left: number } | number;
   coverStyle?: CoverDesignStyle;
   leftLogoLabel?: string;
   rightLogoLabel?: string;
   badgeText?: string;
   coverImageUrl?: string;
   sections: DocSection[];
+}
+
+export interface PlumeQaReport {
+  ok: boolean;
+  score: number;
+  pageCount: number;
+  blankPagesRemoved: number;
+  tablesChecked: number;
+  imagesChecked: number;
+  headingsChecked: number;
+  issues: string[];
+  autoFixesApplied: string[];
+  engine: string;
+  visionQa?: {
+    summary: string;
+    issues: string[];
+    suggestions: string[];
+    creditsDeducted: number;
+  };
+}
+
+export interface PlumeServerRenderResult {
+  ok: boolean;
+  engine: string;
+  pdfUrl: string | null;
+  docxUrl: string | null;
+  pdfArtifact?: { id: string; url: string; fileName: string; sizeBytes: number } | null;
+  docxArtifact?: { id: string; url: string; fileName: string; sizeBytes: number } | null;
+  qaReport: PlumeQaReport;
 }
 
 export interface StudioAsset {
@@ -251,7 +292,12 @@ export type PlumeAiActionType =
   | 'INSERT_PAGE'
   | 'CREATE_NEW_VERSION'
   | 'EDIT_CREATIVE_DOCUMENT'
-  | 'ADD_REVIEW_NOTE';
+  | 'ADD_REVIEW_NOTE'
+  | 'UPDATE_BLOCK'
+  | 'MOVE_OR_RESIZE_IMAGE'
+  | 'UPDATE_THEME'
+  | 'INSERT_CARD_OR_TABLE'
+  | 'RENDER_DOCUMENT';
 
 export interface PlumeAiProposedAction {
   id: string;

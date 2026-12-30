@@ -22,6 +22,12 @@ export const ALLOWED_PLUME_ACTION_TYPES = new Set([
   'CREATE_NEW_VERSION',
   'EDIT_CREATIVE_DOCUMENT',
   'ADD_REVIEW_NOTE',
+  // 5 outils chirurgicaux serveur (Secrets de fabrication n°1 à n°5)
+  'UPDATE_BLOCK',
+  'MOVE_OR_RESIZE_IMAGE',
+  'UPDATE_THEME',
+  'INSERT_CARD_OR_TABLE',
+  'RENDER_DOCUMENT',
 ]);
 
 export interface SanitizedPlumeAction {
@@ -58,13 +64,19 @@ export function buildPlumeArmsSystemPrompt(params: {
     'IMPORTANT : Tu AS parfaitement la capacité de manipuler et modifier les PDF et fichiers Word grâce à tes outils ! Ne dis JAMAIS « je ne peux pas modifier les PDF » ou « je ne peux pas éditer ce fichier ».',
     'Quand tu cites une page précise, écris explicitement « Page X » (ex. « Page 2 »).',
     '',
+    '=== LES 5 RÈGLES D’OR DE PRÉCISION ÉDITORIALE ===',
+    '1. PATCH CHIRURGICAL UNIQUEMENT : Ne réécris JAMAIS tout un long document (40-80 pages) pour une retouche ! Utilise `update_block`, `move_or_resize_image`, `update_theme`, `insert_card_or_table` ou `plume_replace_text` pour ne toucher QU’AU bloc, à la section ou à la page demandée, en laissant 100 % du reste intact.',
+    '2. INTÉGRITÉ DES CHIFFRES ET NOMS PROPRES : Ne modifie JAMAIS les montants, pourcentages, tableaux chiffrés, dates ou noms propres existants sauf demande explicite de l’utilisateur.',
+    '3. IMAGES VERROUILLÉES EN LIGNE : Pour déplacer ou redimensionner une photo/schéma extrait du document, utilise `move_or_resize_image(imageId, targetSectionId, widthCm, align, caption)`. Toutes les images sont automatiquement verrouillées en ligne avec leur légende attachée (jamais flottantes).',
+    '4. THÈME, CADRES & SURBRILLANCE : Pour changer la couleur d’accent, activer un cadre double filet, ajuster les marges ou la police, utilise `update_theme`. Pour ajouter un encadré ou un tableau avec ligne totale surlignée en jaune, utilise `insert_card_or_table` avec `highlightRows`.',
+    '5. COMPILATION & CONTRÔLE QUALITÉ SERVEUR : Si l’utilisateur demande de compiler, générer ou vérifier le PDF/Word final (sans page blanche ni tableau coupé), appelle `render_document`.',
+    '',
     '=== COMMENT UTILISER TES BRAS SUR LE DOCUMENT ===',
     '- Si l’utilisateur pose une simple QUESTION, demande un résumé, une explication ou un avis sans demander de modification : réponds simplement en français, sans appeler d’outil de modification.',
-    '- Si l’utilisateur demande de MODIFIER, CORRIGER, REMPLACER UN TEXTE, ÉCRIRE UN PARAGRAPHE, AJOUTER UN TABLEAU, COLLER/GÉNÉRER UNE IMAGE, AJOUTER UNE PAGE/COUVERTURE ou CRÉER UNE NOUVELLE VERSION :',
-    '  1. Appelle directement le ou les outils appropriés (`plume_replace_text`, `plume_add_text`, `plume_add_table`, `plume_insert_page`, `plume_generate_image`, `plume_insert_attached_image`, `plume_create_version`, `plume_edit_creative_doc`, `plume_add_note`), PUIS confirme clairement en français ce que tu as fait.',
-    '  2. Si les outils natifs ne sont pas disponibles sur ton moteur, ajoute en toute fin de réponse un bloc strict (sans ```json autour) parmi les types : REPLACE_TEXT, ADD_TEXT_BOX, ADD_TABLE_CARD, INSERT_PAGE, GENERATE_AND_PLACE_IMAGE, INSERT_ATTACHED_IMAGE, CREATE_NEW_VERSION, EDIT_CREATIVE_DOCUMENT, ADD_REVIEW_NOTE :',
+    '- Si l’utilisateur demande une modification : appelle directement les outils natifs (`update_block`, `move_or_resize_image`, `update_theme`, `insert_card_or_table`, `render_document`, `plume_replace_text`, `plume_add_text`, `plume_add_table`, `plume_insert_page`, `plume_generate_image`, `plume_insert_attached_image`, `plume_create_version`, `plume_edit_creative_doc`, `plume_add_note`), PUIS confirme clairement en français ce que tu as fait.',
+    '- Si les outils natifs ne sont pas disponibles sur ton moteur, ajoute en toute fin de réponse un bloc strict (sans ```json autour) parmi les types UPDATE_BLOCK, MOVE_OR_RESIZE_IMAGE, UPDATE_THEME, INSERT_CARD_OR_TABLE, RENDER_DOCUMENT, REPLACE_TEXT, ADD_TEXT_BOX, ADD_TABLE_CARD, INSERT_PAGE, GENERATE_AND_PLACE_IMAGE, INSERT_ATTACHED_IMAGE, CREATE_NEW_VERSION, EDIT_CREATIVE_DOCUMENT, ADD_REVIEW_NOTE :',
     '<PLUME_ACTIONS>',
-    '[{"type":"REPLACE_TEXT","label":"Corriger le titre","summary":"Remplace l’ancien texte sur la page 1","page":1,"payload":{"page":1,"findText":"texte exact actuel","replaceText":"nouveau texte"}}]',
+    '[{"type":"UPDATE_BLOCK","label":"Corriger le bloc","summary":"Met à jour le paragraphe ciblé","page":1,"payload":{"sectionId":"sec-1","blockId":"blk-1","text":"Nouveau texte","style":{"bold":true,"color":"#1E3A8A"}}}]',
     '</PLUME_ACTIONS>',
     '- Pour REPLACE_TEXT sur un PDF : copie exactement une ligne ou une phrase du « Contenu de la Page » ci-dessous dans `findText` pour un remplacement propre et invisible en place.',
     '- Pour ADD_TEXT_BOX : écris naturellement comme dans Word (sans cadre ni carré).',
@@ -257,6 +269,127 @@ export function sanitizePlumeActionItem(
     if (!text) return null;
     payload.page = page;
     payload.text = text;
+  } else if (type === 'UPDATE_BLOCK') {
+    if (rawPayload.sectionId || rawPayload.section_id) {
+      payload.sectionId = String(rawPayload.sectionId || rawPayload.section_id).trim().slice(0, 80);
+    }
+    if (rawPayload.blockId || rawPayload.block_id) {
+      payload.blockId = String(rawPayload.blockId || rawPayload.block_id).trim().slice(0, 80);
+    }
+    if (rawPayload.findText) payload.findText = String(rawPayload.findText).trim().slice(0, 400);
+    if (typeof rawPayload.text === 'string' && rawPayload.text.trim()) {
+      payload.text = rawPayload.text.trim().slice(0, 6000);
+    }
+    const rawStyle = rawPayload.style && typeof rawPayload.style === 'object' ? rawPayload.style : rawPayload;
+    const style: Record<string, any> = {};
+    if (rawStyle.bold !== undefined) style.bold = Boolean(rawStyle.bold);
+    if (rawStyle.italic !== undefined) style.italic = Boolean(rawStyle.italic);
+    if (rawStyle.underline !== undefined) style.underline = Boolean(rawStyle.underline);
+    if (rawStyle.color) style.color = safeHex(rawStyle.color, '#0F172A');
+    if (rawStyle.highlight) style.highlight = safeHex(rawStyle.highlight, '#FEF08A');
+    if (['left', 'center', 'right', 'justify'].includes(String(rawStyle.align))) {
+      style.align = String(rawStyle.align);
+    }
+    if (Object.keys(style).length > 0) payload.style = style;
+    if (!payload.text && !payload.style) return null;
+    payload.page = page;
+  } else if (type === 'MOVE_OR_RESIZE_IMAGE') {
+    const imageId = String(rawPayload.imageId || rawPayload.image_id || '').trim().slice(0, 120);
+    if (!imageId && !rawPayload.caption) return null;
+    if (imageId) payload.imageId = imageId;
+    if (rawPayload.targetSectionId || rawPayload.target_section || rawPayload.sectionId) {
+      payload.targetSectionId = String(
+        rawPayload.targetSectionId || rawPayload.target_section || rawPayload.sectionId
+      )
+        .trim()
+        .slice(0, 80);
+    }
+    if (rawPayload.widthCm !== undefined || rawPayload.width_cm !== undefined) {
+      payload.widthCm = clampNum(rawPayload.widthCm ?? rawPayload.width_cm, 3.5, 16.5, 13.5);
+    }
+    if (rawPayload.maxHeightCm !== undefined || rawPayload.max_height_cm !== undefined) {
+      payload.maxHeightCm = clampNum(rawPayload.maxHeightCm ?? rawPayload.max_height_cm, 3.0, 14.0, 10.5);
+    }
+    payload.align = ['left', 'center', 'right'].includes(String(rawPayload.align))
+      ? String(rawPayload.align)
+      : 'center';
+    if (rawPayload.caption) payload.caption = String(rawPayload.caption).trim().slice(0, 160);
+    payload.page = page;
+  } else if (type === 'UPDATE_THEME') {
+    if (rawPayload.accentColor || rawPayload.accent_color) {
+      payload.accentColor = safeHex(rawPayload.accentColor || rawPayload.accent_color, '#1E3A8A');
+    }
+    if (rawPayload.secondaryColor || rawPayload.secondary_color) {
+      payload.secondaryColor = safeHex(rawPayload.secondaryColor || rawPayload.secondary_color, '#334155');
+    }
+    const bs = String(rawPayload.borderStyle || rawPayload.border_style || '').trim().toLowerCase();
+    if (['double', 'single', 'none'].includes(bs)) {
+      payload.borderStyle = bs;
+      payload.showBorder = bs !== 'none';
+    } else if (rawPayload.showBorder !== undefined) {
+      payload.showBorder = Boolean(rawPayload.showBorder);
+    }
+    const rawMargins = rawPayload.marginsCm ?? rawPayload.margins;
+    if (typeof rawMargins === 'number' && Number.isFinite(rawMargins)) {
+      payload.marginsCm = clampNum(rawMargins, 1.0, 4.0, 2.0);
+    } else if (rawMargins && typeof rawMargins === 'object') {
+      payload.marginsCm = {
+        top: clampNum(rawMargins.top, 1.0, 4.0, 2.0),
+        right: clampNum(rawMargins.right, 1.0, 4.0, 2.0),
+        bottom: clampNum(rawMargins.bottom, 1.0, 4.0, 2.0),
+        left: clampNum(rawMargins.left, 1.0, 4.0, 2.0),
+      };
+    }
+    if (rawPayload.fontFamily || rawPayload.font_family) {
+      payload.fontFamily = String(rawPayload.fontFamily || rawPayload.font_family).trim().slice(0, 40);
+    }
+    if (['editorial', 'moderne', 'certificat', 'livre'].includes(String(rawPayload.theme))) {
+      payload.theme = String(rawPayload.theme);
+    }
+  } else if (type === 'INSERT_CARD_OR_TABLE') {
+    if (rawPayload.sectionId || rawPayload.section_id) {
+      payload.sectionId = String(rawPayload.sectionId || rawPayload.section_id).trim().slice(0, 80);
+    }
+    if (rawPayload.afterBlockId || rawPayload.after_block_id) {
+      payload.afterBlockId = String(rawPayload.afterBlockId || rawPayload.after_block_id).trim().slice(0, 80);
+    }
+    const isTable =
+      rawPayload.kind === 'table' || (Array.isArray(rawPayload.headers) && rawPayload.headers.length > 0);
+    payload.kind = isTable ? 'table' : 'card';
+    if (rawPayload.title) payload.title = String(rawPayload.title).trim().slice(0, 140);
+    if (isTable) {
+      const headers = Array.isArray(rawPayload.headers)
+        ? rawPayload.headers.map((h: any) => String(h || '').trim().slice(0, 60)).filter(Boolean).slice(0, 10)
+        : [];
+      if (headers.length === 0) return null;
+      payload.headers = headers;
+      payload.rows = Array.isArray(rawPayload.rows)
+        ? rawPayload.rows
+            .filter((r: any) => Array.isArray(r))
+            .slice(0, 40)
+            .map((r: any[]) => r.slice(0, headers.length).map((c: any) => String(c ?? '').trim().slice(0, 140)))
+        : [headers.map(() => '—')];
+      if (Array.isArray(rawPayload.highlightRows || rawPayload.highlight_rows)) {
+        payload.highlightRows = (rawPayload.highlightRows || rawPayload.highlight_rows)
+          .map((n: any) => Number(n))
+          .filter((n: number) => Number.isInteger(n) && n >= 0 && n < 40);
+      }
+      if (rawPayload.highlightColor || rawPayload.highlight_color) {
+        payload.highlightColor = safeHex(rawPayload.highlightColor || rawPayload.highlight_color, '#FEF08A');
+      }
+    } else {
+      const text = String(rawPayload.text || '').trim().slice(0, 4000);
+      if (!text) return null;
+      payload.text = text;
+    }
+    if (rawPayload.accentColor || rawPayload.accent_color) {
+      payload.accentColor = safeHex(rawPayload.accentColor || rawPayload.accent_color, '#1E3A8A');
+    }
+    payload.page = page;
+  } else if (type === 'RENDER_DOCUMENT') {
+    const fmt = String(rawPayload.format || 'both').trim().toLowerCase();
+    payload.format = ['pdf', 'docx', 'both'].includes(fmt) ? fmt : 'both';
+    payload.runVisionQa = Boolean(rawPayload.runVisionQa ?? rawPayload.run_vision_qa ?? false);
   }
 
   return {
@@ -462,6 +595,146 @@ export function buildPlumeNativeTools(opts: {
       }),
       execute: async (args: any) =>
         enqueue('ADD_REVIEW_NOTE', 'Ajouter une note de révision', String(args.text || '').slice(0, 110), args),
+    }),
+
+    // --- LES 5 OUTILS CHIRURGICAUX SERVEUR (SECRETS DE FABRICATION) ---
+    update_block: tool({
+      description:
+        'Modifie chirurgicalement UN seul bloc (texte, gras, italique, souligné, couleur, surlignage, alignement) dans une section ciblée SANS JAMAIS réécrire ni altérer le reste du document.',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          section_id: { type: 'string', description: 'Identifiant ou titre de la section cible (ex: sec-1)' },
+          block_id: { type: 'string', description: 'Identifiant du bloc à modifier (ex: blk-2)' },
+          page: { type: 'number', description: 'Numéro de page / section (1-indexé)' },
+          findText: { type: 'string', description: 'Extrait permettant d’identifier le bloc si block_id inconnu' },
+          text: { type: 'string', description: 'Nouveau texte du bloc (laisser vide si seul le style change)' },
+          style: {
+            type: 'object',
+            properties: {
+              bold: { type: 'boolean' },
+              italic: { type: 'boolean' },
+              underline: { type: 'boolean' },
+              color: { type: 'string', description: 'Couleur hex #1E3A8A' },
+              highlight: { type: 'string', description: 'Surlignage hex #FEF08A' },
+              align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
+            },
+          },
+          label: { type: 'string' },
+        },
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'UPDATE_BLOCK',
+          args.label || 'Modifier le bloc ciblé',
+          args.text ? String(args.text).slice(0, 110) : 'Mise en forme chirurgicale du bloc',
+          args
+        ),
+    }),
+
+    move_or_resize_image: tool({
+      description:
+        'Déplace ou redimensionne une photo/figure dans une section cible en la verrouillant en ligne (tableau centré sans bordure, hauteur max fixe, légende attachée — jamais flottante).',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          image_id: { type: 'string', description: 'ID du bloc image ou de l’asset R2 (ex: pas_xxx ou blk-img-xxx)' },
+          target_section: { type: 'string', description: 'ID ou titre de la section cible' },
+          page: { type: 'number', description: 'Numéro de page/section cible (1-indexé)' },
+          width_cm: { type: 'number', description: 'Largeur souhaitée en cm (3.5 à 16.5, défaut 13.5)' },
+          max_height_cm: { type: 'number', description: 'Hauteur maximale en cm (3 à 14, défaut 10.5)' },
+          align: { type: 'string', enum: ['left', 'center', 'right'] },
+          caption: { type: 'string', description: 'Légende attachée sous l’image' },
+        },
+        required: ['image_id'],
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'MOVE_OR_RESIZE_IMAGE',
+          args.caption ? `Placer « ${String(args.caption).slice(0, 32)} »` : 'Déplacer / redimensionner image',
+          `Image ${args.image_id} → ${args.width_cm || 13.5} cm (${args.align || 'center'})`,
+          args
+        ),
+    }),
+
+    update_theme: tool({
+      description:
+        'Met à jour le thème global du document : couleur d’accent, bordure double filet (w:pgBorders), marges en cm et police (Carlito, Caladea, Liberation Sans, Georgia, Inter).',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          accent_color: { type: 'string', description: 'Couleur principale hex (ex: #1E3A8A)' },
+          secondary_color: { type: 'string', description: 'Couleur secondaire hex' },
+          border_style: { type: 'string', enum: ['double', 'single', 'none'] },
+          margins: { type: 'number', description: 'Marges de page en cm (1.0 à 4.0, ex: 2.0)' },
+          font_family: { type: 'string', description: 'Police (Carlito, Calibri, Caladea, Georgia, Inter)' },
+          theme: { type: 'string', enum: ['editorial', 'moderne', 'certificat', 'livre'] },
+        },
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'UPDATE_THEME',
+          'Mettre à jour le thème et les cadres',
+          `Accent ${args.accent_color || 'inchangé'} · Cadre ${args.border_style || 'inchangé'}`,
+          args
+        ),
+    }),
+
+    insert_card_or_table: tool({
+      description:
+        'Insère proprement un encadré/carte mise en valeur OU un tableau chiffré à colonnes verrouillées (en-têtes répétés w:tblHeader, lignes insécables, surlignage optionnel de la ligne Total en jaune).',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          section_id: { type: 'string', description: 'ID ou titre de la section cible' },
+          after_block_id: { type: 'string', description: 'ID du bloc après lequel insérer (optionnel)' },
+          page: { type: 'number' },
+          kind: { type: 'string', enum: ['card', 'table'] },
+          title: { type: 'string' },
+          text: { type: 'string', description: 'Texte de la carte / encadré si kind="card"' },
+          headers: { type: 'array', items: { type: 'string' }, description: 'En-têtes si kind="table"' },
+          rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+          highlight_rows: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Indices 0-basés des lignes à surligner (ex: [3] pour la ligne Total)',
+          },
+          highlight_color: { type: 'string', description: 'Couleur de surlignage hex (défaut #FEF08A jaune)' },
+          accent_color: { type: 'string' },
+        },
+        required: ['kind'],
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'INSERT_CARD_OR_TABLE',
+          args.title || (args.kind === 'table' ? 'Insérer un tableau pro' : 'Insérer un encadré'),
+          args.kind === 'table'
+            ? `Tableau structuré (${Array.isArray(args.headers) ? args.headers.length : 0} col.)`
+            : String(args.text || '').slice(0, 110),
+          args
+        ),
+    }),
+
+    render_document: tool({
+      description:
+        'Compile le document côté serveur en PDF vectoriel haute fidélité + Word OOXML Pro (.docx), exécute la boucle automatique de contrôle qualité (zéro page blanche, tableaux/images vérifiés) et renvoie les fichiers prêts au téléchargement.',
+      inputSchema: jsonSchema({
+        type: 'object',
+        properties: {
+          format: { type: 'string', enum: ['both', 'pdf', 'docx'] },
+          run_vision_qa: {
+            type: 'boolean',
+            description: 'Active un contrôle visuel IA rapide sur les captures PNG des pages',
+          },
+        },
+      }),
+      execute: async (args: any) =>
+        enqueue(
+          'RENDER_DOCUMENT',
+          'Compiler et vérifier le document (PDF & Word)',
+          `Compilation serveur Pro (${args.format || 'both'}) + Audit qualité automatique`,
+          args
+        ),
     }),
   };
 

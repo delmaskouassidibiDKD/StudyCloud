@@ -25,6 +25,7 @@ export interface ExecutePlumeActionsContext {
   currentPage: number;
   pdfDoc: PDFDocumentProxy | null;
   creativeDocument?: CreativeDocument;
+  projectAssets?: StudioAsset[];
   faithfulData: FaithfulVersionPayload;
   modelId?: string;
   powerLevel?: string;
@@ -38,6 +39,7 @@ export interface ExecutePlumeActionsContext {
   onAddNote?: (page: number, text: string) => void;
   onJumpToPage?: (page: number) => void;
   onCreditsUpdated?: (remaining: number | null) => void;
+  onServerRenderCompleted?: (result: import('../types/studio').PlumeServerRenderResult) => void;
 }
 
 function genOverlayId(prefix: string): string {
@@ -630,6 +632,243 @@ export async function executePlumeAiActions(
       if (act.type === 'ADD_REVIEW_NOTE') {
         ctx.onAddNote?.(targetPage, String(p.text || act.summary));
         results.push({ actionId: act.id, ok: true, message: `Note enregistrée sur la Page ${targetPage}.` });
+        continue;
+      }
+
+      // --- LES 5 OUTILS CHIRURGICAUX (SECRETS N°1 À N°5) ---
+      if (act.type === 'UPDATE_BLOCK') {
+        if (workingCreative) {
+          const resolveSecIdx = () => {
+            if (p.sectionId) {
+              const exact = workingCreative!.sections.findIndex((s) => s.id === p.sectionId);
+              if (exact !== -1) return exact;
+              const lower = String(p.sectionId).toLowerCase();
+              const byTitle = workingCreative!.sections.findIndex((s) => s.title.toLowerCase().includes(lower));
+              if (byTitle !== -1) return byTitle;
+            }
+            return Math.max(0, Math.min(workingCreative!.sections.length - 1, targetPage - 1));
+          };
+          const sIdx = resolveSecIdx();
+          const sec = workingCreative.sections[sIdx];
+          if (!sec) {
+            results.push({ actionId: act.id, ok: false, message: 'Section introuvable.' });
+            continue;
+          }
+          let bIdx = p.blockId ? sec.blocks.findIndex((b) => b.id === p.blockId) : -1;
+          if (bIdx === -1 && p.findText) {
+            const needle = String(p.findText).toLowerCase();
+            bIdx = sec.blocks.findIndex((b) => String(b.text || '').toLowerCase().includes(needle));
+          }
+          if (bIdx === -1) {
+            bIdx = sec.blocks.findIndex((b) => b.type === 'paragraph' || b.type === 'heading' || b.type === 'quote');
+          }
+          if (bIdx === -1) {
+            results.push({ actionId: act.id, ok: false, message: `Aucun bloc modifiable trouvé dans « ${sec.title} ».` });
+            continue;
+          }
+          const prevBlk = sec.blocks[bIdx];
+          sec.blocks[bIdx] = {
+            ...prevBlk,
+            text: typeof p.text === 'string' && p.text.trim() ? p.text : prevBlk.text,
+            runs: typeof p.text === 'string' && p.text.trim() ? undefined : prevBlk.runs,
+            style: p.style ? { ...(prevBlk.style || {}), ...p.style } : prevBlk.style,
+          };
+          creativeDirty = true;
+          jumpTargetPage = sIdx + 1;
+          results.push({
+            actionId: act.id,
+            ok: true,
+            message: `Bloc mis à jour chirurgicalement dans « ${sec.title} » (reste du document intact).`,
+          });
+          continue;
+        } else if (ctx.documentMode === 'pdf-faithful' && p.findText && p.text) {
+          const located = ctx.pdfDoc ? await findTextBoxOnPdfPage(ctx.pdfDoc, targetPage, String(p.findText)) : null;
+          commitFaithful({
+            ...workingFaithful,
+            overlays: [
+              ...(workingFaithful.overlays || []),
+              {
+                id: genOverlayId('rep'),
+                page: targetPage,
+                kind: 'replace_text',
+                xPct: located ? located.xPct : 10,
+                yPct: located ? located.yPct : 22,
+                wPct: located ? Math.max(located.wPct, 40) : 78,
+                hPct: located ? Math.max(located.hPct, 2.8) : 5,
+                findText: String(p.findText),
+                text: String(p.text),
+                bold: Boolean(p.style?.bold),
+                italic: Boolean(p.style?.italic),
+                underline: Boolean(p.style?.underline),
+                color: p.style?.color || '#0F172A',
+                bgColor: p.style?.highlight || '#FFFFFF',
+                createdBy: 'ai',
+              },
+            ],
+          });
+          jumpTargetPage = targetPage;
+          results.push({ actionId: act.id, ok: true, message: `Bloc corrigé sur la Page ${targetPage}.` });
+          continue;
+        } else if (ctx.documentMode === 'docx-faithful' && p.findText && p.text) {
+          commitFaithful({
+            ...workingFaithful,
+            wordPatches: [
+              ...(workingFaithful.wordPatches || []),
+              {
+                id: `wp_blk_${Date.now()}`,
+                kind: 'replace_text',
+                findText: String(p.findText),
+                replaceText: String(p.text),
+                createdBy: 'ai',
+                createdAt: new Date().toISOString(),
+              },
+            ],
+          });
+          results.push({ actionId: act.id, ok: true, message: 'Bloc mis à jour dans le document Word.' });
+          continue;
+        }
+      }
+
+      if (act.type === 'MOVE_OR_RESIZE_IMAGE' && workingCreative) {
+        const imageId = String(p.imageId || '').trim();
+        let targetSIdx = Math.max(0, Math.min(workingCreative.sections.length - 1, targetPage - 1));
+        if (p.targetSectionId) {
+          const exact = workingCreative.sections.findIndex((s) => s.id === p.targetSectionId);
+          if (exact !== -1) targetSIdx = exact;
+          else {
+            const byTitle = workingCreative.sections.findIndex((s) =>
+              s.title.toLowerCase().includes(String(p.targetSectionId).toLowerCase())
+            );
+            if (byTitle !== -1) targetSIdx = byTitle;
+          }
+        }
+        let existingBlock: CreativeDocument['sections'][number]['blocks'][number] | null = null;
+        for (const sec of workingCreative.sections) {
+          const idx = sec.blocks.findIndex(
+            (b) =>
+              b.type === 'image' &&
+              ((imageId && (b.id === imageId || b.imageId === imageId || String(b.imageUrl || '').includes(imageId))) ||
+                (p.caption && String(b.caption || '').toLowerCase().includes(String(p.caption).toLowerCase())))
+          );
+          if (idx !== -1) {
+            existingBlock = sec.blocks.splice(idx, 1)[0];
+            break;
+          }
+        }
+        if (!existingBlock) {
+          const matchedAsset = (ctx.projectAssets || []).find(
+            (a) => a.id === imageId || a.label.toLowerCase().includes(imageId.toLowerCase())
+          );
+          if (!matchedAsset) {
+            results.push({ actionId: act.id, ok: false, message: `Image « ${imageId} » introuvable dans ce projet.` });
+            continue;
+          }
+          existingBlock = {
+            id: `blk-img-${Date.now()}`,
+            type: 'image',
+            imageId: matchedAsset.id,
+            imageUrl: matchedAsset.dataUrl,
+            caption: p.caption || matchedAsset.label,
+          };
+        }
+        if (typeof p.widthCm === 'number') existingBlock.widthCm = p.widthCm;
+        if (typeof p.maxHeightCm === 'number') existingBlock.maxHeightCm = p.maxHeightCm;
+        if (['left', 'center', 'right'].includes(String(p.align))) existingBlock.align = p.align;
+        if (p.caption) existingBlock.caption = String(p.caption);
+        workingCreative.sections[targetSIdx].blocks.push(existingBlock);
+        creativeDirty = true;
+        jumpTargetPage = targetSIdx + 1;
+        results.push({
+          actionId: act.id,
+          ok: true,
+          message: `Image ancrée en ligne (${existingBlock.widthCm || 13.5} cm) dans « ${workingCreative.sections[targetSIdx].title} ».`,
+        });
+        continue;
+      }
+
+      if (act.type === 'UPDATE_THEME' && workingCreative) {
+        if (p.accentColor) workingCreative.accentColor = String(p.accentColor);
+        if (p.secondaryColor) workingCreative.secondaryColor = String(p.secondaryColor);
+        if (p.borderStyle) {
+          workingCreative.borderStyle = p.borderStyle;
+          workingCreative.showBorder = p.borderStyle !== 'none';
+        } else if (typeof p.showBorder === 'boolean') {
+          workingCreative.showBorder = p.showBorder;
+        }
+        if (p.marginsCm !== undefined) workingCreative.marginsCm = p.marginsCm;
+        if (p.fontFamily) workingCreative.fontFamily = String(p.fontFamily);
+        if (p.theme) workingCreative.theme = p.theme;
+        creativeDirty = true;
+        results.push({
+          actionId: act.id,
+          ok: true,
+          message: `Thème mis à jour (accent ${workingCreative.accentColor}, bordure ${
+            workingCreative.borderStyle || (workingCreative.showBorder ? 'double' : 'aucune')
+          }).`,
+        });
+        continue;
+      }
+
+      if (act.type === 'INSERT_CARD_OR_TABLE' && workingCreative) {
+        let sIdx = Math.max(0, Math.min(workingCreative.sections.length - 1, targetPage - 1));
+        if (p.sectionId) {
+          const exact = workingCreative.sections.findIndex((s) => s.id === p.sectionId);
+          if (exact !== -1) sIdx = exact;
+        }
+        const sec = workingCreative.sections[sIdx];
+        const newBlock: CreativeDocument['sections'][number]['blocks'][number] =
+          p.kind === 'table' && Array.isArray(p.headers)
+            ? {
+                id: `blk-tbl-${Date.now()}`,
+                type: 'table',
+                table: {
+                  title: p.title,
+                  headers: p.headers,
+                  rows: Array.isArray(p.rows) ? p.rows : [],
+                  highlightRows: Array.isArray(p.highlightRows) ? p.highlightRows : undefined,
+                  highlightColor: p.highlightColor,
+                },
+              }
+            : {
+                id: `blk-card-${Date.now()}`,
+                type: 'quote',
+                title: p.title,
+                text: String(p.text || ''),
+                accentColor: p.accentColor,
+              };
+        const afterIdx = p.afterBlockId ? sec.blocks.findIndex((b) => b.id === p.afterBlockId) : -1;
+        if (afterIdx !== -1) sec.blocks.splice(afterIdx + 1, 0, newBlock);
+        else sec.blocks.push(newBlock);
+        creativeDirty = true;
+        jumpTargetPage = sIdx + 1;
+        results.push({
+          actionId: act.id,
+          ok: true,
+          message:
+            newBlock.type === 'table'
+              ? `Tableau pro inséré dans « ${sec.title} ».`
+              : `Encadré inséré dans « ${sec.title} ».`,
+        });
+        continue;
+      }
+
+      if (act.type === 'RENDER_DOCUMENT' && workingCreative) {
+        const renderRes = await plumeStudioApi.renderProject(ctx.projectId, {
+          format: p.format || 'both',
+          document: workingCreative,
+          runVisionQa: Boolean(p.runVisionQa),
+          modelId: ctx.modelId,
+          powerLevel: ctx.powerLevel,
+        });
+        ctx.onServerRenderCompleted?.(renderRes);
+        const qa = renderRes.qaReport;
+        results.push({
+          actionId: act.id,
+          ok: true,
+          message: `Document compilé côté serveur (${renderRes.engine}, QA ${qa.score}/100, ${qa.pageCount} p.${
+            qa.blankPagesRemoved > 0 ? `, ${qa.blankPagesRemoved} page(s) blanche(s) retirée(s)` : ''
+          }).`,
+        });
         continue;
       }
 

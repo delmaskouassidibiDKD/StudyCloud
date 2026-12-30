@@ -193,6 +193,7 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
     useState<PendingVersionRequest | null>(null);
   const [pendingSelection, setPendingSelection] = useState<PendingDocumentSelection | null>(null);
   const [versionCreating, setVersionCreating] = useState(false);
+  const [lastServerRender, setLastServerRender] = useState<import('./types/studio').PlumeServerRenderResult | null>(null);
   const isResizingRef = useRef(false);
   const pdfUploadInputRef = useRef<HTMLInputElement | null>(null);
   const overlayImageInputRef = useRef<HTMLInputElement | null>(null);
@@ -1066,6 +1067,22 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
         setAssistantOpen(true);
         setMobilePane('preview');
         setCloudSyncState('saved');
+
+        // Extraction asynchrone des images embarquées (`word/media/*`) dans R2 pour réutilisation IA
+        void plumeStudioApi
+          .extractProjectMedia(persisted.id)
+          .then((mediaRes) => {
+            if (mediaRes?.assets?.length) {
+              setProjects((prev) =>
+                prev.map((p) =>
+                  p.id === persisted.id
+                    ? { ...p, assets: [...mediaRes.assets, ...(p.assets || [])] }
+                    : p
+                )
+              );
+            }
+          })
+          .catch(() => {});
       }
     } catch (err: any) {
       const msg =
@@ -1885,6 +1902,7 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
         currentPage: isShowingCreativeView ? activeCreativeSectionIdx + 1 : currentPage,
         pdfDoc,
         creativeDocument: activeEditableDocument,
+        projectAssets: activeProject.assets ?? [],
         faithfulData: activeFaithfulData,
         modelId: selectedModelId || undefined,
         powerLevel,
@@ -1901,6 +1919,17 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
           setMobilePane('preview');
         },
         onCreditsUpdated: handleCreditsUpdated,
+        onServerRenderCompleted: (res) => {
+          setLastServerRender(res);
+          if (res.pdfUrl) {
+            const a = document.createElement('a');
+            a.href = res.pdfUrl;
+            a.download = res.pdfArtifact?.fileName || `${activeProject.title}.pdf`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+          }
+        },
       });
     },
     [
@@ -1974,9 +2003,34 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
   const getDocumentOutline = useCallback(async () => {
     if (!activeProject) return '';
     if (isShowingCreativeView && activeEditableDocument) {
-      return activeEditableDocument.sections.map((s, idx) => `Page ${idx + 1} : ${s.title}`).join('\n');
+      const secLines = activeEditableDocument.sections.map((s, idx) => {
+        const blkSummary = (s.blocks || [])
+          .slice(0, 8)
+          .map((b) => {
+            const snippet = (b.text || b.caption || b.table?.title || b.table?.headers?.join('/') || '').slice(0, 42);
+            return `  - [${b.id}] (${b.type})${snippet ? ` : ${snippet}` : ''}`;
+          })
+          .join('\n');
+        return `Page ${idx + 1} [${s.id}] : ${s.title}${blkSummary ? `\n${blkSummary}` : ''}`;
+      });
+      const assetsList = (activeProject.assets || [])
+        .slice(0, 12)
+        .map((a) => `  - image_id="${a.id}" (${a.label})`)
+        .join('\n');
+      return [
+        ...secLines,
+        assetsList ? `\nMédias / Images disponibles dans ce projet (pour move_or_resize_image) :\n${assetsList}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
     }
-    if (isFaithfulDocxView) return `${activeProject.title} (Document Word fidèle)`;
+    if (isFaithfulDocxView) {
+      const assetsList = (activeProject.assets || [])
+        .slice(0, 12)
+        .map((a) => `- image_id="${a.id}" (${a.label})`)
+        .join('\n');
+      return `${activeProject.title} (Document Word fidèle)${assetsList ? `\nImages extraites :\n${assetsList}` : ''}`;
+    }
     if (pdfDoc) {
       if (pdfOutlineCacheRef.current.doc === pdfDoc && pdfOutlineCacheRef.current.text) {
         return pdfOutlineCacheRef.current.text;
@@ -2522,6 +2576,7 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
 
               {isShowingCreativeView && activeEditableDocument ? (
                 <CreativeDocumentWorkspace
+                  projectId={activeProject.id}
                   theme={workspaceTheme}
                   hideNavigation={hideInternalNavigation}
                   versionBar={versionStrip}
@@ -2538,6 +2593,8 @@ export function PlumeStudioApp({ onBack, onOpenPricing, user }: PlumeStudioAppPr
                   onUploadAssetFile={handleUploadAssetFileToCloud}
                   onApplyAssetToCover={handleApplyAssetToCover}
                   onInsertAssetInSection={handleInsertAssetInSection}
+                  lastServerRender={lastServerRender}
+                  onServerRenderCompleted={setLastServerRender}
                 />
               ) : isFaithfulDocxView ? (
                 <WordFaithfulWorkspace

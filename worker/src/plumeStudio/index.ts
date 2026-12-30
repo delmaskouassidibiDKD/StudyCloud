@@ -26,6 +26,26 @@ import {
   extractPlumeActionsFromReply,
   mergePlumeActions,
 } from './plumeActions';
+import {
+  buildRichDocumentHtml,
+  compileCreativeDocToDocx,
+  detectRasterDimensions,
+  extractDocxEmbeddedImages,
+  type CompilerCreativeDocument,
+  type ResolvedImageBinary,
+} from './ooxmlCompiler';
+import {
+  compileCreativeDocFallbackPdf,
+  renderHtmlToPdfViaCloudflareBrowser,
+} from './browserPdfRenderer';
+import {
+  convertDocxToPdfViaOfficeEngine,
+  isOfficeEngineConfigured,
+} from './officeEngineBridge';
+import {
+  auditAndNormalizeDocumentBeforeRender,
+  runDocumentQualityAudit,
+} from './documentQaLoop';
 
 export { computePlumeStudioStorageForOwner, ensurePlumeStudioSchema };
 
@@ -251,6 +271,46 @@ export async function handlePlumeStudioRoutes(
     const headers = new Headers(deps.corsHeaders(deps.origin));
     headers.set('Content-Type', String(row.mime_type || obj.httpMetadata?.contentType || 'image/svg+xml'));
     headers.set('Cache-Control', 'private, max-age=3600');
+    headers.set('X-Content-Type-Options', 'nosniff');
+    return new Response(obj.body, { status: 200, headers });
+  }
+
+  // --------------------------------------------------------------------------
+  // 0b. TÉLÉCHARGEMENT SIGNÉ D'UN ARTEFACT COMPILÉ SERVEUR (.pdf / .docx)
+  // --------------------------------------------------------------------------
+  const compiledGet = path.match(/^\/api\/plume\/compiled\/([^/]+)$/);
+  if (compiledGet && method === 'GET') {
+    const artifactId = decodeURIComponent(compiledGet[1]);
+    const uParam = String(url.searchParams.get('u') || '').trim();
+    const exp = Number(url.searchParams.get('exp') || 0);
+    const sig = String(url.searchParams.get('sig') || '').trim();
+
+    let authorizedUserId = '';
+    if (uParam && exp > Math.floor(Date.now() / 1000) && sig) {
+      const expected = await signAssetHmac(`compiled:${artifactId}`, uParam, exp, deps.jwtSecret);
+      if (sig === expected) authorizedUserId = uParam;
+    }
+    if (!authorizedUserId) {
+      const scUser = await deps.getAuthUser(request).catch(() => null);
+      authorizedUserId = String(scUser?.userId || scUser?.id || '').trim();
+    }
+    if (!authorizedUserId) return fail(deps, 'Accès document compilé non autorisé.', 401);
+
+    const row = await deps.db
+      .prepare('SELECT * FROM plume_compiled_artifacts WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(artifactId, authorizedUserId)
+      .first()
+      .catch(() => null);
+    if (!row || !deps.bucket) return fail(deps, 'Document compilé introuvable.', 404);
+
+    const obj = await deps.bucket.get(String(row.r2_key)).catch(() => null);
+    if (!obj) return fail(deps, 'Fichier R2 compilé introuvable.', 404);
+
+    const safeFileName = String(row.file_name || 'Plume_Studio.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const headers = new Headers(deps.corsHeaders(deps.origin));
+    headers.set('Content-Type', String(row.mime_type || 'application/pdf'));
+    headers.set('Content-Disposition', `attachment; filename="${safeFileName}"`);
+    headers.set('Cache-Control', 'private, max-age=1800');
     headers.set('X-Content-Type-Options', 'nosniff');
     return new Response(obj.body, { status: 200, headers });
   }
@@ -543,11 +603,18 @@ export async function handlePlumeStudioRoutes(
       .catch(() => null);
     if (!existing) return fail(deps, 'Projet introuvable.', 404);
 
-    const assetsRes = await deps.db
-      .prepare('SELECT r2_key FROM plume_assets WHERE user_id = ? AND project_id = ?')
-      .bind(userId, projId)
-      .all()
-      .catch(() => ({ results: [] }));
+    const [assetsRes, compiledRes] = await Promise.all([
+      deps.db
+        .prepare('SELECT r2_key FROM plume_assets WHERE user_id = ? AND project_id = ?')
+        .bind(userId, projId)
+        .all()
+        .catch(() => ({ results: [] })),
+      deps.db
+        .prepare('SELECT r2_key FROM plume_compiled_artifacts WHERE user_id = ? AND project_id = ?')
+        .bind(userId, projId)
+        .all()
+        .catch(() => ({ results: [] })),
+    ]);
 
     if (deps.bucket) {
       if (existing.r2_binary_key) {
@@ -556,11 +623,15 @@ export async function handlePlumeStudioRoutes(
       for (const a of (assetsRes?.results || []) as any[]) {
         if (a.r2_key) await deps.bucket.delete(String(a.r2_key)).catch(() => {});
       }
+      for (const c of (compiledRes?.results || []) as any[]) {
+        if (c.r2_key) await deps.bucket.delete(String(c.r2_key)).catch(() => {});
+      }
     }
 
     await Promise.all([
       deps.db.prepare('DELETE FROM plume_project_versions WHERE user_id = ? AND project_id = ?').bind(userId, projId).run(),
       deps.db.prepare('DELETE FROM plume_assets WHERE user_id = ? AND project_id = ?').bind(userId, projId).run(),
+      deps.db.prepare('DELETE FROM plume_compiled_artifacts WHERE user_id = ? AND project_id = ?').bind(userId, projId).run(),
       deps.db.prepare('DELETE FROM plume_chat_messages WHERE user_id = ? AND project_id = ?').bind(userId, projId).run(),
       deps.db.prepare('DELETE FROM plume_notes WHERE user_id = ? AND project_id = ?').bind(userId, projId).run(),
       deps.db.prepare('DELETE FROM plume_projects WHERE user_id = ? AND id = ?').bind(userId, projId).run(),
@@ -824,6 +895,338 @@ export async function handlePlumeStudioRoutes(
       },
       201
     );
+  }
+
+  // --------------------------------------------------------------------------
+  // 5b. EXTRACTION DES MÉDIAS EMBARQUÉS WORD (.docx word/media/*) -> R2
+  // --------------------------------------------------------------------------
+  const extractMediaMatch = path.match(/^\/api\/plume\/projects\/([^/]+)\/extract-media$/);
+  if (extractMediaMatch && method === 'POST') {
+    const projId = decodeURIComponent(extractMediaMatch[1]);
+    const row = await deps.db
+      .prepare('SELECT id, r2_binary_key, source_format FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!row) return fail(deps, 'Projet introuvable.', 404);
+    if (!row.r2_binary_key || !deps.bucket) {
+      return ok(deps, { extractedCount: 0, assets: [] });
+    }
+    if (String(row.source_format || '') !== 'docx') {
+      return ok(deps, { extractedCount: 0, assets: [], note: 'Extraction word/media réservée aux fichiers .docx.' });
+    }
+
+    const obj = await deps.bucket.get(String(row.r2_binary_key)).catch(() => null);
+    if (!obj) return fail(deps, 'Binaire original introuvable en R2.', 404);
+    const docxBytes = new Uint8Array(await obj.arrayBuffer());
+    const mediaList = await extractDocxEmbeddedImages(docxBytes, 25).catch(() => []);
+    if (mediaList.length === 0) {
+      return ok(deps, { extractedCount: 0, assets: [] });
+    }
+
+    const totalIncoming = mediaList.reduce((acc, m) => acc + m.bytes.byteLength, 0);
+    if (deps.checkStorageQuota && totalIncoming > 0) {
+      const q = await deps.checkStorageQuota(userId, totalIncoming).catch(() => ({ allowed: true }));
+      if (q && q.allowed === false) {
+        return fail(deps, q.error || 'Quota de stockage StudyCloud atteint.', 413, { code: 'STORAGE_QUOTA_EXCEEDED' });
+      }
+    }
+
+    const exp = Math.floor(Date.now() / 1000) + 86400;
+    const savedAssets: any[] = [];
+    for (const m of mediaList) {
+      const assetId = genId('pas');
+      const ext = m.mimeType === 'image/png' ? 'png' : m.mimeType === 'image/webp' ? 'webp' : 'jpg';
+      const r2Key = `plume-studio/${userId}/${projId}/${assetId}.${ext}`;
+      await deps.bucket.put(r2Key, m.bytes, { httpMetadata: { contentType: m.mimeType } });
+      const ratio = m.height > m.width * 1.15 ? '3:4' : Math.abs(m.width - m.height) < m.width * 0.15 ? '1:1' : '16:9';
+      await deps.db
+        .prepare(
+          'INSERT INTO plume_assets (id, user_id, project_id, label, prompt, aspect_ratio, mime_type, r2_key, size_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+        .bind(assetId, userId, projId, m.fileName.slice(0, 120), 'Extrait du fichier Word original', ratio, m.mimeType, r2Key, m.bytes.byteLength)
+        .run();
+      const sig = await signAssetHmac(assetId, userId, exp, deps.jwtSecret);
+      const dataUrl = `${url.origin}/api/plume/assets/${encodeURIComponent(assetId)}?u=${encodeURIComponent(
+        userId
+      )}&exp=${exp}&sig=${sig}`;
+      savedAssets.push({
+        id: assetId,
+        label: m.fileName,
+        aspectRatio: ratio,
+        width: m.width,
+        height: m.height,
+        dataUrl,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
+
+    return ok(deps, { extractedCount: savedAssets.length, assets: savedAssets }, 201);
+  }
+
+  // --------------------------------------------------------------------------
+  // 5c. COMPILATION SERVEUR PRO (.docx OOXML Pro + .pdf Chromium/LibreOffice + QA)
+  // --------------------------------------------------------------------------
+  const renderMatch = path.match(/^\/api\/plume\/projects\/([^/]+)\/render$/);
+  if (renderMatch && method === 'POST') {
+    const projId = decodeURIComponent(renderMatch[1]);
+    const row = await deps.db
+      .prepare('SELECT * FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!row) return fail(deps, 'Projet introuvable.', 404);
+
+    const body: any = await request.json().catch(() => ({}));
+    const reqFormat = ['pdf', 'docx', 'both'].includes(String(body.format || '').toLowerCase())
+      ? String(body.format).toLowerCase()
+      : 'both';
+    const runVisionQa = Boolean(body.runVisionQa);
+
+    // 1. Résoudre le document structuré cible (priorité : body.document -> version active -> document_json du projet)
+    let sourceDoc: CompilerCreativeDocument | null =
+      body.document && typeof body.document === 'object' ? (body.document as CompilerCreativeDocument) : null;
+    if (!sourceDoc && row.active_version_id) {
+      const verRow = await deps.db
+        .prepare('SELECT document_json FROM plume_project_versions WHERE id = ? AND user_id = ? AND project_id = ? LIMIT 1')
+        .bind(String(row.active_version_id), userId, projId)
+        .first()
+        .catch(() => null);
+      if (verRow?.document_json) {
+        try {
+          const parsedVer = JSON.parse(String(verRow.document_json));
+          sourceDoc = parsedVer?.__plumeVersionKind ? parsedVer.document || null : parsedVer;
+        } catch {}
+      }
+    }
+    if (!sourceDoc && row.document_json) {
+      try {
+        sourceDoc = JSON.parse(String(row.document_json));
+      } catch {}
+    }
+    if (!sourceDoc || !Array.isArray(sourceDoc.sections)) {
+      return fail(
+        deps,
+        'Ce projet ne contient pas encore de source structurée compilable (créez un document créatif ou une version structurée).',
+        400
+      );
+    }
+
+    // 2. Précharger les images R2 du projet (`plume_assets`) pour les embarquer proprement en ligne
+    const resolvedImages = new Map<string, ResolvedImageBinary>();
+    if (deps.bucket) {
+      const assetRows = await deps.db
+        .prepare('SELECT id, r2_key, mime_type FROM plume_assets WHERE user_id = ? AND project_id = ? LIMIT 25')
+        .bind(userId, projId)
+        .all()
+        .catch(() => ({ results: [] }));
+      for (const a of (assetRows?.results || []) as any[]) {
+        try {
+          const obj = await deps.bucket.get(String(a.r2_key));
+          if (!obj) continue;
+          const bytes = new Uint8Array(await obj.arrayBuffer());
+          const dims = detectRasterDimensions(bytes);
+          if (!dims) continue;
+          const entry: ResolvedImageBinary = {
+            bytes,
+            mimeType: dims.mimeType,
+            width: dims.width,
+            height: dims.height,
+          };
+          resolvedImages.set(String(a.id), entry);
+          // Associer aussi les URLs signées contenant `/api/plume/assets/${a.id}`
+          for (const sec of sourceDoc.sections) {
+            for (const blk of sec.blocks || []) {
+              if (blk.type === 'image' && blk.imageUrl && blk.imageUrl.includes(`/api/plume/assets/${a.id}`)) {
+                resolvedImages.set(blk.imageUrl, entry);
+              }
+            }
+          }
+          if (sourceDoc.coverImageUrl && sourceDoc.coverImageUrl.includes(`/api/plume/assets/${a.id}`)) {
+            resolvedImages.set(sourceDoc.coverImageUrl, entry);
+          }
+        } catch {}
+      }
+    }
+
+    // 3. Audit structurel & normalisation AVANT compilation (Secret n°5)
+    const preAudit = auditAndNormalizeDocumentBeforeRender(sourceDoc);
+    const cleanDoc = preAudit.normalizedDoc;
+
+    // 4. Compilation OOXML Pro (.docx) côté serveur
+    const needDocx = reqFormat === 'docx' || reqFormat === 'both' || isOfficeEngineConfigured(deps.rawEnv);
+    const docxBytes = needDocx ? await compileCreativeDocToDocx(cleanDoc, resolvedImages) : null;
+
+    // 5. Compilation PDF haute fidélité : LOT 2 LibreOffice Linux -> LOT 1 Cloudflare Chromium -> Fallback pdf-lib
+    let rawPdfBytes: Uint8Array | null = null;
+    let pdfEngine = 'edge-ooxml-only';
+    let pagePreviewsPngBase64: string[] = [];
+
+    if (reqFormat === 'pdf' || reqFormat === 'both') {
+      // Priorité 1 : Microservice Linux LOT 2 (`soffice --headless --convert-to pdf` + `pdftoppm`)
+      if (docxBytes && isOfficeEngineConfigured(deps.rawEnv)) {
+        const officeRes = await convertDocxToPdfViaOfficeEngine(deps.rawEnv, docxBytes, {
+          renderPngPreviews: runVisionQa,
+          maxPreviewPages: 2,
+        });
+        if (officeRes) {
+          rawPdfBytes = officeRes.pdfBytes;
+          pagePreviewsPngBase64 = officeRes.pagePreviewsPngBase64;
+          pdfEngine = officeRes.engine;
+        }
+      }
+
+      // Priorité 2 : Cloudflare Browser Rendering (`env.BROWSER` Chromium Headless + HTML5 @page)
+      if (!rawPdfBytes && deps.rawEnv?.BROWSER) {
+        try {
+          const richHtml = buildRichDocumentHtml(cleanDoc, resolvedImages);
+          const cfRes = await renderHtmlToPdfViaCloudflareBrowser({
+            browserBinding: deps.rawEnv.BROWSER,
+            html: richHtml,
+            landscape: cleanDoc.orientation === 'landscape',
+            captureScreenshots: runVisionQa,
+          });
+          rawPdfBytes = cfRes.pdfBytes;
+          pagePreviewsPngBase64 = cfRes.pagePreviewsPngBase64;
+          pdfEngine = cfRes.engine;
+        } catch {
+          rawPdfBytes = null;
+        }
+      }
+
+      // Priorité 3 : Fallback autonome pdf-lib Edge (garanti sans crash)
+      if (!rawPdfBytes) {
+        rawPdfBytes = await compileCreativeDocFallbackPdf(cleanDoc);
+        pdfEngine = 'edge-pdflib-fallback';
+      }
+    }
+
+    // 6. Boucle de vérification qualité automatique (Secret n°5 : suppression pages blanches + Vision QA optionnel)
+    let finalPdfBytes = rawPdfBytes;
+    let qaReport: any = {
+      ok: preAudit.issues.length === 0,
+      score: Math.max(50, 100 - preAudit.issues.length * 8),
+      pageCount: Math.max(1, cleanDoc.sections.length),
+      blankPagesRemoved: 0,
+      tablesChecked: preAudit.tablesChecked,
+      imagesChecked: preAudit.imagesChecked,
+      headingsChecked: preAudit.headingsChecked,
+      issues: preAudit.issues,
+      autoFixesApplied: preAudit.autoFixesApplied,
+      engine: pdfEngine,
+    };
+
+    if (rawPdfBytes) {
+      const qaResult = await runDocumentQualityAudit({
+        doc: cleanDoc,
+        pdfBytes: rawPdfBytes,
+        engine: pdfEngine,
+        pagePreviewsPngBase64,
+        preAudit,
+        runVisionQa,
+        visionDeps: runVisionQa
+          ? {
+              db: deps.db,
+              rawEnv: deps.rawEnv,
+              userId,
+              modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+              powerLevel: body.powerLevel,
+            }
+          : undefined,
+      });
+      finalPdfBytes = qaResult.finalPdfBytes;
+      qaReport = qaResult.report;
+    }
+
+    // 7. Persistance en R2 + D1 (`plume_compiled_artifacts`) avec contrôle quota & remplacement propre
+    const incomingSize =
+      (reqFormat !== 'pdf' && docxBytes ? docxBytes.byteLength : 0) +
+      (finalPdfBytes ? finalPdfBytes.byteLength : 0);
+
+    if (deps.checkStorageQuota && incomingSize > 0) {
+      const q = await deps.checkStorageQuota(userId, incomingSize).catch(() => ({ allowed: true }));
+      if (q && q.allowed === false) {
+        return fail(deps, q.error || 'Quota de stockage StudyCloud atteint.', 413, { code: 'STORAGE_QUOTA_EXCEEDED' });
+      }
+    }
+
+    const baseSlug =
+      String(cleanDoc.title || row.title || 'Plume_Studio')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 56) || 'Plume_Studio';
+
+    const exp = Math.floor(Date.now() / 1000) + 86400;
+    const storeArtifact = async (fmt: 'pdf' | 'docx', bytes: Uint8Array, mime: string, engineLabel: string) => {
+      const artifactId = genId('pca');
+      const fileName = `${baseSlug}.${fmt}`;
+      const r2Key = `plume-studio/${userId}/${projId}/compiled/${artifactId}.${fmt}`;
+
+      // Purger les anciens artefacts compilés de même format pour ce projet afin de ne pas gonfler le quota
+      const prevRows = await deps.db
+        .prepare('SELECT id, r2_key FROM plume_compiled_artifacts WHERE user_id = ? AND project_id = ? AND format = ?')
+        .bind(userId, projId, fmt)
+        .all()
+        .catch(() => ({ results: [] }));
+      if (deps.bucket) {
+        await deps.bucket.put(r2Key, bytes, { httpMetadata: { contentType: mime } });
+        for (const pr of (prevRows?.results || []) as any[]) {
+          if (pr.r2_key) await deps.bucket.delete(String(pr.r2_key)).catch(() => {});
+        }
+      }
+      await deps.db
+        .prepare('DELETE FROM plume_compiled_artifacts WHERE user_id = ? AND project_id = ? AND format = ?')
+        .bind(userId, projId, fmt)
+        .run()
+        .catch(() => {});
+      await deps.db
+        .prepare(
+          `INSERT INTO plume_compiled_artifacts (id, user_id, project_id, format, engine, file_name, mime_type, r2_key, size_bytes, qa_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(artifactId, userId, projId, fmt, engineLabel, fileName, mime, r2Key, bytes.byteLength, JSON.stringify(qaReport))
+        .run();
+
+      const sig = await signAssetHmac(`compiled:${artifactId}`, userId, exp, deps.jwtSecret);
+      const signedUrl = `${url.origin}/api/plume/compiled/${encodeURIComponent(artifactId)}?u=${encodeURIComponent(
+        userId
+      )}&exp=${exp}&sig=${sig}`;
+      return { id: artifactId, url: signedUrl, fileName, sizeBytes: bytes.byteLength };
+    };
+
+    const pdfArtifact =
+      finalPdfBytes && deps.bucket
+        ? await storeArtifact('pdf', finalPdfBytes, 'application/pdf', pdfEngine)
+        : null;
+    const docxArtifact =
+      (reqFormat === 'docx' || reqFormat === 'both') && docxBytes && deps.bucket
+        ? await storeArtifact(
+            'docx',
+            docxBytes,
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'ooxml-pro-edge'
+          )
+        : null;
+
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
+
+    return ok(deps, {
+      ok: true,
+      engine: pdfEngine,
+      pdfArtifact,
+      docxArtifact,
+      pdfUrl: pdfArtifact?.url || null,
+      docxUrl: docxArtifact?.url || null,
+      qaReport,
+    });
   }
 
   // ==========================================================================
