@@ -1148,7 +1148,8 @@ async function ensureStorageTables(db) {
         db.prepare(`UPDATE ai_apps_registry SET is_active = 0 WHERE id IN ('cliptok', 'seller-center')`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('tableau-de-bord', 'Tableau de Bord', 'Administration', 'Console admin, diagnostics IA et vérifications en direct.', 'ADM', 1, 1, 7)`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('maintpro', 'StudyCloud Maintenance', 'Maintenance & GMAO', 'IA Maintenance en lecture seule : équipements, DI/OT, préventif, stocks, équipes, habilitations, factures et diagnostics.', 'GMAO', 1, 1, 8)`),
-        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('studyhr', 'Axio (Entreprise & RH)', 'RH & Gestion Entreprise', 'Assistant IA Axio : employés, sections, présences, congés, paie, contrats, annonces et analyse de documents RH.', 'AXIO', 1, 1, 9)`)
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('studyhr', 'Axio (Entreprise & RH)', 'RH & Gestion Entreprise', 'Assistant IA Axio : employés, sections, présences, congés, paie, contrats, annonces et analyse de documents RH.', 'AXIO', 1, 1, 9)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('plume-studio', 'Plume Studio', 'Rédaction & Rapports IA', 'Studio professionnel de rédaction de rapports, mémoires, e-books, CV, certificats, romans et devis avec export PDF/Word.', 'PLUME', 1, 1, 10)`)
       ]).catch(() => {});
     } catch (eInitApps) {}
 
@@ -3094,7 +3095,10 @@ async function buildAppsMonitorPayload(db, period = 'all') {
     pubDocsRes,
     // DKD Store
     dkdStoreRes,
-    dkdSitesTotal
+    dkdSitesTotal,
+    // Plume Studio & Lava Pressing
+    plumeProjRes,
+    lavaTenantsRes
   ] = await Promise.all([
     safeQuery(db, "SELECT id, name, email, last_active_at FROM users WHERE id NOT IN ('default-user','user_anonymous')", [], { results: [] }),
     safeQuery(db, "SELECT DISTINCT user_id FROM auth_sessions WHERE created_at >= ? AND expires_at > CURRENT_TIMESTAMP", [since20mSql], { results: [] }),
@@ -3156,7 +3160,11 @@ async function buildAppsMonitorPayload(db, period = 'all') {
     safeFirst(db, "SELECT COUNT(*) AS cnt, COALESCE(SUM(downloads_count), 0) AS downloads FROM published_documents", [], { cnt: 0, downloads: 0 }),
     // DKD Store
     safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, MAX(created_at) AS last_at FROM user_dashboard_sites GROUP BY user_id", [], { results: [] }),
-    safeFirst(db, "SELECT COUNT(*) AS cnt FROM dkd_store_sites", [], { cnt: 0 })
+    safeFirst(db, "SELECT COUNT(*) AS cnt FROM dkd_store_sites", [], { cnt: 0 }),
+    // Plume Studio
+    safeQuery(db, "SELECT user_id, COUNT(*) AS cnt, COALESCE(SUM(COALESCE(r2_binary_size, 0) + LENGTH(COALESCE(document_json, ''))), 0) AS bytes, MAX(updated_at) AS last_at FROM plume_projects GROUP BY user_id", [], { results: [] }),
+    // Lava Pressing
+    safeQuery(db, "SELECT owner_user_id AS user_id, COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM lp_tenants GROUP BY owner_user_id", [], { results: [] })
   ]);
 
   const allUsersRows = allUsersRes?.results || [];
@@ -3191,6 +3199,7 @@ async function buildAppsMonitorPayload(db, period = 'all') {
   // Classifier chaque action_type de ai_usage_logs dans l'application exacte
   const classifyActionApp = (actionTypeRaw) => {
     const a = String(actionTypeRaw || '').toLowerCase();
+    if (a.includes('plume')) return 'plume-studio';
     if (a.includes('maintpro') || a.includes('maint_')) return 'maintpro';
     if (a.includes('axio') || a.includes('studyhr') || a.includes('shr_')) return 'axio';
     if (a.includes('studio') || a.includes('dkd_studio') || a.includes('dkd-studio')) return 'dkd-studio';
@@ -3359,6 +3368,14 @@ async function buildAppsMonitorPayload(db, period = 'all') {
     buildAppEntry(
       { id: 'dkd-studio', name: 'DKD Studio', category: 'IDE & Générateur Apps', icon: '💻', accent: '#06b6d4', recordsLabel: d => d.totalCount + ' projet(s) · ' + Number(studioSitesRes?.cnt || 0) + ' publié(s)' },
       summarizeUserRows(studioProjRes)
+    ),
+    buildAppEntry(
+      { id: 'plume-studio', monetizeKey: 'plume_studio', name: 'Plume Studio', category: 'Rédaction & Rapports IA', icon: '✒️', accent: '#f97316', recordsLabel: d => d.totalCount + ' document(s)' },
+      summarizeUserRows(plumeProjRes)
+    ),
+    buildAppEntry(
+      { id: 'lava-pressing', monetizeKey: 'lava_pressing', name: 'Lava Pressing', category: 'Gestion Pressing & Boutique', icon: '🧺', accent: '#ea580c', recordsLabel: d => d.totalCount + ' pressing(s)' },
+      summarizeUserRows(lavaTenantsRes)
     ),
     buildAppEntry(
       { id: 'assistant-delmas', name: 'Assistant Delmas', category: 'Tuteur & Chat IA', icon: '🤖', accent: '#6366f1', recordsLabel: d => d.totalCount + ' session(s) & doc(s)' },
@@ -29971,7 +29988,7 @@ self.addEventListener('fetch', (event) => {
         await ensureStorageTables(db);
         const body = await request.json().catch(() => ({}));
         const appKey = String(body.app_key || '').trim();
-        const coreApps = ['moyennes', 'maintpro', 'axio', 'drive_pro', 'red_robot', 'studyspace'];
+        const coreApps = ['moyennes', 'maintpro', 'axio', 'drive_pro', 'red_robot', 'studyspace', 'lava_pressing', 'plume_studio'];
         if (!appKey || coreApps.includes(appKey)) {
           return new Response(JSON.stringify({ success: false, error: 'Les applications principales StudyCloud ne peuvent pas être supprimées.' }), {
             status: 400,

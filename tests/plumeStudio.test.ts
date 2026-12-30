@@ -1,0 +1,517 @@
+/**
+ * ============================================================================
+ * PLUME STUDIO — SUITE E2E SÉCURITÉ, D1/R2 CLOUD, FACTURATION IA & STOCKAGE
+ * ============================================================================
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  computePlumeStudioStorageForOwner,
+  handlePlumeStudioRoutes,
+} from '../worker/src/plumeStudio';
+import {
+  extractJsonObjectFromAiText,
+  resolvePlumeAiModels,
+  sanitizePlumeSvg,
+} from '../worker/src/plumeStudio/aiEngine';
+import { STUDYCLOUD_UNIFIED_APPS_CATALOG } from '../worker/src/appMonetization';
+
+function createD1FromSqlite() {
+  const sqlite = new DatabaseSync(':memory:');
+  // Tables de production exactes StudyCloud (user_ai_credits, ai_usage_logs, ai_apps_registry, etc.)
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS user_ai_credits (
+      user_id TEXT PRIMARY KEY,
+      credits_balance REAL NOT NULL DEFAULT 0,
+      total_credits_purchased REAL NOT NULL DEFAULT 0,
+      total_tokens_consumed INTEGER NOT NULL DEFAULT 0,
+      total_credits_consumed REAL NOT NULL DEFAULT 0,
+      plan_tier TEXT DEFAULT 'free',
+      remaining_credits REAL NOT NULL DEFAULT 0,
+      total_credits REAL NOT NULL DEFAULT 0,
+      used_credits REAL NOT NULL DEFAULT 0,
+      gift_remaining REAL NOT NULL DEFAULT 0,
+      gift_initial REAL NOT NULL DEFAULT 0,
+      gift_type TEXT DEFAULT 'welcome',
+      purchased_remaining REAL NOT NULL DEFAULT 0,
+      last_daily_grant_date TEXT DEFAULT '',
+      last_usage_at DATETIME,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS ai_billing_config (
+      id TEXT PRIMARY KEY,
+      welcome_credits REAL DEFAULT 50,
+      daily_free_credits REAL DEFAULT 0,
+      is_daily_renewal_active INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS openrouter_global_config (
+      id TEXT PRIMARY KEY,
+      openrouter_api_key TEXT DEFAULT '',
+      usd_to_fcfa_rate REAL DEFAULT 610,
+      fcfa_per_credit_value REAL DEFAULT 10
+    );
+    CREATE TABLE IF NOT EXISTS robot_rouge_global_config (
+      id TEXT PRIMARY KEY,
+      openai_api_key TEXT DEFAULT '',
+      anthropic_api_key TEXT DEFAULT '',
+      gemini_api_key TEXT DEFAULT '',
+      deepseek_api_key TEXT DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS ai_usage_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      action_type TEXT NOT NULL,
+      model_used TEXT,
+      prompt_tokens INTEGER DEFAULT 0,
+      completion_tokens INTEGER DEFAULT 0,
+      total_tokens INTEGER DEFAULT 0,
+      credits_deducted REAL DEFAULT 0,
+      balance_after REAL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS ai_apps_registry (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT DEFAULT 'ia',
+      description TEXT,
+      icon TEXT,
+      is_active INTEGER DEFAULT 1,
+      is_builtin INTEGER DEFAULT 1,
+      sort_order INTEGER DEFAULT 0,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS ai_app_model_assignments (
+      id TEXT PRIMARY KEY,
+      app_id TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      model_source TEXT NOT NULL DEFAULT 'openrouter',
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      custom_nickname TEXT DEFAULT '',
+      supports_power_levels INTEGER DEFAULT 0,
+      direct_file_mode INTEGER DEFAULT 0,
+      paid_credits_only INTEGER DEFAULT 0,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS openrouter_models_config (
+      id TEXT PRIMARY KEY,
+      model_id TEXT UNIQUE NOT NULL,
+      display_name TEXT NOT NULL,
+      nickname TEXT DEFAULT '',
+      provider TEXT NOT NULL DEFAULT 'openrouter',
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      api_token TEXT DEFAULT '',
+      billing_mode TEXT DEFAULT 'sum_tokens',
+      tokens_per_credit INTEGER DEFAULT 2500,
+      min_credits_per_call REAL DEFAULT 1,
+      fixed_credits_per_call REAL DEFAULT 2,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS robot_rouge_models (
+      id TEXT PRIMARY KEY,
+      model_id TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      nickname TEXT DEFAULT '',
+      provider TEXT NOT NULL DEFAULT 'cloudflare',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      billing_mode TEXT DEFAULT 'sum_tokens',
+      tokens_per_credit INTEGER DEFAULT 4000,
+      min_credits_per_call REAL DEFAULT 1,
+      fixed_credits_per_call REAL DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  return {
+    sqlite,
+    prepare(sql: string) {
+      const bound: any[] = [];
+      const stmtApi = {
+        bind(...args: any[]) {
+          bound.length = 0;
+          bound.push(...args);
+          return stmtApi;
+        },
+        async run() {
+          const st = sqlite.prepare(sql);
+          const info = st.run(...bound);
+          return { success: true, meta: { changes: Number(info.changes || 0) } };
+        },
+        async first() {
+          const st = sqlite.prepare(sql);
+          return st.get(...bound) ?? null;
+        },
+        async all() {
+          const st = sqlite.prepare(sql);
+          return { results: st.all(...bound) };
+        },
+      };
+      return stmtApi;
+    },
+  };
+}
+
+function createMockR2Bucket() {
+  const store = new Map<string, { bytes: Uint8Array; httpMetadata?: any }>();
+  return {
+    store,
+    async put(key: string, value: any, opts?: any) {
+      let bytes: Uint8Array;
+      if (value instanceof Uint8Array) bytes = new Uint8Array(value);
+      else if (typeof value === 'string') bytes = new TextEncoder().encode(value);
+      else if (value instanceof ArrayBuffer) bytes = new Uint8Array(value);
+      else bytes = new Uint8Array(0);
+      store.set(key, { bytes, httpMetadata: opts?.httpMetadata });
+    },
+    async get(key: string) {
+      const item = store.get(key);
+      if (!item) return null;
+      return {
+        body: item.bytes,
+        httpMetadata: item.httpMetadata,
+        async arrayBuffer() {
+          return item.bytes.buffer.slice(item.bytes.byteOffset, item.bytes.byteOffset + item.bytes.byteLength);
+        },
+      };
+    },
+    async delete(key: string) {
+      store.delete(key);
+    },
+  };
+}
+
+function createHarness() {
+  const db = createD1FromSqlite();
+  const bucket = createMockR2Bucket();
+  const origin = 'https://studycloud.dkd-technologies.com';
+  const recalcCalls: string[] = [];
+  let quotaState: { allowed: boolean; error?: string } = { allowed: true };
+
+  const makeDeps = () => ({
+    db,
+    bucket,
+    rawEnv: { OPENROUTER_API_KEY: 'sk-or-test-key-123456' },
+    origin,
+    jwtSecret: 'plume-test-jwt-secret-key',
+    getAuthUser: async (req: Request) => {
+      const uid = req.headers.get('X-Test-SC-User');
+      if (!uid) return null;
+      return { userId: uid, email: `${uid}@studycloud.test`, name: uid };
+    },
+    corsHeaders: () => ({ 'Access-Control-Allow-Origin': origin }),
+    jsonResponse: (data: any, status: number) =>
+      new Response(JSON.stringify(data), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    errorResponse: (message: string, status: number, _origin: string, extra?: Record<string, any>) =>
+      new Response(JSON.stringify({ error: message, ...(extra || {}) }), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    checkStorageQuota: async () => quotaState,
+    recalculateUserStorage: async (uid: string) => {
+      recalcCalls.push(uid);
+      return { ok: true };
+    },
+  });
+
+  async function api(
+    method: string,
+    reqPath: string,
+    opts: { body?: any; formData?: FormData; scUser?: string } = {}
+  ) {
+    const headers: Record<string, string> = {};
+    if (!opts.formData) headers['Content-Type'] = 'application/json';
+    if (opts.scUser) headers['X-Test-SC-User'] = opts.scUser;
+
+    const fullUrl = `https://api-worker.dkd-technologies.com${reqPath}`;
+    const req = new Request(fullUrl, {
+      method,
+      headers,
+      body: opts.formData ? opts.formData : opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const res = await handlePlumeStudioRoutes(
+      req,
+      new URL(fullUrl),
+      new URL(fullUrl).pathname,
+      method,
+      makeDeps()
+    );
+    assert.ok(res, `Route non gérée : ${method} ${reqPath}`);
+    const ct = res.headers.get('Content-Type') || '';
+    if (ct.includes('application/json')) {
+      const data = await res.json().catch(() => ({}));
+      return { status: res.status, data, headers: res.headers };
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return { status: res.status, bytes, headers: res.headers };
+  }
+
+  return {
+    db,
+    bucket,
+    api,
+    recalcCalls,
+    setQuota(next: { allowed: boolean; error?: string }) {
+      quotaState = next;
+    },
+  };
+}
+
+test('Plume Studio — Suite E2E complète (D1, R2, Isolation, Quotas, Facturation IA & Admin)', async (t) => {
+  const { db, bucket, api, recalcCalls, setQuota } = createHarness();
+  let projectId = '';
+  let signedAssetUrl = '';
+
+  await t.test('1. Rejet strict 401 sans authentification StudyCloud', async () => {
+    const r1 = await api('GET', '/api/plume/projects');
+    const r2 = await api('GET', '/api/plume/ai/models');
+    const r3 = await api('POST', '/api/plume/studio/generate-doc', { body: { prompt: 'Test' } });
+    assert.equal(r1.status, 401);
+    assert.equal(r2.status, 401);
+    assert.equal(r3.status, 401);
+  });
+
+  await t.test('2. Enregistrement automatique ai_apps_registry & résolution modèles Admin Dashboard', async () => {
+    db.sqlite.exec(`
+      INSERT INTO openrouter_global_config (id, openrouter_api_key) VALUES ('default', 'sk-or-test-key-123456');
+      INSERT INTO openrouter_models_config (id, model_id, display_name, nickname, provider, is_enabled, tokens_per_credit, min_credits_per_call)
+      VALUES ('or_pro', 'anthropic/claude-3.7-sonnet', 'Claude 3.7 Sonnet', 'Claude Pro', 'openrouter', 1, 2000, 2);
+      INSERT INTO robot_rouge_models (id, model_id, name, provider, is_active, is_default, tokens_per_credit, min_credits_per_call)
+      VALUES ('rr_fast', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Llama 3.3 Fast', 'cloudflare', 1, 1, 4000, 1);
+      INSERT INTO ai_app_model_assignments (id, app_id, model_id, model_source, is_enabled, is_default, sort_order, custom_nickname, supports_power_levels, paid_credits_only)
+      VALUES
+        ('asg_1', 'plume-studio', 'anthropic/claude-3.7-sonnet', 'openrouter', 1, 1, 1, 'Plume Pro', 1, 1),
+        ('asg_2', 'plume-studio', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'robot_rouge', 1, 0, 2, 'Plume Rapide', 0, 0);
+    `);
+
+    const res = await api('GET', '/api/plume/ai/models', { scUser: 'user_a' });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.app_id, 'plume-studio');
+    assert.equal(res.data.models.length, 2);
+    assert.equal(res.data.models[0].nickname, 'Plume Pro');
+    assert.equal(res.data.models[0].supports_power_levels, true);
+    assert.equal(res.data.models[0].paid_credits_only, true);
+    assert.equal(res.data.models[1].nickname, 'Plume Rapide');
+    assert.equal(res.data.credits.remaining, 50);
+    assert.equal(res.data.credits.free, 50);
+    assert.equal(res.data.credits.paid, 0);
+
+    const regRow = db.sqlite.prepare("SELECT * FROM ai_apps_registry WHERE id = 'plume-studio'").get() as any;
+    assert.ok(regRow, 'plume-studio doit exister dans ai_apps_registry');
+
+    const resolved = await resolvePlumeAiModels(db, { OPENROUTER_API_KEY: 'sk-or-test-key-123456' });
+    assert.equal(resolved.models.length, 2);
+  });
+
+  await t.test('3. CRUD Projets + Versions + Notes en D1 + Isolation stricte User A / User B', async () => {
+    const sampleDoc = {
+      title: 'Rapport Annuel 2026',
+      subtitle: 'Analyse financière et stratégie',
+      author: 'Alice',
+      organization: 'DKD',
+      dateLabel: '2026',
+      category: 'rapport',
+      theme: 'moderne',
+      orientation: 'portrait',
+      showBorder: false,
+      showCover: true,
+      accentColor: '#1E3A8A',
+      sections: [
+        {
+          id: 'sec-1',
+          title: 'Introduction',
+          blocks: [{ id: 'blk-1', type: 'paragraph', text: 'Synthèse exécutive complète.' }],
+        },
+      ],
+    };
+
+    const created = await api('POST', '/api/plume/projects', {
+      scUser: 'user_a',
+      body: {
+        title: 'Rapport Annuel 2026',
+        subtitle: 'Analyse financière',
+        category: 'rapport',
+        mode: 'creative',
+        pageCount: 2,
+        document: sampleDoc,
+        customVersions: [
+          {
+            id: 'ver_1',
+            label: 'Version courte',
+            description: 'Résumé jury',
+            document: { ...sampleDoc, title: 'Rapport Annuel 2026 (Court)' },
+          },
+        ],
+        activeCustomVersionId: 'ver_1',
+      },
+    });
+    assert.equal(created.status, 201);
+    projectId = created.data.project.id;
+    assert.equal(created.data.project.customVersions.length, 1);
+    assert.equal(created.data.project.activeCustomVersionId, 'ver_1');
+    assert.ok(recalcCalls.includes('user_a'));
+
+    const listA = await api('GET', '/api/plume/projects', { scUser: 'user_a' });
+    assert.equal(listA.status, 200);
+    assert.equal(listA.data.projects.length, 1);
+
+    const listB = await api('GET', '/api/plume/projects', { scUser: 'user_b' });
+    assert.equal(listB.status, 200);
+    assert.equal(listB.data.projects.length, 0);
+
+    const stealGet = await api('GET', `/api/plume/projects/${projectId}`, { scUser: 'user_b' });
+    assert.equal(stealGet.status, 404);
+    const stealPut = await api('PUT', `/api/plume/projects/${projectId}`, {
+      scUser: 'user_b',
+      body: { title: 'Hacked' },
+    });
+    assert.equal(stealPut.status, 404);
+    const stealDel = await api('DELETE', `/api/plume/projects/${projectId}`, { scUser: 'user_b' });
+    assert.equal(stealDel.status, 404);
+
+    const saveNotes = await api('PUT', `/api/plume/projects/${projectId}/notes`, {
+      scUser: 'user_a',
+      body: { notes: [{ id: 'n1', page: 2, text: 'Vérifier le tableau', resolved: false }] },
+    });
+    assert.equal(saveNotes.status, 200);
+    const loadNotesA = await api('GET', `/api/plume/projects/${projectId}/notes`, { scUser: 'user_a' });
+    assert.equal(loadNotesA.status, 200);
+    assert.equal(loadNotesA.data.notes.length, 1);
+    const loadNotesB = await api('GET', `/api/plume/projects/${projectId}/notes`, { scUser: 'user_b' });
+    assert.equal(loadNotesB.status, 404);
+  });
+
+  await t.test('4. Upload binaire PDF/DOCX en R2 + validation magic bytes + contrôle quota 413', async () => {
+    const fakeFd = new FormData();
+    fakeFd.append('file', new File([new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03])], 'malware.pdf', { type: 'application/pdf' }));
+    const badRes = await api('POST', `/api/plume/projects/${projectId}/binary`, {
+      scUser: 'user_a',
+      formData: fakeFd,
+    });
+    assert.equal(badRes.status, 400);
+
+    setQuota({ allowed: false, error: 'Stockage plein.' });
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x25, 0x45, 0x4f, 0x46]);
+    const quotaFd = new FormData();
+    quotaFd.append('file', new File([pdfBytes], 'rapport.pdf', { type: 'application/pdf' }));
+    const quotaRes = await api('POST', `/api/plume/projects/${projectId}/binary`, {
+      scUser: 'user_a',
+      formData: quotaFd,
+    });
+    assert.equal(quotaRes.status, 413);
+    assert.equal(quotaRes.data.code, 'STORAGE_QUOTA_EXCEEDED');
+
+    setQuota({ allowed: true });
+    const okFd = new FormData();
+    okFd.append('file', new File([pdfBytes], 'rapport.pdf', { type: 'application/pdf' }));
+    const upRes = await api('POST', `/api/plume/projects/${projectId}/binary`, {
+      scUser: 'user_a',
+      formData: okFd,
+    });
+    assert.equal(upRes.status, 201);
+    assert.equal(upRes.data.format, 'pdf');
+    assert.equal(bucket.store.size, 1);
+
+    const dlA = await api('GET', `/api/plume/projects/${projectId}/binary`, { scUser: 'user_a' });
+    assert.equal(dlA.status, 200);
+    assert.equal(dlA.bytes?.length, pdfBytes.length);
+
+    const dlB = await api('GET', `/api/plume/projects/${projectId}/binary`, { scUser: 'user_b' });
+    assert.equal(dlB.status, 404);
+  });
+
+  await t.test('5. Upload asset visuel R2 + URL signée HMAC + calcul stockage exact (D1 + R2)', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const fd = new FormData();
+    fd.append('file', new File([pngBytes], 'cover.png', { type: 'image/png' }));
+    fd.append('aspectRatio', '3:4');
+    fd.append('label', 'Couverture');
+
+    const up = await api('POST', `/api/plume/projects/${projectId}/assets`, {
+      scUser: 'user_a',
+      formData: fd,
+    });
+    assert.equal(up.status, 201);
+    signedAssetUrl = up.data.asset.dataUrl;
+    assert.ok(signedAssetUrl.includes('/api/plume/assets/'));
+
+    const parsedUrl = new URL(signedAssetUrl);
+    const getOk = await api('GET', `${parsedUrl.pathname}${parsedUrl.search}`);
+    assert.equal(getOk.status, 200);
+    assert.equal(getOk.bytes?.length, pngBytes.length);
+
+    const getTampered = await api('GET', `${parsedUrl.pathname}?u=user_a&exp=9999999999&sig=deadbeef`);
+    assert.equal(getTampered.status, 401);
+
+    const usage = await computePlumeStudioStorageForOwner(db, 'user_a');
+    assert.ok(usage.d1Bytes > 0, 'd1Bytes doit être > 0');
+    assert.equal(usage.r2Bytes, 13 + 12, 'r2Bytes doit sommer PDF (13 o) + PNG (12 o)');
+    assert.equal(usage.filesCount, 2);
+  });
+
+  await t.test('6. Facturation crédits IA (402 crédits insuffisants + 402 modèle payant uniquement)', async () => {
+    // 0 crédit -> 402 INSUFFICIENT_CREDITS
+    db.sqlite.prepare(`UPDATE user_ai_credits SET credits_balance = 0, remaining_credits = 0, gift_remaining = 0, purchased_remaining = 0 WHERE user_id = 'user_a'`).run();
+    const zeroRes = await api('POST', '/api/plume/studio/generate-doc', {
+      scUser: 'user_a',
+      body: { prompt: 'Crée un rapport de stage', modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+    });
+    assert.equal(zeroRes.status, 402);
+    assert.equal(zeroRes.data.code, 'INSUFFICIENT_CREDITS');
+
+    // Crédits gratuits uniquement sur un modèle paid_credits_only -> 402 PAID_CREDITS_REQUIRED
+    db.sqlite.prepare(`UPDATE user_ai_credits SET credits_balance = 50, remaining_credits = 50, gift_remaining = 50, purchased_remaining = 0 WHERE user_id = 'user_a'`).run();
+    const paidOnlyRes = await api('POST', '/api/plume/studio/generate-doc', {
+      scUser: 'user_a',
+      body: { prompt: 'Crée un rapport de stage', modelId: 'anthropic/claude-3.7-sonnet' },
+    });
+    assert.equal(paidOnlyRes.status, 402);
+    assert.equal(paidOnlyRes.data.code, 'PAID_CREDITS_REQUIRED');
+  });
+
+  await t.test('7. Suppression cascade projet : purge D1 + R2 + remise à zéro du stockage', async () => {
+    assert.equal(bucket.store.size, 2);
+    const del = await api('DELETE', `/api/plume/projects/${projectId}`, { scUser: 'user_a' });
+    assert.equal(del.status, 200);
+    assert.equal(bucket.store.size, 0, 'Tous les objets R2 du projet doivent être supprimés');
+
+    const usageAfter = await computePlumeStudioStorageForOwner(db, 'user_a');
+    assert.equal(usageAfter.d1Bytes, 0);
+    assert.equal(usageAfter.r2Bytes, 0);
+    assert.equal(usageAfter.filesCount, 0);
+  });
+
+  await t.test('8. Sécurité SVG, extraction JSON & enregistrement Catalogue / Admin Dashboard', async () => {
+    const dirtySvg = '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>evil()</script><foreignObject>bad</foreignObject><a href="javascript:alert(2)"><rect width="10" height="10"/></a></svg>';
+    const cleanSvg = sanitizePlumeSvg(dirtySvg);
+    assert.ok(!cleanSvg.includes('<script'));
+    assert.ok(!cleanSvg.includes('onload='));
+    assert.ok(!cleanSvg.includes('javascript:'));
+    assert.ok(!cleanSvg.includes('foreignObject'));
+
+    const parsed = extractJsonObjectFromAiText('Voici votre document :\n```json\n{"title":"OK","sections":[]}\n```');
+    assert.equal(parsed.title, 'OK');
+
+    assert.ok(
+      STUDYCLOUD_UNIFIED_APPS_CATALOG.some((a) => a.app_key === 'plume_studio'),
+      'plume_studio doit être enregistré dans STUDYCLOUD_UNIFIED_APPS_CATALOG'
+    );
+
+    const adminWorkerSrc = fs.readFileSync(path.join(process.cwd(), 'worker', 'WORKER_TABLEAU_DE_BORD.js'), 'utf8');
+    assert.ok(adminWorkerSrc.includes("'plume-studio'"), 'Admin Dashboard doit enregistrer plume-studio');
+    assert.ok(adminWorkerSrc.includes("a.includes('plume')"), 'Admin Dashboard doit classer les logs plume_*');
+
+    const adminToml = fs.readFileSync(path.join(process.cwd(), 'worker', 'wrangler.tableaux-de-bord.toml'), 'utf8');
+    assert.ok(
+      adminToml.includes('DASHBOARD_AUTH_LOCK_ENABLED = "false"'),
+      'DASHBOARD_AUTH_LOCK_ENABLED doit rester à false comme demandé'
+    );
+  });
+});

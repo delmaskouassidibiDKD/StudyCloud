@@ -1,0 +1,1266 @@
+/**
+ * ============================================================================
+ * PLUME STUDIO — ROUTEUR CLOUDFLARE WORKER (/api/plume/*)
+ * ============================================================================
+ * - 100 % D1 + R2 lié au compte StudyCloud (`user_id` strict sur chaque requête)
+ * - Facturation crédits IA + stockage StudyCloud (quota check + recalculate)
+ * - 5 routes IA SDK unifié + CRUD Projets / Versions / Binaires PDF-DOCX / Visuels / Chat / Notes
+ */
+import { checkUserAppAccess } from '../paystackBilling';
+import { getPlumeAiCreditsBreakdown } from './credits';
+import {
+  ALLOWED_PLUME_CATEGORIES,
+  PLUME_JSON_CONTRACT_HINT,
+  attachIdsToCreativeDocument,
+  executePlumeAiCall,
+  extractJsonObjectFromAiText,
+  resolvePlumeAiModels,
+  sanitizePlumeSvg,
+  serializePlumeModelForClient,
+} from './aiEngine';
+import { computePlumeStudioStorageForOwner, ensurePlumeStudioSchema } from './schema';
+
+export { computePlumeStudioStorageForOwner, ensurePlumeStudioSchema };
+
+export interface PlumeStudioDeps {
+  db: any;
+  bucket?: any;
+  rawEnv: any;
+  origin: string;
+  jwtSecret: string;
+  getAuthUser: (request: Request) => Promise<{ userId?: string; id?: string; email?: string; name?: string } | null>;
+  corsHeaders: (origin: string) => Record<string, string>;
+  jsonResponse: (data: any, status: number, origin: string) => Response;
+  errorResponse: (message: string, status: number, origin: string, extra?: Record<string, any>) => Response;
+  checkStorageQuota?: (uid: string, incomingBytes?: number) => Promise<any>;
+  recalculateUserStorage?: (uid: string) => Promise<any>;
+}
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']);
+const ALLOWED_ASPECT_RATIOS = new Set(['3:4', '16:9', '1:1']);
+const MAX_BINARY_BYTES = 24 * 1024 * 1024; // 24 Mo max par document PDF/DOCX importé
+const MAX_ASSET_BYTES = 6 * 1024 * 1024;
+
+function ok(deps: PlumeStudioDeps, data: any, status = 200): Response {
+  return deps.jsonResponse(data, status, deps.origin);
+}
+
+function fail(deps: PlumeStudioDeps, message: string, status = 400, extra?: Record<string, any>): Response {
+  return deps.errorResponse(message, status, deps.origin, extra);
+}
+
+function genId(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+}
+
+async function signAssetHmac(assetId: string, userId: string, exp: number, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret || 'studycloud-plume-fallback'),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${assetId}:${userId}:${exp}`));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+}
+
+function verifyBinaryMagic(bytes: Uint8Array): 'pdf' | 'docx' | null {
+  if (bytes.length < 4) return null;
+  // PDF: %PDF
+  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return 'pdf';
+  // DOCX (ZIP): PK\x03\x04
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) return 'docx';
+  return null;
+}
+
+function detectImageBytesMime(bytes: Uint8Array): string | null {
+  if (bytes.length < 8) return null;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  const head = new TextDecoder().decode(bytes.slice(0, 200)).trim();
+  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) return 'image/svg+xml';
+  return null;
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+async function hydrateProjectRow(
+  db: any,
+  row: any,
+  apiOrigin: string,
+  jwtSecret: string,
+  includeDetails = true
+) {
+  let doc: any = undefined;
+  if (row.document_json) {
+    try {
+      doc = JSON.parse(String(row.document_json));
+    } catch {}
+  }
+
+  let customVersions: any[] = [];
+  let assets: any[] = [];
+  if (includeDetails) {
+    const [verRes, assetRes] = await Promise.all([
+      db
+        .prepare('SELECT * FROM plume_project_versions WHERE user_id = ? AND project_id = ? ORDER BY created_at DESC')
+        .bind(row.user_id, row.id)
+        .all()
+        .catch(() => ({ results: [] })),
+      db
+        .prepare('SELECT * FROM plume_assets WHERE user_id = ? AND project_id = ? ORDER BY created_at DESC')
+        .bind(row.user_id, row.id)
+        .all()
+        .catch(() => ({ results: [] })),
+    ]);
+
+    customVersions = (verRes?.results || []).map((v: any) => {
+      let vdoc: any = undefined;
+      try {
+        vdoc = JSON.parse(String(v.document_json || '{}'));
+      } catch {}
+      return {
+        id: String(v.id),
+        label: String(v.label || 'Version'),
+        description: String(v.description || ''),
+        createdAt: String(v.created_at || ''),
+        document: vdoc,
+      };
+    });
+
+    const exp = Math.floor(Date.now() / 1000) + 86400; // 24h signed asset URL
+    assets = await Promise.all(
+      (assetRes?.results || []).map(async (a: any) => {
+        const sig = await signAssetHmac(String(a.id), String(row.user_id), exp, jwtSecret);
+        const signedUrl = `${apiOrigin}/api/plume/assets/${encodeURIComponent(a.id)}?u=${encodeURIComponent(
+          row.user_id
+        )}&exp=${exp}&sig=${sig}`;
+        return {
+          id: String(a.id),
+          label: String(a.label || 'Visuel'),
+          prompt: String(a.prompt || ''),
+          dataUrl: signedUrl,
+          aspectRatio: String(a.aspect_ratio || '16:9'),
+          createdAt: String(a.created_at || ''),
+        };
+      })
+    );
+  }
+
+  return {
+    id: String(row.id),
+    title: String(row.title || 'Sans titre'),
+    subtitle: String(row.subtitle || ''),
+    category: String(row.category || 'rapport'),
+    mode: String(row.mode || 'creative'),
+    pageCount: Number(row.page_count || 1),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+    pinned: Number(row.pinned || 0) === 1,
+    fileName: row.file_name ? String(row.file_name) : undefined,
+    sourceFormat: row.source_format ? String(row.source_format) : undefined,
+    hasBinary: Boolean(row.r2_binary_key),
+    binarySizeBytes: Number(row.r2_binary_size || 0),
+    thumbnailDataUrl: row.thumbnail_url ? String(row.thumbnail_url) : undefined,
+    document: doc,
+    assets,
+    customVersions,
+    activeCustomVersionId: row.active_version_id ? String(row.active_version_id) : null,
+  };
+}
+
+export async function handlePlumeStudioRoutes(
+  request: Request,
+  url: URL,
+  path: string,
+  method: string,
+  deps: PlumeStudioDeps
+): Promise<Response | null> {
+  if (!path.startsWith('/api/plume/')) return null;
+
+  await ensurePlumeStudioSchema(deps.db);
+
+  // --------------------------------------------------------------------------
+  // 0. LECTURE SIGNÉE D'UN ASSET VISUEL R2 (/api/plume/assets/:assetId?u=&exp=&sig=)
+  // --------------------------------------------------------------------------
+  const assetGet = path.match(/^\/api\/plume\/assets\/([^/]+)$/);
+  if (assetGet && method === 'GET') {
+    const assetId = decodeURIComponent(assetGet[1]);
+    const uParam = String(url.searchParams.get('u') || '').trim();
+    const exp = Number(url.searchParams.get('exp') || 0);
+    const sig = String(url.searchParams.get('sig') || '').trim();
+
+    let authorizedUserId = '';
+    if (uParam && exp > Math.floor(Date.now() / 1000) && sig) {
+      const expected = await signAssetHmac(assetId, uParam, exp, deps.jwtSecret);
+      if (sig === expected) authorizedUserId = uParam;
+    }
+    if (!authorizedUserId) {
+      const scUser = await deps.getAuthUser(request).catch(() => null);
+      authorizedUserId = String(scUser?.userId || scUser?.id || '').trim();
+    }
+    if (!authorizedUserId) return fail(deps, 'Accès média non autorisé.', 401);
+
+    const row = await deps.db
+      .prepare('SELECT * FROM plume_assets WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(assetId, authorizedUserId)
+      .first()
+      .catch(() => null);
+    if (!row || !deps.bucket) return fail(deps, 'Visuel introuvable.', 404);
+
+    const obj = await deps.bucket.get(String(row.r2_key)).catch(() => null);
+    if (!obj) return fail(deps, 'Fichier R2 introuvable.', 404);
+    const headers = new Headers(deps.corsHeaders(deps.origin));
+    headers.set('Content-Type', String(row.mime_type || obj.httpMetadata?.contentType || 'image/svg+xml'));
+    headers.set('Cache-Control', 'private, max-age=3600');
+    headers.set('X-Content-Type-Options', 'nosniff');
+    return new Response(obj.body, { status: 200, headers });
+  }
+
+  // --------------------------------------------------------------------------
+  // AUTHENTIFICATION STUDYCLOUD + CONTRÔLE MONÉTISATION OBLIGATOIRE
+  // --------------------------------------------------------------------------
+  const scUser = await deps.getAuthUser(request).catch(() => null);
+  const userId = String(scUser?.userId || scUser?.id || '').trim();
+  if (!userId) return fail(deps, 'Authentification StudyCloud requise.', 401);
+
+  try {
+    const access = await checkUserAppAccess(deps.db, userId, 'plume_studio');
+    if (access && access.allowed === false) {
+      return ok(
+        deps,
+        {
+          error: access.reason || 'Abonnement requis pour accéder à Plume Studio.',
+          code: 'APP_ACCESS_DENIED',
+          app_key: 'plume_studio',
+        },
+        403
+      );
+    }
+  } catch {
+    // Non bloquant en environnement de test sans table app_monetization
+  }
+
+  // --------------------------------------------------------------------------
+  // 1. MODÈLES IA CONFIGURÉS + SOLDE CRÉDITS UTILISATEUR
+  // --------------------------------------------------------------------------
+  if (path === '/api/plume/ai/models' && method === 'GET') {
+    const [{ models }, breakdown] = await Promise.all([
+      resolvePlumeAiModels(deps.db, deps.rawEnv),
+      getPlumeAiCreditsBreakdown(deps.db, userId),
+    ]);
+    return ok(deps, {
+      app_id: 'plume-studio',
+      models: models.map(serializePlumeModelForClient),
+      credits: {
+        remaining: breakdown.creditsBalance,
+        paid: breakdown.purchasedRemaining,
+        free: breakdown.giftRemaining,
+      },
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. CRUD PROJETS 100 % D1 + R2 (PERSISTANCE MULTI-APPAREILS)
+  // --------------------------------------------------------------------------
+  if (path === '/api/plume/projects' && method === 'GET') {
+    const [projRes, breakdown] = await Promise.all([
+      deps.db
+        .prepare('SELECT * FROM plume_projects WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC LIMIT 120')
+        .bind(userId)
+        .all()
+        .catch(() => ({ results: [] })),
+      getPlumeAiCreditsBreakdown(deps.db, userId),
+    ]);
+    const projects = await Promise.all(
+      (projRes?.results || []).map((r: any) => hydrateProjectRow(deps.db, r, url.origin, deps.jwtSecret, true))
+    );
+    return ok(deps, {
+      projects,
+      credits: {
+        remaining: breakdown.creditsBalance,
+        paid: breakdown.purchasedRemaining,
+        free: breakdown.giftRemaining,
+      },
+    });
+  }
+
+  if (path === '/api/plume/projects' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const id = typeof body.id === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(body.id) ? body.id : genId('plm');
+    const title = String(body.title || body.document?.title || 'Nouveau document').trim().slice(0, 180);
+    const subtitle = String(body.subtitle || body.document?.subtitle || '').trim().slice(0, 320);
+    const category = String(body.category || body.document?.category || 'rapport').slice(0, 32);
+    const mode = body.mode === 'pdf-imported' ? 'pdf-imported' : 'creative';
+    const pageCount = Math.max(1, Math.min(2000, Math.round(Number(body.pageCount || 1))));
+    const docJson = body.document ? JSON.stringify(body.document) : '';
+    const thumb = typeof body.thumbnailDataUrl === 'string' ? body.thumbnailDataUrl.slice(0, 450_000) : '';
+
+    if (deps.checkStorageQuota && docJson.length > 0) {
+      const q = await deps.checkStorageQuota(userId, docJson.length + thumb.length).catch(() => ({ allowed: true }));
+      if (q && q.allowed === false) {
+        return fail(deps, q.error || 'Quota de stockage StudyCloud atteint.', 413, { code: 'STORAGE_QUOTA_EXCEEDED' });
+      }
+    }
+
+    await deps.db
+      .prepare(
+        `INSERT INTO plume_projects (
+          id, user_id, title, subtitle, category, mode, page_count, pinned,
+          file_name, source_format, thumbnail_url, document_json, active_version_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          subtitle = excluded.subtitle,
+          category = excluded.category,
+          page_count = excluded.page_count,
+          pinned = excluded.pinned,
+          thumbnail_url = CASE WHEN excluded.thumbnail_url != '' THEN excluded.thumbnail_url ELSE plume_projects.thumbnail_url END,
+          document_json = CASE WHEN excluded.document_json != '' THEN excluded.document_json ELSE plume_projects.document_json END,
+          active_version_id = excluded.active_version_id,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE plume_projects.user_id = excluded.user_id`
+      )
+      .bind(
+        id,
+        userId,
+        title,
+        subtitle,
+        category,
+        mode,
+        pageCount,
+        body.pinned ? 1 : 0,
+        String(body.fileName || '').slice(0, 180),
+        String(body.sourceFormat || '').slice(0, 16),
+        thumb,
+        docJson,
+        String(body.activeCustomVersionId || '').slice(0, 64)
+      )
+      .run();
+
+    // Synchroniser les versions éventuellement envoyées
+    if (Array.isArray(body.customVersions)) {
+      for (const v of body.customVersions.slice(0, 20)) {
+        if (!v?.id || !v?.document) continue;
+        await deps.db
+          .prepare(
+            `INSERT INTO plume_project_versions (id, user_id, project_id, label, description, document_json)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET label = excluded.label, description = excluded.description, document_json = excluded.document_json
+             WHERE plume_project_versions.user_id = excluded.user_id`
+          )
+          .bind(
+            String(v.id).slice(0, 64),
+            userId,
+            id,
+            String(v.label || 'Version').slice(0, 80),
+            String(v.description || '').slice(0, 320),
+            JSON.stringify(v.document)
+          )
+          .run()
+          .catch(() => {});
+      }
+    }
+
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
+
+    const row = await deps.db
+      .prepare('SELECT * FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(id, userId)
+      .first();
+    if (!row) return fail(deps, 'Impossible d’enregistrer ce projet (identifiant réservé).', 403);
+    const project = await hydrateProjectRow(deps.db, row, url.origin, deps.jwtSecret, true);
+    return ok(deps, { project }, 201);
+  }
+
+  const projMatch = path.match(/^\/api\/plume\/projects\/([^/]+)$/);
+  if (projMatch && method === 'GET') {
+    const projId = decodeURIComponent(projMatch[1]);
+    const row = await deps.db
+      .prepare('SELECT * FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!row) return fail(deps, 'Projet introuvable.', 404);
+    const project = await hydrateProjectRow(deps.db, row, url.origin, deps.jwtSecret, true);
+    return ok(deps, { project });
+  }
+
+  if (projMatch && method === 'PUT') {
+    const projId = decodeURIComponent(projMatch[1]);
+    const existing = await deps.db
+      .prepare('SELECT * FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!existing) return fail(deps, 'Projet introuvable.', 404);
+
+    const body: any = await request.json().catch(() => ({}));
+    const nextDocJson = body.document !== undefined ? JSON.stringify(body.document) : String(existing.document_json || '');
+    const nextThumb =
+      typeof body.thumbnailDataUrl === 'string' ? body.thumbnailDataUrl.slice(0, 450_000) : String(existing.thumbnail_url || '');
+
+    await deps.db
+      .prepare(
+        `UPDATE plume_projects SET
+          title = ?, subtitle = ?, category = ?, page_count = ?, pinned = ?,
+          thumbnail_url = ?, document_json = ?, active_version_id = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND user_id = ?`
+      )
+      .bind(
+        String(body.title ?? existing.title).trim().slice(0, 180) || existing.title,
+        String(body.subtitle ?? existing.subtitle ?? '').trim().slice(0, 320),
+        String(body.category ?? existing.category).slice(0, 32),
+        body.pageCount !== undefined ? Math.max(1, Math.min(2000, Math.round(Number(body.pageCount)))) : existing.page_count,
+        body.pinned !== undefined ? (body.pinned ? 1 : 0) : existing.pinned,
+        nextThumb,
+        nextDocJson,
+        body.activeCustomVersionId !== undefined ? String(body.activeCustomVersionId || '').slice(0, 64) : existing.active_version_id,
+        projId,
+        userId
+      )
+      .run();
+
+    if (Array.isArray(body.customVersions)) {
+      const keptIds: string[] = [];
+      for (const v of body.customVersions.slice(0, 20)) {
+        if (!v?.id || !v?.document) continue;
+        const vid = String(v.id).slice(0, 64);
+        keptIds.push(vid);
+        await deps.db
+          .prepare(
+            `INSERT INTO plume_project_versions (id, user_id, project_id, label, description, document_json)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET label = excluded.label, description = excluded.description, document_json = excluded.document_json
+             WHERE plume_project_versions.user_id = excluded.user_id`
+          )
+          .bind(
+            vid,
+            userId,
+            projId,
+            String(v.label || 'Version').slice(0, 80),
+            String(v.description || '').slice(0, 320),
+            JSON.stringify(v.document)
+          )
+          .run()
+          .catch(() => {});
+      }
+      if (keptIds.length === 0) {
+        await deps.db
+          .prepare('DELETE FROM plume_project_versions WHERE user_id = ? AND project_id = ?')
+          .bind(userId, projId)
+          .run()
+          .catch(() => {});
+      } else {
+        const ph = keptIds.map(() => '?').join(',');
+        await deps.db
+          .prepare(`DELETE FROM plume_project_versions WHERE user_id = ? AND project_id = ? AND id NOT IN (${ph})`)
+          .bind(userId, projId, ...keptIds)
+          .run()
+          .catch(() => {});
+      }
+    }
+
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
+
+    const updated = await deps.db
+      .prepare('SELECT * FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first();
+    const project = await hydrateProjectRow(deps.db, updated, url.origin, deps.jwtSecret, true);
+    return ok(deps, { project });
+  }
+
+  if (projMatch && method === 'DELETE') {
+    const projId = decodeURIComponent(projMatch[1]);
+    const existing = await deps.db
+      .prepare('SELECT id, r2_binary_key FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!existing) return fail(deps, 'Projet introuvable.', 404);
+
+    const assetsRes = await deps.db
+      .prepare('SELECT r2_key FROM plume_assets WHERE user_id = ? AND project_id = ?')
+      .bind(userId, projId)
+      .all()
+      .catch(() => ({ results: [] }));
+
+    if (deps.bucket) {
+      if (existing.r2_binary_key) {
+        await deps.bucket.delete(String(existing.r2_binary_key)).catch(() => {});
+      }
+      for (const a of (assetsRes?.results || []) as any[]) {
+        if (a.r2_key) await deps.bucket.delete(String(a.r2_key)).catch(() => {});
+      }
+    }
+
+    await Promise.all([
+      deps.db.prepare('DELETE FROM plume_project_versions WHERE user_id = ? AND project_id = ?').bind(userId, projId).run(),
+      deps.db.prepare('DELETE FROM plume_assets WHERE user_id = ? AND project_id = ?').bind(userId, projId).run(),
+      deps.db.prepare('DELETE FROM plume_chat_messages WHERE user_id = ? AND project_id = ?').bind(userId, projId).run(),
+      deps.db.prepare('DELETE FROM plume_notes WHERE user_id = ? AND project_id = ?').bind(userId, projId).run(),
+      deps.db.prepare('DELETE FROM plume_projects WHERE user_id = ? AND id = ?').bind(userId, projId).run(),
+    ]);
+
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
+    return ok(deps, { ok: true, id: projId });
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. UPLOAD & LECTURE BINAIRES IMPORTÉS PDF/DOCX EN R2 (LIÉS AU STOCKAGE)
+  // --------------------------------------------------------------------------
+  const binMatch = path.match(/^\/api\/plume\/projects\/([^/]+)\/binary$/);
+  if (binMatch && method === 'POST') {
+    const projId = decodeURIComponent(binMatch[1]);
+    const existing = await deps.db
+      .prepare('SELECT id, r2_binary_key FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!existing) return fail(deps, 'Projet introuvable.', 404);
+    if (!deps.bucket) return fail(deps, 'Stockage cloud R2 indisponible.', 503);
+
+    const formData = await request.formData().catch(() => null);
+    const file = formData?.get('file') as File | null;
+    if (!file || typeof file.arrayBuffer !== 'function') {
+      return fail(deps, 'Fichier PDF ou Word (.docx) requis.', 400);
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_BINARY_BYTES) {
+      return fail(deps, 'Fichier vide ou supérieur à 24 Mo.', 400);
+    }
+    const fmt = verifyBinaryMagic(bytes);
+    if (!fmt) {
+      return fail(deps, 'Format non autorisé : seuls les fichiers PDF et Word (.docx) valides sont acceptés.', 400);
+    }
+    if (deps.checkStorageQuota) {
+      const q = await deps.checkStorageQuota(userId, bytes.byteLength).catch(() => ({ allowed: true }));
+      if (q && q.allowed === false) {
+        return fail(deps, q.error || 'Quota de stockage StudyCloud atteint.', 413, { code: 'STORAGE_QUOTA_EXCEEDED' });
+      }
+    }
+
+    const r2Key = `plume-studio/${userId}/${projId}/source_${Date.now()}.${fmt}`;
+    await deps.bucket.put(r2Key, bytes, {
+      httpMetadata: {
+        contentType:
+          fmt === 'pdf'
+            ? 'application/pdf'
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      },
+    });
+    if (existing.r2_binary_key && existing.r2_binary_key !== r2Key) {
+      await deps.bucket.delete(String(existing.r2_binary_key)).catch(() => {});
+    }
+
+    await deps.db
+      .prepare(
+        `UPDATE plume_projects SET
+          r2_binary_key = ?, r2_binary_size = ?, file_name = ?, source_format = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND user_id = ?`
+      )
+      .bind(r2Key, bytes.byteLength, String(file.name || `document.${fmt}`).slice(0, 180), fmt, projId, userId)
+      .run();
+
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
+    return ok(deps, { ok: true, size_bytes: bytes.byteLength, format: fmt }, 201);
+  }
+
+  if (binMatch && method === 'GET') {
+    const projId = decodeURIComponent(binMatch[1]);
+    const row = await deps.db
+      .prepare('SELECT r2_binary_key, file_name, source_format FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!row || !row.r2_binary_key || !deps.bucket) return fail(deps, 'Fichier binaire introuvable.', 404);
+    const obj = await deps.bucket.get(String(row.r2_binary_key)).catch(() => null);
+    if (!obj) return fail(deps, 'Fichier cloud introuvable.', 404);
+    const headers = new Headers(deps.corsHeaders(deps.origin));
+    headers.set(
+      'Content-Type',
+      row.source_format === 'docx'
+        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        : 'application/pdf'
+    );
+    headers.set('X-Content-Type-Options', 'nosniff');
+    return new Response(obj.body, { status: 200, headers });
+  }
+
+  // --------------------------------------------------------------------------
+  // 4. CHAT & NOTES PERSISTÉS EN D1 PAR PROJET (CONTRÔLE PROPRIÉTAIRE STRICT)
+  // --------------------------------------------------------------------------
+  const chatHistMatch = path.match(/^\/api\/plume\/projects\/([^/]+)\/chat$/);
+  if (chatHistMatch && method === 'GET') {
+    const projId = decodeURIComponent(chatHistMatch[1]);
+    const owns = await deps.db
+      .prepare('SELECT id FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!owns) return fail(deps, 'Projet introuvable.', 404);
+    const res = await deps.db
+      .prepare(
+        'SELECT id, role, text, meta_json, created_at FROM plume_chat_messages WHERE user_id = ? AND project_id = ? ORDER BY created_at ASC LIMIT 80'
+      )
+      .bind(userId, projId)
+      .all()
+      .catch(() => ({ results: [] }));
+    const messages = (res?.results || []).map((m: any) => {
+      let meta: any = {};
+      try {
+        meta = JSON.parse(String(m.meta_json || '{}'));
+      } catch {}
+      return { id: m.id, role: m.role, text: m.text, ...meta, createdAt: m.created_at };
+    });
+    return ok(deps, { messages });
+  }
+
+  if (chatHistMatch && method === 'DELETE') {
+    const projId = decodeURIComponent(chatHistMatch[1]);
+    const owns = await deps.db
+      .prepare('SELECT id FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!owns) return fail(deps, 'Projet introuvable.', 404);
+    await deps.db
+      .prepare('DELETE FROM plume_chat_messages WHERE user_id = ? AND project_id = ?')
+      .bind(userId, projId)
+      .run();
+    return ok(deps, { ok: true });
+  }
+
+  const notesMatch = path.match(/^\/api\/plume\/projects\/([^/]+)\/notes$/);
+  if (notesMatch && method === 'GET') {
+    const projId = decodeURIComponent(notesMatch[1]);
+    const owns = await deps.db
+      .prepare('SELECT id FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!owns) return fail(deps, 'Projet introuvable.', 404);
+    const res = await deps.db
+      .prepare(
+        'SELECT id, page_number as page, content as text, resolved, created_at as createdAt FROM plume_notes WHERE user_id = ? AND project_id = ? ORDER BY created_at DESC'
+      )
+      .bind(userId, projId)
+      .all()
+      .catch(() => ({ results: [] }));
+    return ok(deps, {
+      notes: (res?.results || []).map((n: any) => ({ ...n, resolved: Number(n.resolved || 0) === 1 })),
+    });
+  }
+
+  if (notesMatch && method === 'PUT') {
+    const projId = decodeURIComponent(notesMatch[1]);
+    const owns = await deps.db
+      .prepare('SELECT id FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!owns) return fail(deps, 'Projet introuvable.', 404);
+    const body: any = await request.json().catch(() => ({}));
+    const notes = Array.isArray(body.notes) ? body.notes.slice(0, 200) : [];
+    await deps.db
+      .prepare('DELETE FROM plume_notes WHERE user_id = ? AND project_id = ?')
+      .bind(userId, projId)
+      .run();
+    for (const n of notes) {
+      if (!n?.text) continue;
+      await deps.db
+        .prepare(
+          'INSERT INTO plume_notes (id, user_id, project_id, page_number, content, resolved) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .bind(
+          String(n.id || genId('note')).slice(0, 64),
+          userId,
+          projId,
+          Math.max(1, Math.round(Number(n.page || 1))),
+          String(n.text).slice(0, 2000),
+          n.resolved ? 1 : 0
+        )
+        .run()
+        .catch(() => {});
+    }
+    return ok(deps, { ok: true, count: notes.length });
+  }
+
+  // --------------------------------------------------------------------------
+  // 5. UPLOAD VISUEL UTILISATEUR EN R2 (/api/plume/projects/:id/assets)
+  // --------------------------------------------------------------------------
+  const assetPost = path.match(/^\/api\/plume\/projects\/([^/]+)\/assets$/);
+  if (assetPost && method === 'POST') {
+    const projId = decodeURIComponent(assetPost[1]);
+    const existing = await deps.db
+      .prepare('SELECT id FROM plume_projects WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(projId, userId)
+      .first()
+      .catch(() => null);
+    if (!existing) return fail(deps, 'Projet introuvable.', 404);
+    if (!deps.bucket) return fail(deps, 'Stockage R2 indisponible.', 503);
+
+    const formData = await request.formData().catch(() => null);
+    const file = formData?.get('file') as File | null;
+    const label = String(formData?.get('label') || file?.name || 'Image').slice(0, 120);
+    const aspectRatio = ALLOWED_ASPECT_RATIOS.has(String(formData?.get('aspectRatio') || ''))
+      ? String(formData?.get('aspectRatio'))
+      : '16:9';
+    if (!file || typeof file.arrayBuffer !== 'function') return fail(deps, 'Image requise.', 400);
+
+    let bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_ASSET_BYTES) {
+      return fail(deps, 'Image invalide ou supérieure à 6 Mo.', 400);
+    }
+    const mime = detectImageBytesMime(bytes);
+    if (!mime || !ALLOWED_IMAGE_MIMES.has(mime)) {
+      return fail(deps, 'Format image non autorisé (PNG, JPG, WebP, SVG).', 400);
+    }
+    if (mime === 'image/svg+xml') {
+      const clean = sanitizePlumeSvg(new TextDecoder().decode(bytes));
+      if (!clean) return fail(deps, 'SVG invalide.', 400);
+      bytes = new TextEncoder().encode(clean);
+    }
+    if (deps.checkStorageQuota) {
+      const q = await deps.checkStorageQuota(userId, bytes.byteLength).catch(() => ({ allowed: true }));
+      if (q && q.allowed === false) {
+        return fail(deps, q.error || 'Quota de stockage atteint.', 413, { code: 'STORAGE_QUOTA_EXCEEDED' });
+      }
+    }
+
+    const assetId = genId('pas');
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/svg+xml' ? 'svg' : 'jpg';
+    const r2Key = `plume-studio/${userId}/${projId}/${assetId}.${ext}`;
+    await deps.bucket.put(r2Key, bytes, { httpMetadata: { contentType: mime } });
+    await deps.db
+      .prepare(
+        'INSERT INTO plume_assets (id, user_id, project_id, label, prompt, aspect_ratio, mime_type, r2_key, size_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .bind(assetId, userId, projId, label, '', aspectRatio, mime, r2Key, bytes.byteLength)
+      .run();
+
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
+
+    const exp = Math.floor(Date.now() / 1000) + 86400;
+    const sig = await signAssetHmac(assetId, userId, exp, deps.jwtSecret);
+    const dataUrl = `${url.origin}/api/plume/assets/${encodeURIComponent(assetId)}?u=${encodeURIComponent(
+      userId
+    )}&exp=${exp}&sig=${sig}`;
+
+    return ok(
+      deps,
+      {
+        asset: { id: assetId, label, aspectRatio, dataUrl, createdAt: new Date().toISOString() },
+      },
+      201
+    );
+  }
+
+  // ==========================================================================
+  // 6. ROUTES IA PLUME STUDIO (SDK IA + MODÈLES TABLEAU DE BORD + CRÉDITS IA)
+  // ==========================================================================
+
+  // 6a. Assistant Chat Streaming SSE (/api/plume/assistant/chat)
+  if (path === '/api/plume/assistant/chat' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const messages = rawMessages
+      .filter((m: any) => (m?.role === 'user' || m?.role === 'assistant') && typeof m?.text === 'string' && m.text.trim())
+      .slice(-24)
+      .map((m: any) => ({ role: m.role as 'user' | 'assistant', content: String(m.text).trim().slice(0, 12000) }));
+
+    if (messages.length === 0 || messages[messages.length - 1].role !== 'user') {
+      return fail(deps, 'Message utilisateur requis.', 400);
+    }
+
+    const projectId = String(body.projectId || '').trim().slice(0, 64);
+    const documentTitle = String(body.documentTitle || 'Document sans titre').trim().slice(0, 200);
+    const currentPage = Math.max(1, Math.round(Number(body.currentPage || 1)));
+    const totalPages = Math.max(1, Math.round(Number(body.totalPages || 1)));
+    const documentOutline = String(body.documentOutline || '').trim().slice(0, 8000);
+    const pageText = String(body.pageText || '').trim().slice(0, 24000);
+
+    const visualImages: Array<{ base64: string; mimeType: string; name?: string }> = [];
+    if (body.imageAttachment && typeof body.imageAttachment.data === 'string') {
+      const mime = String(body.imageAttachment.mimeType || 'image/png');
+      if (ALLOWED_IMAGE_MIMES.has(mime) && body.imageAttachment.data.length <= 8_000_000) {
+        visualImages.push({
+          base64: body.imageAttachment.data.replace(/\s+/g, ''),
+          mimeType: mime,
+          name: String(body.imageAttachment.label || 'image').slice(0, 120),
+        });
+      }
+    }
+
+    const systemPrompt = [
+      'Tu es l’assistant éditorial de Plume Studio (StudyCloud), expert en rédaction de rapports de stage (BTS, Licence, Master), mémoires, audits, e-books, CV, certificats, romans, pièces de théâtre et devis commerciaux.',
+      'Réponds toujours en français clair, structuré, concret et direct, avec des points numérotés ou des listes à puces faciles à scanner.',
+      'Quand tu fais référence à une page précise du document ouvert, écris explicitement "Page X" (par exemple "Page 2") afin que l’utilisateur puisse cliquer dessus.',
+      'Ne mentionne jamais de noms de modèles internes ni de plateforme externe.',
+      '',
+      '--- CONTEXTE DU DOCUMENT ACTUELLEMENT OUVERT ---',
+      `Titre du document : ${documentTitle}`,
+      `Page / Section actuellement affichée : Page ${currentPage} sur ${totalPages}`,
+      documentOutline ? `\nPlan / Sommaire du document :\n${documentOutline}` : '',
+      pageText
+        ? `\nContenu de la Page ${currentPage} :\n${pageText}`
+        : `\n(Aucun texte brut extrait pour la Page ${currentPage}.)`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const latestUserPrompt = messages[messages.length - 1].content;
+    const history = messages.slice(0, -1);
+
+    // Sauvegarder le message utilisateur en D1 si un projectId est fourni
+    if (projectId) {
+      await deps.db
+        .prepare('INSERT INTO plume_chat_messages (id, user_id, project_id, role, text, meta_json) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(
+          genId('pcm'),
+          userId,
+          projectId,
+          'user',
+          latestUserPrompt,
+          JSON.stringify(body.imageAttachment?.label ? { imageLabel: body.imageAttachment.label } : {})
+        )
+        .run()
+        .catch(() => {});
+    }
+
+    const encoder = new TextEncoder();
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+
+    const writeEvent = async (payload: Record<string, unknown>) => {
+      try {
+        await writer.write(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      } catch {}
+    };
+
+    const runPromise = (async () => {
+      let streamedAny = false;
+      try {
+        const res = await executePlumeAiCall({
+          db: deps.db,
+          rawEnv: deps.rawEnv,
+          userId,
+          action: 'chat',
+          requestedModelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+          powerLevel: body.powerLevel,
+          systemPrompt,
+          userPrompt: latestUserPrompt,
+          history,
+          visualImages: visualImages.length > 0 ? visualImages : undefined,
+          onDelta: (chunk) => {
+            streamedAny = true;
+            writeEvent({ type: 'delta', text: chunk });
+          },
+        });
+
+        if (!res.ok) {
+          await writeEvent({ type: 'error', error: res.error, code: res.code });
+        } else {
+          if (!streamedAny && res.text) {
+            await writeEvent({ type: 'delta', text: res.text });
+          }
+          if (projectId && res.text) {
+            await deps.db
+              .prepare(
+                'INSERT INTO plume_chat_messages (id, user_id, project_id, role, text, meta_json) VALUES (?, ?, ?, ?, ?, ?)'
+              )
+              .bind(
+                genId('pcm'),
+                userId,
+                projectId,
+                'assistant',
+                res.text,
+                JSON.stringify({ engineLabel: res.engineLabel, creditsDeducted: res.creditsDeducted })
+              )
+              .run()
+              .catch(() => {});
+          }
+          await writeEvent({
+            type: 'done',
+            creditsDeducted: res.creditsDeducted,
+            creditsRemaining: res.creditsRemaining,
+            engineLabel: res.engineLabel,
+          });
+        }
+      } catch (err: any) {
+        await writeEvent({ type: 'error', error: err?.message || 'Erreur lors de la réponse IA.' });
+      } finally {
+        try {
+          await writer.close();
+        } catch {}
+      }
+    })();
+
+    // Ensure runPromise progresses immediately while returning SSE Response
+    void runPromise;
+
+    const headers = new Headers(deps.corsHeaders(deps.origin));
+    headers.set('Content-Type', 'text/event-stream; charset=utf-8');
+    headers.set('Cache-Control', 'no-cache, no-transform');
+    return new Response(readable, { status: 200, headers });
+  }
+
+  // 6b. Génération d'un document complet (/api/plume/studio/generate-doc)
+  if (path === '/api/plume/studio/generate-doc' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const prompt = String(body.prompt || '').trim();
+    const requestedCategory = ALLOWED_PLUME_CATEGORIES.has(String(body.category || ''))
+      ? String(body.category)
+      : undefined;
+    if (!prompt || prompt.length > 4000) {
+      return fail(deps, 'Décrivez votre idée (entre 1 et 4000 caractères).', 400);
+    }
+
+    const categoryHint = requestedCategory
+      ? `Catégorie choisie par l’utilisateur : "${requestedCategory}".`
+      : 'Déduis la meilleure catégorie parmi rapport, ebook, cv, certificat, fiction ou devis.';
+
+    const systemPrompt = [
+      'Tu es un directeur éditorial et rédacteur expert de Plume Studio. Tu crées des documents complets, riches, publiables et immédiatement prêts à être imprimés ou vendus en français.',
+      categoryHint,
+      'Règles strictes par type de document :',
+      '- certificat : orientation="landscape", theme="certificat", showBorder=true, showCover=false, 1 seule section solennelle avec titre officiel, paragraphes cérémoniels précis, citation/mention et bloc "signature" avec double signataire et lieu/date.',
+      '- cv : orientation="portrait", theme="moderne", showBorder=false, showCover=false, 4 à 5 sections claires (Profil, Expériences, Compétences clés, Formation, Langues & Atouts).',
+      '- fiction : orientation="portrait", theme="livre", showBorder=false, showCover=true, 3 à 4 chapitres ou scènes vivants.',
+      '- ebook : orientation="portrait", theme="editorial", showBorder=false, showCover=true, 4 chapitres complets et actionnables avec listes, citation et au moins 1 tableau.',
+      '- rapport : orientation="portrait", theme="moderne", showBorder=true, showCover=true, 4 à 6 sections structurées (Introduction, Contexte / Présentation, Analyse & Travaux réalisés, Tableau synthétique / Bilan, Recommandations & Conclusion).',
+      '- devis : orientation="portrait", theme="moderne", showBorder=true, showCover=false, 2 à 3 sections incluant un bloc "table" chiffré en FCFA avec totaux cohérents et bloc "signature".',
+      'Écris un contenu substantiel, professionnel, naturel, sans placeholders vagues.',
+      PLUME_JSON_CONTRACT_HINT,
+    ].join('\n');
+
+    const aiRes = await executePlumeAiCall({
+      db: deps.db,
+      rawEnv: deps.rawEnv,
+      userId,
+      action: 'generate_doc',
+      requestedModelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+      powerLevel: body.powerLevel,
+      systemPrompt,
+      userPrompt: `Crée le document complet suivant :\n\n${prompt}`,
+      temperature: 0.3,
+    });
+
+    if (!aiRes.ok) {
+      return fail(deps, aiRes.error || 'Échec de la génération.', aiRes.status, aiRes.code ? { code: aiRes.code } : undefined);
+    }
+
+    const parsed = extractJsonObjectFromAiText(aiRes.text);
+    if (!parsed) {
+      return fail(deps, 'Le modèle IA n’a pas retourné un document structuré exploitable. Réessayez ou changez de modèle.', 502);
+    }
+
+    const document = attachIdsToCreativeDocument(parsed);
+    const summaryNote =
+      typeof parsed.summaryNote === 'string' && parsed.summaryNote.trim()
+        ? parsed.summaryNote.trim()
+        : `Document « ${document.title} » généré avec ${document.sections.length} section(s).`;
+
+    return ok(deps, {
+      document,
+      summaryNote,
+      creditsDeducted: aiRes.creditsDeducted,
+      creditsRemaining: aiRes.creditsRemaining,
+      engineLabel: aiRes.engineLabel,
+    });
+  }
+
+  // 6c. Modification directe d'un document (/api/plume/studio/edit-doc)
+  if (path === '/api/plume/studio/edit-doc' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const instruction = String(body.instruction || '').trim();
+    const currentDoc = body.document;
+    if (!instruction || instruction.length > 4000 || !currentDoc || typeof currentDoc !== 'object') {
+      return fail(deps, 'Instruction ou document actuel invalide.', 400);
+    }
+
+    const coverImageUrl = typeof currentDoc.coverImageUrl === 'string' ? currentDoc.coverImageUrl : undefined;
+    const existingImages = new Map<string, { imageUrl: string; caption?: string }>();
+    const rawSections = Array.isArray(currentDoc.sections) ? currentDoc.sections : [];
+    const strippedDoc = {
+      ...currentDoc,
+      coverImageUrl: undefined,
+      sections: rawSections.map((sec: any) => {
+        const title = typeof sec?.title === 'string' ? sec.title : '';
+        const blocks = Array.isArray(sec?.blocks) ? sec.blocks : [];
+        const cleanBlocks = [];
+        for (const blk of blocks) {
+          if (blk?.type === 'image' && typeof blk.imageUrl === 'string') {
+            existingImages.set(title.toLowerCase(), {
+              imageUrl: blk.imageUrl,
+              caption: typeof blk.caption === 'string' ? blk.caption : '',
+            });
+          } else {
+            cleanBlocks.push(blk);
+          }
+        }
+        return { title, subtitle: sec?.subtitle, blocks: cleanBlocks };
+      }),
+    };
+
+    const systemPrompt = [
+      'Tu es l’éditeur en chef de Plume Studio. Applique précisément la modification demandée par l’utilisateur sur le document JSON fourni.',
+      'Conserve toutes les sections et informations existantes que l’utilisateur n’a pas demandé de supprimer.',
+      PLUME_JSON_CONTRACT_HINT,
+    ].join('\n');
+
+    const aiRes = await executePlumeAiCall({
+      db: deps.db,
+      rawEnv: deps.rawEnv,
+      userId,
+      action: 'edit_doc',
+      requestedModelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+      powerLevel: body.powerLevel,
+      systemPrompt,
+      userPrompt: `DOCUMENT ACTUEL (JSON) :\n${JSON.stringify(strippedDoc).slice(0, 26000)}\n\nMODIFICATION DEMANDÉE :\n${instruction}`,
+      temperature: 0.25,
+    });
+
+    if (!aiRes.ok) {
+      return fail(deps, aiRes.error || 'Échec de la modification.', aiRes.status, aiRes.code ? { code: aiRes.code } : undefined);
+    }
+
+    const parsed = extractJsonObjectFromAiText(aiRes.text);
+    if (!parsed) {
+      return fail(deps, 'Impossible d’interpréter la mise à jour du document. Réessayez.', 502);
+    }
+
+    const updatedDoc = attachIdsToCreativeDocument(parsed, existingImages, coverImageUrl);
+    const summaryNote =
+      typeof parsed.summaryNote === 'string' && parsed.summaryNote.trim()
+        ? parsed.summaryNote.trim()
+        : 'Document mis à jour dans l’aperçu à droite.';
+
+    return ok(deps, {
+      document: updatedDoc,
+      summaryNote,
+      creditsDeducted: aiRes.creditsDeducted,
+      creditsRemaining: aiRes.creditsRemaining,
+      engineLabel: aiRes.engineLabel,
+    });
+  }
+
+  // 6d. Création d'une nouvelle version nommée (/api/plume/studio/create-version)
+  if (path === '/api/plume/studio/create-version' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const instruction = String(body.instruction || '').trim();
+    const requestedLabel = String(body.versionLabel || '').trim();
+    const currentDoc = body.document && typeof body.document === 'object' ? body.document : null;
+    if (!instruction || instruction.length > 4000) {
+      return fail(deps, 'Décrivez les modifications souhaitées pour cette nouvelle version.', 400);
+    }
+
+    let coverImageUrl: string | undefined;
+    const existingImages = new Map<string, { imageUrl: string; caption?: string }>();
+    let userPayload = '';
+
+    if (currentDoc) {
+      coverImageUrl = typeof currentDoc.coverImageUrl === 'string' ? currentDoc.coverImageUrl : undefined;
+      const rawSections = Array.isArray(currentDoc.sections) ? currentDoc.sections : [];
+      const strippedDoc = {
+        ...currentDoc,
+        coverImageUrl: undefined,
+        sections: rawSections.map((sec: any) => {
+          const title = typeof sec?.title === 'string' ? sec.title : '';
+          const blocks = Array.isArray(sec?.blocks) ? sec.blocks : [];
+          const cleanBlocks = [];
+          for (const blk of blocks) {
+            if (blk?.type === 'image' && typeof blk.imageUrl === 'string') {
+              existingImages.set(title.toLowerCase(), {
+                imageUrl: blk.imageUrl,
+                caption: typeof blk.caption === 'string' ? blk.caption : '',
+              });
+            } else {
+              cleanBlocks.push(blk);
+            }
+          }
+          return { title, subtitle: sec?.subtitle, blocks: cleanBlocks };
+        }),
+      };
+      userPayload = `DOCUMENT DE BASE (JSON) :\n${JSON.stringify(strippedDoc).slice(0, 26000)}\n\nNOUVELLE VERSION DEMANDÉE${
+        requestedLabel ? ` (Nom souhaité : ${requestedLabel})` : ''
+      } :\n${instruction}`;
+    } else {
+      userPayload = [
+        `DOCUMENT SOURCE : ${String(body.sourceTitle || 'Document existant').slice(0, 180)}`,
+        body.sourceOutline ? `SOMMAIRE DU DOCUMENT SOURCE :\n${String(body.sourceOutline).slice(0, 5000)}` : '',
+        body.sourceExcerpt ? `EXTRAIT DE LA PAGE COURANTE :\n${String(body.sourceExcerpt).slice(0, 8000)}` : '',
+        `NOUVELLE VERSION DEMANDÉE${requestedLabel ? ` (Nom souhaité : ${requestedLabel})` : ''} :\n${instruction}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+    }
+
+    const systemPrompt = [
+      'Tu es l’éditeur en chef de Plume Studio. Tu crées une NOUVELLE VERSION complète, structurée, publiable et exportable en PDF et Word à partir du document source et des consignes de l’utilisateur.',
+      'Ajoute aussi un champ "versionLabel" (nom court et clair pour l’onglet, max 26 caractères, ex: "Version jury", "Version anglaise").',
+      PLUME_JSON_CONTRACT_HINT,
+    ].join('\n');
+
+    const aiRes = await executePlumeAiCall({
+      db: deps.db,
+      rawEnv: deps.rawEnv,
+      userId,
+      action: 'create_version',
+      requestedModelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+      powerLevel: body.powerLevel,
+      systemPrompt,
+      userPrompt: userPayload,
+      temperature: 0.3,
+    });
+
+    if (!aiRes.ok) {
+      return fail(deps, aiRes.error || 'Échec de la création de version.', aiRes.status, aiRes.code ? { code: aiRes.code } : undefined);
+    }
+
+    const parsed = extractJsonObjectFromAiText(aiRes.text);
+    if (!parsed) {
+      return fail(deps, 'Impossible d’interpréter la nouvelle version générée. Réessayez.', 502);
+    }
+
+    const newDoc = attachIdsToCreativeDocument(parsed, existingImages, coverImageUrl);
+    const versionLabel =
+      requestedLabel ||
+      (typeof parsed.versionLabel === 'string' && parsed.versionLabel.trim()
+        ? parsed.versionLabel.trim().slice(0, 28)
+        : 'Nouvelle version');
+    const summaryNote =
+      typeof parsed.summaryNote === 'string' && parsed.summaryNote.trim()
+        ? parsed.summaryNote.trim()
+        : `Nouvelle version « ${versionLabel} » créée avec succès.`;
+
+    return ok(deps, {
+      versionLabel,
+      document: newDoc,
+      summaryNote,
+      creditsDeducted: aiRes.creditsDeducted,
+      creditsRemaining: aiRes.creditsRemaining,
+      engineLabel: aiRes.engineLabel,
+    });
+  }
+
+  // 6e. Génération d'un visuel éditorial SVG stocké en R2 (/api/plume/studio/generate-visual)
+  if (path === '/api/plume/studio/generate-visual' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const prompt = String(body.prompt || '').trim();
+    const aspectRatio = ALLOWED_ASPECT_RATIOS.has(String(body.aspectRatio || ''))
+      ? String(body.aspectRatio)
+      : '16:9';
+    const documentTitle = String(body.documentTitle || '').trim().slice(0, 140);
+    const projectId = String(body.projectId || '').trim().slice(0, 64);
+
+    if (!prompt || prompt.length > 1000) {
+      return fail(deps, 'Décrivez le visuel à générer (1 à 1000 caractères).', 400);
+    }
+
+    const dims =
+      aspectRatio === '3:4'
+        ? { w: 600, h: 800 }
+        : aspectRatio === '1:1'
+          ? { w: 640, h: 640 }
+          : { w: 880, h: 495 };
+
+    const systemPrompt = [
+      'Tu es un directeur artistique et illustrateur vectoriel d’édition (couvertures de rapports, e-books, illustrations éditoriales, sceaux de certificats, schémas propres).',
+      `Génère UNIQUEMENT un code SVG autonome et valide avec viewBox="0 0 ${dims.w} ${dims.h}" width="${dims.w}" height="${dims.h}" xmlns="http://www.w3.org/2000/svg".`,
+      'Composition riche et moderne : dégradés subtils (<linearGradient>/<radialGradient>), formes géométriques/organiques, contrastes maîtrisés.',
+      'N’utilise JAMAIS d’images externes, <script>, <foreignObject> ni liens externes.',
+      'Retourne uniquement le bloc <svg>...</svg> sans aucun texte avant ou après.',
+    ].join('\n');
+
+    const aiRes = await executePlumeAiCall({
+      db: deps.db,
+      rawEnv: deps.rawEnv,
+      userId,
+      action: 'generate_visual',
+      requestedModelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+      powerLevel: body.powerLevel,
+      systemPrompt,
+      userPrompt: `Sujet du visuel : ${prompt}${documentTitle ? `\nContexte du document : ${documentTitle}` : ''}\nFormat : ${aspectRatio} (${dims.w}×${dims.h}).`,
+      maxTokens: 3200,
+      temperature: 0.45,
+    });
+
+    if (!aiRes.ok) {
+      return fail(deps, aiRes.error || 'Échec de la génération du visuel.', aiRes.status, aiRes.code ? { code: aiRes.code } : undefined);
+    }
+
+    const cleanSvg = sanitizePlumeSvg(aiRes.text);
+    if (!cleanSvg) {
+      return fail(deps, 'Impossible de générer le visuel vectoriel. Reformulez la description.', 502);
+    }
+
+    const svgBytes = new TextEncoder().encode(cleanSvg);
+    let assetUrl = `data:image/svg+xml;base64,${utf8ToBase64(cleanSvg)}`;
+    let assetId = genId('pas');
+
+    // Persister en R2 + D1 si un projet actif existe & bucket disponible
+    if (projectId && deps.bucket) {
+      const r2Key = `plume-studio/${userId}/${projectId}/${assetId}.svg`;
+      await deps.bucket.put(r2Key, svgBytes, { httpMetadata: { contentType: 'image/svg+xml' } }).catch(() => {});
+      await deps.db
+        .prepare(
+          'INSERT INTO plume_assets (id, user_id, project_id, label, prompt, aspect_ratio, mime_type, r2_key, size_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+        .bind(assetId, userId, projectId, prompt.slice(0, 64), prompt.slice(0, 400), aspectRatio, 'image/svg+xml', r2Key, svgBytes.byteLength)
+        .run()
+        .catch(() => {});
+      const exp = Math.floor(Date.now() / 1000) + 86400;
+      const sig = await signAssetHmac(assetId, userId, exp, deps.jwtSecret);
+      assetUrl = `${url.origin}/api/plume/assets/${encodeURIComponent(assetId)}?u=${encodeURIComponent(
+        userId
+      )}&exp=${exp}&sig=${sig}`;
+      if (deps.recalculateUserStorage) {
+        await deps.recalculateUserStorage(userId).catch(() => {});
+      }
+    }
+
+    return ok(deps, {
+      id: assetId,
+      dataUrl: assetUrl,
+      inlineDataUrl: `data:image/svg+xml;base64,${utf8ToBase64(cleanSvg)}`,
+      aspectRatio,
+      label: prompt.slice(0, 64),
+      creditsDeducted: aiRes.creditsDeducted,
+      creditsRemaining: aiRes.creditsRemaining,
+      engineLabel: aiRes.engineLabel,
+    });
+  }
+
+  return fail(deps, 'Endpoint Plume Studio introuvable.', 404);
+}

@@ -305,6 +305,24 @@ export const STUDYCLOUD_UNIFIED_APPS_CATALOG: AppMonetizationSeed[] = [
       },
     ],
   },
+  {
+    app_key: 'plume_studio',
+    name: 'Plume Studio (Rapports, E-books & Documents IA)',
+    icon: 'PL',
+    description:
+      'Studio éditorial IA tout-en-un : rédaction de rapports de stage, mémoires, e-books, CV, certificats, romans et devis avec 50 modèles et export PDF/Word.',
+    category: 'ia',
+    billing_scope: 'user',
+    sort_order: 10,
+    default_features: [
+      {
+        feature_key: 'plume_studio_export_pro',
+        name: 'Export PDF/Word Haute Qualité & Versions Illimitées',
+        description: 'Génération IA complète, 50 couvertures professionnelles, versioning cloud et exportation PDF/DOCX prête à imprimer.',
+        access_mode: 'included_in_app_plan',
+      },
+    ],
+  },
 ];
 
 const initializedMonetizationDbs = new WeakSet<object>();

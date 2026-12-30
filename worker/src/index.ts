@@ -24,6 +24,10 @@ import {
   computeLavaPressingStorageForOwner,
 } from './lavaPressing';
 import {
+  handlePlumeStudioRoutes,
+  computePlumeStudioStorageForOwner,
+} from './plumeStudio';
+import {
   handleDriveProRoutes,
   computeDriveProStorageUsage,
   getDriveProShareImportEnabled,
@@ -7087,7 +7091,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       driveProStorage,
       noteFlowSchoolsStorage,
       studyHrStorage,
-      lavaPressingStorage
+      lavaPressingStorage,
+      plumeStudioStorage
     ] = await Promise.all([
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM video_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM audio_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
@@ -7215,7 +7220,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       computeStudyHrStorageForOwner(db, userId),
 
       // 17. Module Lava Pressing (tables métier D1)
-      computeLavaPressingStorageForOwner(db, userId)
+      computeLavaPressingStorageForOwner(db, userId),
+
+      // 18. Module Plume Studio (documents D1 + médias/PDF/Word R2)
+      computePlumeStudioStorageForOwner(db, userId)
     ]);
 
     const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
@@ -7230,6 +7238,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
     const nfSchoolR2FilesCount = Number(noteFlowSchoolsStorage?.filesCount || 0);
     const studyHrR2Bytes = Number(studyHrStorage?.r2Bytes || 0);
     const studyHrR2FilesCount = Number(studyHrStorage?.filesCount || 0);
+    const plumeR2Bytes = Number(plumeStudioStorage?.r2Bytes || 0);
+    const plumeR2FilesCount = Number(plumeStudioStorage?.filesCount || 0);
     const smProductMediaBytes =
       Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) +
       Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
@@ -7243,7 +7253,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                        Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) +
                        Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) +
                        Number(creationVisualAssetsStats?.cnt || 0) +
-                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount + dpR2FilesCount + nfSchoolR2FilesCount + studyHrR2FilesCount;
+                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount + dpR2FilesCount + nfSchoolR2FilesCount + studyHrR2FilesCount + plumeR2FilesCount;
 
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + 
                              Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + 
@@ -7257,7 +7267,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
 
     const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
-    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes + nfSchoolR2Bytes + studyHrR2Bytes;
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes + nfSchoolR2Bytes + studyHrR2Bytes + plumeR2Bytes;
 
     const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) +
                              Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) +
@@ -7282,7 +7292,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(driveProStorage?.d1TextBytes || 0) +
                              Number(noteFlowSchoolsStorage?.d1TextBytes ?? noteFlowSchoolsStorage?.d1Bytes ?? 0) +
                              Number(studyHrStorage?.d1TextBytes ?? studyHrStorage?.d1Bytes ?? 0) +
-                             Number(lavaPressingStorage?.d1Bytes ?? 0);
+                             Number(lavaPressingStorage?.d1Bytes ?? 0) +
+                             Number(plumeStudioStorage?.d1Bytes ?? 0);
 
     const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount - dpR2FilesCount - nfSchoolR2FilesCount - studyHrR2FilesCount) + Number(folderCount?.cnt || 0) +
                         Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) +
@@ -7307,7 +7318,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(driveProStorage?.d1RowsCount || 0) +
                         Number(noteFlowSchoolsStorage?.d1RowsCount || 0) +
                         Number(studyHrStorage?.d1RowsCount || 0) +
-                        Number(lavaPressingStorage?.rowsCount || 0);
+                        Number(lavaPressingStorage?.rowsCount || 0) +
+                        Number(plumeStudioStorage?.rowsCount || 0);
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
 
@@ -10259,6 +10271,28 @@ a:hover{transform:translateY(-2px)}
             recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
         });
         if (lpRes) return lpRes;
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE PLUME STUDIO (RÉDACTION RAPPORTS, E-BOOKS & DOCUMENTS IA) — /api/plume/*
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/plume/')) {
+        const plumeRes = await handlePlumeStudioRoutes(request, url, path, method, {
+          db: env.DB,
+          bucket: env.BUCKET,
+          rawEnv,
+          origin,
+          jwtSecret: JWT_SECRET,
+          getAuthUser,
+          corsHeaders,
+          jsonResponse,
+          errorResponse,
+          checkStorageQuota: (uid: string, incomingBytes?: number) =>
+            checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid: string) =>
+            recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+        });
+        if (plumeRes) return plumeRes;
       }
 
       // ----------------------------------------------------------------------
@@ -31996,7 +32030,7 @@ a:hover{transform:translateY(-2px)}
         if (!targetDb) return errorResponse('Base de données D1 non disponible', 500, origin);
         const rawAppId = String(url.searchParams.get('app') || 'dkd-studio').trim().toLowerCase();
         const safeAppId = /^[a-z0-9_-]{1,64}$/.test(rawAppId) ? rawAppId : 'dkd-studio';
-        const appId = safeAppId === 'axio' ? 'studyhr' : safeAppId;
+        const appId = safeAppId === 'axio' ? 'studyhr' : safeAppId === 'plume_studio' ? 'plume-studio' : safeAppId;
         const detectVision = (modelId: string, name: string) =>
           /(gemini|gemma-4|llama-4-scout|llama-4-maverick|llama-3\.2.*vision|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|claude-sonnet|claude-opus|vision|pixtral|qwen.*vl|omni|multimodal)/i.test(
             `${modelId} ${name}`.toLowerCase()

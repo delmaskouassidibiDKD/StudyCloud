@@ -1405,7 +1405,7 @@ async function extractVisualMarkdownWithWorkersAiSdk(params: {
   rawEnv: any;
   visualBytes: Array<{ bytes: Uint8Array; mimeType: string; name?: string }>;
   rawUserPrompt: string;
-  assistantApp: 'maintpro' | 'axio';
+  assistantApp: 'maintpro' | 'axio' | 'plume-studio';
 }): Promise<{ ok: boolean; text: string; promptTokens: number; completionTokens: number; modelId: string }> {
   if (!params.rawEnv?.AI || params.visualBytes.length === 0) {
     return { ok: false, text: '', promptTokens: 0, completionTokens: 0, modelId: '' };
@@ -1514,7 +1514,7 @@ export async function generateWithEdgeAiSdk(params: {
   rawEnv: any;
   selectedModel: DashboardAiModelSpec;
   powerLevel?: EdgePowerLevel;
-  assistantApp: 'maintpro' | 'axio';
+  assistantApp: 'maintpro' | 'axio' | 'plume-studio';
   systemPrompt: string;
   userPrompt: string;
   rawUserPrompt?: string;
