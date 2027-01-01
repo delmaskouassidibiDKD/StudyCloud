@@ -93,6 +93,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
   const [detailOrder, setDetailOrder] = useState<any>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [showCancelBox, setShowCancelBox] = useState(false);
+  const [cancelError, setCancelError] = useState('');
 
   const loadOrders = async () => {
     setLoading(true);
@@ -259,14 +260,18 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
   };
 
   const handleCancelOrder = async () => {
-    if (!detailOrder?.order?.id || cancelReason.trim().length < 3) return;
+    if (!detailOrder?.order?.id || cancelReason.trim().length < 3) {
+      setCancelError('Indiquez un motif d’au moins 3 caractères.');
+      return;
+    }
+    setCancelError('');
     try {
       await lavaPressingApi.cancelOrder(detailOrder.order.id, cancelReason.trim());
       setShowCancelBox(false);
       openDetail(detailOrder.order.id);
       loadOrders();
     } catch (err: any) {
-      alert(err?.message || 'Erreur lors de l’annulation.');
+      setCancelError(err?.message || 'Erreur lors de l’annulation.');
     }
   };
 
@@ -378,9 +383,9 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                         </div>
                         <div className="text-xs text-slate-500">{o.customer_phone}</div>
                       </td>
-                      <td className="py-3 px-4 font-semibold text-slate-800">{o.items_count}</td>
+                      <td className="py-3 px-4 font-semibold text-slate-800 tabular-nums">{o.items_count}</td>
                       <td className="py-3 px-4">
-                        <div className={`text-xs font-semibold ${o.is_delayed ? 'text-red-600' : 'text-slate-700'}`}>
+                        <div className={`text-xs font-semibold tabular-nums ${o.is_delayed ? 'text-red-600' : 'text-slate-700'}`}>
                           {formatDateFr(o.expected_ready_at)}
                         </div>
                         {o.is_delayed && (
@@ -391,13 +396,13 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                       </td>
                       <td className="py-3 px-4">
                         <span
-                          className="inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold"
+                          className="inline-flex rounded-md px-2 py-0.5 text-xs font-semibold"
                           style={{ backgroundColor: st.bg, color: st.text }}
                         >
                           {st.label}
                         </span>
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 tabular-nums">
                         <div className="font-bold text-slate-900">{formatFCFA(o.total_xof, tenant.currency)}</div>
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <span
@@ -1037,10 +1042,14 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                 ) : (
                   <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 space-y-2.5">
                     <div className="text-xs font-bold text-red-800">Motif d’annulation obligatoire</div>
+                    {cancelError && <div className="text-xs font-semibold text-red-700">{cancelError}</div>}
                     <input
                       type="text"
                       value={cancelReason}
-                      onChange={(e) => setCancelReason(e.target.value)}
+                      onChange={(e) => {
+                        setCancelReason(e.target.value);
+                        if (cancelError) setCancelError('');
+                      }}
                       placeholder="Ex : Erreur de saisie, demande du client..."
                       className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-xs"
                     />
@@ -1048,14 +1057,17 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                       <button
                         type="button"
                         onClick={handleCancelOrder}
-                        className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white"
+                        className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
                       >
                         Confirmer l’annulation
                       </button>
                       <button
                         type="button"
-                        onClick={() => setShowCancelBox(false)}
-                        className="rounded-lg bg-white border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                        onClick={() => {
+                          setShowCancelBox(false);
+                          setCancelError('');
+                        }}
+                        className="rounded-lg bg-white border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                       >
                         Fermer
                       </button>

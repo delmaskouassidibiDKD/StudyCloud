@@ -24,13 +24,13 @@ export const LP_ASSETS = {
 } as const;
 
 export const LP_COVER_PRESETS = [
-  { label: 'Blanchisserie moderne (IMG-02)', url: LP_ASSETS.dashboardHero },
-  { label: 'Serviettes & linge plié (IMG-03)', url: LP_ASSETS.foldedClothes },
-  { label: 'Atelier pressing (IMG-04)', url: LP_ASSETS.employeePressing },
-  { label: 'Nettoyage à sec (IMG-05)', url: LP_ASSETS.dryCleaning },
-  { label: 'Repassage vapeur (IMG-06)', url: LP_ASSETS.ironingPro },
-  { label: 'Costumes sur cintres (IMG-07)', url: LP_ASSETS.clothesHangers },
-  { label: 'Accueil lumineux (IMG-09)', url: LP_ASSETS.loginBg },
+  { label: 'Blanchisserie moderne', url: LP_ASSETS.dashboardHero },
+  { label: 'Serviettes et linge plié', url: LP_ASSETS.foldedClothes },
+  { label: 'Atelier de pressing', url: LP_ASSETS.employeePressing },
+  { label: 'Nettoyage à sec', url: LP_ASSETS.dryCleaning },
+  { label: 'Repassage vapeur', url: LP_ASSETS.ironingPro },
+  { label: 'Costumes sur cintres', url: LP_ASSETS.clothesHangers },
+  { label: 'Accueil lumineux', url: LP_ASSETS.loginBg },
 ];
 
 export const ORDER_STATUS_META: Record<

@@ -70,7 +70,33 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
+  const [actionError, setActionError] = useState('');
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setCfg({
+      name: tenant.name,
+      slug: tenant.slug,
+      tagline: tenant.tagline,
+      description: tenant.description,
+      logo_url: tenant.logo_url,
+      cover_url: tenant.cover_url || LP_ASSETS.dashboardHero,
+      primary_color: tenant.primary_color || '#F97316',
+      secondary_color: tenant.secondary_color || '#111827',
+      accent_color: tenant.accent_color || '#FB923C',
+      client_bg_color: tenant.client_bg_color || '#F8FAFC',
+      phone: tenant.phone,
+      whatsapp: tenant.whatsapp,
+      email: tenant.email,
+      address: tenant.address,
+      commune: tenant.commune,
+      opening_hours: tenant.opening_hours,
+      order_prefix: tenant.order_prefix,
+      default_turnaround_hours: tenant.default_turnaround_hours,
+      receipt_footer: tenant.receipt_footer,
+      settings: { ...tenant.settings },
+    });
+  }, [tenant]);
 
   useEffect(() => {
     if (mode === 'employees') {
@@ -87,12 +113,13 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
   const handleUploadMedia = async (file: File | undefined, slot: 'logo' | 'cover') => {
     if (!file) return;
     setUploading(slot);
+    setActionError('');
     try {
       const res = await lavaPressingApi.uploadMedia(file, slot);
       if (slot === 'logo') setCfg((prev) => ({ ...prev, logo_url: res.url }));
       else setCfg((prev) => ({ ...prev, cover_url: res.url }));
     } catch (err: any) {
-      alert(err?.message || 'Échec du téléversement image.');
+      setActionError(err?.message || 'Échec du téléversement de l’image.');
     } finally {
       setUploading('');
     }
@@ -102,13 +129,14 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
     e.preventDefault();
     setSaving(true);
     setSavedMsg('');
+    setActionError('');
     try {
       const res = await lavaPressingApi.updateTenant(cfg);
       onTenantUpdated(res.tenant, res.public_portal_url);
-      setSavedMsg('Paramètres et apparence du site client enregistrés en base D1 !');
+      setSavedMsg('Modifications enregistrées et publiées sur votre site client.');
       window.setTimeout(() => setSavedMsg(''), 3500);
     } catch (err: any) {
-      alert(err?.message || 'Erreur lors de la sauvegarde.');
+      setActionError(err?.message || 'Erreur lors de la sauvegarde des paramètres.');
     } finally {
       setSaving(false);
     }
@@ -335,12 +363,12 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                 <Shield className="w-4 h-4 text-[#F97316]" />
                 Journal d’audit récent
               </div>
-              <div className="space-y-2 max-h-72 overflow-y-auto">
+              <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
                 {logs.map((l: any) => (
-                  <div key={l.id} className="text-xs border-l-2 border-slate-300 pl-3 py-0.5">
+                  <div key={l.id} className="text-xs py-2">
                     <span className="font-semibold text-slate-800">{l.summary}</span>
-                    <div className="text-[11px] text-slate-400">
-                      {l.actor_name} ({l.actor_type}) • {formatDateFr(l.created_at, true)}
+                    <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                      {l.actor_name} ({l.actor_type}) · {formatDateFr(l.created_at, true)}
                     </div>
                   </div>
                 ))}
@@ -353,24 +381,36 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
   }
 
   // MODE PARAMÈTRES & PERSONNALISATION DU SITE CLIENT AVEC APERÇU EN DIRECT
-  const previewUrl = `${window.location.origin}/pressing/${cfg.slug || tenant.slug}`;
+  const portalBase = publicPortalUrl.includes('/pressing/')
+    ? publicPortalUrl.slice(0, publicPortalUrl.indexOf('/pressing/'))
+    : window.location.origin;
+  const previewUrl = `${portalBase}/pressing/${cfg.slug || tenant.slug}`;
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-[#172033]">Paramètres & personnalisation du site client</h1>
-          <p className="text-sm text-slate-500">
-            Modifiez vos couleurs, votre logo et vos informations : visualisez le rendu exact de votre site client en direct.
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Site client et réglages</h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Modifiez vos informations, couleurs et modules, puis publiez instantanément sur votre portail client.
           </p>
         </div>
         {savedMsg && (
-          <div className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-bold text-emerald-700">
+          <div className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-semibold text-emerald-700">
             <Check className="w-4 h-4" />
             {savedMsg}
           </div>
         )}
       </div>
+
+      {actionError && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 flex items-center justify-between gap-2">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError('')} className="text-red-600 hover:text-red-900 font-bold px-1">
+            ×
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         {/* Colonne gauche : Formulaire complet */}

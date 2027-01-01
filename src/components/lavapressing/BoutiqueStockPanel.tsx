@@ -39,6 +39,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
   const [externalRef, setExternalRef] = useState('');
   const [selling, setSelling] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<any>(null);
+  const [actionError, setActionError] = useState('');
 
   // Formulaire produit & mouvement stock
   const [stockTab, setStockTab] = useState<'inventory' | 'movements' | 'suppliers'>('inventory');
@@ -110,6 +111,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
     e.preventDefault();
     if (cart.length === 0) return;
     setSelling(true);
+    setActionError('');
     try {
       const res = await lavaPressingApi.createShopSale({
         items: cart.map((c) => ({ product_id: c.product.id, quantity: c.qty })),
@@ -132,7 +134,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
       setExternalRef('');
       load();
     } catch (err: any) {
-      alert(err?.message || 'Erreur lors de la vente.');
+      setActionError(err?.message || 'Erreur lors de l’enregistrement de la vente.');
     } finally {
       setSelling(false);
     }
@@ -152,6 +154,15 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
+
+        {actionError && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 flex items-center justify-between gap-2">
+            <span>{actionError}</span>
+            <button type="button" onClick={() => setActionError('')} className="text-red-600 hover:text-red-900 font-bold px-1">
+              ×
+            </button>
+          </div>
+        )}
 
         {lastReceipt && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 flex flex-wrap items-center justify-between gap-3">

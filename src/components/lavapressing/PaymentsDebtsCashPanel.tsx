@@ -39,6 +39,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
   const [payMethod, setPayMethod] = useState('cash');
   const [payRef, setPayRef] = useState('');
   const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   // Remboursement
   const [refundModal, setRefundModal] = useState<any>(null);
@@ -84,6 +85,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
     e.preventDefault();
     if (!payModalOrder) return;
     setSaving(true);
+    setActionError('');
     try {
       await lavaPressingApi.recordPayment({
         order_id: payModalOrder.id,
@@ -96,7 +98,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
       setPayRef('');
       load();
     } catch (err: any) {
-      alert(err?.message || 'Erreur encaissement.');
+      setActionError(err?.message || 'Erreur lors de l’encaissement.');
     } finally {
       setSaving(false);
     }
@@ -106,6 +108,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
     e.preventDefault();
     if (!refundModal) return;
     setSaving(true);
+    setActionError('');
     try {
       await lavaPressingApi.recordRefund({
         order_id: refundModal.order_id,
@@ -118,7 +121,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
       setRefundReason('');
       load();
     } catch (err: any) {
-      alert(err?.message || 'Erreur remboursement.');
+      setActionError(err?.message || 'Erreur lors du remboursement.');
     } finally {
       setSaving(false);
     }
@@ -463,27 +466,37 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
         </div>
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-2 text-right">
           <div className="text-[11px] font-semibold text-red-700">Créances clients en cours</div>
-          <div className="text-lg font-extrabold text-red-700">{formatFCFA(totalReceivables, tenant.currency)}</div>
+          <div className="text-lg font-extrabold text-red-700 tabular-nums">{formatFCFA(totalReceivables, tenant.currency)}</div>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+      {actionError && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex items-center justify-between gap-2 text-xs font-semibold text-red-700">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError('')} className="p-1 text-red-600 hover:text-red-900">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
         {[
           { id: 'debts', label: `Dettes clients (${debts.length})`, icon: CreditCard },
           { id: 'payments', label: `Transactions encaissées (${payments.length})`, icon: Wallet },
           { id: 'refunds', label: `Remboursements (${refunds.length})`, icon: RotateCcw },
         ].map((t) => {
           const Icon = t.icon;
+          const active = subTab === t.id;
           return (
             <button
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id as any)}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
-                subTab === t.id ? 'bg-[#111827] text-white' : 'bg-white border border-slate-200 text-slate-700'
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                active ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Icon className="w-4 h-4" />
+              <Icon className="w-3.5 h-3.5" />
               {t.label}
             </button>
           );

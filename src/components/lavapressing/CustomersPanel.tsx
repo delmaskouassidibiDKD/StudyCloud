@@ -54,6 +54,8 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
   const [selectedDetail, setSelectedDetail] = useState<any>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [showPublicPortalQr, setShowPublicPortalQr] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [confirmRegenQrId, setConfirmRegenQrId] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     first_name: '',
@@ -138,6 +140,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
   };
 
   const handleRegenActivation = async (cust: LpCustomer) => {
+    setActionError('');
     try {
       const res = await lavaPressingApi.createActivationLink(cust.id);
       setCreatedLinkModal({
@@ -146,18 +149,19 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
         whatsapp_url: res.whatsapp_url,
       });
     } catch (err: any) {
-      alert(err?.message || 'Impossible de générer le lien d’activation.');
+      setActionError(err?.message || 'Impossible de générer le lien d’activation.');
     }
   };
 
   const handleRegenQr = async (custId: string) => {
-    if (!window.confirm('Révoquer l’ancien QR Code et en générer un nouveau pour ce client ?')) return;
+    setActionError('');
     try {
       await lavaPressingApi.regenerateCustomerQr(custId);
+      setConfirmRegenQrId(null);
       openFiche(custId);
       load();
     } catch (err: any) {
-      alert(err?.message || 'Erreur lors de la régénération du QR Code.');
+      setActionError(err?.message || 'Erreur lors de la régénération du QR Code.');
     }
   };
 
@@ -225,19 +229,26 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
         </div>
       </div>
 
-      {/* Bandeau Lien Type 2 : Lien public autonome du pressing */}
-      <div className="rounded-xl border border-orange-200/80 bg-gradient-to-r from-orange-50 to-white p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+      {actionError && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 flex items-center justify-between gap-2">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError('')} className="p-1 text-red-600 hover:text-red-900">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Bandeau Portail public d'inscription client */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#F97316] text-white flex items-center justify-center shrink-0">
-            <Link2 className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-lg bg-orange-50 text-[#EA580C] flex items-center justify-center shrink-0">
+            <Link2 className="w-4 h-4" />
           </div>
-          <div>
-            <div className="text-xs font-bold uppercase tracking-wide text-[#F97316]">
-              Lien public d’inscription autonome (Lien Type 2)
-            </div>
-            <div className="text-sm font-semibold text-slate-900 break-all mt-0.5">{publicPortalUrl}</div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-slate-900">Portail public d’inscription client</div>
+            <div className="text-xs font-mono text-[#EA580C] break-all mt-0.5">{publicPortalUrl}</div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Partagez ce lien ou affichez son QR Code au comptoir : vos clients créent leur propre compte et suivent leurs vêtements sans compte StudyCloud.
+              Partagez ce lien ou affichez son QR Code au comptoir : vos clients créent leur compte et suivent leurs vêtements directement.
             </p>
           </div>
         </div>
@@ -782,14 +793,38 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                       <p>
                         Ce QR Code ne contient aucune donnée personnelle en clair. Scannez-le au comptoir pour retrouver immédiatement les commandes de ce client.
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => handleRegenQr(selectedDetail.customer.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        Régénérer un nouveau QR Code
-                      </button>
+                      {confirmRegenQrId === selectedDetail.customer.id ? (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 space-y-2">
+                          <div className="text-xs font-semibold text-amber-900">
+                            Révoquer l’ancien QR Code et en générer un nouveau ?
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleRegenQr(selectedDetail.customer.id)}
+                              className="rounded-md bg-[#EA580C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#C2410C]"
+                            >
+                              Confirmer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRegenQrId(null)}
+                              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRegenQrId(selectedDetail.customer.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Régénérer un nouveau QR Code
+                        </button>
+                      )}
                     </div>
                   </div>
 

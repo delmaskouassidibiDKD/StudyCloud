@@ -37,6 +37,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'kanban' | 'table'>('kanban');
   const [toast, setToast] = useState<{ msg: string; whatsapp?: string } | null>(null);
+  const [actionError, setActionError] = useState('');
 
   // Modale contrôle qualité
   const [qcOrder, setQcOrder] = useState<LpOrder | null>(null);
@@ -81,6 +82,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
       openPickupModal(order.id);
       return;
     }
+    setActionError('');
     try {
       const res = await lavaPressingApi.changeOrderStatus(order.id, nextStatus);
       setToast({
@@ -89,7 +91,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
       });
       load();
     } catch (err: any) {
-      alert(err?.message || 'Erreur lors du changement de statut.');
+      setActionError(err?.message || 'Erreur lors du changement de statut.');
     }
   };
 
@@ -97,6 +99,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
     e.preventDefault();
     if (!qcOrder) return;
     setSubmitting(true);
+    setActionError('');
     try {
       const res = await lavaPressingApi.submitQualityCheck(qcOrder.id, qcChecks);
       setToast({
@@ -106,7 +109,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
       setQcOrder(null);
       load();
     } catch (err: any) {
-      alert(err?.message || 'Erreur contrôle qualité.');
+      setActionError(err?.message || 'Erreur lors du contrôle qualité.');
     } finally {
       setSubmitting(false);
     }
@@ -147,7 +150,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
       setPickupDetail(null);
       load();
     } catch (err: any) {
-      alert(err?.message || 'Erreur lors du retrait.');
+      setActionError(err?.message || 'Erreur lors de la validation du retrait.');
     } finally {
       setSubmitting(false);
     }
@@ -210,6 +213,15 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex items-center justify-between gap-2 text-xs font-semibold text-red-700">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError('')} className="p-1 text-red-600 hover:text-red-900">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {toast && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-800">
