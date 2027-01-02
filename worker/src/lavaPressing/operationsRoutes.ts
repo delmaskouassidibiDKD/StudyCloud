@@ -125,6 +125,36 @@ export async function handleLavaPressingOperationsRoutes(
     return ok(deps, { id, name }, 201);
   }
 
+  const catMatch = path.match(/^\/api\/pressing\/catalog\/categories\/([^/]+)$/);
+  if (catMatch && method === 'DELETE') {
+    const denied = requirePerm(actor, 'manage_catalog', deps);
+    if (denied) return denied;
+    const catId = decodeURIComponent(catMatch[1]);
+    const existing = await deps.db
+      .prepare('SELECT id FROM lp_garment_categories WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .bind(catId, actor.tenantId)
+      .first()
+      .catch(() => null);
+    if (!existing) return fail(deps, 'Catégorie introuvable.', 404);
+    const usage = await deps.db
+      .prepare('SELECT COUNT(*) as cnt FROM lp_garments WHERE category_id = ? AND tenant_id = ?')
+      .bind(catId, actor.tenantId)
+      .first()
+      .catch(() => ({ cnt: 0 }));
+    if (Number(usage?.cnt || 0) > 0) {
+      return fail(
+        deps,
+        `Cette catégorie contient encore ${usage.cnt} vêtement(s). Déplacez ou supprimez-les d’abord.`,
+        400
+      );
+    }
+    await deps.db
+      .prepare('DELETE FROM lp_garment_categories WHERE id = ? AND tenant_id = ?')
+      .bind(catId, actor.tenantId)
+      .run();
+    return ok(deps, { deleted: true, id: catId });
+  }
+
   // Créer / modifier un vêtement
   if (path === '/api/pressing/catalog/garments' && method === 'POST') {
     const denied = requirePerm(actor, 'manage_catalog', deps);
@@ -208,7 +238,28 @@ export async function handleLavaPressingOperationsRoutes(
     return ok(deps, { garment: updated });
   }
 
-  // Créer / modifier un service
+  if (garMatch && method === 'DELETE') {
+    const denied = requirePerm(actor, 'manage_catalog', deps);
+    if (denied) return denied;
+    const garmentId = decodeURIComponent(garMatch[1]);
+    const existing = await deps.db
+      .prepare('SELECT id FROM lp_garments WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .bind(garmentId, actor.tenantId)
+      .first()
+      .catch(() => null);
+    if (!existing) return fail(deps, 'Vêtement introuvable.', 404);
+    await deps.db
+      .prepare('DELETE FROM lp_garment_service_prices WHERE garment_id = ? AND tenant_id = ?')
+      .bind(garmentId, actor.tenantId)
+      .run();
+    await deps.db
+      .prepare('DELETE FROM lp_garments WHERE id = ? AND tenant_id = ?')
+      .bind(garmentId, actor.tenantId)
+      .run();
+    return ok(deps, { deleted: true, id: garmentId });
+  }
+
+  // Créer / modifier / supprimer un service
   if (path === '/api/pressing/catalog/services' && method === 'POST') {
     const denied = requirePerm(actor, 'manage_catalog', deps);
     if (denied) return denied;
@@ -274,14 +325,76 @@ export async function handleLavaPressingOperationsRoutes(
     return ok(deps, { service: updated });
   }
 
-  // Enregistrer un tarif spécifique vêtement × service (n'altère jamais les commandes existantes)
+  if (svcMatch && method === 'DELETE') {
+    const denied = requirePerm(actor, 'manage_catalog', deps);
+    if (denied) return denied;
+    const serviceId = decodeURIComponent(svcMatch[1]);
+    const existing = await deps.db
+      .prepare('SELECT id FROM lp_services WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .bind(serviceId, actor.tenantId)
+      .first()
+      .catch(() => null);
+    if (!existing) return fail(deps, 'Service introuvable.', 404);
+    await deps.db
+      .prepare('DELETE FROM lp_garment_service_prices WHERE service_id = ? AND tenant_id = ?')
+      .bind(serviceId, actor.tenantId)
+      .run();
+    await deps.db
+      .prepare('DELETE FROM lp_services WHERE id = ? AND tenant_id = ?')
+      .bind(serviceId, actor.tenantId)
+      .run();
+    return ok(deps, { deleted: true, id: serviceId });
+  }
+
+  // Enregistrement groupé de tarifs vêtement × service (supporte null/vide pour revenir au prix par défaut)
+  if (path === '/api/pressing/catalog/prices/bulk' && method === 'PUT') {
+    const denied = requirePerm(actor, 'manage_catalog', deps);
+    if (denied) return denied;
+    const body: any = await request.json().catch(() => ({}));
+    const entries: any[] = Array.isArray(body.entries) ? body.entries.slice(0, 500) : [];
+    if (entries.length === 0) return ok(deps, { updated: 0 });
+
+    const [garRows, svcRows] = await Promise.all([
+      deps.db.prepare('SELECT id FROM lp_garments WHERE tenant_id = ?').bind(actor.tenantId).all().catch(() => ({ results: [] })),
+      deps.db.prepare('SELECT id FROM lp_services WHERE tenant_id = ?').bind(actor.tenantId).all().catch(() => ({ results: [] })),
+    ]);
+    const validGar = new Set((garRows?.results || []).map((r: any) => String(r.id)));
+    const validSvc = new Set((svcRows?.results || []).map((r: any) => String(r.id)));
+
+    let updated = 0;
+    for (const entry of entries) {
+      const gId = String(entry?.garment_id || '').trim();
+      const sId = String(entry?.service_id || '').trim();
+      if (!validGar.has(gId) || !validSvc.has(sId)) continue;
+      if (entry.price_xof === null || entry.price_xof === '' || entry.clear === true) {
+        await deps.db
+          .prepare('DELETE FROM lp_garment_service_prices WHERE tenant_id = ? AND garment_id = ? AND service_id = ?')
+          .bind(actor.tenantId, gId, sId)
+          .run();
+        updated++;
+      } else {
+        const priceXof = safeIntXof(entry.price_xof, 0, 10_000_000);
+        await deps.db
+          .prepare(
+            `INSERT INTO lp_garment_service_prices (id, tenant_id, garment_id, service_id, price_xof, updated_at)
+             VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+             ON CONFLICT(tenant_id, garment_id, service_id) DO UPDATE SET price_xof = excluded.price_xof, updated_at = CURRENT_TIMESTAMP`
+          )
+          .bind(generateLpId('gsp'), actor.tenantId, gId, sId, priceXof)
+          .run();
+        updated++;
+      }
+    }
+    return ok(deps, { updated });
+  }
+
+  // Enregistrer ou réinitialiser un tarif spécifique vêtement × service (n'altère jamais les commandes existantes)
   if (path === '/api/pressing/catalog/prices' && method === 'PUT') {
     const denied = requirePerm(actor, 'manage_catalog', deps);
     if (denied) return denied;
     const body: any = await request.json().catch(() => ({}));
     const garmentId = String(body.garment_id || '').trim();
     const serviceId = String(body.service_id || '').trim();
-    const priceXof = safeIntXof(body.price_xof, 0, 10_000_000);
     if (!garmentId || !serviceId) return fail(deps, 'Vêtement et service requis.', 400);
     const [garRow, svcRow] = await Promise.all([
       deps.db.prepare('SELECT id FROM lp_garments WHERE id = ? AND tenant_id = ? LIMIT 1').bind(garmentId, actor.tenantId).first().catch(() => null),
@@ -289,6 +402,15 @@ export async function handleLavaPressingOperationsRoutes(
     ]);
     if (!garRow || !svcRow) return fail(deps, 'Vêtement ou service introuvable dans votre pressing.', 404);
 
+    if (body.price_xof === null || body.price_xof === '' || body.clear === true) {
+      await deps.db
+        .prepare('DELETE FROM lp_garment_service_prices WHERE tenant_id = ? AND garment_id = ? AND service_id = ?')
+        .bind(actor.tenantId, garmentId, serviceId)
+        .run();
+      return ok(deps, { garment_id: garmentId, service_id: serviceId, price_xof: null });
+    }
+
+    const priceXof = safeIntXof(body.price_xof, 0, 10_000_000);
     await deps.db
       .prepare(
         `INSERT INTO lp_garment_service_prices (id, tenant_id, garment_id, service_id, price_xof, updated_at)

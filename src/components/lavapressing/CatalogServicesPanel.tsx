@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Clock,
   Edit3,
   Image as ImageIcon,
   Layers,
@@ -27,7 +28,6 @@ import {
   LP_LABEL,
   LP_SELECT,
   LpBanner,
-  LpCurrencySelector,
   LpEmptyState,
   LpPageHeader,
   LpSegmentedTabs,
@@ -57,14 +57,14 @@ const EMPTY_SERVICE_FORM = {
 };
 
 export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tenant }) => {
-  const [subTab, setSubTab] = useState<'garments' | 'services' | 'matrix'>('garments');
-  const [garmentViewMode, setGarmentViewMode] = useState<'cards' | 'table'>('cards');
+  const [subTab, setSubTab] = useState<'garments' | 'services'>('garments');
+  const [garmentViewMode, setGarmentViewMode] = useState<'cards' | 'table' | 'grid'>('cards');
   const [categories, setCategories] = useState<LpGarmentCategory[]>([]);
   const [garments, setGarments] = useState<LpGarment[]>([]);
   const [services, setServices] = useState<LpService[]>([]);
   const [prices, setPrices] = useState<LpGarmentServicePrice[]>([]);
   const [loading, setLoading] = useState(true);
-  const [savingCell, setSavingCell] = useState('');
+  const [savingBulk, setSavingBulk] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const [actionError, setActionError] = useState('');
 
@@ -72,12 +72,19 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
 
-  // Modales création & édition
+  // Modales création, édition & confirmation suppression
   const [garmentModalOpen, setGarmentModalOpen] = useState(false);
   const [editingGarment, setEditingGarment] = useState<LpGarment | null>(null);
+  const [garmentServicePrices, setGarmentServicePrices] = useState<Record<string, string>>({});
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
   const [editingService, setEditingService] = useState<LpService | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'garment'; id: string; name: string }
+    | { kind: 'service'; id: string; name: string }
+    | { kind: 'category'; id: string; name: string }
+    | null
+  >(null);
   const [submitting, setSubmitting] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const garmentFileRef = useRef<HTMLInputElement | null>(null);
@@ -86,6 +93,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
   const [garForm, setGarForm] = useState(EMPTY_GARMENT_FORM);
   const [svcForm, setSvcForm] = useState(EMPTY_SERVICE_FORM);
   const [draftMatrix, setDraftMatrix] = useState<Record<string, string>>({});
+  const [savedMatrixSnapshot, setSavedMatrixSnapshot] = useState<Record<string, string>>({});
 
   const load = async () => {
     setLoading(true);
@@ -105,8 +113,9 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         nextDraft[`${p.garment_id}::${p.service_id}`] = String(p.price_xof);
       }
       setDraftMatrix(nextDraft);
+      setSavedMatrixSnapshot(nextDraft);
     } catch (err: any) {
-      setActionError(err?.message || 'Impossible de charger le catalogue.');
+      setActionError(err?.message || 'Connexion momentanément indisponible.');
     } finally {
       setLoading(false);
     }
@@ -119,8 +128,56 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
   const flashSaved = (msg: string) => {
     setActionError('');
     setSavedNotice(msg);
-    window.setTimeout(() => setSavedNotice(''), 2800);
+    window.setTimeout(() => setSavedNotice(''), 3000);
   };
+
+  const priceLookup = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of prices) {
+      map.set(`${p.garment_id}::${p.service_id}`, Number(p.price_xof));
+    }
+    return map;
+  }, [prices]);
+
+  // Calcule automatiquement le tarif "À partir de ..." réel pour chaque service
+  const serviceStartingPrice = useMemo(() => {
+    const map = new Map<string, number | null>();
+    const activeGarments = garments.filter((g) => g.is_active);
+    for (const s of services) {
+      let minVal: number | null = null;
+      for (const g of activeGarments) {
+        const custom = priceLookup.get(`${g.id}::${s.id}`);
+        const effective = custom !== undefined ? custom : Number(g.default_price_xof || 0);
+        if (effective > 0 && (minVal === null || effective < minVal)) {
+          minVal = effective;
+        }
+      }
+      if (minVal === null && Number(s.default_price_xof || 0) > 0) {
+        minVal = Number(s.default_price_xof);
+      }
+      map.set(s.id, minVal);
+    }
+    return map;
+  }, [garments, services, priceLookup]);
+
+  const dirtyMatrixEntries = useMemo(() => {
+    const entries: Array<{ garment_id: string; service_id: string; price_xof: number | null }> = [];
+    for (const g of garments) {
+      for (const s of services) {
+        const key = `${g.id}::${s.id}`;
+        const cur = String(draftMatrix[key] ?? '').trim();
+        const prev = String(savedMatrixSnapshot[key] ?? '').trim();
+        if (cur !== prev) {
+          entries.push({
+            garment_id: g.id,
+            service_id: s.id,
+            price_xof: cur === '' ? null : Math.max(0, Math.round(Number(cur) || 0)),
+          });
+        }
+      }
+    }
+    return entries;
+  }, [garments, services, draftMatrix, savedMatrixSnapshot]);
 
   const openCreateGarment = () => {
     setEditingGarment(null);
@@ -128,6 +185,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
       ...EMPTY_GARMENT_FORM,
       category_id: categories[0]?.id || '',
     });
+    setGarmentServicePrices({});
     setGarmentModalOpen(true);
   };
 
@@ -141,6 +199,14 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
       image_url: g.image_url || '',
       is_active: g.is_active ? 1 : 0,
     });
+    const perService: Record<string, string> = {};
+    for (const s of services) {
+      const existing = priceLookup.get(`${g.id}::${s.id}`);
+      if (existing !== undefined) {
+        perService[s.id] = String(existing);
+      }
+    }
+    setGarmentServicePrices(perService);
     setGarmentModalOpen(true);
   };
 
@@ -172,7 +238,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         setGarForm((prev) => ({ ...prev, image_url: String(res.url) }));
       }
     } catch (err: any) {
-      setActionError(err?.message || 'Impossible de téléverser la photo (JPG/PNG/WebP, max 5 Mo).');
+      setActionError(err?.message || 'Impossible d’importer la photo (JPG, PNG ou WebP, max. 5 Mo).');
     } finally {
       setUploadingPhoto(false);
     }
@@ -182,10 +248,11 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
     e.preventDefault();
     if (!newCatName.trim()) return;
     setSubmitting(true);
+    setActionError('');
     try {
       await lavaPressingApi.createCategory({ name: newCatName.trim() });
       setNewCatName('');
-      flashSaved('Catégorie ajoutée et enregistrée.');
+      flashSaved('Catégorie ajoutée.');
       await load();
     } catch (err: any) {
       setActionError(err?.message || 'Impossible d’ajouter la catégorie.');
@@ -208,13 +275,41 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         image_url: garForm.image_url.trim(),
         is_active: garForm.is_active ? 1 : 0,
       };
+      let savedId = editingGarment?.id || '';
       if (editingGarment) {
         await lavaPressingApi.updateGarment(editingGarment.id, payload);
-        flashSaved('Vêtement mis à jour et publié.');
       } else {
-        await lavaPressingApi.createGarment(payload);
-        flashSaved('Vêtement ajouté au catalogue pressing.');
+        const created = await lavaPressingApi.createGarment(payload);
+        savedId = String(created?.garment?.id || '');
       }
+
+      // Enregistrer les tarifs par service saisis directement dans la fiche vêtement
+      if (savedId && services.length > 0) {
+        const bulkEntries: Array<{ garment_id: string; service_id: string; price_xof: number | null }> = [];
+        for (const s of services) {
+          const raw = String(garmentServicePrices[s.id] ?? '').trim();
+          const prevVal = editingGarment ? priceLookup.get(`${savedId}::${s.id}`) : undefined;
+          if (raw === '') {
+            if (prevVal !== undefined) {
+              bulkEntries.push({ garment_id: savedId, service_id: s.id, price_xof: null });
+            }
+          } else {
+            const num = Math.max(0, Math.round(Number(raw) || 0));
+            if (prevVal !== num) {
+              bulkEntries.push({ garment_id: savedId, service_id: s.id, price_xof: num });
+            }
+          }
+        }
+        if (bulkEntries.length > 0) {
+          await lavaPressingApi.setMatrixPricesBulk(bulkEntries);
+        }
+      }
+
+      flashSaved(
+        editingGarment
+          ? 'Vêtement et tarifs mis à jour sur votre espace et votre site client.'
+          : 'Vêtement ajouté au catalogue pressing et publié sur votre site client.'
+      );
       setGarmentModalOpen(false);
       setEditingGarment(null);
       await load();
@@ -244,7 +339,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         flashSaved('Service mis à jour.');
       } else {
         await lavaPressingApi.createService(payload);
-        flashSaved('Service ajouté.');
+        flashSaved('Service ajouté et synchronisé avec votre site client.');
       }
       setServiceModalOpen(false);
       setEditingService(null);
@@ -256,18 +351,43 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
     }
   };
 
-  const handleSaveMatrixCell = async (garmentId: string, serviceId: string) => {
-    const key = `${garmentId}::${serviceId}`;
-    const val = Math.max(0, Math.round(Number(draftMatrix[key] || 0)));
-    setSavingCell(key);
+  const handleSaveAllMatrix = async () => {
+    if (dirtyMatrixEntries.length === 0) return;
+    setSavingBulk(true);
+    setActionError('');
     try {
-      await lavaPressingApi.setMatrixPrice(garmentId, serviceId, val);
-      flashSaved('Tarif enregistré pour les prochaines commandes.');
+      await lavaPressingApi.setMatrixPricesBulk(dirtyMatrixEntries);
+      flashSaved(`${dirtyMatrixEntries.length} tarif(s) enregistré(s) et synchronisé(s) avec votre site client.`);
       await load();
     } catch (err: any) {
-      setActionError(err?.message || 'Erreur lors de la sauvegarde du tarif.');
+      setActionError(err?.message || 'Impossible d’enregistrer la grille tarifaire.');
     } finally {
-      setSavingCell('');
+      setSavingBulk(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setSubmitting(true);
+    setActionError('');
+    try {
+      if (deleteTarget.kind === 'garment') {
+        await lavaPressingApi.deleteGarment(deleteTarget.id);
+        flashSaved(`Vêtement « ${deleteTarget.name} » supprimé.`);
+      } else if (deleteTarget.kind === 'service') {
+        await lavaPressingApi.deleteService(deleteTarget.id);
+        flashSaved(`Service « ${deleteTarget.name} » supprimé.`);
+      } else {
+        await lavaPressingApi.deleteCategory(deleteTarget.id);
+        flashSaved(`Catégorie « ${deleteTarget.name} » supprimée.`);
+      }
+      setDeleteTarget(null);
+      await load();
+    } catch (err: any) {
+      setActionError(err?.message || 'Suppression impossible pour le moment.');
+      setDeleteTarget(null);
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -290,7 +410,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
     <div className="space-y-6">
       <LpPageHeader
         title="Services & tarifs pressing"
-        subtitle="Catalogue 100 % pressing : présentez vos vêtements pris en charge en mini-vitrines avec photo, vos prestations (lavage, repassage, à sec) et votre grille tarifaire."
+        subtitle="Gérez vos vêtements, leurs photos et tous leurs tarifs par prestation au même endroit — synchronisé en direct avec votre site client."
         actions={
           <>
             {subTab === 'garments' && (
@@ -326,7 +446,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             <button
               type="button"
               onClick={load}
-              className="p-2.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
+              className="p-2.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
               title="Actualiser"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -342,15 +462,14 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         value={subTab}
         onChange={setSubTab}
         tabs={[
-          { id: 'garments', label: 'Vêtements pris en charge', count: garments.length, icon: Shirt },
+          { id: 'garments', label: 'Vêtements & tarifs', count: garments.length, icon: Shirt },
           { id: 'services', label: 'Services & délais', count: services.length, icon: Sparkles },
-          { id: 'matrix', label: 'Grille tarifaire', icon: Layers },
         ]}
       />
 
       {subTab === 'garments' && (
         <div className={`${LP_CARD} overflow-hidden`}>
-          <div className="p-4 border-b border-slate-300 flex flex-col sm:flex-row sm:items-center gap-3 bg-slate-50/60">
+          <div className="p-4 border-b border-slate-300 flex flex-col md:flex-row md:items-center gap-3 bg-slate-50/60">
             <div className="relative flex-1 min-w-[200px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -364,7 +483,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             <select
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
-              className={`${LP_SELECT} sm:w-52 py-2`}
+              className={`${LP_SELECT} md:w-52 py-2`}
             >
               <option value="">Toutes les catégories</option>
               {categories.map((c) => (
@@ -377,10 +496,10 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               <button
                 type="button"
                 onClick={() => setGarmentViewMode('cards')}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   garmentViewMode === 'cards' ? 'bg-[#13293D] text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
-                title="Vue mini-vitrines"
+                title="Vue mini-vitrines avec photos"
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
                 Vitrines
@@ -388,13 +507,24 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               <button
                 type="button"
                 onClick={() => setGarmentViewMode('table')}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   garmentViewMode === 'table' ? 'bg-[#13293D] text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
-                title="Vue tableau"
+                title="Vue liste détaillée"
               >
                 <List className="w-3.5 h-3.5" />
-                Tableau
+                Liste
+              </button>
+              <button
+                type="button"
+                onClick={() => setGarmentViewMode('grid')}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  garmentViewMode === 'grid' ? 'bg-[#13293D] text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+                title="Modifier tous les tarifs en un coup d'œil"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Grille rapide
               </button>
             </div>
           </div>
@@ -415,6 +545,12 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {filteredGarments.map((g) => {
                 const cat = categories.find((c) => c.id === g.category_id);
+                const customServiceList = services
+                  .map((s) => ({
+                    service: s,
+                    price: priceLookup.get(`${g.id}::${s.id}`),
+                  }))
+                  .filter((x) => x.price !== undefined);
                 return (
                   <div
                     key={g.id}
@@ -448,61 +584,95 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                           {g.is_active ? 'Visible' : 'Masqué'}
                         </span>
                       </div>
-                      <div className="p-3.5 space-y-1.5">
+                      <div className="p-3.5 space-y-2">
                         <div className="flex items-start justify-between gap-2">
                           <h3 className="text-sm font-bold text-slate-900 leading-snug">{g.name}</h3>
                           <span className="text-sm font-extrabold text-[#EA580C] tabular-nums shrink-0">
                             {formatFCFA(g.default_price_xof, tenant.currency)}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-500 line-clamp-2 min-h-[2rem]">
-                          {g.description || 'Tarif pressing standard appliqué sur votre site et au comptoir.'}
-                        </p>
+                        {customServiceList.length > 0 ? (
+                          <div className="space-y-1 pt-1 border-t border-slate-100">
+                            {customServiceList.slice(0, 3).map(({ service, price }) => (
+                              <div key={service.id} className="flex items-center justify-between text-[11px] text-slate-600">
+                                <span className="truncate pr-2">{service.name}</span>
+                                <span className="font-semibold text-slate-900 tabular-nums shrink-0">
+                                  {formatFCFA(price || 0, tenant.currency)}
+                                </span>
+                              </div>
+                            ))}
+                            {customServiceList.length > 3 && (
+                              <div className="text-[10px] font-semibold text-[#EA580C]">
+                                +{customServiceList.length - 3} autre(s) tarif(s) configuré(s)
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500 line-clamp-2 min-h-[2rem]">
+                            {g.description || 'Tarif standard appliqué à vos services pressing.'}
+                          </p>
+                        )}
                       </div>
                     </div>
-                    <div className="px-3.5 py-2.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
+                    <div className="px-3.5 py-2.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-1.5">
                       <button
                         type="button"
                         onClick={() => openEditGarment(g)}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-[#EA580C] hover:text-[#EA580C] transition-colors"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-[#EA580C] hover:text-[#EA580C] transition-colors cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                         Modifier
                       </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await lavaPressingApi.updateGarment(g.id, { is_active: g.is_active ? 0 : 1 });
-                          flashSaved(g.is_active ? 'Article masqué du site.' : 'Article visible sur le site.');
-                          load();
-                        }}
-                        className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-                          g.is_active
-                            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                            : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
-                        }`}
-                      >
-                        {g.is_active ? 'Actif' : 'Activer'}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await lavaPressingApi.updateGarment(g.id, { is_active: g.is_active ? 0 : 1 });
+                              flashSaved(g.is_active ? 'Article masqué du site.' : 'Article visible sur le site.');
+                              load();
+                            } catch (err: any) {
+                              setActionError(err?.message || 'Mise à jour impossible.');
+                            }
+                          }}
+                          className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                            g.is_active
+                              ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                          }`}
+                        >
+                          {g.is_active ? 'Actif' : 'Activer'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget({ kind: 'garment', id: g.id, name: g.name })}
+                          className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
+                          title="Supprimer ce vêtement"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
               })}
             </div>
-          ) : (
+          ) : garmentViewMode === 'table' ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50/80 border-b border-slate-300 text-xs font-semibold text-slate-500">
-                    <th className="py-3 px-5">Article</th>
+                    <th className="py-3 px-5">Vêtement</th>
                     <th className="py-3 px-5">Catégorie</th>
-                    <th className="py-3 px-5 text-right">Prix par défaut</th>
+                    <th className="py-3 px-5 text-right">Tarif standard</th>
+                    <th className="py-3 px-5">Tarifs par service</th>
                     <th className="py-3 px-5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
                   {filteredGarments.map((g) => {
                     const cat = categories.find((c) => c.id === g.category_id);
+                    const customCount = services.filter((s) => priceLookup.has(`${g.id}::${s.id}`)).length;
                     return (
                       <tr key={g.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="py-3 px-5">
@@ -530,12 +700,21 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                         <td className="py-3 px-5 text-right font-semibold text-slate-900 tabular-nums">
                           {formatFCFA(g.default_price_xof, tenant.currency)}
                         </td>
+                        <td className="py-3 px-5 text-xs text-slate-600">
+                          {customCount > 0 ? (
+                            <span className="font-semibold text-[#EA580C]">
+                              {customCount} tarif(s) personnalisé(s)
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Tarif standard partout</span>
+                          )}
+                        </td>
                         <td className="py-3 px-5 text-right">
-                          <div className="inline-flex items-center gap-2">
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => openEditGarment(g)}
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-[#EA580C] hover:text-[#EA580C]"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-[#EA580C] hover:text-[#EA580C] cursor-pointer"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                               Modifier
@@ -543,16 +722,28 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                             <button
                               type="button"
                               onClick={async () => {
-                                await lavaPressingApi.updateGarment(g.id, { is_active: g.is_active ? 0 : 1 });
-                                load();
+                                try {
+                                  await lavaPressingApi.updateGarment(g.id, { is_active: g.is_active ? 0 : 1 });
+                                  load();
+                                } catch (err: any) {
+                                  setActionError(err?.message || 'Mise à jour impossible.');
+                                }
                               }}
-                              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
                                 g.is_active
                                   ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                                   : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                               }`}
                             >
                               {g.is_active ? 'Actif' : 'Masqué'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget({ kind: 'garment', id: g.id, name: g.name })}
+                              className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
+                              title="Supprimer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </td>
@@ -561,6 +752,103 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                   })}
                 </tbody>
               </table>
+            </div>
+          ) : (
+            <div>
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-orange-50/40 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-slate-700">
+                  Modifiez vos tarifs par combinaison <strong>vêtement × service</strong> ({tenant.currency}). Laissez une case vide pour appliquer le tarif standard du vêtement.
+                </p>
+                <button
+                  type="button"
+                  disabled={savingBulk || dirtyMatrixEntries.length === 0}
+                  onClick={handleSaveAllMatrix}
+                  className={`${LP_BTN_PRIMARY} disabled:opacity-45`}
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingBulk
+                    ? 'Enregistrement...'
+                    : dirtyMatrixEntries.length > 0
+                    ? `Tout enregistrer (${dirtyMatrixEntries.length})`
+                    : 'Tout est à jour'}
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-300">
+                      <th className="py-3 px-4 font-semibold text-slate-700 sticky left-0 bg-slate-50 z-10 min-w-[190px] border-r border-slate-300">
+                        Vêtement
+                      </th>
+                      {services.map((s) => (
+                        <th key={s.id} className="py-3 px-3 font-semibold text-slate-700 min-w-[130px]">
+                          <div>{s.name}</div>
+                          <div className="text-[10px] font-normal text-slate-400 mt-0.5">{s.duration_hours}h</div>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {filteredGarments.map((g) => (
+                      <tr key={g.id} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="py-2.5 px-4 font-semibold text-slate-900 sticky left-0 bg-white z-10 border-r border-slate-300">
+                          <div>{g.name}</div>
+                          <div className="text-[11px] font-normal text-slate-400 tabular-nums mt-0.5">
+                            Standard : {formatFCFA(g.default_price_xof, tenant.currency)}
+                          </div>
+                        </td>
+                        {services.map((s) => {
+                          const key = `${g.id}::${s.id}`;
+                          const curVal = draftMatrix[key] ?? '';
+                          const isDirty = String(curVal).trim() !== String(savedMatrixSnapshot[key] ?? '').trim();
+                          return (
+                            <td key={s.id} className="py-2 px-3">
+                              <input
+                                type="number"
+                                min={0}
+                                step={50}
+                                placeholder={String(g.default_price_xof)}
+                                value={curVal}
+                                onChange={(e) => setDraftMatrix((prev) => ({ ...prev, [key]: e.target.value }))}
+                                className={`w-28 rounded-md border px-2.5 py-1.5 text-xs text-slate-900 tabular-nums focus:border-[#EA580C] focus:ring-2 focus:ring-orange-500/15 focus:outline-none ${
+                                  isDirty
+                                    ? 'border-[#EA580C] bg-orange-50/60 font-semibold'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              />
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {dirtyMatrixEntries.length > 0 && (
+                <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-[#C2410C]">
+                    {dirtyMatrixEntries.length} modification(s) non enregistrée(s)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDraftMatrix(savedMatrixSnapshot)}
+                      className={LP_BTN_SECONDARY}
+                    >
+                      Annuler les changements
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingBulk}
+                      onClick={handleSaveAllMatrix}
+                      className={LP_BTN_PRIMARY}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      {savingBulk ? 'Enregistrement...' : 'Tout enregistrer'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -583,138 +871,92 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {services.map((s) => (
-              <div key={s.id} className={`${LP_CARD} p-5 flex flex-col justify-between gap-4`}>
-                <div>
-                  <div className="flex items-start justify-between gap-3">
-                    <h3 className="text-sm font-bold text-slate-900 leading-snug">{s.name}</h3>
-                    <span className="text-sm font-bold text-[#EA580C] tabular-nums shrink-0">
-                      {formatFCFA(s.default_price_xof, tenant.currency)}
-                    </span>
+            {services.map((s) => {
+              const startingPrice = serviceStartingPrice.get(s.id);
+              const customConfiguredCount = prices.filter((p) => p.service_id === s.id).length;
+              return (
+                <div key={s.id} className={`${LP_CARD} p-5 flex flex-col justify-between gap-4`}>
+                  <div>
+                    <div className="flex items-start justify-between gap-3">
+                      <h3 className="text-sm font-bold text-slate-900 leading-snug">{s.name}</h3>
+                      {startingPrice !== null && startingPrice !== undefined && (
+                        <span className="text-xs font-bold text-[#EA580C] tabular-nums shrink-0">
+                          Dès {formatFCFA(startingPrice, tenant.currency)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-2 leading-relaxed">
+                      {s.description || 'Aucune description renseignée.'}
+                    </p>
+                    {s.conditions_text && <p className="text-[11px] text-slate-500 mt-1.5 italic">{s.conditions_text}</p>}
+                    <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                      <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-700 tabular-nums">
+                        <Clock className="w-3 h-3 text-[#EA580C]" />
+                        Délai : {s.duration_hours}h
+                      </span>
+                      {customConfiguredCount > 0 && (
+                        <span className="rounded bg-orange-50 px-2 py-0.5 font-semibold text-[#C2410C] tabular-nums">
+                          {customConfiguredCount} tarif(s) vêtement
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-                    {s.description || 'Aucune description renseignée.'}
-                  </p>
-                  {s.conditions_text && <p className="text-[11px] text-slate-400 mt-1.5">{s.conditions_text}</p>}
-                </div>
-                <div className="flex items-center justify-between pt-3 border-t border-slate-300 text-xs text-slate-500 gap-2">
-                  <span className="tabular-nums font-medium">Délai : {s.duration_hours}h</span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center justify-between pt-3 border-t border-slate-200 text-xs gap-2">
                     <button
                       type="button"
                       onClick={() => openEditService(s)}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-[#EA580C] hover:text-[#EA580C]"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-[#EA580C] hover:text-[#EA580C] cursor-pointer"
                     >
                       <Edit3 className="w-3 h-3" />
                       Modifier
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await lavaPressingApi.updateService(s.id, { is_active: s.is_active ? 0 : 1 });
-                        load();
-                      }}
-                      className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-                        s.is_active
-                          ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                          : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
-                      }`}
-                    >
-                      {s.is_active ? 'Actif' : 'Inactif'}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await lavaPressingApi.updateService(s.id, { is_active: s.is_active ? 0 : 1 });
+                            load();
+                          } catch (err: any) {
+                            setActionError(err?.message || 'Mise à jour impossible.');
+                          }
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                          s.is_active
+                            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                        }`}
+                      >
+                        {s.is_active ? 'Actif' : 'Inactif'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget({ kind: 'service', id: s.id, name: s.name })}
+                        className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
+                        title="Supprimer ce service"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )
       )}
 
-      {subTab === 'matrix' && (
-        <div className={`${LP_CARD} overflow-hidden`}>
-          <div className="px-5 py-4 border-b border-slate-300 space-y-3 bg-slate-50/60">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-slate-600">
-                Tarifs personnalisés par combinaison vêtement × service ({tenant.currency}). Laissez vide pour appliquer le prix par défaut du vêtement.
-              </p>
-              {prices.length > 0 && (
-                <span className="text-xs font-semibold text-[#EA580C] tabular-nums">
-                  {prices.length} tarif(s) personnalisé(s)
-                </span>
-              )}
-            </div>
-            <LpCurrencySelector variant="compact" />
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-300">
-                  <th className="py-3 px-4 font-semibold text-slate-700 sticky left-0 bg-slate-50 z-10 min-w-[180px]">
-                    Vêtement
-                  </th>
-                  {services.slice(0, 6).map((s) => (
-                    <th key={s.id} className="py-3 px-3 font-semibold text-slate-600 min-w-[140px]">
-                      {s.name}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {garments.map((g) => (
-                  <tr key={g.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3 px-4 font-semibold text-slate-900 sticky left-0 bg-white z-10 border-r border-slate-300">
-                      <div>{g.name}</div>
-                      <div className="text-[11px] font-normal text-slate-400 tabular-nums mt-0.5">
-                        Défaut : {formatFCFA(g.default_price_xof, tenant.currency)}
-                      </div>
-                    </td>
-                    {services.slice(0, 6).map((s) => {
-                      const key = `${g.id}::${s.id}`;
-                      const curVal = draftMatrix[key] ?? '';
-                      return (
-                        <td key={s.id} className="py-2.5 px-3">
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="number"
-                              min={0}
-                              step={50}
-                              placeholder={String(g.default_price_xof)}
-                              value={curVal}
-                              onChange={(e) => setDraftMatrix((prev) => ({ ...prev, [key]: e.target.value }))}
-                              className="w-24 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 tabular-nums focus:border-[#EA580C] focus:ring-2 focus:ring-orange-500/15 focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              disabled={savingCell === key}
-                              onClick={() => handleSaveMatrixCell(g.id, s.id)}
-                              className="p-1.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-[#EA580C] hover:border-[#EA580C] hover:text-white transition-colors disabled:opacity-50"
-                              title="Enregistrer ce tarif"
-                            >
-                              <Save className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Modale : Ajouter ou modifier un vêtement avec photo R2 */}
+      {/* Modale : Ajouter ou modifier un vêtement + ses tarifs par service */}
       <LpModal
         open={garmentModalOpen}
         onClose={() => {
           setGarmentModalOpen(false);
           setEditingGarment(null);
         }}
-        title={editingGarment ? 'Modifier le vêtement' : 'Ajouter un vêtement'}
-        subtitle="Photo stockée sur R2 et fiche enregistrée en base pour le comptoir et votre site client."
+        title={editingGarment ? 'Modifier le vêtement et ses tarifs' : 'Ajouter un vêtement'}
+        subtitle="Publié automatiquement dans vos prises de dépôt et sur votre site client."
         icon={<Shirt className="w-5 h-5" />}
-        maxWidth="md"
+        maxWidth="lg"
       >
         <form onSubmit={handleSaveGarment} className="space-y-4">
           <div>
@@ -751,53 +993,55 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                     className={LP_BTN_SECONDARY}
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    {uploadingPhoto ? 'Téléversement...' : garForm.image_url ? 'Changer la photo' : 'Importer une photo'}
+                    {uploadingPhoto ? 'Import en cours...' : garForm.image_url ? 'Changer la photo' : 'Importer une photo'}
                   </button>
                   {garForm.image_url && (
                     <button
                       type="button"
                       onClick={() => setGarForm((prev) => ({ ...prev, image_url: '' }))}
-                      className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                      className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       Retirer
                     </button>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-500">JPG, PNG ou WebP (max. 5 Mo), sauvegardée sur votre espace R2.</p>
+                <p className="text-[11px] text-slate-500">Formats acceptés : JPG, PNG ou WebP (max. 5 Mo).</p>
               </div>
             </div>
           </div>
 
-          <div>
-            <label className={LP_LABEL}>Nom de l’article *</label>
-            <input
-              required
-              type="text"
-              value={garForm.name}
-              onChange={(e) => setGarForm({ ...garForm, name: e.target.value })}
-              placeholder="Ex : Boubou brodé, Costume 3 pièces, Robe de soirée..."
-              className={LP_INPUT}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className={LP_LABEL}>Nom du vêtement *</label>
+              <input
+                required
+                type="text"
+                value={garForm.name}
+                onChange={(e) => setGarForm({ ...garForm, name: e.target.value })}
+                placeholder="Ex : Boubou brodé, Costume 3 pièces, Chemise..."
+                className={LP_INPUT}
+              />
+            </div>
+            <div>
+              <label className={LP_LABEL}>Catégorie *</label>
+              <select
+                required
+                value={garForm.category_id}
+                onChange={(e) => setGarForm({ ...garForm, category_id: e.target.value })}
+                className={LP_SELECT}
+              >
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
+
           <div>
-            <label className={LP_LABEL}>Catégorie *</label>
-            <select
-              required
-              value={garForm.category_id}
-              onChange={(e) => setGarForm({ ...garForm, category_id: e.target.value })}
-              className={LP_SELECT}
-            >
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <LpCurrencySelector variant="compact" />
-          <div>
-            <label className={LP_LABEL}>Tarif par défaut ({tenant.currency})</label>
+            <label className={LP_LABEL}>Tarif standard ({tenant.currency})</label>
             <input
               type="number"
               min={0}
@@ -806,7 +1050,49 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               onChange={(e) => setGarForm({ ...garForm, default_price_xof: Number(e.target.value) })}
               className={`${LP_INPUT} tabular-nums`}
             />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Utilisé automatiquement pour les services qui n’ont pas de tarif spécifique ci-dessous.
+            </p>
           </div>
+
+          {services.length > 0 && (
+            <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800">
+                  Tarifs par prestation (facultatif — {tenant.currency})
+                </span>
+                <span className="text-[11px] text-slate-500">Laissez vide = tarif standard</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-56 overflow-y-auto pr-1">
+                {services.map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-800 truncate">{s.name}</div>
+                      <div className="text-[10px] text-slate-400">Délai {s.duration_hours}h</div>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50}
+                      placeholder={String(garForm.default_price_xof || 0)}
+                      value={garmentServicePrices[s.id] ?? ''}
+                      onChange={(e) =>
+                        setGarmentServicePrices((prev) => ({
+                          ...prev,
+                          [s.id]: e.target.value,
+                        }))
+                      }
+                      className="w-24 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 tabular-nums focus:border-[#EA580C] focus:outline-none shrink-0"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div>
             <label className={LP_LABEL}>Description / précisions de traitement</label>
             <textarea
@@ -838,7 +1124,11 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               Annuler
             </button>
             <button type="submit" disabled={submitting || uploadingPhoto} className={LP_BTN_PRIMARY}>
-              {submitting ? 'Enregistrement...' : editingGarment ? 'Enregistrer les modifications' : 'Enregistrer le vêtement'}
+              {submitting
+                ? 'Enregistrement...'
+                : editingGarment
+                ? 'Enregistrer les modifications'
+                : 'Enregistrer le vêtement'}
             </button>
           </div>
         </form>
@@ -849,7 +1139,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         open={categoryModalOpen}
         onClose={() => setCategoryModalOpen(false)}
         title="Catégories de vêtements"
-        subtitle="Classez vos articles par famille pour accélérer la prise de dépôt."
+        subtitle="Classez vos articles par famille pour accélérer la prise de dépôt et la navigation sur votre site."
         icon={<Tag className="w-5 h-5" />}
         maxWidth="md"
       >
@@ -874,13 +1164,25 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             {categories.length === 0 ? (
               <p className="text-xs text-slate-400">Aucune catégorie pour le moment.</p>
             ) : (
-              <div className="divide-y divide-slate-200 rounded-md border border-slate-300 overflow-hidden">
+              <div className="divide-y divide-slate-200 rounded-md border border-slate-300 overflow-hidden max-h-72 overflow-y-auto">
                 {categories.map((c) => {
                   const count = garments.filter((g) => g.category_id === c.id).length;
                   return (
-                    <div key={c.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs bg-white">
+                    <div key={c.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs bg-white gap-2">
                       <span className="font-semibold text-slate-800">{c.name}</span>
-                      <span className="text-slate-400 tabular-nums">{count} article(s)</span>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="text-slate-400 tabular-nums">{count} article(s)</span>
+                        {count === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget({ kind: 'category', id: c.id, name: c.name })}
+                            className="p-1 rounded text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
+                            title="Supprimer cette catégorie vide"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -898,7 +1200,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
           setEditingService(null);
         }}
         title={editingService ? 'Modifier le service' : 'Nouveau service'}
-        subtitle="Prestation pressing proposée au comptoir et affichée sur votre site client."
+        subtitle="Prestation proposée au comptoir et affichée avec son délai sur votre site client."
         icon={<Sparkles className="w-5 h-5" />}
         maxWidth="md"
       >
@@ -910,14 +1212,24 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               type="text"
               value={svcForm.name}
               onChange={(e) => setSvcForm({ ...svcForm, name: e.target.value })}
-              placeholder="Ex : Traitement anti-acariens, Repassage Express 24h"
+              placeholder="Ex : Lavage & repassage, Repassage Express 24h, Nettoyage à sec..."
               className={LP_INPUT}
             />
           </div>
-          <LpCurrencySelector variant="compact" />
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className={LP_LABEL}>Prix de base ({tenant.currency})</label>
+              <label className={LP_LABEL}>Délai moyen (heures) *</label>
+              <input
+                required
+                type="number"
+                min={1}
+                value={svcForm.duration_hours}
+                onChange={(e) => setSvcForm({ ...svcForm, duration_hours: Number(e.target.value) })}
+                className={`${LP_INPUT} tabular-nums`}
+              />
+            </div>
+            <div>
+              <label className={LP_LABEL}>Tarif indicatif ({tenant.currency})</label>
               <input
                 type="number"
                 min={0}
@@ -926,16 +1238,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                 onChange={(e) => setSvcForm({ ...svcForm, default_price_xof: Number(e.target.value) })}
                 className={`${LP_INPUT} tabular-nums`}
               />
-            </div>
-            <div>
-              <label className={LP_LABEL}>Délai moyen (heures)</label>
-              <input
-                type="number"
-                min={1}
-                value={svcForm.duration_hours}
-                onChange={(e) => setSvcForm({ ...svcForm, duration_hours: Number(e.target.value) })}
-                className={`${LP_INPUT} tabular-nums`}
-              />
+              <p className="text-[10px] text-slate-400 mt-0.5">Utilisé uniquement si un vêtement libre est saisi.</p>
             </div>
           </div>
           <div>
@@ -944,7 +1247,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               rows={3}
               value={svcForm.description}
               onChange={(e) => setSvcForm({ ...svcForm, description: e.target.value })}
-              placeholder="Détail de la prestation..."
+              placeholder="Expliquez simplement en quoi consiste ce traitement..."
               className={LP_INPUT}
             />
           </div>
@@ -974,6 +1277,47 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             </button>
           </div>
         </form>
+      </LpModal>
+
+      {/* Modale : Confirmation de suppression */}
+      <LpModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Confirmer la suppression"
+        subtitle="Les commandes déjà enregistrées conservent leur historique."
+        icon={<Trash2 className="w-5 h-5 text-red-600" />}
+        maxWidth="sm"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-700 leading-relaxed">
+              Voulez-vous vraiment supprimer{' '}
+              <strong>
+                {deleteTarget.kind === 'garment'
+                  ? 'le vêtement'
+                  : deleteTarget.kind === 'service'
+                  ? 'le service'
+                  : 'la catégorie'}{' '}
+                « {deleteTarget.name} »
+              </strong>{' '}
+              ? Il ne sera plus visible sur votre site client ni dans les nouvelles prises de dépôt.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button type="button" onClick={() => setDeleteTarget(null)} className={LP_BTN_SECONDARY}>
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleConfirmDelete}
+                className="inline-flex items-center gap-1.5 rounded-md border border-red-600 bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {submitting ? 'Suppression...' : 'Supprimer'}
+              </button>
+            </div>
+          </div>
+        )}
       </LpModal>
     </div>
   );

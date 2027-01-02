@@ -20,6 +20,7 @@ import {
   LogOut,
   Maximize2,
   Menu,
+  MessageSquare,
   Minimize2,
   Moon,
   PackageCheck,
@@ -35,6 +36,7 @@ import {
   UserCog,
   Users,
   Wallet,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {
@@ -58,6 +60,7 @@ import { DashboardPanel } from './DashboardPanel';
 import { DeliveryNotificationsPanel } from './DeliveryNotificationsPanel';
 import { EmployeesSettingsPanel } from './EmployeesSettingsPanel';
 import { LpBanner, LpCurrencyProvider } from './LpUi';
+import { MessagesPanel } from './MessagesPanel';
 import { OnlineTrackingPanel } from './OnlineTrackingPanel';
 import { OrdersPanel } from './OrdersPanel';
 import { PaymentsDebtsCashPanel } from './PaymentsDebtsCashPanel';
@@ -95,6 +98,7 @@ interface SidebarCounts {
   debtsCount: number;
   lowStockCount: number;
   alertsCount: number;
+  unreadMessages: number;
 }
 
 export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
@@ -154,7 +158,11 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     debtsCount: 0,
     lowStockCount: 0,
     alertsCount: 0,
+    unreadMessages: 0,
   });
+  const [isOffline, setIsOffline] = useState<boolean>(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false
+  );
 
   // Recherche globale
   const [globalQuery, setGlobalQuery] = useState('');
@@ -284,7 +292,10 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
 
   const refreshSidebarCounts = async () => {
     try {
-      const dash = await lavaPressingApi.getDashboard('30d');
+      const [dash, msgRes] = await Promise.all([
+        lavaPressingApi.getDashboard('30d'),
+        lavaPressingApi.proListMessages().catch(() => ({ unread_count: 0 })),
+      ]);
       const kpis = dash?.kpis || {};
       const alerts = dash?.alerts || {};
       const lowStockLen = Array.isArray(alerts.low_stock) ? alerts.low_stock.length : 0;
@@ -299,6 +310,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
         debtsCount: Number(kpis.debts_orders_count || 0),
         lowStockCount: lowStockLen,
         alertsCount: totalAlerts,
+        unreadMessages: Number(msgRes?.unread_count || 0),
       });
     } catch {}
   };
@@ -338,8 +350,30 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   }, [standaloneStaffMode, staffSlug]);
 
   useEffect(() => {
+    const handleOnline = () => {
+      setIsOffline(false);
+      loadBootstrap();
+    };
+    const handleOffline = () => setIsOffline(true);
+    const handleConnEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ offline?: boolean }>)?.detail;
+      if (detail && typeof detail.offline === 'boolean') {
+        setIsOffline(detail.offline);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('lp-connection-state', handleConnEvent);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('lp-connection-state', handleConnEvent);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!tenant || !actor?.permissions?.view_dashboard) return;
-    if (activeTab === 'dashboard') {
+    if (activeTab === 'dashboard' || activeTab === 'messages') {
       refreshSidebarCounts();
     }
   }, [activeTab]);
@@ -474,6 +508,14 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             count: sidebarCounts.ordersInProgress,
           },
           {
+            id: 'messages',
+            label: 'Messagerie clients',
+            icon: MessageSquare,
+            show: p.manage_notifications || p.manage_customers || p.manage_orders,
+            count: sidebarCounts.unreadMessages,
+            countTone: sidebarCounts.unreadMessages > 0 ? 'warning' : 'neutral',
+          },
+          {
             id: 'notifications',
             label: 'Notifications clients',
             icon: Bell,
@@ -568,11 +610,26 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   }
 
   if (bootError || !tenant || !actor) {
+    const looksOffline = isOffline || /connexion|indisponible|réseau|hors ligne/i.test(bootError || '');
     return (
       <div className="lavapressing-shell h-full w-full flex items-center justify-center p-6">
         <div className="bg-white rounded-md border border-slate-300 max-w-md w-full p-6 text-center space-y-4 shadow-sm">
           <img src={LP_ASSETS.logoLight} alt="Lava Pressing" className="h-9 mx-auto" />
-          <div className="text-sm font-semibold text-red-700">{bootError || 'Accès indisponible.'}</div>
+          {looksOffline && (
+            <div className="w-11 h-11 rounded-full bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+              <WifiOff className="w-5 h-5" />
+            </div>
+          )}
+          <div className="space-y-1">
+            <div className="text-sm font-bold text-slate-900">
+              {looksOffline ? 'Connexion non disponible' : 'Accès momentanément indisponible'}
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {looksOffline
+                ? 'Vérifiez votre connexion internet puis cliquez sur Réessayer.'
+                : bootError || 'Veuillez réessayer dans un instant.'}
+            </p>
+          </div>
           <div className="flex justify-center gap-2">
             <button
               type="button"
@@ -1057,26 +1114,46 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             {/* Séparateur vertical */}
             <div className="hidden sm:block h-5 w-px bg-slate-300 mx-0.5 shrink-0" aria-hidden="true" />
 
-            {/* Accès rapide Notifications (cloche en haut) */}
+            {/* Accès rapide Messagerie clients & Notifications */}
             {canViewNotifications && (
-              <button
-                type="button"
-                onClick={() => navigate('notifications')}
-                title="Notifications et alertes pressing"
-                aria-label="Ouvrir les notifications"
-                className={`relative w-8 h-8 rounded-md border inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-                  activeTab === 'notifications'
-                    ? 'bg-[#13293D] text-white border-[#13293D]'
-                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
-                }`}
-              >
-                <Bell className="w-3.5 h-3.5" />
-                {sidebarCounts.alertsCount > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-[3px] bg-red-600 text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums leading-none shadow-xs">
-                    {sidebarCounts.alertsCount > 9 ? '9+' : sidebarCounts.alertsCount}
-                  </span>
-                )}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigate('messages')}
+                  title="Messagerie directe clients"
+                  aria-label="Ouvrir la messagerie clients"
+                  className={`relative w-8 h-8 rounded-md border inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                    activeTab === 'messages'
+                      ? 'bg-[#13293D] text-white border-[#13293D]'
+                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  {sidebarCounts.unreadMessages > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-[3px] bg-[#EA580C] text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums leading-none shadow-xs">
+                      {sidebarCounts.unreadMessages > 9 ? '9+' : sidebarCounts.unreadMessages}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('notifications')}
+                  title="Notifications et alertes pressing"
+                  aria-label="Ouvrir les notifications"
+                  className={`relative w-8 h-8 rounded-md border inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                    activeTab === 'notifications'
+                      ? 'bg-[#13293D] text-white border-[#13293D]'
+                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
+                  }`}
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  {sidebarCounts.alertsCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-[3px] bg-red-600 text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums leading-none shadow-xs">
+                      {sidebarCounts.alertsCount > 9 ? '9+' : sidebarCounts.alertsCount}
+                    </span>
+                  )}
+                </button>
+              </>
             )}
 
             {/* Mode Sombre / Clair connecté à StudyCloud */}
@@ -1153,6 +1230,21 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
         {/* Contenu scrollable isolé — occupe 100% de la largeur disponible (y compris en plein écran zoomé) */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
           <div className="w-full space-y-6">
+            {isOffline && (
+              <LpBanner
+                tone="offline"
+                message="Connexion internet non disponible. Vos données se synchroniseront dès le retour de la connexion."
+                action={
+                  <button
+                    type="button"
+                    onClick={loadBootstrap}
+                    className="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer"
+                  >
+                    Réessayer
+                  </button>
+                }
+              />
+            )}
             {scanBanner && (
               <LpBanner tone="info" message={scanBanner} onClose={() => setScanBanner('')} />
             )}
@@ -1226,6 +1318,15 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 tenant={tenant}
                 actor={actor}
                 mode="delivery"
+                onRequestCreateCustomer={() => navigate('customers', 'new')}
+              />
+            )}
+            {activeTab === 'messages' && (
+              <MessagesPanel
+                tenant={tenant}
+                onUnreadCountChange={(cnt) =>
+                  setSidebarCounts((prev) => ({ ...prev, unreadMessages: cnt }))
+                }
                 onRequestCreateCustomer={() => navigate('customers', 'new')}
               />
             )}

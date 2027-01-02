@@ -310,5 +310,6 @@ export type LpNavTab =
   | 'employees'
   | 'storefront'
   | 'online_tracking'
+  | 'messages'
   | 'settings'
   | 'support';

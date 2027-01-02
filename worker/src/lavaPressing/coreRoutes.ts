@@ -246,29 +246,56 @@ export async function handleLavaPressingCoreRoutes(
     if (tenant.status !== 'active') {
       return fail(deps, 'Ce pressing est temporairement indisponible.', 403);
     }
-    const services = await deps.db
-      .prepare(
-        'SELECT id, name, description, default_price_xof, duration_hours, conditions_text FROM lp_services WHERE tenant_id = ? AND is_active = 1 ORDER BY sort_order ASC, name ASC'
-      )
-      .bind(tenant.id)
-      .all()
-      .catch(() => ({ results: [] }));
-    const garments = await deps.db
-      .prepare(
-        `SELECT g.id, g.name, g.default_price_xof, c.name as category_name
-         FROM lp_garments g
-         LEFT JOIN lp_garment_categories c ON c.id = g.category_id AND c.tenant_id = g.tenant_id
-         WHERE g.tenant_id = ? AND g.is_active = 1
-         ORDER BY c.sort_order ASC, g.sort_order ASC LIMIT 40`
-      )
-      .bind(tenant.id)
-      .all()
-      .catch(() => ({ results: [] }));
+    const [categories, services, garments, prices, boutiqueProducts] = await Promise.all([
+      deps.db
+        .prepare(
+          'SELECT id, name, icon_key, sort_order FROM lp_garment_categories WHERE tenant_id = ? AND is_active = 1 ORDER BY sort_order ASC, name ASC'
+        )
+        .bind(tenant.id)
+        .all()
+        .catch(() => ({ results: [] })),
+      deps.db
+        .prepare(
+          'SELECT id, name, description, default_price_xof, duration_hours, conditions_text FROM lp_services WHERE tenant_id = ? AND is_active = 1 ORDER BY sort_order ASC, name ASC'
+        )
+        .bind(tenant.id)
+        .all()
+        .catch(() => ({ results: [] })),
+      deps.db
+        .prepare(
+          `SELECT g.id, g.category_id, g.name, g.description, g.image_url, g.default_price_xof, c.name as category_name
+           FROM lp_garments g
+           LEFT JOIN lp_garment_categories c ON c.id = g.category_id AND c.tenant_id = g.tenant_id
+           WHERE g.tenant_id = ? AND g.is_active = 1
+           ORDER BY c.sort_order ASC, g.sort_order ASC, g.name ASC LIMIT 200`
+        )
+        .bind(tenant.id)
+        .all()
+        .catch(() => ({ results: [] })),
+      deps.db
+        .prepare('SELECT id, garment_id, service_id, price_xof FROM lp_garment_service_prices WHERE tenant_id = ?')
+        .bind(tenant.id)
+        .all()
+        .catch(() => ({ results: [] })),
+      deps.db
+        .prepare(
+          `SELECT id, sku, name, category, image_url, description, sale_price_xof, compare_at_price_xof, stock_qty, unit_label
+           FROM lp_products
+           WHERE tenant_id = ? AND is_active = 1 AND (item_kind IS NULL OR item_kind = 'boutique')
+           ORDER BY name ASC LIMIT 120`
+        )
+        .bind(tenant.id)
+        .all()
+        .catch(() => ({ results: [] })),
+    ]);
 
     return ok(deps, {
       tenant: sanitizePublicTenant(tenant),
+      categories: categories?.results || [],
       services: services?.results || [],
       garments: garments?.results || [],
+      prices: prices?.results || [],
+      boutique_products: boutiqueProducts?.results || [],
     });
   }
 

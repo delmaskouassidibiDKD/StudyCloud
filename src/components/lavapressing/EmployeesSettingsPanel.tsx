@@ -270,7 +270,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
       <div className="space-y-6">
         <LpPageHeader
           title="Équipe, rôles & journal d’activité"
-          subtitle="Chaque rôle dispose de permissions strictes vérifiées côté serveur (Administrateur, Réceptionniste, Opérateur, Caissier, Livreur)."
+          subtitle="Attribuez un rôle précis à chaque collaborateur (Administrateur, Réceptionniste, Opérateur, Caissier, Livreur)."
           actions={
             <button type="button" onClick={() => setEmpModalOpen(true)} className={LP_BTN_PRIMARY}>
               <UserPlus className="w-4 h-4" />
@@ -851,11 +851,11 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
             <div>
               <h2 className="text-sm font-bold text-slate-900">Logo, photo de vitrine & coordonnées</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Personnalisez votre logo, l’image en haut de votre boutique et vos horaires de disponibilité (enregistrés sur votre espace R2 & base D1).
+                Personnalisez votre logo, l’image en haut de votre vitrine et vos horaires de disponibilité.
               </p>
             </div>
 
-            {/* Logo & Bannière R2 directement visibles */}
+            {/* Logo & Bannière directement visibles */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pb-4 border-b border-slate-300">
               <div className="rounded-md border border-slate-300 bg-slate-50/50 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -878,7 +878,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                   />
                   <label className="flex-1 flex items-center justify-center gap-2 rounded-md border border-dashed border-slate-400 bg-white py-2.5 px-3 text-xs font-semibold text-slate-700 cursor-pointer hover:border-[#EA580C] hover:text-[#EA580C] transition-colors">
                     <Upload className="w-4 h-4 text-[#EA580C] shrink-0" />
-                    <span className="truncate">{uploading === 'logo' ? 'Envoi R2...' : 'Importer mon logo'}</span>
+                    <span className="truncate">{uploading === 'logo' ? 'Envoi en cours...' : 'Importer mon logo'}</span>
                     <input
                       type="file"
                       accept="image/png,image/jpeg,image/webp"
@@ -899,7 +899,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                   />
                   <label className="flex-1 flex items-center justify-center gap-2 rounded-md border border-dashed border-slate-400 bg-white py-2.5 px-3 text-xs font-semibold text-slate-700 cursor-pointer hover:border-[#EA580C] hover:text-[#EA580C] transition-colors">
                     <Upload className="w-4 h-4 text-[#EA580C] shrink-0" />
-                    <span className="truncate">{uploading === 'cover' ? 'Envoi R2...' : 'Téléverser ma bannière'}</span>
+                    <span className="truncate">{uploading === 'cover' ? 'Envoi en cours...' : 'Importer ma bannière'}</span>
                     <input
                       type="file"
                       accept="image/png,image/jpeg,image/webp"

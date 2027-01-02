@@ -244,7 +244,7 @@ export const OnlineTrackingPanel: React.FC<OnlineTrackingPanelProps> = ({
         if (tRes?.tenant && onTenantUpdated) {
           onTenantUpdated(tRes.tenant);
         }
-        flashNotice(`${added.length} photo(s) enregistrée(s) sur R2 pour le dépôt ${order.order_ref}.`);
+        flashNotice(`${added.length} photo(s) enregistrée(s) pour le dépôt ${order.order_ref}.`);
       }
     } catch (err: any) {
       setError(err?.message || 'Erreur lors de l’envoi de la photo du dépôt.');

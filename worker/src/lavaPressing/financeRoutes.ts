@@ -83,7 +83,8 @@ export async function handleLavaPressingFinanceRoutes(
     path.startsWith('/api/pressing/shop-sales') ||
     path.startsWith('/api/pressing/expenses') ||
     path === '/api/pressing/reports' ||
-    path.startsWith('/api/pressing/notifications');
+    path.startsWith('/api/pressing/notifications') ||
+    path.startsWith('/api/pressing/messages');
 
   if (!isFinPath) return null;
 
@@ -1521,6 +1522,178 @@ export async function handleLavaPressingFinanceRoutes(
       sendEmail: body.send_email !== false,
     });
     return ok(deps, sent, 201);
+  }
+
+  // ==========================================================================
+  // 7. MESSAGERIE DIRECTE PRESSING <-> CLIENTS (/api/pressing/messages*)
+  // ==========================================================================
+  if (path === '/api/pressing/messages' && method === 'GET') {
+    const canViewMessages =
+      actor.permissions.manage_notifications ||
+      actor.permissions.manage_customers ||
+      actor.permissions.manage_orders ||
+      actor.permissions.view_dashboard;
+    if (!canViewMessages) return fail(deps, 'Accès messagerie non autorisé.', 403);
+
+    const customerId = String(url.searchParams.get('customer_id') || '').trim();
+    const [allRes, threadRes] = await Promise.all([
+      deps.db
+        .prepare(
+          `SELECT m.id, m.customer_id, m.order_id, m.order_ref, m.sender_type, m.sender_name, m.body,
+                  m.is_read_by_staff, m.is_read_by_client, m.created_at,
+                  c.first_name as customer_first_name, c.last_name as customer_last_name,
+                  c.phone as customer_phone, c.customer_code as customer_code
+           FROM lp_messages m
+           LEFT JOIN lp_customers c ON c.id = m.customer_id AND c.tenant_id = m.tenant_id
+           WHERE m.tenant_id = ?
+           ORDER BY m.created_at DESC LIMIT 600`
+        )
+        .bind(actor.tenantId)
+        .all()
+        .catch(() => ({ results: [] })),
+      customerId
+        ? deps.db
+            .prepare(
+              `SELECT id, tenant_id, customer_id, order_id, order_ref, sender_type, sender_id, sender_name, body,
+                      is_read_by_client, is_read_by_staff, created_at
+               FROM lp_messages
+               WHERE tenant_id = ? AND customer_id = ?
+               ORDER BY created_at ASC LIMIT 300`
+            )
+            .bind(actor.tenantId, customerId)
+            .all()
+            .catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] }),
+    ]);
+
+    const convMap = new Map<string, any>();
+    let totalUnread = 0;
+    for (const row of allRes?.results || []) {
+      const cid = String(row.customer_id || '');
+      if (!cid) continue;
+      const isUnread = row.sender_type === 'customer' && Number(row.is_read_by_staff || 0) === 0;
+      if (isUnread) totalUnread++;
+      const existing = convMap.get(cid);
+      if (!existing) {
+        const fullName =
+          `${row.customer_first_name || ''} ${row.customer_last_name || ''}`.trim() ||
+          String(row.sender_name || 'Client');
+        convMap.set(cid, {
+          customer_id: cid,
+          customer_name: fullName,
+          customer_phone: String(row.customer_phone || ''),
+          customer_code: String(row.customer_code || ''),
+          last_message: String(row.body || ''),
+          last_sender_type: String(row.sender_type || 'customer'),
+          last_message_at: row.created_at,
+          unread_count: isUnread ? 1 : 0,
+        });
+      } else if (isUnread) {
+        existing.unread_count += 1;
+      }
+    }
+
+    return ok(deps, {
+      conversations: Array.from(convMap.values()),
+      messages: threadRes?.results || [],
+      unread_count: totalUnread,
+    });
+  }
+
+  if (path === '/api/pressing/messages' && method === 'POST') {
+    const canSendMessages =
+      actor.permissions.manage_notifications ||
+      actor.permissions.manage_customers ||
+      actor.permissions.manage_orders;
+    if (!canSendMessages) return fail(deps, 'Vous ne disposez pas des droits pour répondre aux clients.', 403);
+
+    const body: any = await request.json().catch(() => ({}));
+    const customerId = String(body.customer_id || '').trim();
+    const text = String(body.body || body.message || '').trim().slice(0, 2000);
+    if (!customerId || !text) return fail(deps, 'Client et message requis.', 400);
+
+    const customer = await deps.db
+      .prepare('SELECT id, first_name, last_name, phone, email FROM lp_customers WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .bind(customerId, actor.tenantId)
+      .first()
+      .catch(() => null);
+    if (!customer) return fail(deps, 'Client introuvable dans votre pressing.', 404);
+
+    let orderId = '';
+    let orderRef = '';
+    const rawOrderId = String(body.order_id || '').trim();
+    if (rawOrderId) {
+      const ord = await deps.db
+        .prepare('SELECT id, order_ref FROM lp_orders WHERE id = ? AND tenant_id = ? AND customer_id = ? LIMIT 1')
+        .bind(rawOrderId, actor.tenantId, customerId)
+        .first()
+        .catch(() => null);
+      if (ord) {
+        orderId = String(ord.id);
+        orderRef = String(ord.order_ref || '');
+      }
+    }
+
+    const msgId = generateLpId('lpmsg');
+    const senderName = String(actor.displayName || actor.tenant.name || 'Pressing').slice(0, 80);
+
+    await deps.db
+      .prepare(
+        `INSERT INTO lp_messages (
+          id, tenant_id, customer_id, order_id, order_ref, sender_type, sender_id, sender_name, body,
+          is_read_by_client, is_read_by_staff
+        ) VALUES (?, ?, ?, ?, ?, 'staff', ?, ?, ?, 0, 1)`
+      )
+      .bind(msgId, actor.tenantId, customerId, orderId, orderRef, actor.id, senderName, text)
+      .run();
+
+    // Marque également comme lus les messages précédents de ce client
+    await deps.db
+      .prepare(
+        `UPDATE lp_messages SET is_read_by_staff = 1
+         WHERE tenant_id = ? AND customer_id = ? AND is_read_by_staff = 0`
+      )
+      .bind(actor.tenantId, customerId)
+      .run()
+      .catch(() => {});
+
+    const created = await deps.db
+      .prepare('SELECT * FROM lp_messages WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .bind(msgId, actor.tenantId)
+      .first()
+      .catch(() => null);
+
+    return ok(deps, { message: created }, 201);
+  }
+
+  if (path === '/api/pressing/messages/read' && method === 'POST') {
+    const canReadMessages =
+      actor.permissions.manage_notifications ||
+      actor.permissions.manage_customers ||
+      actor.permissions.manage_orders ||
+      actor.permissions.view_dashboard;
+    if (!canReadMessages) return fail(deps, 'Accès messagerie non autorisé.', 403);
+
+    const body: any = await request.json().catch(() => ({}));
+    const customerId = String(body.customer_id || '').trim();
+    if (customerId) {
+      await deps.db
+        .prepare(
+          `UPDATE lp_messages SET is_read_by_staff = 1
+           WHERE tenant_id = ? AND customer_id = ? AND is_read_by_staff = 0`
+        )
+        .bind(actor.tenantId, customerId)
+        .run();
+    } else {
+      await deps.db
+        .prepare(
+          `UPDATE lp_messages SET is_read_by_staff = 1
+           WHERE tenant_id = ? AND is_read_by_staff = 0`
+        )
+        .bind(actor.tenantId)
+        .run();
+    }
+    return ok(deps, { ok: true });
   }
 
   return null;

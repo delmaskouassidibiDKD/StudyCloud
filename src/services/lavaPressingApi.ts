@@ -137,6 +137,33 @@ export function setLpClientToken(slug: string, token: string | null): void {
   } catch {}
 }
 
+function notifyConnectionState(offline: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent('lp-connection-state', { detail: { offline } }));
+  } catch {}
+}
+
+export function sanitizeLpUserError(rawMessage?: string, status?: number): string {
+  const msg = String(rawMessage || '').trim();
+  const lower = msg.toLowerCase();
+  if (
+    !msg ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('load failed') ||
+    lower.includes('network request failed') ||
+    lower.includes('err_internet') ||
+    lower.includes('abort')
+  ) {
+    return 'Connexion momentanément indisponible. Vérifiez votre connexion internet et réessayez.';
+  }
+  if ((status && status >= 500) || /\b(d1|r2|sqlite|sql|cloudflare|worker|stack|syntaxerror|json|typeerror)\b/i.test(msg)) {
+    return 'Le service est momentanément indisponible. Veuillez réessayer dans quelques instants.';
+  }
+  return msg.replace(/\s*\(\d{3}\)\s*/g, '').trim();
+}
+
 async function lpFetch<T = any>(
   path: string,
   opts: {
@@ -152,6 +179,15 @@ async function lpFetch<T = any>(
   const mode = opts.mode || 'owner_or_staff';
   const base = getWorkerApiUrl().replace(/\/+$/, '');
   const url = `${base}${path}`;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    notifyConnectionState(true);
+    const offlineErr: any = new Error(
+      'Connexion momentanément indisponible. Vérifiez votre connexion internet et réessayez.'
+    );
+    offlineErr.isOffline = true;
+    throw offlineErr;
+  }
 
   const doRequest = async (overrideToken?: string | null) => {
     const headers: Record<string, string> = {};
@@ -176,12 +212,21 @@ async function lpFetch<T = any>(
       if (clientTok) headers['X-LP-Client-Token'] = clientTok;
     }
 
-    return fetch(url, {
-      method: opts.method || 'GET',
-      credentials: mode === 'owner_or_staff' || opts.includeCredentials ? 'include' : 'omit',
-      headers,
-      body: opts.body === undefined ? undefined : opts.isFormData ? opts.body : JSON.stringify(opts.body),
-    });
+    try {
+      return await fetch(url, {
+        method: opts.method || 'GET',
+        credentials: mode === 'owner_or_staff' || opts.includeCredentials ? 'include' : 'omit',
+        headers,
+        body: opts.body === undefined ? undefined : opts.isFormData ? opts.body : JSON.stringify(opts.body),
+      });
+    } catch {
+      notifyConnectionState(true);
+      const offlineErr: any = new Error(
+        'Connexion momentanément indisponible. Vérifiez votre connexion internet et réessayez.'
+      );
+      offlineErr.isOffline = true;
+      throw offlineErr;
+    }
   };
 
   let res = await doRequest();
@@ -192,12 +237,18 @@ async function lpFetch<T = any>(
     }
   }
 
+  notifyConnectionState(false);
+
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err: any = new Error(data?.error || `Erreur serveur (${res.status})`);
+    const cleanMsg = sanitizeLpUserError(data?.error, res.status);
+    const err: any = new Error(cleanMsg);
     err.status = res.status;
     err.code = data?.code;
     err.payload = data;
+    if (res.status >= 502 && res.status <= 504) {
+      err.isOffline = true;
+    }
     throw err;
   }
   return data as T;
@@ -269,8 +320,10 @@ export const lavaPressingApi = {
     lpFetch(`/api/pressing/catalog/services/${encodeURIComponent(id)}`, { method: 'PUT', body: payload }),
   deleteService: (id: string) =>
     lpFetch(`/api/pressing/catalog/services/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  setMatrixPrice: (garment_id: string, service_id: string, price_xof: number) =>
+  setMatrixPrice: (garment_id: string, service_id: string, price_xof: number | null) =>
     lpFetch('/api/pressing/catalog/prices', { method: 'PUT', body: { garment_id, service_id, price_xof } }),
+  setMatrixPricesBulk: (entries: Array<{ garment_id: string; service_id: string; price_xof: number | null }>) =>
+    lpFetch('/api/pressing/catalog/prices/bulk', { method: 'PUT', body: { entries } }),
 
   // ---- COMMANDES, TRAITEMENT, QUALITÉ & RETRAITS ----
   listOrders: (params?: { status?: string; payment_status?: string; q?: string; delayed?: boolean }) => {
@@ -470,7 +523,7 @@ export const lavaPressingApi = {
     }).then(async (res) => {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err: any = new Error(data?.error || `Erreur connexion StudyCloud (${res.status})`);
+        const err: any = new Error(sanitizeLpUserError(data?.error || 'Connexion momentanément indisponible.', res.status));
         err.status = res.status;
         err.code = data?.code;
         throw err;
@@ -491,7 +544,7 @@ export const lavaPressingApi = {
     }).then(async (res) => {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err: any = new Error(data?.error || `Erreur transfert StudyCloud (${res.status})`);
+        const err: any = new Error(sanitizeLpUserError(data?.error || 'Connexion momentanément indisponible.', res.status));
         err.status = res.status;
         throw err;
       }

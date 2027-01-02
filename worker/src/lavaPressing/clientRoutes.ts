@@ -287,5 +287,106 @@ export async function handleLavaPressingClientRoutes(
     return ok(deps, { ok: true, message: 'Votre demande a bien été transmise au pressing.' }, 201);
   }
 
+  // 9. Messagerie directe client <-> pressing (/api/pressing/client/messages*)
+  if (path === '/api/pressing/client/messages' && method === 'GET') {
+    const res = await deps.db
+      .prepare(
+        `SELECT id, tenant_id, customer_id, order_id, order_ref, sender_type, sender_id, sender_name, body, is_read_by_client, is_read_by_staff, created_at
+         FROM lp_messages
+         WHERE tenant_id = ? AND customer_id = ?
+         ORDER BY created_at ASC LIMIT 300`
+      )
+      .bind(actor.tenantId, actor.id)
+      .all()
+      .catch(() => ({ results: [] }));
+
+    const rows = (res?.results || []).map((m: any) => ({
+      ...m,
+      tenant_slug: actor.tenant.slug,
+      tenant_name: actor.tenant.name,
+    }));
+    const unreadCount = rows.filter(
+      (m: any) => m.sender_type !== 'customer' && Number(m.is_read_by_client || 0) === 0
+    ).length;
+    const last = rows.length > 0 ? rows[rows.length - 1] : null;
+    const conversations = [
+      {
+        tenant_id: actor.tenant.id,
+        tenant_slug: actor.tenant.slug,
+        tenant_name: actor.tenant.name,
+        tenant_logo_url: actor.tenant.logo_url || '',
+        last_message: last ? String(last.body || '') : 'Démarrer la discussion',
+        last_message_at: last ? last.created_at : null,
+        unread_count: unreadCount,
+      },
+    ];
+    return ok(deps, {
+      conversations,
+      messages: rows,
+      unread_count: unreadCount,
+    });
+  }
+
+  if (path === '/api/pressing/client/messages' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const text = String(body.body || body.message || '').trim().slice(0, 2000);
+    if (!text) return fail(deps, 'Veuillez saisir un message.', 400);
+
+    let orderId = '';
+    let orderRef = '';
+    const rawOrderId = String(body.order_id || '').trim();
+    if (rawOrderId) {
+      const ord = await deps.db
+        .prepare('SELECT id, order_ref FROM lp_orders WHERE id = ? AND tenant_id = ? AND customer_id = ? LIMIT 1')
+        .bind(rawOrderId, actor.tenantId, actor.id)
+        .first()
+        .catch(() => null);
+      if (ord) {
+        orderId = String(ord.id);
+        orderRef = String(ord.order_ref || '');
+      }
+    }
+
+    const msgId = generateLpId('lpmsg');
+    const senderName =
+      `${actor.customer.first_name || ''} ${actor.customer.last_name || ''}`.trim() ||
+      String(actor.customer.phone || 'Client');
+
+    await deps.db
+      .prepare(
+        `INSERT INTO lp_messages (
+          id, tenant_id, customer_id, order_id, order_ref, sender_type, sender_id, sender_name, body,
+          is_read_by_client, is_read_by_staff
+        ) VALUES (?, ?, ?, ?, ?, 'customer', ?, ?, ?, 1, 0)`
+      )
+      .bind(msgId, actor.tenantId, actor.id, orderId, orderRef, actor.id, senderName, text)
+      .run();
+
+    const created = await deps.db
+      .prepare('SELECT * FROM lp_messages WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .bind(msgId, actor.tenantId)
+      .first()
+      .catch(() => null);
+
+    return ok(
+      deps,
+      {
+        message: created ? { ...created, tenant_slug: actor.tenant.slug, tenant_name: actor.tenant.name } : null,
+      },
+      201
+    );
+  }
+
+  if (path === '/api/pressing/client/messages/read' && method === 'POST') {
+    await deps.db
+      .prepare(
+        `UPDATE lp_messages SET is_read_by_client = 1
+         WHERE tenant_id = ? AND customer_id = ? AND is_read_by_client = 0`
+      )
+      .bind(actor.tenantId, actor.id)
+      .run();
+    return ok(deps, { ok: true });
+  }
+
   return null;
 }

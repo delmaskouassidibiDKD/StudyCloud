@@ -692,6 +692,24 @@ export async function ensureLavaPressingSchema(db: any): Promise<void> {
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`,
     `CREATE INDEX IF NOT EXISTS idx_lp_cmov_session ON lp_cash_movements(tenant_id, cash_session_id)`,
+    // 30. Messagerie directe client <-> pressing (discussions type WhatsApp)
+    `CREATE TABLE IF NOT EXISTS lp_messages (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      customer_id TEXT NOT NULL,
+      order_id TEXT DEFAULT '',
+      order_ref TEXT DEFAULT '',
+      sender_type TEXT NOT NULL,
+      sender_id TEXT DEFAULT '',
+      sender_name TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      is_read_by_client INTEGER NOT NULL DEFAULT 0,
+      is_read_by_staff INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_lp_msg_tenant_cust ON lp_messages(tenant_id, customer_id, created_at ASC)`,
+    `CREATE INDEX IF NOT EXISTS idx_lp_msg_staff_unread ON lp_messages(tenant_id, is_read_by_staff, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_lp_msg_client_unread ON lp_messages(tenant_id, customer_id, is_read_by_client)`,
     `ALTER TABLE lp_orders ADD COLUMN deposit_photos_json TEXT DEFAULT '[]'`,
     `ALTER TABLE lp_products ADD COLUMN compare_at_price_xof INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE lp_shop_sales ADD COLUMN order_status TEXT NOT NULL DEFAULT 'confirmed'`,

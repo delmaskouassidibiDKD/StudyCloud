@@ -1017,13 +1017,13 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({
             setEditingMpProduct(null);
           }}
           title={editingMpProduct ? 'Modifier l’article Marketplace' : 'Publier un article Marketplace'}
-          subtitle="Photo R2, prix, réduction automatique et stock enregistrés directement en base."
+          subtitle="Photo, prix, réduction automatique et stock publiés sur votre boutique en ligne."
           icon={<Store className="w-5 h-5" />}
           maxWidth="lg"
         >
           <form onSubmit={handleSaveMarketplaceProduct} className="space-y-4">
             <div>
-              <label className={LP_LABEL}>Photo du produit (R2)</label>
+              <label className={LP_LABEL}>Photo du produit</label>
               <input
                 ref={mpFileRef}
                 type="file"

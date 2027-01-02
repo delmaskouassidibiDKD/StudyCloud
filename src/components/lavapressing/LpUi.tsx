@@ -7,6 +7,7 @@ import {
   Coins,
   Search,
   UserPlus,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { LP_CURRENCY_PRESETS } from './assets';
@@ -661,25 +662,37 @@ export function LpSegmentedTabs<T extends string>({
 }
 
 export const LpBanner: React.FC<{
-  tone: 'error' | 'success' | 'info';
+  tone: 'error' | 'success' | 'info' | 'warning' | 'offline';
   message: string;
   onClose?: () => void;
   action?: React.ReactNode;
 }> = ({ tone, message, onClose, action }) => {
+  const isConnectionIssue =
+    tone === 'offline' ||
+    (tone === 'error' && /connexion.*indisponible|hors ligne|réseau|momentanément indisponible/i.test(message || ''));
+
+  const effectiveTone = isConnectionIssue ? 'offline' : tone;
+
   const styles =
-    tone === 'error'
-      ? 'border-red-300 bg-red-50 text-red-900'
-      : tone === 'success'
+    effectiveTone === 'offline'
+      ? 'border-amber-300 bg-amber-50/90 text-amber-950'
+      : effectiveTone === 'warning'
+      ? 'border-amber-300 bg-amber-50 text-amber-950'
+      : effectiveTone === 'error'
+      ? 'border-rose-200 bg-rose-50/90 text-rose-900'
+      : effectiveTone === 'success'
       ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
       : 'border-orange-300 bg-orange-50 text-orange-950';
 
   return (
     <div className={`rounded-md border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs font-medium ${styles}`}>
       <div className="flex items-center gap-2 min-w-0">
-        {tone === 'error' ? (
-          <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+        {effectiveTone === 'offline' ? (
+          <WifiOff className="w-4 h-4 shrink-0 text-amber-700" />
+        ) : effectiveTone === 'error' || effectiveTone === 'warning' ? (
+          <AlertCircle className={`w-4 h-4 shrink-0 ${effectiveTone === 'warning' ? 'text-amber-600' : 'text-rose-600'}`} />
         ) : (
-          <CheckCircle2 className={`w-4 h-4 shrink-0 ${tone === 'success' ? 'text-emerald-600' : 'text-[#EA580C]'}`} />
+          <CheckCircle2 className={`w-4 h-4 shrink-0 ${effectiveTone === 'success' ? 'text-emerald-600' : 'text-[#EA580C]'}`} />
         )}
         <span className="leading-snug">{message}</span>
       </div>
