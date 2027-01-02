@@ -89,14 +89,6 @@ export interface LpStaffActor {
   permissions: LpPermissions;
 }
 
-export interface LpCustomerActor {
-  kind: 'customer';
-  id: string;
-  tenantId: string;
-  tenant: LpTenant;
-  customer: any;
-}
-
 export function parseTenantRow(row: any): LpTenant {
   let storedSettings: Record<string, any> = {};
   if (row?.settings_json) {
@@ -359,8 +351,82 @@ export async function resolveStaffOrOwnerActor(
   };
 }
 
+export interface LpCustomerActor {
+  kind: 'customer';
+  id: string;
+  tenantId: string;
+  tenant: LpTenant;
+  customer: any;
+  primaryCustomer: any;
+  ownerKey: string;
+}
+
+export function getClientOwnerKey(customer: any): string {
+  const phoneNorm = String(customer?.phone_normalized || '').trim();
+  if (phoneNorm) return `phone:${phoneNorm}`;
+  const email = String(customer?.email || '').trim().toLowerCase();
+  if (email) return `email:${email}`;
+  return `cust:${String(customer?.id || '')}`;
+}
+
+export async function listCustomerMemberships(db: any, primaryCustomer: any): Promise<any[]> {
+  const phoneNorm = String(primaryCustomer?.phone_normalized || '').trim();
+  const emailLower = String(primaryCustomer?.email || '').trim().toLowerCase();
+  const primaryId = String(primaryCustomer?.id || '').trim();
+
+  const clauses: string[] = ['c.id = ?'];
+  const binds: any[] = [primaryId];
+  if (phoneNorm) {
+    clauses.push("(c.phone_normalized != '' AND c.phone_normalized = ?)");
+    binds.push(phoneNorm);
+  }
+  if (emailLower) {
+    clauses.push("(c.email != '' AND LOWER(c.email) = ?)");
+    binds.push(emailLower);
+  }
+
+  const res = await db
+    .prepare(
+      `SELECT c.id as customer_id, c.tenant_id, c.customer_code, c.first_name, c.last_name, c.phone, c.email,
+              c.status as customer_status, c.account_status, c.created_at as joined_at,
+              t.slug as tenant_slug, t.name as tenant_name, t.logo_url as tenant_logo_url,
+              t.commune as tenant_commune, t.address as tenant_address, t.phone as tenant_phone,
+              t.currency as tenant_currency,
+              (SELECT qr.qr_token FROM lp_customer_qr_codes qr WHERE qr.tenant_id = c.tenant_id AND qr.customer_id = c.id AND qr.is_active = 1 ORDER BY qr.created_at DESC LIMIT 1) as qr_token,
+              (SELECT COUNT(*) FROM lp_orders o WHERE o.tenant_id = c.tenant_id AND o.customer_id = c.id AND o.status NOT IN ('picked_up', 'cancelled')) as active_orders_count,
+              (SELECT COUNT(*) FROM lp_orders o WHERE o.tenant_id = c.tenant_id AND o.customer_id = c.id AND o.status != 'cancelled') as total_orders_count
+       FROM lp_customers c
+       INNER JOIN lp_tenants t ON t.id = c.tenant_id
+       WHERE (${clauses.join(' OR ')}) AND c.status = 'active' AND t.status = 'active'
+       ORDER BY c.created_at DESC LIMIT 50`
+    )
+    .bind(...binds)
+    .all()
+    .catch(() => ({ results: [] }));
+
+  const seenTenants = new Set<string>();
+  const rows: any[] = [];
+  for (const r of res?.results || []) {
+    const tid = String(r.tenant_id || '');
+    if (!tid || seenTenants.has(tid)) continue;
+    seenTenants.add(tid);
+    rows.push({
+      ...r,
+      slug: r.tenant_slug,
+      name: r.tenant_name,
+      logo_url: r.tenant_logo_url || '',
+      commune: r.tenant_commune || '',
+      pressing_code: `LP-${tid.slice(-6).toUpperCase()}`,
+      active_orders_count: Number(r.active_orders_count || 0),
+      total_orders_count: Number(r.total_orders_count || 0),
+    });
+  }
+  return rows;
+}
+
 /**
  * Résout l'acteur côté espace client (/pressing/:slug -> /api/pressing/client/*).
+ * Supporte aussi les requêtes multi-pressings via l'en-tête X-LP-Pressing-Slug.
  */
 export async function resolveCustomerActor(
   request: Request,
@@ -375,25 +441,55 @@ export async function resolveCustomerActor(
   if (!sess) {
     return { errorResponse: fail(deps, 'Session client expirée ou invalide.', 401) };
   }
-  const customer = await deps.db
+  const primaryCustomer = await deps.db
     .prepare('SELECT * FROM lp_customers WHERE id = ? AND tenant_id = ? LIMIT 1')
     .bind(sess.actorId, sess.tenantId)
     .first()
     .catch(() => null);
-  if (!customer || customer.status !== 'active') {
+  if (!primaryCustomer || primaryCustomer.status !== 'active') {
     return { errorResponse: fail(deps, 'Votre compte client est désactivé ou introuvable.', 403) };
   }
-  const tenant = await getTenantById(deps.db, sess.tenantId);
-  if (!tenant || tenant.status !== 'active') {
+  const primaryTenant = await getTenantById(deps.db, sess.tenantId);
+  if (!primaryTenant || primaryTenant.status !== 'active') {
     return { errorResponse: fail(deps, 'Ce pressing est temporairement indisponible.', 403) };
   }
+
+  let activeTenant = primaryTenant;
+  let activeCustomer = primaryCustomer;
+  const requestedSlug = sanitizeSlug(request.headers.get('X-LP-Pressing-Slug') || '');
+  if (requestedSlug && requestedSlug !== primaryTenant.slug) {
+    const targetTenant = await getTenantBySlug(deps.db, requestedSlug);
+    if (targetTenant && targetTenant.status === 'active') {
+      const phoneNorm = String(primaryCustomer.phone_normalized || '').trim();
+      const emailLower = String(primaryCustomer.email || '').trim().toLowerCase();
+      const linked = await deps.db
+        .prepare(
+          `SELECT * FROM lp_customers
+           WHERE tenant_id = ? AND status = 'active' AND (
+             (phone_normalized != '' AND phone_normalized = ?)
+             OR (email != '' AND LOWER(email) = ?)
+           )
+           LIMIT 1`
+        )
+        .bind(targetTenant.id, phoneNorm || '__NO_PHONE__', emailLower || '__NO_EMAIL__')
+        .first()
+        .catch(() => null);
+      if (linked) {
+        activeTenant = targetTenant;
+        activeCustomer = linked;
+      }
+    }
+  }
+
   return {
     actor: {
       kind: 'customer',
-      id: String(customer.id),
-      tenantId: tenant.id,
-      tenant,
-      customer,
+      id: String(activeCustomer.id),
+      tenantId: activeTenant.id,
+      tenant: activeTenant,
+      customer: activeCustomer,
+      primaryCustomer,
+      ownerKey: getClientOwnerKey(primaryCustomer),
     },
   };
 }

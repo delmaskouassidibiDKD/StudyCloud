@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Clock,
   Edit3,
   Image as ImageIcon,
@@ -71,6 +72,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
   // Filtres catalogue vêtements
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
+  const [focusedGarmentId, setFocusedGarmentId] = useState<string | null>(null);
 
   // Modales création, édition & confirmation suppression
   const [garmentModalOpen, setGarmentModalOpen] = useState(false);
@@ -495,7 +497,10 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             <div className="inline-flex items-center rounded-md border border-slate-300 bg-white p-0.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setGarmentViewMode('cards')}
+                onClick={() => {
+                  setFocusedGarmentId(null);
+                  setGarmentViewMode('cards');
+                }}
                 className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   garmentViewMode === 'cards' ? 'bg-[#13293D] text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
@@ -506,7 +511,10 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               </button>
               <button
                 type="button"
-                onClick={() => setGarmentViewMode('table')}
+                onClick={() => {
+                  setFocusedGarmentId(null);
+                  setGarmentViewMode('table');
+                }}
                 className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   garmentViewMode === 'table' ? 'bg-[#13293D] text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
@@ -517,11 +525,14 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               </button>
               <button
                 type="button"
-                onClick={() => setGarmentViewMode('grid')}
+                onClick={() => {
+                  setFocusedGarmentId(null);
+                  setGarmentViewMode('grid');
+                }}
                 className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   garmentViewMode === 'grid' ? 'bg-[#13293D] text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
-                title="Modifier tous les tarifs en un coup d'œil"
+                title="Voir et modifier tous les tarifs par service"
               >
                 <Layers className="w-3.5 h-3.5" />
                 Grille rapide
@@ -545,12 +556,6 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {filteredGarments.map((g) => {
                 const cat = categories.find((c) => c.id === g.category_id);
-                const customServiceList = services
-                  .map((s) => ({
-                    service: s,
-                    price: priceLookup.get(`${g.id}::${s.id}`),
-                  }))
-                  .filter((x) => x.price !== undefined);
                 return (
                   <div
                     key={g.id}
@@ -584,34 +589,24 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                           {g.is_active ? 'Visible' : 'Masqué'}
                         </span>
                       </div>
-                      <div className="p-3.5 space-y-2">
-                        <div className="flex items-start justify-between gap-2">
+                      <div className="p-3.5 space-y-3">
+                        <div className="space-y-1">
                           <h3 className="text-sm font-bold text-slate-900 leading-snug">{g.name}</h3>
-                          <span className="text-sm font-extrabold text-[#EA580C] tabular-nums shrink-0">
-                            {formatFCFA(g.default_price_xof, tenant.currency)}
-                          </span>
-                        </div>
-                        {customServiceList.length > 0 ? (
-                          <div className="space-y-1 pt-1 border-t border-slate-100">
-                            {customServiceList.slice(0, 3).map(({ service, price }) => (
-                              <div key={service.id} className="flex items-center justify-between text-[11px] text-slate-600">
-                                <span className="truncate pr-2">{service.name}</span>
-                                <span className="font-semibold text-slate-900 tabular-nums shrink-0">
-                                  {formatFCFA(price || 0, tenant.currency)}
-                                </span>
-                              </div>
-                            ))}
-                            {customServiceList.length > 3 && (
-                              <div className="text-[10px] font-semibold text-[#EA580C]">
-                                +{customServiceList.length - 3} autre(s) tarif(s) configuré(s)
-                              </div>
-                            )}
-                          </div>
-                        ) : (
                           <p className="text-xs text-slate-500 line-clamp-2 min-h-[2rem]">
-                            {g.description || 'Tarif standard appliqué à vos services pressing.'}
+                            {g.description || 'Tarifs définis selon la prestation choisie (lavage, repassage, nettoyage à sec...).'}
                           </p>
-                        )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFocusedGarmentId(g.id);
+                            setGarmentViewMode('grid');
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-[#EA580C] hover:bg-[#C2410C] text-white px-3 py-2 text-xs font-bold transition-colors cursor-pointer shadow-xs"
+                        >
+                          <span>Voir les tarifs</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                     <div className="px-3.5 py-2.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-1.5">
@@ -755,6 +750,36 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             </div>
           ) : (
             <div>
+              {focusedGarmentId && (() => {
+                const focused = garments.find((x) => x.id === focusedGarmentId);
+                if (!focused) return null;
+                return (
+                  <div className="px-5 py-3 border-b border-orange-200 bg-orange-50 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-slate-800">
+                      Affichage des tarifs pour <strong className="text-[#C2410C]">{focused.name}</strong> (tous les traitements disponibles).
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setFocusedGarmentId(null)}
+                        className={LP_BTN_SECONDARY}
+                      >
+                        Voir tous les vêtements
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusedGarmentId(null);
+                          setGarmentViewMode('cards');
+                        }}
+                        className={LP_BTN_SECONDARY}
+                      >
+                        Retour aux vitrines
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
               <div className="px-5 py-3.5 border-b border-slate-200 bg-orange-50/40 flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-slate-700">
                   Modifiez vos tarifs par combinaison <strong>vêtement × service</strong> ({tenant.currency}). Laissez une case vide pour appliquer le tarif standard du vêtement.
@@ -789,7 +814,10 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {filteredGarments.map((g) => (
+                    {(focusedGarmentId
+                      ? garments.filter((x) => x.id === focusedGarmentId)
+                      : filteredGarments
+                    ).map((g) => (
                       <tr key={g.id} className="hover:bg-slate-50/60 transition-colors">
                         <td className="py-2.5 px-4 font-semibold text-slate-900 sticky left-0 bg-white z-10 border-r border-slate-300">
                           <div>{g.name}</div>

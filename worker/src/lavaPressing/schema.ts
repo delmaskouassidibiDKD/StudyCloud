@@ -710,9 +710,60 @@ export async function ensureLavaPressingSchema(db: any): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_lp_msg_tenant_cust ON lp_messages(tenant_id, customer_id, created_at ASC)`,
     `CREATE INDEX IF NOT EXISTS idx_lp_msg_staff_unread ON lp_messages(tenant_id, is_read_by_staff, created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_lp_msg_client_unread ON lp_messages(tenant_id, customer_id, is_read_by_client)`,
+    // 31. Adresses enregistrées, favoris, panier/préférences et jetons de transition client
+    `CREATE TABLE IF NOT EXISTS lp_client_addresses (
+      id TEXT PRIMARY KEY,
+      owner_key TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT 'Domicile',
+      recipient_name TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      commune TEXT DEFAULT '',
+      quartier TEXT DEFAULT '',
+      landmark TEXT DEFAULT '',
+      details TEXT DEFAULT '',
+      is_default INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_lp_caddr_owner ON lp_client_addresses(owner_key, is_default DESC, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS lp_client_favorites (
+      id TEXT PRIMARY KEY,
+      owner_key TEXT NOT NULL,
+      item_type TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_lp_cfav_unique ON lp_client_favorites(owner_key, item_type, tenant_id, item_id)`,
+    `CREATE TABLE IF NOT EXISTS lp_client_state (
+      owner_key TEXT PRIMARY KEY,
+      cart_json TEXT DEFAULT '{}',
+      preferences_json TEXT DEFAULT '{}',
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS lp_handoff_tokens (
+      id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL,
+      tenant_id TEXT DEFAULT '',
+      actor_id TEXT DEFAULT '',
+      payload_json TEXT DEFAULT '{}',
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER DEFAULT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
     `ALTER TABLE lp_orders ADD COLUMN deposit_photos_json TEXT DEFAULT '[]'`,
+    `ALTER TABLE lp_orders ADD COLUMN pickup_address TEXT DEFAULT ''`,
+    `ALTER TABLE lp_orders ADD COLUMN delivery_address TEXT DEFAULT ''`,
+    `ALTER TABLE lp_orders ADD COLUMN contact_phone TEXT DEFAULT ''`,
+    `ALTER TABLE lp_orders ADD COLUMN scheduled_pickup_at TEXT DEFAULT ''`,
+    `ALTER TABLE lp_orders ADD COLUMN price_revision_status TEXT DEFAULT ''`,
+    `ALTER TABLE lp_orders ADD COLUMN revised_total_xof INTEGER DEFAULT NULL`,
+    `ALTER TABLE lp_orders ADD COLUMN price_revision_note TEXT DEFAULT ''`,
     `ALTER TABLE lp_products ADD COLUMN compare_at_price_xof INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE lp_shop_sales ADD COLUMN order_status TEXT NOT NULL DEFAULT 'confirmed'`,
+    `ALTER TABLE lp_shop_sales ADD COLUMN fulfillment_mode TEXT NOT NULL DEFAULT 'pickup'`,
+    `ALTER TABLE lp_shop_sales ADD COLUMN delivery_address TEXT DEFAULT ''`,
   ];
 
   for (const sql of statements) {

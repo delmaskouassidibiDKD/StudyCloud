@@ -12,7 +12,10 @@ import {
   extractBearerToken,
   fail,
   generateSequentialCode,
+  getClientOwnerKey,
+  getTenantById,
   getTenantBySlug,
+  listCustomerMemberships,
   ok,
   parseTenantRow,
   requirePerm,
@@ -105,14 +108,18 @@ function getFrontendBaseUrl(deps: LavaPressingDeps): string {
 }
 
 function sanitizePublicTenant(tenant: any) {
+  const settings = tenant?.settings || {};
+  const idStr = String(tenant?.id || '');
   return {
     id: tenant.id,
     slug: tenant.slug,
+    pressing_code: `LP-${idStr.slice(-6).toUpperCase()}`,
     name: tenant.name,
     tagline: tenant.tagline,
     description: tenant.description,
     logo_url: tenant.logo_url,
     cover_url: tenant.cover_url,
+    gallery_urls: Array.isArray(settings.gallery_urls) ? settings.gallery_urls : [],
     primary_color: tenant.primary_color,
     secondary_color: tenant.secondary_color,
     accent_color: tenant.accent_color,
@@ -126,9 +133,154 @@ function sanitizePublicTenant(tenant: any) {
     currency: tenant.currency,
     default_turnaround_hours: tenant.default_turnaround_hours,
     receipt_footer: tenant.receipt_footer,
-    enable_delivery: Boolean(tenant.settings?.enable_delivery),
-    enable_boutique: Boolean(tenant.settings?.enable_boutique),
+    enable_delivery: settings.enable_delivery !== false,
+    enable_boutique: settings.enable_boutique !== false,
+    enable_pickup: settings.enable_pickup !== false,
+    delivery_fee_xof: Math.max(0, Number(settings.delivery_fee_xof || 0)),
+    show_prices: settings.show_prices !== false,
+    show_address_map: settings.show_address_map !== false,
+    maps_url: String(settings.maps_url || ''),
+    promo_banner_enabled: Boolean(settings.promo_banner_enabled),
+    promo_banner_text: String(settings.promo_banner_text || ''),
   };
+}
+
+function buildGlobalAccountPayload(customer: any) {
+  if (!customer) return null;
+  const fullName = `${customer.first_name || ''} ${customer.last_name || ''}`.trim() || String(customer.phone || 'Client');
+  return {
+    id: String(customer.id || ''),
+    first_name: String(customer.first_name || ''),
+    last_name: String(customer.last_name || ''),
+    full_name: fullName,
+    phone: String(customer.phone || ''),
+    phone_normalized: String(customer.phone_normalized || ''),
+    email: String(customer.email || ''),
+    commune: String(customer.commune || ''),
+    quartier: String(customer.quartier || ''),
+    address: String(customer.address || ''),
+    avatar_url: String(customer.avatar_url || ''),
+  };
+}
+
+async function createHandoffToken(
+  db: any,
+  kind: string,
+  tenantId: string,
+  actorId: string,
+  payload: Record<string, any> = {},
+  ttlMs = 5 * 60 * 1000
+): Promise<string> {
+  const rawToken = `lph_${generateRandomToken(24)}`;
+  const tokenHash = await sha256Hex(rawToken);
+  await db
+    .prepare(
+      `INSERT INTO lp_handoff_tokens (id, token_hash, kind, tenant_id, actor_id, payload_json, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      generateLpId('hnd'),
+      tokenHash,
+      kind,
+      tenantId,
+      actorId,
+      JSON.stringify(payload || {}),
+      Date.now() + ttlMs
+    )
+    .run();
+  return rawToken;
+}
+
+async function consumeHandoffToken(db: any, rawToken: string, expectedKind?: string): Promise<any | null> {
+  const clean = String(rawToken || '').trim();
+  if (!clean) return null;
+  const tokenHash = await sha256Hex(clean);
+  const row = await db
+    .prepare('SELECT * FROM lp_handoff_tokens WHERE token_hash = ? LIMIT 1')
+    .bind(tokenHash)
+    .first()
+    .catch(() => null);
+  if (!row) return null;
+  if (expectedKind && String(row.kind) !== expectedKind) return null;
+  if (row.used_at !== null && row.used_at !== undefined) return null;
+  if (Number(row.expires_at || 0) <= Date.now()) return null;
+  const res = await db
+    .prepare('UPDATE lp_handoff_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL')
+    .bind(Date.now(), row.id)
+    .run()
+    .catch(() => null);
+  if (Number(res?.meta?.changes || 0) === 0) return null;
+  let payload: Record<string, any> = {};
+  try {
+    payload = JSON.parse(String(row.payload_json || '{}'));
+  } catch {
+    payload = {};
+  }
+  return { ...row, payload };
+}
+
+async function ensureCustomerForUserAtTenant(
+  db: any,
+  tenant: any,
+  user: { firstName: string; lastName: string; phone: string; email: string; accountStatus?: string }
+): Promise<any> {
+  const phoneNorm = normalizePhoneNumber(user.phone || '');
+  const emailLower = String(user.email || '').trim().toLowerCase();
+  const existing = await db
+    .prepare(
+      `SELECT * FROM lp_customers
+       WHERE tenant_id = ? AND (
+         (phone_normalized != '' AND phone_normalized = ?)
+         OR (email != '' AND LOWER(email) = ?)
+       )
+       LIMIT 1`
+    )
+    .bind(tenant.id, phoneNorm || '__NO_PHONE__', emailLower || '__NO_EMAIL__')
+    .first()
+    .catch(() => null);
+  if (existing) {
+    if (existing.status !== 'active') {
+      await db
+        .prepare("UPDATE lp_customers SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ?")
+        .bind(existing.id, tenant.id)
+        .run()
+        .catch(() => {});
+      existing.status = 'active';
+    }
+    await ensureActiveCustomerQr(db, tenant.id, String(existing.id));
+    return existing;
+  }
+
+  const customerId = generateLpId('cust');
+  const customerCode = await generateSequentialCode(db, tenant.id, 'lp_customers', 'CL', false);
+  const safePhone = user.phone || (emailLower ? `sc_${emailLower.slice(0, 24)}` : `sc_${customerId.slice(-8)}`);
+  const safePhoneNorm = phoneNorm || `sc_${customerId.slice(-10)}`;
+
+  await db
+    .prepare(
+      `INSERT INTO lp_customers (
+        id, tenant_id, customer_code, first_name, last_name, phone, phone_normalized,
+        email, registration_mode, status, account_status, last_visit_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'self', 'active', ?, CURRENT_TIMESTAMP)`
+    )
+    .bind(
+      customerId,
+      tenant.id,
+      customerCode,
+      String(user.firstName || 'Client').trim().slice(0, 80) || 'Client',
+      String(user.lastName || '').trim().slice(0, 80),
+      safePhone.slice(0, 40),
+      safePhoneNorm.slice(0, 40),
+      emailLower.slice(0, 120),
+      user.accountStatus || 'active'
+    )
+    .run();
+
+  await ensureActiveCustomerQr(db, tenant.id, customerId);
+  return await db
+    .prepare('SELECT * FROM lp_customers WHERE id = ? AND tenant_id = ? LIMIT 1')
+    .bind(customerId, tenant.id)
+    .first();
 }
 
 function sanitizeCustomerRow(row: any) {
@@ -234,6 +386,516 @@ export async function handleLavaPressingCoreRoutes(
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
     return new Response(obj.body, { status: 200, headers });
+  }
+
+  // ==========================================================================
+  // 0b. ANNUAIRE PUBLIC, BOUTIQUE GLOBALE & CONNEXION GLOBALE (/api/pressing/public/*)
+  //     IMPORTANT : placées AVANT la route générique /api/pressing/public/:slug !
+  // ==========================================================================
+  if (path === '/api/pressing/public/directory' && method === 'GET') {
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const communeFilter = String(url.searchParams.get('commune') || '').trim().toLowerCase();
+    const codeFilter = String(url.searchParams.get('code') || '').trim().toLowerCase();
+    const serviceFilter = String(url.searchParams.get('service') || '').trim().toLowerCase();
+    const deliveryOnly = url.searchParams.get('delivery') === '1';
+    const boutiqueOnly = url.searchParams.get('boutique') === '1';
+
+    const [tenantsRes, servicesRes, countsRes] = await Promise.all([
+      deps.db
+        .prepare("SELECT * FROM lp_tenants WHERE status = 'active' ORDER BY created_at DESC LIMIT 200")
+        .all()
+        .catch(() => ({ results: [] })),
+      deps.db
+        .prepare('SELECT tenant_id, name FROM lp_services WHERE is_active = 1 ORDER BY sort_order ASC, name ASC')
+        .all()
+        .catch(() => ({ results: [] })),
+      deps.db
+        .prepare(
+          `SELECT t.id as tenant_id,
+            (SELECT COUNT(*) FROM lp_services s WHERE s.tenant_id = t.id AND s.is_active = 1) as services_count,
+            (SELECT COUNT(*) FROM lp_garments g WHERE g.tenant_id = t.id AND g.is_active = 1) as garments_count,
+            (SELECT COUNT(*) FROM lp_products p WHERE p.tenant_id = t.id AND p.is_active = 1 AND (p.item_kind IS NULL OR p.item_kind = 'boutique')) as boutique_count
+           FROM lp_tenants t WHERE t.status = 'active'`
+        )
+        .all()
+        .catch(() => ({ results: [] })),
+    ]);
+
+    const svcByTenant = new Map<string, string[]>();
+    for (const s of servicesRes?.results || []) {
+      const tid = String(s.tenant_id || '');
+      if (!svcByTenant.has(tid)) svcByTenant.set(tid, []);
+      svcByTenant.get(tid)!.push(String(s.name || ''));
+    }
+    const countsByTenant = new Map<string, { services_count: number; garments_count: number; boutique_count: number }>();
+    for (const c of countsRes?.results || []) {
+      countsByTenant.set(String(c.tenant_id), {
+        services_count: Number(c.services_count || 0),
+        garments_count: Number(c.garments_count || 0),
+        boutique_count: Number(c.boutique_count || 0),
+      });
+    }
+
+    const communesSet = new Set<string>();
+    const allPressings = (tenantsRes?.results || [])
+      .map((row: any) => parseTenantRow(row))
+      .filter((t: any) => t.settings?.public_listed !== false && t.settings?.site_enabled !== false)
+      .map((t: any) => {
+        if (t.commune && String(t.commune).trim()) {
+          communesSet.add(String(t.commune).trim());
+        }
+        const pub = sanitizePublicTenant(t);
+        const cnt = countsByTenant.get(t.id) || { services_count: 0, garments_count: 0, boutique_count: 0 };
+        const svcNames = svcByTenant.get(t.id) || [];
+        return {
+          ...pub,
+          services_count: cnt.services_count,
+          garments_count: cnt.garments_count,
+          boutique_count: cnt.boutique_count,
+          services_preview: svcNames.slice(0, 5),
+        };
+      });
+
+    const filtered = allPressings.filter((p: any) => {
+      if (communeFilter && String(p.commune || '').toLowerCase() !== communeFilter) return false;
+      if (codeFilter) {
+        const cleanCode = codeFilter.replace(/[^a-z0-9-]/g, '');
+        if (
+          !String(p.pressing_code || '').toLowerCase().includes(cleanCode) &&
+          !String(p.slug || '').toLowerCase().includes(cleanCode)
+        ) {
+          return false;
+        }
+      }
+      if (deliveryOnly && !p.enable_delivery) return false;
+      if (boutiqueOnly && (!p.enable_boutique || Number(p.boutique_count || 0) === 0)) return false;
+      if (serviceFilter) {
+        const svcs = (svcByTenant.get(p.id) || []).map((s) => s.toLowerCase());
+        if (!svcs.some((s) => s.includes(serviceFilter))) return false;
+      }
+      if (q) {
+        const hay = `${p.name} ${p.tagline} ${p.description} ${p.commune} ${p.address} ${p.slug} ${p.pressing_code} ${(p.services_preview || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return ok(deps, {
+      pressings: filtered,
+      communes: Array.from(communesSet).sort((a, b) => a.localeCompare(b, 'fr')),
+    });
+  }
+
+  if (path === '/api/pressing/public/boutique' && method === 'GET') {
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const categoryFilter = String(url.searchParams.get('category') || '').trim().toLowerCase();
+    const slugFilter = sanitizeSlug(url.searchParams.get('slug') || '');
+    const sort = String(url.searchParams.get('sort') || 'newest').trim().toLowerCase();
+    const limit = Math.max(1, Math.min(120, Number(url.searchParams.get('limit') || 80)));
+
+    let sql = `
+      SELECT p.id, p.tenant_id, p.sku, p.name, p.category, p.image_url, p.description,
+             p.sale_price_xof, p.compare_at_price_xof, p.stock_qty, p.unit_label, p.created_at,
+             t.slug as tenant_slug, t.name as tenant_name, t.logo_url as tenant_logo_url,
+             t.commune as tenant_commune, t.currency as tenant_currency, t.settings_json as tenant_settings_json
+      FROM lp_products p
+      INNER JOIN lp_tenants t ON t.id = p.tenant_id
+      WHERE p.is_active = 1
+        AND (p.item_kind IS NULL OR p.item_kind = 'boutique')
+        AND t.status = 'active'
+    `;
+    const binds: any[] = [];
+    if (slugFilter) {
+      sql += ' AND t.slug = ?';
+      binds.push(slugFilter);
+    }
+    sql += ' ORDER BY p.created_at DESC LIMIT 300';
+
+    const res = await deps.db.prepare(sql).bind(...binds).all().catch(() => ({ results: [] }));
+    const categoriesSet = new Set<string>();
+    const allProducts = (res?.results || [])
+      .map((row: any) => {
+        let settings: Record<string, any> = {};
+        try {
+          settings = JSON.parse(String(row.tenant_settings_json || '{}'));
+        } catch {
+          settings = {};
+        }
+        if (settings.enable_boutique === false || settings.public_listed === false || settings.site_enabled === false) {
+          return null;
+        }
+        if (row.category && String(row.category).trim()) {
+          categoriesSet.add(String(row.category).trim());
+        }
+        return {
+          id: row.id,
+          tenant_id: row.tenant_id,
+          sku: row.sku,
+          name: row.name,
+          category: row.category || 'Boutique',
+          image_url: row.image_url || '',
+          description: row.description || '',
+          sale_price_xof: Number(row.sale_price_xof || 0),
+          compare_at_price_xof: Number(row.compare_at_price_xof || 0),
+          stock_qty: Number(row.stock_qty || 0),
+          unit_label: row.unit_label || 'unité',
+          created_at: row.created_at,
+          tenant_slug: row.tenant_slug,
+          tenant_name: row.tenant_name,
+          tenant_logo_url: row.tenant_logo_url || '',
+          tenant_commune: row.tenant_commune || '',
+          tenant_currency: String(settings.currency || row.tenant_currency || 'FCFA'),
+          tenant_enable_delivery: settings.enable_delivery !== false,
+          tenant_enable_pickup: settings.enable_pickup !== false,
+        };
+      })
+      .filter(Boolean);
+
+    let filtered = allProducts.filter((p: any) => {
+      if (categoryFilter && String(p.category || '').toLowerCase() !== categoryFilter) return false;
+      if (q) {
+        const hay = `${p.name} ${p.category} ${p.description} ${p.tenant_name} ${p.tenant_commune}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (sort === 'price_asc') {
+      filtered.sort((a: any, b: any) => a.sale_price_xof - b.sale_price_xof);
+    } else if (sort === 'price_desc') {
+      filtered.sort((a: any, b: any) => b.sale_price_xof - a.sale_price_xof);
+    }
+
+    return ok(deps, {
+      products: filtered.slice(0, limit),
+      categories: Array.from(categoriesSet).sort((a, b) => a.localeCompare(b, 'fr')),
+    });
+  }
+
+  if (path === '/api/pressing/public/identify' && method === 'POST') {
+    const ip = getClientIp(request);
+    const rateKey = `pub_ident:${ip}`;
+    const rl = await checkAuthRateLimit(deps.db, rateKey);
+    if (!rl.allowed) {
+      return fail(deps, `Trop de tentatives. Réessayez dans ${Math.ceil(rl.retryAfterSec / 60)} min.`, 429);
+    }
+    const body: any = await request.json().catch(() => ({}));
+    const identifier = String(body.identifier || body.phone || body.email || '').trim();
+    if (!identifier) return fail(deps, 'Téléphone ou e-mail requis.', 400);
+    const phoneNorm = normalizePhoneNumber(identifier);
+    const emailLower = identifier.toLowerCase();
+    const customer = await deps.db
+      .prepare(
+        `SELECT id, account_status, password_hash FROM lp_customers
+         WHERE status = 'active' AND (
+           (phone_normalized != '' AND phone_normalized = ?)
+           OR (email != '' AND LOWER(email) = ?)
+         )
+         ORDER BY CASE WHEN password_hash != '' THEN 0 ELSE 1 END, created_at DESC LIMIT 1`
+      )
+      .bind(phoneNorm || '__NO_PHONE__', emailLower || '__NO_EMAIL__')
+      .first()
+      .catch(() => null);
+    return ok(deps, {
+      exists: Boolean(customer),
+      has_password: Boolean(customer?.password_hash),
+      needs_activation: Boolean(customer && !customer.password_hash),
+    });
+  }
+
+  if (path === '/api/pressing/public/login' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const identifier = String(body.identifier || body.phone || body.email || '').trim();
+    const password = String(body.password || '');
+    const ip = getClientIp(request);
+    const rateKey = `pub_global_login:${ip}:${identifier.toLowerCase().slice(0, 48)}`;
+    const rl = await checkAuthRateLimit(deps.db, rateKey);
+    if (!rl.allowed) {
+      return fail(deps, `Trop de tentatives échouées. Réessayez dans ${Math.ceil(rl.retryAfterSec / 60)} min.`, 429);
+    }
+    if (!identifier || !password) {
+      return fail(deps, 'Téléphone (ou e-mail) et mot de passe requis.', 400);
+    }
+
+    const phoneNorm = normalizePhoneNumber(identifier);
+    const emailLower = identifier.toLowerCase();
+    const candidates = await deps.db
+      .prepare(
+        `SELECT c.* FROM lp_customers c
+         INNER JOIN lp_tenants t ON t.id = c.tenant_id
+         WHERE c.status = 'active' AND t.status = 'active' AND c.password_hash != '' AND (
+           (c.phone_normalized != '' AND c.phone_normalized = ?)
+           OR (c.email != '' AND LOWER(c.email) = ?)
+         )
+         ORDER BY c.last_visit_at DESC, c.created_at DESC LIMIT 10`
+      )
+      .bind(phoneNorm || '__NO_PHONE__', emailLower || '__NO_EMAIL__')
+      .all()
+      .catch(() => ({ results: [] }));
+
+    let matchedCustomer: any = null;
+    for (const c of candidates?.results || []) {
+      const valid = await verifyPasswordPbkdf2(password, String(c.password_hash));
+      if (valid) {
+        matchedCustomer = c;
+        break;
+      }
+    }
+    if (!matchedCustomer) {
+      await recordAuthFailure(deps.db, rateKey, 5, 15);
+      return fail(deps, 'Identifiants incorrects ou compte non encore activé.', 401);
+    }
+    await clearAuthFailures(deps.db, rateKey);
+    const tenant = await getTenantById(deps.db, String(matchedCustomer.tenant_id));
+    if (!tenant) return fail(deps, 'Pressing introuvable.', 404);
+
+    const session = await createLpSession(deps.db, {
+      tenantId: tenant.id,
+      actorType: 'customer',
+      actorId: String(matchedCustomer.id),
+      request,
+    });
+    const memberships = await listCustomerMemberships(deps.db, matchedCustomer);
+    const globalAccount = buildGlobalAccountPayload(matchedCustomer);
+    return ok(deps, {
+      token: session.token,
+      expires_at: session.expiresAt,
+      global_account: globalAccount,
+      account: globalAccount,
+      memberships,
+      customer: sanitizeCustomerRow(matchedCustomer),
+      tenant: sanitizePublicTenant(tenant),
+    });
+  }
+
+  // 0c. SSO StudyCloud & Handoff vers le portail client
+  if (path === '/api/pressing/auth/studycloud-sso' && method === 'POST') {
+    const scUser = await deps.getAuthUser(request).catch(() => null);
+    const scUserId = String(scUser?.userId || scUser?.id || '').trim();
+    if (!scUserId) {
+      return fail(deps, 'Session StudyCloud introuvable ou expirée.', 401);
+    }
+    const body: any = await request.json().catch(() => ({}));
+    const requestedSlug = sanitizeSlug(body.slug || '');
+    const emailLower = String(scUser?.email || '').trim().toLowerCase();
+    const rawPhone = String(scUser?.phone || '').trim();
+    const phoneNorm = normalizePhoneNumber(rawPhone);
+    const nameParts = String(scUser?.name || scUser?.email || 'Client').trim().split(/\s+/);
+    const firstName = nameParts[0] || 'Client';
+    const lastName = nameParts.slice(1).join(' ');
+
+    let targetTenant: any = requestedSlug ? await getTenantBySlug(deps.db, requestedSlug) : null;
+    if (targetTenant && targetTenant.status !== 'active') targetTenant = null;
+
+    // Sinon vérifier si l'utilisateur a déjà un compte client existant dans un pressing actif
+    let primaryCustomer: any = null;
+    if (!targetTenant) {
+      const existing = await deps.db
+        .prepare(
+          `SELECT c.* FROM lp_customers c
+           INNER JOIN lp_tenants t ON t.id = c.tenant_id
+           WHERE c.status = 'active' AND t.status = 'active' AND (
+             (c.email != '' AND LOWER(c.email) = ?)
+             OR (c.phone_normalized != '' AND c.phone_normalized = ?)
+           )
+           ORDER BY c.last_visit_at DESC, c.created_at DESC LIMIT 1`
+        )
+        .bind(emailLower || '__NO_EMAIL__', phoneNorm || '__NO_PHONE__')
+        .first()
+        .catch(() => null);
+      if (existing) {
+        primaryCustomer = existing;
+        targetTenant = await getTenantById(deps.db, String(existing.tenant_id));
+      }
+    }
+
+    if (!targetTenant) {
+      const ownRow = await deps.db
+        .prepare("SELECT * FROM lp_tenants WHERE owner_user_id = ? AND status = 'active' LIMIT 1")
+        .bind(scUserId)
+        .first()
+        .catch(() => null);
+      if (ownRow) targetTenant = parseTenantRow(ownRow);
+    }
+
+    if (!targetTenant) {
+      const anyRow = await deps.db
+        .prepare("SELECT * FROM lp_tenants WHERE status = 'active' ORDER BY created_at DESC LIMIT 1")
+        .first()
+        .catch(() => null);
+      if (anyRow) targetTenant = parseTenantRow(anyRow);
+    }
+
+    if (!targetTenant) {
+      return fail(deps, 'Aucun pressing actif disponible pour le moment.', 404);
+    }
+
+    if (!primaryCustomer) {
+      primaryCustomer = await ensureCustomerForUserAtTenant(deps.db, targetTenant, {
+        firstName,
+        lastName,
+        phone: rawPhone,
+        email: emailLower,
+        accountStatus: 'active',
+      });
+    }
+
+    const session = await createLpSession(deps.db, {
+      tenantId: targetTenant.id,
+      actorType: 'customer',
+      actorId: String(primaryCustomer.id),
+      request,
+    });
+    const memberships = await listCustomerMemberships(deps.db, primaryCustomer);
+    const ownerKey = getClientOwnerKey(primaryCustomer);
+    const stateRow = await deps.db
+      .prepare('SELECT cart_json, preferences_json FROM lp_client_state WHERE owner_key = ? LIMIT 1')
+      .bind(ownerKey)
+      .first()
+      .catch(() => null);
+    let cart: any = null;
+    let preferences: any = null;
+    try {
+      if (stateRow?.cart_json) cart = JSON.parse(String(stateRow.cart_json));
+    } catch {}
+    try {
+      if (stateRow?.preferences_json) preferences = JSON.parse(String(stateRow.preferences_json));
+    } catch {}
+
+    const globalAccount = buildGlobalAccountPayload(primaryCustomer);
+    return ok(deps, {
+      token: session.token,
+      expires_at: session.expiresAt,
+      global_account: globalAccount,
+      account: globalAccount,
+      memberships,
+      cart,
+      preferences,
+    });
+  }
+
+  if (path === '/api/pressing/auth/studycloud-handoff' && method === 'POST') {
+    const scUser = await deps.getAuthUser(request).catch(() => null);
+    const scUserId = String(scUser?.userId || scUser?.id || '').trim();
+    if (!scUserId) return fail(deps, 'Session StudyCloud requise.', 401);
+    const body: any = await request.json().catch(() => ({}));
+    const token = await createHandoffToken(deps.db, 'studycloud_handoff', '', scUserId, {
+      sc_user: {
+        id: scUserId,
+        email: String(scUser?.email || ''),
+        name: String(scUser?.name || ''),
+        phone: String(scUser?.phone || ''),
+      },
+      target_slug: sanitizeSlug(body.slug || ''),
+      activation_token: String(body.activation_token || '').trim().slice(0, 120),
+    });
+    return ok(deps, { token });
+  }
+
+  if (path === '/api/pressing/auth/studycloud-handoff/exchange' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const rawToken = String(body.token || '').trim();
+    if (!rawToken) return ok(deps, { active: false });
+    const hnd = await consumeHandoffToken(deps.db, rawToken, 'studycloud_handoff');
+    if (!hnd) return fail(deps, 'Jeton de connexion expiré ou déjà utilisé.', 410);
+
+    const scUser = hnd.payload?.sc_user || {};
+    const targetSlug = String(hnd.payload?.target_slug || '');
+    let targetTenant: any = targetSlug ? await getTenantBySlug(deps.db, targetSlug) : null;
+    if (!targetTenant || targetTenant.status !== 'active') {
+      const anyRow = await deps.db
+        .prepare("SELECT * FROM lp_tenants WHERE status = 'active' ORDER BY created_at DESC LIMIT 1")
+        .first()
+        .catch(() => null);
+      if (anyRow) targetTenant = parseTenantRow(anyRow);
+    }
+    if (!targetTenant) return fail(deps, 'Aucun pressing actif disponible.', 404);
+
+    const nameParts = String(scUser.name || scUser.email || 'Client').trim().split(/\s+/);
+    const customer = await ensureCustomerForUserAtTenant(deps.db, targetTenant, {
+      firstName: nameParts[0] || 'Client',
+      lastName: nameParts.slice(1).join(' '),
+      phone: String(scUser.phone || ''),
+      email: String(scUser.email || ''),
+      accountStatus: 'active',
+    });
+    const session = await createLpSession(deps.db, {
+      tenantId: targetTenant.id,
+      actorType: 'customer',
+      actorId: String(customer.id),
+      request,
+    });
+    const memberships = await listCustomerMemberships(deps.db, customer);
+    const globalAccount = buildGlobalAccountPayload(customer);
+    return ok(deps, {
+      token: session.token,
+      expires_at: session.expiresAt,
+      global_account: globalAccount,
+      account: globalAccount,
+      memberships,
+      target_slug: targetSlug,
+      activation_token: String(hnd.payload?.activation_token || ''),
+    });
+  }
+
+  if (path === '/api/pressing/auth/owner-preview-cookie' && method === 'POST') {
+    return ok(deps, { active: false });
+  }
+
+  const ownerPreviewExch = path.match(/^\/api\/pressing\/public\/([^/]+)\/owner-preview-exchange$/);
+  if (ownerPreviewExch && method === 'POST') {
+    const tenant = await getTenantBySlug(deps.db, decodeURIComponent(ownerPreviewExch[1]));
+    if (!tenant || tenant.status !== 'active') {
+      return fail(deps, 'Pressing introuvable.', 404);
+    }
+    const body: any = await request.json().catch(() => ({}));
+    const rawToken = String(body.token || '').trim();
+    const hnd = await consumeHandoffToken(deps.db, rawToken, 'owner_preview');
+    if (!hnd || String(hnd.tenant_id) !== tenant.id) {
+      return fail(deps, 'Lien d’aperçu expiré ou invalide.', 410);
+    }
+    const session = await createLpSession(deps.db, {
+      tenantId: tenant.id,
+      actorType: 'customer',
+      actorId: String(hnd.actor_id),
+      request,
+    });
+    return ok(deps, {
+      active: true,
+      token: session.token,
+      expires_at: session.expiresAt,
+      slug: tenant.slug,
+      tenant: sanitizePublicTenant(tenant),
+    });
+  }
+
+  const pubIdentifySlug = path.match(/^\/api\/pressing\/public\/([^/]+)\/identify$/);
+  if (pubIdentifySlug && method === 'POST') {
+    const tenant = await getTenantBySlug(deps.db, decodeURIComponent(pubIdentifySlug[1]));
+    if (!tenant || tenant.status !== 'active') {
+      return fail(deps, 'Pressing introuvable.', 404);
+    }
+    const body: any = await request.json().catch(() => ({}));
+    const identifier = String(body.identifier || body.phone || body.email || '').trim();
+    const phoneNorm = normalizePhoneNumber(identifier);
+    const emailLower = identifier.toLowerCase();
+    const cust = await deps.db
+      .prepare(
+        `SELECT id, account_status, password_hash FROM lp_customers
+         WHERE tenant_id = ? AND status = 'active' AND (
+           (phone_normalized != '' AND phone_normalized = ?)
+           OR (email != '' AND LOWER(email) = ?)
+         )
+         LIMIT 1`
+      )
+      .bind(tenant.id, phoneNorm || '__NO_PHONE__', emailLower || '__NO_EMAIL__')
+      .first()
+      .catch(() => null);
+    return ok(deps, {
+      exists: Boolean(cust),
+      has_password: Boolean(cust?.password_hash),
+      needs_activation: Boolean(cust && !cust.password_hash),
+    });
   }
 
   // ==========================================================================
@@ -801,6 +1463,7 @@ export async function handleLavaPressingCoreRoutes(
   const isCoreAdminPath =
     path === '/api/pressing/tenant' ||
     path === '/api/pressing/tenant/media' ||
+    path === '/api/pressing/tenant/preview-client-session' ||
     path.startsWith('/api/pressing/customers') ||
     path.startsWith('/api/pressing/qr/') ||
     path.startsWith('/api/pressing/employees') ||
@@ -829,6 +1492,37 @@ export async function handleLavaPressingCoreRoutes(
         permissions: actor.permissions,
       },
       public_portal_url: publicBase,
+    });
+  }
+
+  if (path === '/api/pressing/tenant/preview-client-session' && method === 'POST') {
+    const nameParts = String(actor.displayName || actor.tenant.name || 'Propriétaire').trim().split(/\s+/);
+    const previewCustomer = await ensureCustomerForUserAtTenant(deps.db, actor.tenant, {
+      firstName: nameParts[0] || 'Propriétaire',
+      lastName: nameParts.slice(1).join(' '),
+      phone: actor.phone || actor.tenant.phone || '',
+      email: actor.email || actor.tenant.email || '',
+      accountStatus: 'active',
+    });
+    const session = await createLpSession(deps.db, {
+      tenantId: actor.tenantId,
+      actorType: 'customer',
+      actorId: String(previewCustomer.id),
+      request,
+    });
+    const previewHandoffToken = await createHandoffToken(
+      deps.db,
+      'owner_preview',
+      actor.tenantId,
+      String(previewCustomer.id),
+      { slug: actor.tenant.slug }
+    );
+    return ok(deps, {
+      token: session.token,
+      expires_at: session.expiresAt,
+      preview_handoff_token: previewHandoffToken,
+      slug: actor.tenant.slug,
+      tenant: sanitizePublicTenant(actor.tenant),
     });
   }
 
