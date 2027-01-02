@@ -2303,25 +2303,56 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
 }
 
 /* ==========================================================================
-   LAVA PRESSING — Isolation de thème & surfaces opaques (Light & Dark)
-   Empêche les overrides globaux .dark de StudyCloud de casser les modales,
-   inputs et cartes du tableau de bord gestionnaire Lava Pressing.
+   LAVA PRESSING — Isolation de thème, bordures nettes & surfaces opaques
+   Empêche les overrides globaux de StudyCloud de casser les modales,
+   inputs, bordures et cartes du tableau de bord gestionnaire Lava Pressing.
    ========================================================================== */
 .lavapressing-shell {
   isolation: isolate;
-  background-color: #f5f7fa;
+  background-color: #e6ecf2;
   color: #0f172a;
 }
 
+/* Barre latérale bleu pétrole profond adaptée au pressing (mode clair) */
 .lavapressing-shell .lp-sidebar {
-  background-color: #0f172a !important;
-  color: #e2e8f0 !important;
+  background-color: #13293d !important;
+  color: #e6eef5 !important;
+  border-color: #21405c !important;
 }
 
 .lavapressing-shell header.lp-topbar {
   background-color: #ffffff !important;
-  border-color: rgba(226, 232, 240, 0.9) !important;
+  border-color: #b8c5d4 !important;
   color: #0f172a !important;
+}
+
+/* Mode clair : lignes et bordures bien franches et lisibles sur tout écran PC */
+.lavapressing-shell .border-slate-200,
+.lavapressing-shell .border-slate-200\/90,
+.lavapressing-shell .border-slate-200\/80,
+.lavapressing-shell .border-slate-200\/70,
+.lp-portal .border-slate-200,
+.lp-portal .border-slate-200\/90,
+.lp-portal .border-slate-200\/80,
+.lp-portal .border-slate-200\/70 {
+  border-color: #b8c5d4;
+}
+
+.lavapressing-shell .border-slate-300,
+.lp-portal .border-slate-300 {
+  border-color: #9fb0c4;
+}
+
+.lavapressing-shell .border-slate-100,
+.lp-portal .border-slate-100 {
+  border-color: #cbd5e1;
+}
+
+.lavapressing-shell .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.lavapressing-shell .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
+.lp-portal .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.lp-portal .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #cbd5e1;
 }
 
 .lp-portal {
@@ -2332,6 +2363,7 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
 .lp-portal .lp-modal-card {
   background-color: #ffffff !important;
   color: #0f172a !important;
+  border-color: #9fb0c4 !important;
 }
 
 .lp-portal input:not([type='checkbox']):not([type='radio']):not([type='color']),
@@ -2342,6 +2374,7 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
 .lavapressing-shell textarea {
   background-color: #ffffff;
   color: #0f172a;
+  border-color: #9fb0c4;
 }
 
 .lavapressing-shell .lp-preserve-white,
@@ -2352,20 +2385,26 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
 
 /* Dark mode StudyCloud propre & contrasté pour Lava Pressing */
 .dark .lavapressing-shell {
-  background-color: #0b1120 !important;
+  background-color: #0b121c !important;
   color: #f1f5f9 !important;
 }
 
+.dark .lavapressing-shell .lp-sidebar {
+  background-color: #0d1d2d !important;
+  color: #e2ecf5 !important;
+  border-color: #1e374f !important;
+}
+
 .dark .lavapressing-shell header.lp-topbar {
-  background-color: #111827 !important;
-  border-color: rgba(51, 65, 85, 0.75) !important;
+  background-color: #121c29 !important;
+  border-color: #2c3e52 !important;
   color: #f8fafc !important;
 }
 
 .dark .lavapressing-shell .bg-white:not(.lp-preserve-white),
 .dark .lp-portal .lp-modal-card,
 .dark .lp-portal .bg-white:not(.lp-preserve-white) {
-  background-color: #131c31 !important;
+  background-color: #152130 !important;
   color: #f1f5f9 !important;
 }
 
@@ -2376,12 +2415,12 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
 .dark .lavapressing-shell .bg-slate-50\/40,
 .dark .lp-portal .bg-slate-50,
 .dark .lp-portal .bg-slate-50\/80 {
-  background-color: #0f172a !important;
+  background-color: #101925 !important;
 }
 
 .dark .lavapressing-shell .bg-slate-100,
 .dark .lp-portal .bg-slate-100 {
-  background-color: #1e293b !important;
+  background-color: #1b2a3c !important;
 }
 
 .dark .lavapressing-shell .border-slate-200,
@@ -2394,13 +2433,16 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
 .dark .lp-portal .border-slate-200\/80,
 .dark .lp-portal .border-slate-200\/90,
 .dark .lp-portal .border-slate-100,
-.dark .lp-portal .border-slate-300 {
-  border-color: rgba(51, 65, 85, 0.85) !important;
+.dark .lp-portal .border-slate-300,
+.dark .lp-portal .lp-modal-card {
+  border-color: #2f4358 !important;
 }
 
 .dark .lavapressing-shell .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
-.dark .lp-portal .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
-  border-color: rgba(51, 65, 85, 0.65) !important;
+.dark .lavapressing-shell .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
+.dark .lp-portal .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.dark .lp-portal .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #293b4f !important;
 }
 
 .dark .lavapressing-shell .text-slate-900,
@@ -2430,9 +2472,9 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
 .dark .lp-portal input:not([type='checkbox']):not([type='radio']):not([type='color']),
 .dark .lp-portal select,
 .dark .lp-portal textarea {
-  background-color: #0f172a !important;
+  background-color: #0e1723 !important;
   color: #f8fafc !important;
-  border-color: #334155 !important;
+  border-color: #364c63 !important;
 }
 
 .dark .lavapressing-shell input::placeholder,
@@ -2447,8 +2489,9 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
 .dark .lavapressing-shell .hover\:bg-slate-50\/60:hover,
 .dark .lp-portal .hover\:bg-slate-50:hover,
 .dark .lp-portal .hover\:bg-slate-100:hover {
-  background-color: rgba(30, 41, 59, 0.85) !important;
+  background-color: rgba(30, 46, 66, 0.9) !important;
 }
+
 
 
 

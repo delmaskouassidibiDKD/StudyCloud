@@ -214,7 +214,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                 href={toast.whatsapp}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
               >
                 <MessageCircle className="w-3.5 h-3.5" />
                 Prévenir sur WhatsApp
@@ -241,7 +241,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-xs font-bold text-[#EA580C]">{o.order_ref}</span>
-                    <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+                    <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
                       {ORDER_STATUS_META[o.status]?.label}
                     </span>
                   </div>
@@ -251,7 +251,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                   <div className="text-xs text-slate-500 tabular-nums">
                     {o.customer_phone} · {o.items_count} vêtement(s)
                   </div>
-                  <div className="flex justify-between pt-2.5 border-t border-slate-100 text-xs tabular-nums">
+                  <div className="flex justify-between pt-2.5 border-t border-slate-300 text-xs tabular-nums">
                     <span className="text-slate-500">Total : {formatFCFA(o.total_xof, tenant.currency)}</span>
                     <span className={`font-bold ${o.balance_xof > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
                       {o.balance_xof > 0 ? `Reste ${formatFCFA(o.balance_xof, tenant.currency)}` : 'Soldé'}
@@ -279,18 +279,18 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
             return (
               <div
                 key={col.key}
-                className="w-72 shrink-0 rounded-2xl bg-slate-100/80 border border-slate-200/80 p-3 flex flex-col gap-3"
+                className="w-72 shrink-0 rounded-md bg-slate-100/80 border border-slate-300 p-3 flex flex-col gap-3"
               >
                 <div className="flex items-center justify-between px-1.5">
                   <div className="flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: meta.text }} />
+                    <span className="w-2 h-2 rounded-[2px]" style={{ backgroundColor: meta.text }} />
                     <span className="text-xs font-bold text-slate-800">{col.label}</span>
                   </div>
                   <span className="text-xs font-mono font-bold text-slate-500 tabular-nums">{colOrders.length}</span>
                 </div>
                 <div className="space-y-2.5 min-h-[140px]">
                   {colOrders.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-[11px] text-slate-400">
+                    <div className="rounded-md border border-dashed border-slate-300 py-8 text-center text-[11px] text-slate-400">
                       Aucune commande
                     </div>
                   ) : (
@@ -313,7 +313,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                             Prévu {formatDateFr(o.expected_ready_at)}
                           </span>
                         </div>
-                        <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <div className="pt-2.5 border-t border-slate-300 flex items-center justify-between gap-2">
                           <span
                             className={`text-[11px] font-bold tabular-nums ${
                               o.balance_xof > 0 ? 'text-red-600' : 'text-emerald-600'
@@ -324,7 +324,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                           <button
                             type="button"
                             onClick={() => advanceStatus(o, col.next)}
-                            className="inline-flex items-center gap-1 rounded-xl bg-[#EA580C] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#C2410C] transition-colors"
+                            className="inline-flex items-center gap-1 rounded-md bg-[#EA580C] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#C2410C] transition-colors"
                           >
                             {col.next === 'ready'
                               ? 'Contrôle & Prêt'
@@ -348,7 +348,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200/80 text-xs font-semibold text-slate-500">
+                <tr className="bg-slate-50/80 border-b border-slate-300 text-xs font-semibold text-slate-500">
                   <th className="py-3 px-4">Référence</th>
                   <th className="py-3 px-4">Client</th>
                   <th className="py-3 px-4">Étape actuelle</th>
@@ -356,7 +356,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-200">
                 {orders.map((o) => (
                   <tr key={o.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-3.5 px-4 font-mono font-bold text-slate-900">{o.order_ref}</td>
@@ -365,7 +365,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                     </td>
                     <td className="py-3.5 px-4">
                       <span
-                        className="rounded-lg px-2.5 py-1 text-xs font-semibold"
+                        className="rounded-md px-2.5 py-1 text-xs font-semibold"
                         style={{
                           backgroundColor: ORDER_STATUS_META[o.status]?.bg,
                           color: ORDER_STATUS_META[o.status]?.text,
@@ -378,7 +378,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                       <select
                         value={o.status}
                         onChange={(e) => advanceStatus(o, e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-[#EA580C] focus:outline-none"
+                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-[#EA580C] focus:outline-none"
                       >
                         {Object.entries(ORDER_STATUS_META)
                           .filter(([k]) => k !== 'cancelled')
@@ -441,7 +441,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
             placeholder="Observations qualité (facultatif)..."
             className={LP_INPUT}
           />
-          <label className="flex items-center gap-2.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200/80 rounded-xl p-3 cursor-pointer">
+          <label className="flex items-center gap-2.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200/80 rounded-md p-3 cursor-pointer">
             <input
               type="checkbox"
               checked={qcChecks.mark_ready}
@@ -483,7 +483,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                 return (
                   <div
                     key={it.id}
-                    className="flex items-center justify-between rounded-xl border border-slate-200 p-3 text-xs"
+                    className="flex items-center justify-between rounded-md border border-slate-300 p-3 text-xs"
                   >
                     <div>
                       <div className="font-semibold text-slate-900">{it.garment_name}</div>
@@ -503,7 +503,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
                           [it.id]: Math.min(remainingQty, Math.max(0, Number(e.target.value))),
                         })
                       }
-                      className="w-16 rounded-xl border border-slate-200 px-2 py-1.5 text-center font-bold tabular-nums"
+                      className="w-16 rounded-md border border-slate-300 px-2 py-1.5 text-center font-bold tabular-nums"
                     />
                   </div>
                 );
@@ -511,7 +511,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
             </div>
 
             {Number(pickupDetail.order.balance_xof || 0) > 0 && (
-              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 space-y-2.5">
+              <div className="rounded-md bg-amber-50 border border-amber-200 p-4 space-y-2.5">
                 <div className="text-xs font-bold text-amber-900 tabular-nums">
                   Solde restant dû : {formatFCFA(pickupDetail.order.balance_xof, tenant.currency)}
                 </div>
@@ -546,7 +546,7 @@ export const WorkflowPickupPanel: React.FC<WorkflowPickupPanelProps> = ({ tenant
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
               >
                 {submitting ? 'Confirmation...' : 'Confirmer la remise'}
               </button>

@@ -14,7 +14,10 @@ import {
   HelpCircle,
   LayoutDashboard,
   LogOut,
+  Maximize2,
   Menu,
+  Minimize2,
+  Moon,
   PackageCheck,
   Plus,
   QrCode,
@@ -23,12 +26,19 @@ import {
   Settings,
   Shirt,
   ShoppingBag,
+  Sun,
   Truck,
   UserCog,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
+import {
+  resetViewerExpand,
+  setViewerExpandLevel,
+  useViewerExpandLevel,
+} from '../../utils/viewerExpandManager';
+import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
 import { lavaPressingApi, setLpStaffToken } from '../../services/lavaPressingApi';
 import { LP_ASSETS, ROLE_LABELS, formatFCFA } from './assets';
 import { BoutiqueStockPanel } from './BoutiqueStockPanel';
@@ -70,6 +80,7 @@ interface SidebarCounts {
   ordersReady: number;
   debtsCount: number;
   lowStockCount: number;
+  alertsCount: number;
 }
 
 export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
@@ -77,6 +88,10 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   onStaffLogout,
   standaloneStaffMode = false,
 }) => {
+  const viewerExpandLevel = useViewerExpandLevel();
+  const { isDark, toggleDark } = useStudyCloudTheme();
+  const expandDirectionRef = useRef<'up' | 'down'>('up');
+
   const [tenant, setTenant] = useState<LpTenant | null>(null);
   const [actor, setActor] = useState<LpActorInfo | null>(null);
   const [publicPortalUrl, setPublicPortalUrl] = useState('');
@@ -96,6 +111,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     ordersReady: 0,
     debtsCount: 0,
     lowStockCount: 0,
+    alertsCount: 0,
   });
 
   // Recherche globale
@@ -105,16 +121,65 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   const [scanBanner, setScanBanner] = useState<string>('');
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
 
+  // Restaure l'affichage normal StudyCloud à la fermeture du module
+  useEffect(() => {
+    return () => {
+      resetViewerExpand();
+    };
+  }, []);
+
+  // Zoom progressif réversible à 2 paliers :
+  // 0 -> 1 (masque barre haute robot bleu) -> 2 (masque barre latérale gauche StudyCloud) -> 1 -> 0
+  const handleStepZoom = () => {
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    if (isMobile) {
+      if (viewerExpandLevel >= 1) {
+        resetViewerExpand();
+      } else {
+        setViewerExpandLevel(3);
+      }
+      return;
+    }
+
+    if (viewerExpandLevel === 0) {
+      expandDirectionRef.current = 'up';
+      setViewerExpandLevel(1);
+    } else if (viewerExpandLevel === 1) {
+      if (expandDirectionRef.current === 'up') {
+        expandDirectionRef.current = 'down';
+        setViewerExpandLevel(2);
+      } else {
+        expandDirectionRef.current = 'up';
+        setViewerExpandLevel(0);
+      }
+    } else {
+      expandDirectionRef.current = 'down';
+      setViewerExpandLevel(1);
+    }
+  };
+
+  const handleExitToStudyCloud = () => {
+    resetViewerExpand();
+    onBack?.();
+  };
+
   const refreshSidebarCounts = async () => {
     try {
       const dash = await lavaPressingApi.getDashboard('30d');
       const kpis = dash?.kpis || {};
       const alerts = dash?.alerts || {};
+      const lowStockLen = Array.isArray(alerts.low_stock) ? alerts.low_stock.length : 0;
+      const totalAlerts =
+        (Array.isArray(alerts.delayed_orders) ? alerts.delayed_orders.length : 0) +
+        (Array.isArray(alerts.uncollected_ready) ? alerts.uncollected_ready.length : 0) +
+        lowStockLen +
+        (Array.isArray(alerts.pending_deliveries) ? alerts.pending_deliveries.length : 0);
       setSidebarCounts({
         ordersInProgress: Number(kpis.orders_in_progress || 0),
         ordersReady: Number(kpis.orders_ready || 0),
         debtsCount: Number(kpis.debts_orders_count || 0),
-        lowStockCount: Array.isArray(alerts.low_stock) ? alerts.low_stock.length : 0,
+        lowStockCount: lowStockLen,
+        alertsCount: totalAlerts,
       });
     } catch {}
   };
@@ -329,22 +394,22 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   if (bootError || !tenant || !actor) {
     return (
       <div className="lavapressing-shell h-full w-full flex items-center justify-center p-6">
-        <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 text-center space-y-4 shadow-sm">
+        <div className="bg-white rounded-md border border-slate-300 max-w-md w-full p-6 text-center space-y-4 shadow-sm">
           <img src={LP_ASSETS.logoLight} alt="Lava Pressing" className="h-9 mx-auto" />
           <div className="text-sm font-semibold text-red-700">{bootError || 'Accès indisponible.'}</div>
           <div className="flex justify-center gap-2">
             <button
               type="button"
               onClick={loadBootstrap}
-              className="rounded-xl bg-[#EA580C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors"
+              className="rounded-md border border-[#C2410C] bg-[#EA580C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors cursor-pointer"
             >
               Réessayer
             </button>
             {onBack && (
               <button
                 type="button"
-                onClick={onBack}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                onClick={handleExitToStudyCloud}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer"
               >
                 Retour StudyCloud
               </button>
@@ -355,19 +420,31 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     );
   }
 
+  const canViewNotifications = Boolean(actor.permissions.manage_notifications || actor.permissions.manage_customers);
+  const isZoomReducing =
+    viewerExpandLevel >= 2 || (viewerExpandLevel === 1 && expandDirectionRef.current === 'down');
+  const zoomTooltip =
+    viewerExpandLevel === 0
+      ? 'Agrandir (étape 1/2 : masquer la barre supérieure StudyCloud)'
+      : viewerExpandLevel === 1
+      ? expandDirectionRef.current === 'up'
+        ? 'Plein écran total (étape 2/2 : masquer aussi la barre latérale StudyCloud)'
+        : 'Réduire (réafficher la barre supérieure StudyCloud)'
+      : 'Réduire (réafficher la barre latérale StudyCloud)';
+
   const SidebarContent = (
-    <div className="lp-sidebar flex flex-col h-full bg-[#0F172A] text-slate-200 select-none">
+    <div className="lp-sidebar flex flex-col h-full bg-[#13293D] text-[#E6EEF5] select-none">
       {/* Identité du pressing */}
-      <div className="px-4 h-16 border-b border-slate-800/90 flex items-center justify-between gap-2 shrink-0">
+      <div className="px-3.5 h-14 border-b border-[#21405C] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <img
             src={tenant.logo_url || LP_ASSETS.logoCompact}
             alt={tenant.name}
-            className="w-8 h-8 rounded-xl object-contain bg-white/10 p-1 shrink-0"
+            className="w-8 h-8 rounded-md object-contain bg-white/15 border border-white/15 p-1 shrink-0"
           />
           <div className="min-w-0">
             <div className="text-sm font-bold text-white truncate leading-tight">{tenant.name}</div>
-            <div className="text-[11px] font-medium text-slate-400 truncate mt-0.5">
+            <div className="text-[11px] font-medium text-[#9BB9D3] truncate mt-0.5">
               {ROLE_LABELS[actor.role] || actor.role}
             </div>
           </div>
@@ -375,18 +452,18 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden p-1.5 rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+          className="lg:hidden w-8 h-8 rounded-md border border-[#2C5273] text-[#BDD3E6] hover:bg-[#1C3A54] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
           aria-label="Fermer le menu"
         >
-          <X className="w-5 h-5" />
+          <X className="w-4 h-4" />
         </button>
       </div>
 
       {/* Navigation structurée par pôles métiers */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Navigation Lava Pressing">
-        {navGroups.map((group) => (
-          <div key={group.title} className="space-y-1">
-            <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400 tracking-wide">
+      <nav className="flex-1 overflow-y-auto px-2.5 py-3.5 space-y-4" aria-label="Navigation Lava Pressing">
+        {navGroups.map((group, gIdx) => (
+          <div key={group.title} className={`space-y-1 ${gIdx > 0 ? 'pt-3 border-t border-[#21405C]/80' : ''}`}>
+            <div className="px-2.5 pb-1 text-[11px] font-semibold text-[#8FB1CC] tracking-wide">
               {group.title}
             </div>
             {group.items.map((item) => {
@@ -398,24 +475,24 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => navigate(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap border cursor-pointer ${
                     active
-                      ? 'bg-[#EA580C] text-white shadow-[0_2px_8px_rgba(234,88,12,0.3)]'
-                      : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                      ? 'bg-[#EA580C] text-white border-[#FB923C]/70 shadow-[0_1px_4px_rgba(234,88,12,0.35)]'
+                      : 'border-transparent text-[#D6E3EE] hover:bg-[#1C3A54] hover:border-[#2C5273] hover:text-white'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-slate-400'}`} />
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-[#8FB1CC]'}`} />
                     <span className="truncate">{item.label}</span>
                   </span>
                   {showCount && (
                     <span
-                      className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                      className={`px-1.5 py-0.5 rounded-[3px] text-[10.5px] font-mono tabular-nums shrink-0 leading-none ${
                         active
-                          ? 'text-white font-bold'
+                          ? 'bg-white/20 text-white font-bold'
                           : item.countTone === 'warning'
-                          ? 'text-amber-400 font-semibold'
-                          : 'text-slate-400'
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-400/35 font-semibold'
+                          : 'bg-[#1D3B56] text-[#C5D9EA] border border-[#2C5273]'
                       }`}
                     >
                       {item.count}
@@ -429,13 +506,13 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
       </nav>
 
       {/* Portail client et sortie */}
-      <div className="p-3 border-t border-slate-800/90 space-y-2 shrink-0">
+      <div className="p-2.5 border-t border-[#21405C] space-y-2 shrink-0 bg-[#0F2233]/70">
         <div className="flex items-center gap-1.5">
           <a
             href={publicPortalUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex-1 min-w-0 flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700 transition-colors whitespace-nowrap"
+            className="flex-1 min-w-0 h-8 flex items-center justify-center gap-1.5 rounded-md bg-[#1C3A54] border border-[#2C5273] px-2.5 text-xs font-semibold text-white hover:bg-[#244868] transition-colors whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
             <span className="truncate">Site client</span>
@@ -445,7 +522,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             onClick={handleCopyPortalUrl}
             title="Copier le lien du site client"
             aria-label="Copier le lien du site client"
-            className="p-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors shrink-0"
+            className="w-8 h-8 rounded-md bg-[#1C3A54] border border-[#2C5273] text-[#D6E3EE] hover:bg-[#244868] hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
           >
             {copiedPortal ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
           </button>
@@ -459,7 +536,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
               setLpStaffToken(null);
               onStaffLogout?.();
             }}
-            className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-700/80 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap"
+            className="w-full h-8 flex items-center justify-center gap-2 rounded-md border border-[#2C5273] bg-[#13293D] px-3 text-xs font-medium text-[#D6E3EE] hover:bg-[#1C3A54] hover:text-white transition-colors whitespace-nowrap cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             Déconnexion employé
@@ -468,8 +545,8 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
           onBack && (
             <button
               type="button"
-              onClick={onBack}
-              className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-700/80 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap"
+              onClick={handleExitToStudyCloud}
+              className="w-full h-8 flex items-center justify-center gap-2 rounded-md border border-[#2C5273] bg-[#13293D] px-3 text-xs font-medium text-[#D6E3EE] hover:bg-[#1C3A54] hover:text-white transition-colors whitespace-nowrap cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Retour à StudyCloud
@@ -488,7 +565,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   return (
     <div className="lavapressing-shell h-full w-full flex overflow-hidden">
       {/* Sidebar Desktop */}
-      <aside className="hidden lg:block w-60 shrink-0 h-full border-r border-slate-800">{SidebarContent}</aside>
+      <aside className="hidden lg:block w-60 shrink-0 h-full border-r border-[#21405C]">{SidebarContent}</aside>
 
       {/* Drawer Mobile via Portal (évite tout découpage z-index) */}
       {mobileMenuOpen &&
@@ -507,131 +584,133 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
 
       {/* Zone de travail principale */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Barre supérieure sobre et 100% opaque */}
-        <header className="lp-topbar h-16 shrink-0 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 z-20">
-          <div className="flex items-center gap-3 min-w-0 shrink-0">
+        {/* Barre supérieure professionnelle, carrée, alignée et 100% opaque */}
+        <header className="lp-topbar h-14 shrink-0 bg-white border-b border-slate-300 px-3 sm:px-4 flex items-center justify-between gap-2.5 z-20">
+          {/* Gauche : Menu mobile + Fil d'Ariane + Recherche */}
+          <div className="flex items-center gap-2 flex-1 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors"
+              className="lg:hidden w-8 h-8 rounded-md border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
               aria-label="Ouvrir le menu"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4" />
             </button>
-            <div className="hidden sm:flex items-center gap-1.5 text-sm min-w-0">
-              <span className="text-slate-400 font-medium truncate max-w-[140px]">{activeNavMeta.groupTitle}</span>
-              <span className="text-slate-300" aria-hidden="true">/</span>
-              <span className="font-semibold text-slate-900 whitespace-nowrap">{activeNavMeta.label}</span>
+
+            <div className="hidden xl:flex items-center gap-1.5 text-xs shrink-0 pr-1 border-r border-slate-300 h-6">
+              <span className="text-slate-500 font-medium truncate max-w-[125px]">{activeNavMeta.groupTitle}</span>
+              <span className="text-slate-400" aria-hidden="true">/</span>
+              <span className="font-bold text-slate-900 whitespace-nowrap pr-2">{activeNavMeta.label}</span>
+            </div>
+
+            {/* Recherche globale */}
+            <div ref={searchBoxRef} className="relative flex-1 max-w-xs sm:max-w-sm min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={globalQuery}
+                onFocus={() => {
+                  if (searchResults) setSearchOpen(true);
+                }}
+                onChange={(e) => setGlobalQuery(e.target.value)}
+                placeholder="Rechercher client, commande, produit..."
+                className="w-full h-8 rounded-md border border-slate-300 bg-slate-50 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-500 focus:bg-white focus:border-[#EA580C] focus:ring-2 focus:ring-orange-500/20 focus:outline-none transition-colors"
+              />
+              {globalQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGlobalQuery('');
+                    setSearchResults(null);
+                    setSearchOpen(false);
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  aria-label="Effacer la recherche"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {searchOpen && searchResults && (
+                <div className="absolute left-0 right-0 top-full mt-1.5 rounded-md bg-white border border-slate-300 shadow-[0_16px_40px_-8px_rgba(15,23,42,0.24)] p-2.5 space-y-2.5 z-50 max-h-80 overflow-y-auto text-xs">
+                  {searchResults.customers?.length > 0 && (
+                    <div>
+                      <div className="text-[11px] font-bold text-slate-500 px-2 pb-1">Clients</div>
+                      {searchResults.customers.map((c: any) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setGlobalQuery('');
+                            navigate('customers');
+                          }}
+                          className="w-full text-left py-1.5 px-2 rounded-md border border-transparent hover:border-slate-300 hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="font-semibold text-slate-900 truncate">
+                            {c.first_name} {c.last_name}
+                          </span>
+                          <span className="text-slate-600 font-mono tabular-nums shrink-0">{c.phone}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {searchResults.orders?.length > 0 && (
+                    <div>
+                      <div className="text-[11px] font-bold text-slate-500 px-2 pb-1">Commandes</div>
+                      {searchResults.orders.map((o: any) => (
+                        <button
+                          key={o.id}
+                          type="button"
+                          onClick={() => {
+                            setGlobalQuery('');
+                            navigate('orders');
+                          }}
+                          className="w-full text-left py-1.5 px-2 rounded-md border border-transparent hover:border-slate-300 hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="font-mono font-semibold text-[#EA580C]">{o.order_ref}</span>
+                          <span className="font-medium text-slate-800 tabular-nums">
+                            {formatFCFA(o.total_xof, tenant.currency)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {searchResults.products?.length > 0 && (
+                    <div>
+                      <div className="text-[11px] font-bold text-slate-500 px-2 pb-1">Produits et stock</div>
+                      {searchResults.products.map((prod: any) => (
+                        <button
+                          key={prod.id}
+                          type="button"
+                          onClick={() => {
+                            setGlobalQuery('');
+                            navigate(prod.item_kind === 'boutique' && tenant.settings.enable_boutique ? 'boutique' : 'stock');
+                          }}
+                          className="w-full text-left py-1.5 px-2 rounded-md border border-transparent hover:border-slate-300 hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="font-semibold text-slate-900 truncate">{prod.name}</span>
+                          <span className="text-slate-600 tabular-nums shrink-0">
+                            Stock : {prod.stock_qty} · {formatFCFA(prod.sale_price_xof, tenant.currency)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {!hasSearchItems && (
+                    <div className="text-center text-slate-500 py-3">Aucun résultat pour « {globalQuery.trim()} »</div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Centre : Recherche globale */}
-          <div ref={searchBoxRef} className="relative flex-1 max-w-md min-w-0">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={globalQuery}
-              onFocus={() => {
-                if (searchResults) setSearchOpen(true);
-              }}
-              onChange={(e) => setGlobalQuery(e.target.value)}
-              placeholder="Rechercher un client, une commande ou un produit..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-8 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#EA580C] focus:ring-2 focus:ring-orange-500/15 focus:outline-none transition-colors"
-            />
-            {globalQuery && (
-              <button
-                type="button"
-                onClick={() => {
-                  setGlobalQuery('');
-                  setSearchResults(null);
-                  setSearchOpen(false);
-                }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                aria-label="Effacer la recherche"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {searchOpen && searchResults && (
-              <div className="absolute left-0 right-0 top-full mt-2 rounded-2xl bg-white border border-slate-200 shadow-[0_16px_40px_-8px_rgba(15,23,42,0.22)] p-3 space-y-3 z-50 max-h-80 overflow-y-auto text-xs">
-                {searchResults.customers?.length > 0 && (
-                  <div>
-                    <div className="text-[11px] font-semibold text-slate-400 px-2 pb-1">Clients</div>
-                    {searchResults.customers.map((c: any) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          setGlobalQuery('');
-                          navigate('customers');
-                        }}
-                        className="w-full text-left py-2 px-2.5 rounded-xl hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors"
-                      >
-                        <span className="font-semibold text-slate-900 truncate">
-                          {c.first_name} {c.last_name}
-                        </span>
-                        <span className="text-slate-500 font-mono tabular-nums shrink-0">{c.phone}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {searchResults.orders?.length > 0 && (
-                  <div>
-                    <div className="text-[11px] font-semibold text-slate-400 px-2 pb-1">Commandes</div>
-                    {searchResults.orders.map((o: any) => (
-                      <button
-                        key={o.id}
-                        type="button"
-                        onClick={() => {
-                          setGlobalQuery('');
-                          navigate('orders');
-                        }}
-                        className="w-full text-left py-2 px-2.5 rounded-xl hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors"
-                      >
-                        <span className="font-mono font-semibold text-[#EA580C]">{o.order_ref}</span>
-                        <span className="font-medium text-slate-700 tabular-nums">
-                          {formatFCFA(o.total_xof, tenant.currency)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {searchResults.products?.length > 0 && (
-                  <div>
-                    <div className="text-[11px] font-semibold text-slate-400 px-2 pb-1">Produits et stock</div>
-                    {searchResults.products.map((prod: any) => (
-                      <button
-                        key={prod.id}
-                        type="button"
-                        onClick={() => {
-                          setGlobalQuery('');
-                          navigate(prod.item_kind === 'boutique' && tenant.settings.enable_boutique ? 'boutique' : 'stock');
-                        }}
-                        className="w-full text-left py-2 px-2.5 rounded-xl hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors"
-                      >
-                        <span className="font-semibold text-slate-900 truncate">{prod.name}</span>
-                        <span className="text-slate-500 tabular-nums shrink-0">
-                          Stock : {prod.stock_qty} · {formatFCFA(prod.sale_price_xof, tenant.currency)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {!hasSearchItems && (
-                  <div className="text-center text-slate-500 py-3">Aucun résultat pour « {globalQuery.trim()} »</div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Droite : Période + Scanner + Action principale */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Droite : Outils métier + Contrôles rapides (Cloche, Mode sombre, Zoom 2 niveaux, Retour) */}
+          <div className="flex items-center gap-1.5 shrink-0">
             {(activeTab === 'dashboard' || activeTab === 'reports') && (
               <select
                 value={period}
                 onChange={(e) => setPeriod(e.target.value)}
                 aria-label="Période d’analyse"
-                className="hidden md:block rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 focus:border-[#EA580C] focus:outline-none"
+                className="hidden lg:block h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 focus:border-[#EA580C] focus:outline-none cursor-pointer"
               >
                 <option value="today">Aujourd’hui</option>
                 <option value="7d">7 derniers jours</option>
@@ -640,23 +719,120 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 <option value="12m">12 derniers mois</option>
               </select>
             )}
+
             <button
               type="button"
               onClick={() => setScannerOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-300 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              className="h-8 inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 hover:border-slate-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Scanner un QR Code"
+              aria-label="Scanner un QR Code"
             >
-              <QrCode className="w-4 h-4 text-[#EA580C]" />
-              <span className="hidden md:inline">Scanner</span>
+              <QrCode className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+              <span className="hidden xl:inline">Scanner</span>
             </button>
+
             {actor.permissions.manage_orders && (
               <button
                 type="button"
                 onClick={() => navigate('orders', 'new')}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#EA580C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors shadow-[0_1px_2px_rgba(234,88,12,0.28)] whitespace-nowrap shrink-0"
+                className="h-8 inline-flex items-center justify-center gap-1.5 rounded-md border border-[#C2410C] bg-[#EA580C] px-3 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors shadow-[0_1px_2px_rgba(234,88,12,0.28)] whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Nouveau dépôt</span>
+              </button>
+            )}
+
+            {/* Séparateur vertical */}
+            <div className="hidden sm:block h-5 w-px bg-slate-300 mx-0.5 shrink-0" aria-hidden="true" />
+
+            {/* Accès rapide Notifications (cloche en haut) */}
+            {canViewNotifications && (
+              <button
+                type="button"
+                onClick={() => navigate('notifications')}
+                title="Notifications et alertes pressing"
+                aria-label="Ouvrir les notifications"
+                className={`relative w-8 h-8 rounded-md border inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                  activeTab === 'notifications'
+                    ? 'bg-[#13293D] text-white border-[#13293D]'
+                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
+                }`}
+              >
+                <Bell className="w-3.5 h-3.5" />
+                {sidebarCounts.alertsCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-[3px] bg-red-600 text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums leading-none shadow-xs">
+                    {sidebarCounts.alertsCount > 9 ? '9+' : sidebarCounts.alertsCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Mode Sombre / Clair connecté à StudyCloud */}
+            <button
+              type="button"
+              onClick={toggleDark}
+              title={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
+              aria-label={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
+              className="h-8 inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 hover:border-slate-400 text-xs font-semibold text-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isDark ? (
+                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : (
+                <Moon className="w-3.5 h-3.5 text-slate-700 shrink-0" />
+              )}
+              <span className="hidden lg:inline">{isDark ? 'Clair' : 'Sombre'}</span>
+            </button>
+
+            {/* Bouton Zoom réversible à 2 paliers (masque barre robot bleu puis barre latérale StudyCloud) */}
+            {!standaloneStaffMode && (
+              <button
+                type="button"
+                onClick={handleStepZoom}
+                title={zoomTooltip}
+                aria-label={zoomTooltip}
+                className={`h-8 inline-flex items-center justify-center gap-1.5 px-2 rounded-md border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  viewerExpandLevel >= 2
+                    ? 'bg-[#EA580C] text-white border-[#C2410C] hover:bg-[#C2410C]'
+                    : viewerExpandLevel === 1
+                    ? 'bg-[#13293D] text-white border-[#13293D] hover:bg-[#1C3A54]'
+                    : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100 hover:border-slate-400'
+                }`}
+              >
+                {isZoomReducing ? (
+                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="hidden md:flex items-center gap-1" aria-hidden="true">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-[1px] transition-colors ${
+                      viewerExpandLevel >= 1
+                        ? viewerExpandLevel >= 2
+                          ? 'bg-white'
+                          : 'bg-[#FB923C]'
+                        : 'bg-slate-400'
+                    }`}
+                  />
+                  <span
+                    className={`w-1.5 h-1.5 rounded-[1px] transition-colors ${
+                      viewerExpandLevel >= 2 ? 'bg-white' : viewerExpandLevel === 1 ? 'bg-white/35' : 'bg-slate-400'
+                    }`}
+                  />
+                </span>
+              </button>
+            )}
+
+            {/* Bouton Retour en haut (accès immédiat sans défiler la barre latérale) */}
+            {!standaloneStaffMode && onBack && (
+              <button
+                type="button"
+                onClick={handleExitToStudyCloud}
+                title="Retour à StudyCloud"
+                aria-label="Retour à StudyCloud"
+                className="h-8 inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 hover:border-slate-400 text-xs font-semibold text-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">Retour</span>
               </button>
             )}
           </div>

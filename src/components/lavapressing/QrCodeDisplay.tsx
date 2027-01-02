@@ -73,7 +73,7 @@ export const QrCodeDisplay: React.FC<QrCodeDisplayProps> = ({
   return (
     <div className="inline-flex flex-col items-center gap-2.5">
       <div
-        className="lp-preserve-white rounded-2xl border border-slate-200 bg-white p-3 shadow-xs flex items-center justify-center"
+        className="lp-preserve-white rounded-md border border-slate-300 bg-white p-3 shadow-xs flex items-center justify-center"
         style={{ width: size + 24, height: size + 24 }}
       >
         {dataUrl ? (
@@ -121,7 +121,7 @@ export const QrCodeDisplay: React.FC<QrCodeDisplayProps> = ({
         maxWidth="sm"
       >
         <div className="text-center space-y-4">
-          <div className="lp-preserve-white inline-flex p-4 rounded-2xl border border-slate-200 bg-white">
+          <div className="lp-preserve-white inline-flex p-4 rounded-md border border-slate-300 bg-white">
             <img src={dataUrl} alt={label || 'QR Code'} className="w-60 h-60 object-contain" />
           </div>
           <div className="flex justify-center gap-2">

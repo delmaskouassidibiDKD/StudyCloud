@@ -169,7 +169,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
           <div className={`${LP_CARD} p-5 space-y-5`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-md bg-emerald-50 text-emerald-700 flex items-center justify-center">
                   <Unlock className="w-5 h-5" />
                 </div>
                 <div>
@@ -195,31 +195,31 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
+              <div className="rounded-md bg-slate-50 border border-slate-300 p-3.5">
                 <div className="text-[11px] font-medium text-slate-500">Fond de caisse</div>
                 <div className="text-base font-bold text-slate-900 tabular-nums mt-0.5">
                   {formatFCFA(openSession.opening_float_xof, tenant.currency)}
                 </div>
               </div>
-              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5">
+              <div className="rounded-md bg-emerald-50 border border-emerald-200 p-3.5">
                 <div className="text-[11px] font-medium text-emerald-700">Encaissements espèces</div>
                 <div className="text-base font-bold text-emerald-800 tabular-nums mt-0.5">
                   {formatFCFA(openSession.cash_payments_xof, tenant.currency)}
                 </div>
               </div>
-              <div className="rounded-2xl bg-blue-50 border border-blue-200 p-3.5">
+              <div className="rounded-md bg-blue-50 border border-blue-200 p-3.5">
                 <div className="text-[11px] font-medium text-blue-700">Paiements numériques</div>
                 <div className="text-base font-bold text-blue-800 tabular-nums mt-0.5">
                   {formatFCFA(openSession.digital_payments_xof, tenant.currency)}
                 </div>
               </div>
-              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5">
+              <div className="rounded-md bg-amber-50 border border-amber-200 p-3.5">
                 <div className="text-[11px] font-medium text-amber-800">Mouvements manuels</div>
                 <div className="text-xs font-bold text-amber-900 tabular-nums mt-1.5">
                   +{openSession.cash_in_xof.toLocaleString('fr-FR')} / -{openSession.cash_out_xof.toLocaleString('fr-FR')}
                 </div>
               </div>
-              <div className="rounded-2xl bg-[#0F172A] text-white p-3.5">
+              <div className="rounded-md bg-[#13293D] text-white p-3.5">
                 <div className="text-[11px] text-slate-300">Solde espèces théorique</div>
                 <div className="text-base font-extrabold text-[#FB923C] tabular-nums mt-0.5">
                   {formatFCFA(openSession.theoretical_cash_xof, tenant.currency)}
@@ -243,7 +243,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                 value={openFloat}
                 onChange={(e) => setOpenFloat(Math.max(0, Number(e.target.value)))}
                 placeholder="Fond de caisse"
-                className="w-40 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold tabular-nums focus:border-[#EA580C] focus:outline-none"
+                className="w-40 rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold tabular-nums focus:border-[#EA580C] focus:outline-none"
               />
               <button
                 type="button"
@@ -262,7 +262,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
 
         {/* Historique des clôtures */}
         <div className={`${LP_CARD} overflow-hidden`}>
-          <div className="px-5 py-3.5 border-b border-slate-100 text-sm font-bold text-slate-900">
+          <div className="px-5 py-3.5 border-b border-slate-300 text-sm font-bold text-slate-900">
             Historique des sessions de caisse
           </div>
           {sessions.length === 0 ? (
@@ -271,7 +271,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="bg-slate-50/80 border-b border-slate-200/80 text-slate-500 font-semibold">
+                  <tr className="bg-slate-50/80 border-b border-slate-300 text-slate-500 font-semibold">
                     <th className="py-3 px-4">Caissier & date</th>
                     <th className="py-3 px-4 text-right">Espèces théo.</th>
                     <th className="py-3 px-4 text-right">Espèces comptées</th>
@@ -281,7 +281,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                     <th className="py-3 px-4 text-right">Validation</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-200">
                   {sessions.map((s) => (
                     <tr key={s.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4">
@@ -310,7 +310,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                       </td>
                       <td className="py-3 px-4">
                         <span
-                          className={`rounded-lg px-2.5 py-1 font-semibold ${
+                          className={`rounded-md px-2.5 py-1 font-semibold ${
                             s.status === 'validated'
                               ? 'bg-emerald-50 text-emerald-700'
                               : s.status === 'closed'
@@ -329,7 +329,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                               await lavaPressingApi.validateCashSession(s.id);
                               load();
                             }}
-                            className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+                            className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
                           >
                             Valider
                           </button>
@@ -347,7 +347,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
         {cashMovements.length > 0 && (
           <div className={`${LP_CARD} p-5 space-y-2.5`}>
             <h3 className="text-sm font-bold text-slate-900">Mouvements manuels récents</h3>
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-slate-200">
               {cashMovements.slice(0, 10).map((m: any) => (
                 <div key={m.id} className="flex items-center justify-between text-xs py-2.5">
                   <div className="flex items-center gap-2">
@@ -462,7 +462,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
               }}
               className="space-y-4"
             >
-              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 text-xs space-y-1.5 tabular-nums">
+              <div className="rounded-md bg-slate-50 border border-slate-300 p-4 text-xs space-y-1.5 tabular-nums">
                 <div className="flex justify-between">
                   <span className="text-slate-600">Solde espèces théorique :</span>
                   <strong className="text-slate-900">{formatFCFA(closeModalSess.theoretical_cash_xof, tenant.currency)}</strong>
@@ -518,7 +518,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
         title="Paiements, dettes & remboursements"
         subtitle="Une dette client n’est jamais comptabilisée en recette tant que son encaissement n’est pas confirmé."
         actions={
-          <div className="rounded-2xl bg-red-50 border border-red-200 px-4 py-2 text-right">
+          <div className="rounded-md bg-red-50 border border-red-200 px-4 py-2 text-right">
             <div className="text-[11px] font-semibold text-red-700">Créances clients en cours</div>
             <div className="text-base font-extrabold text-red-700 tabular-nums">
               {formatFCFA(totalReceivables, tenant.currency)}
@@ -553,10 +553,10 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                 key={f.id}
                 type="button"
                 onClick={() => setDebtFilter(f.id)}
-                className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                   debtFilter === f.id
                     ? 'bg-[#EA580C] text-white'
-                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                    : 'bg-white border border-slate-300 text-slate-600 hover:bg-slate-50'
                 }`}
               >
                 {f.label}
@@ -575,7 +575,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
                   <thead>
-                    <tr className="bg-slate-50/80 border-b border-slate-200/80 text-xs font-semibold text-slate-500">
+                    <tr className="bg-slate-50/80 border-b border-slate-300 text-xs font-semibold text-slate-500">
                       <th className="py-3 px-4">Commande</th>
                       <th className="py-3 px-4">Client</th>
                       <th className="py-3 px-4 text-right">Total</th>
@@ -585,7 +585,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                       <th className="py-3 px-4 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-200">
                     {debts.map((d) => (
                       <tr key={d.id} className="hover:bg-slate-50/70">
                         <td className="py-3.5 px-4 font-mono font-bold text-slate-900">{d.order_ref}</td>
@@ -613,7 +613,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                                 setPayModalOrder(d);
                                 setPayAmount(d.balance_xof);
                               }}
-                              className="rounded-xl bg-[#EA580C] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors"
+                              className="rounded-md bg-[#EA580C] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors"
                             >
                               Encaisser
                             </button>
@@ -637,7 +637,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="bg-slate-50/80 border-b border-slate-200/80 text-slate-500 font-semibold">
+                  <tr className="bg-slate-50/80 border-b border-slate-300 text-slate-500 font-semibold">
                     <th className="py-3 px-4">Réf. paiement</th>
                     <th className="py-3 px-4">Origine & commande</th>
                     <th className="py-3 px-4">Client</th>
@@ -647,7 +647,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                     <th className="py-3 px-4 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-200">
                   {payments.map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4 font-mono font-bold text-slate-900">{p.payment_ref}</td>
@@ -682,7 +682,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                               setRefundModal(p);
                               setRefundAmount(p.amount_xof);
                             }}
-                            className="rounded-xl border border-red-200 px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 transition-colors"
+                            className="rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 transition-colors"
                           >
                             Rembourser
                           </button>
@@ -705,7 +705,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="bg-slate-50/80 border-b border-slate-200/80 text-slate-500 font-semibold">
+                  <tr className="bg-slate-50/80 border-b border-slate-300 text-slate-500 font-semibold">
                     <th className="py-3 px-4">Référence</th>
                     <th className="py-3 px-4">Commande</th>
                     <th className="py-3 px-4 text-right">Montant</th>
@@ -713,7 +713,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                     <th className="py-3 px-4">Par & date</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-200">
                   {refunds.map((r: any) => (
                     <tr key={r.id}>
                       <td className="py-3 px-4 font-mono font-bold text-slate-900">{r.refund_ref}</td>
@@ -788,7 +788,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 {saving ? 'Enregistrement...' : 'Confirmer le paiement'}
@@ -839,7 +839,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-xl bg-red-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-red-700 transition-colors disabled:opacity-50"
+                className="rounded-md bg-red-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-red-700 transition-colors disabled:opacity-50"
               >
                 Confirmer le remboursement
               </button>

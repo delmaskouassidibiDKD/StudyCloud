@@ -237,19 +237,19 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Rechercher par nom, téléphone ou code client..."
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#EA580C] focus:outline-none transition-colors"
+            className="w-full rounded-md border border-slate-300 bg-slate-50 pl-10 pr-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#EA580C] focus:outline-none transition-colors"
           />
         </div>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#EA580C] focus:outline-none"
+          className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#EA580C] focus:outline-none"
         >
           <option value="">Tous les statuts</option>
           <option value="active">Actifs</option>
           <option value="inactive">Désactivés</option>
         </select>
-        <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
+        <label className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
           <input
             type="checkbox"
             checked={debtOnly}
@@ -281,7 +281,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200/80 text-xs font-semibold text-slate-500">
+                <tr className="bg-slate-50/80 border-b border-slate-300 text-xs font-semibold text-slate-500">
                   <th className="py-3 px-4">Client</th>
                   <th className="py-3 px-4">Téléphone</th>
                   <th className="py-3 px-4 text-center">Commandes</th>
@@ -291,7 +291,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-slate-200 text-sm">
                 {loading && customers.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-12 text-center text-xs text-slate-500">
@@ -307,7 +307,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                           onClick={() => openFiche(c.id)}
                           className="flex items-center gap-3 text-left group"
                         >
-                          <div className="w-9 h-9 rounded-xl bg-[#0F172A] text-white font-bold text-xs flex items-center justify-center shrink-0">
+                          <div className="w-9 h-9 rounded-md bg-[#13293D] text-white font-bold text-xs flex items-center justify-center shrink-0">
                             {(c.first_name[0] || 'C').toUpperCase()}
                             {(c.last_name?.[0] || '').toUpperCase()}
                           </div>
@@ -337,7 +337,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                       </td>
                       <td className="py-3.5 px-4">
                         <span
-                          className={`inline-flex items-center rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                          className={`inline-flex items-center rounded-md px-2.5 py-1 text-xs font-semibold ${
                             c.account_status === 'active'
                               ? 'bg-emerald-50 text-emerald-700'
                               : 'bg-amber-50 text-amber-700'
@@ -351,7 +351,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => onCreateOrderForCustomer(c)}
-                            className="rounded-xl bg-orange-50 px-3 py-1.5 text-xs font-semibold text-[#EA580C] hover:bg-orange-100 transition-colors"
+                            className="rounded-md bg-orange-50 px-3 py-1.5 text-xs font-semibold text-[#EA580C] hover:bg-orange-100 transition-colors"
                           >
                             + Dépôt
                           </button>
@@ -388,7 +388,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
       >
         <form onSubmit={handleCreate} className="space-y-4">
           {formError && (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700 flex items-center gap-2">
+            <div className="rounded-md border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{formError}</span>
             </div>
@@ -485,7 +485,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
             />
             Le client accepte les notifications (e-mail / WhatsApp) lorsque ses vêtements sont prêts.
           </label>
-          <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200">
+          <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-300">
             <button type="button" onClick={() => setShowCreate(false)} className={LP_BTN_SECONDARY}>
               Annuler
             </button>
@@ -514,7 +514,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
             <p className="text-xs text-slate-600 leading-relaxed">
               En ouvrant ce lien, le client n’a qu’à définir son mot de passe personnel : ses informations sont déjà pré-enregistrées.
             </p>
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs font-mono break-all text-slate-800">
+            <div className="rounded-md bg-slate-50 border border-slate-300 p-3 text-xs font-mono break-all text-slate-800">
               {createdLinkModal.activation_link}
             </div>
             <div className="flex justify-center py-1">
@@ -526,7 +526,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                 fileName={`activation-${createdLinkModal.customer.customer_code}.png`}
               />
             </div>
-            <div className="flex flex-wrap gap-2 justify-end pt-3 border-t border-slate-200">
+            <div className="flex flex-wrap gap-2 justify-end pt-3 border-t border-slate-300">
               <button
                 type="button"
                 onClick={() => copyText(createdLinkModal.activation_link, 'act')}
@@ -540,7 +540,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                   href={createdLinkModal.whatsapp_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
                 >
                   <MessageCircle className="w-4 h-4" />
                   WhatsApp
@@ -578,7 +578,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
         }
       >
         <div className="space-y-4">
-          <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between gap-2">
+          <div className="rounded-md bg-slate-50 border border-slate-300 p-3 flex items-center justify-between gap-2">
             <span className="text-xs font-mono text-[#EA580C] break-all">{publicPortalUrl}</span>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
@@ -636,19 +636,19 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
           selectedDetail && (
             <>
               <div className="grid grid-cols-3 gap-3">
-                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
+                <div className="rounded-md bg-slate-50 border border-slate-300 p-3.5">
                   <div className="text-xs text-slate-500">Commandes</div>
                   <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
                     {selectedDetail.summary.orders_count}
                   </div>
                 </div>
-                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
+                <div className="rounded-md bg-slate-50 border border-slate-300 p-3.5">
                   <div className="text-xs text-slate-500">Total dépensé</div>
                   <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
                     {formatFCFA(selectedDetail.summary.total_spent_xof, tenant.currency)}
                   </div>
                 </div>
-                <div className="rounded-2xl bg-red-50 border border-red-200 p-3.5">
+                <div className="rounded-md bg-red-50 border border-red-200 p-3.5">
                   <div className="text-xs text-red-600">Dettes</div>
                   <div className="text-lg font-bold text-red-700 tabular-nums mt-0.5">
                     {formatFCFA(selectedDetail.summary.debt_xof, tenant.currency)}
@@ -684,7 +684,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                   )}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
                 >
                   <MessageCircle className="w-3.5 h-3.5" />
                   WhatsApp
@@ -708,7 +708,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                 </button>
               </div>
 
-              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row items-center gap-5">
+              <div className="rounded-md border border-slate-300 bg-slate-50/70 p-4 flex flex-col sm:flex-row items-center gap-5">
                 <QrCodeDisplay
                   value={selectedDetail.customer.qr_token || ''}
                   label={selectedDetail.customer.customer_code}
@@ -722,7 +722,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                     Scannez ce code au comptoir pour retrouver immédiatement les commandes de ce client.
                   </p>
                   {confirmRegenQrId === selectedDetail.customer.id ? (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2">
+                    <div className="rounded-md border border-amber-200 bg-amber-50 p-3 space-y-2">
                       <div className="text-xs font-semibold text-amber-900">
                         Révoquer l’ancien QR Code et en générer un nouveau ?
                       </div>
@@ -730,7 +730,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => handleRegenQr(selectedDetail.customer.id)}
-                          className="rounded-xl bg-[#EA580C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#C2410C]"
+                          className="rounded-md bg-[#EA580C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#C2410C]"
                         >
                           Confirmer
                         </button>
@@ -767,7 +767,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                     {selectedDetail.orders.map((o: any) => (
                       <div
                         key={o.id}
-                        className="rounded-xl border border-slate-200 p-3.5 flex items-center justify-between text-xs"
+                        className="rounded-md border border-slate-300 p-3.5 flex items-center justify-between text-xs"
                       >
                         <div>
                           <div className="font-bold font-mono text-slate-900">{o.order_ref}</div>

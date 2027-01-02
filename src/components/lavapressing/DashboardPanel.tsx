@@ -88,11 +88,11 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
 
   if (loading && !data) {
     return (
-      <div className="space-y-6 animate-pulse">
-        <div className="h-16 rounded-2xl bg-slate-200/70" />
+      <div className="space-y-5 animate-pulse">
+        <div className="h-14 rounded-md bg-slate-200 border border-slate-300" />
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="h-32 rounded-2xl bg-slate-200/70" />
+            <div key={i} className="h-32 rounded-md bg-slate-200 border border-slate-300" />
           ))}
         </div>
       </div>
@@ -101,7 +101,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
 
   if (error) {
     return (
-      <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center space-y-3">
+      <div className="rounded-md border border-red-300 bg-red-50 p-6 text-center space-y-3">
         <AlertTriangle className="w-8 h-8 text-red-600 mx-auto" />
         <p className="text-sm font-medium text-red-800">{error}</p>
         <button type="button" onClick={load} className={LP_BTN_DARK}>
@@ -221,7 +221,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
             <button
               type="button"
               onClick={load}
-              className="p-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
+              className="w-9 h-9 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:border-slate-400 flex items-center justify-center transition-colors cursor-pointer"
               title="Actualiser les données"
               aria-label="Actualiser les données"
             >
@@ -240,16 +240,16 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
               key={card.title}
               type="button"
               onClick={() => onNavigate(card.tab)}
-              className={`group text-left ${LP_CARD} p-5 hover:border-slate-300 hover:shadow-sm transition-all`}
+              className={`group text-left ${LP_CARD} p-4 sm:p-5 hover:border-[#EA580C] hover:shadow-sm transition-all cursor-pointer`}
             >
               <div className="flex items-start justify-between gap-3">
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${card.accent}`}>
+                <div className={`w-9 h-9 rounded-md border border-slate-200 flex items-center justify-center ${card.accent}`}>
                   <Icon className="w-4 h-4" />
                 </div>
-                <ArrowUpRight className="w-4 h-4 text-slate-300 group-hover:text-[#EA580C] transition-colors" />
+                <ArrowUpRight className="w-4 h-4 text-slate-400 group-hover:text-[#EA580C] transition-colors" />
               </div>
-              <div className="mt-4">
-                <p className="text-xs font-medium text-slate-500">{card.title}</p>
+              <div className="mt-3.5">
+                <p className="text-xs font-semibold text-slate-600">{card.title}</p>
                 <p className="mt-1 text-2xl font-bold text-slate-900 tracking-tight tabular-nums">{card.value}</p>
                 <p className="mt-1 text-xs text-slate-500">{card.sub}</p>
               </div>
@@ -268,7 +268,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
                 key={btn.label}
                 type="button"
                 onClick={() => onNavigate(btn.tab, btn.action)}
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-200/90 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-[#EA580C] hover:text-[#EA580C] transition-colors whitespace-nowrap shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                className="h-9 inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:border-[#EA580C] hover:text-[#EA580C] hover:bg-orange-50/40 transition-colors whitespace-nowrap shadow-[0_1px_2px_rgba(15,23,42,0.04)] cursor-pointer"
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{btn.label}</span>
@@ -279,30 +279,30 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
       )}
 
       {/* Graphiques : Encaissements + Répartition des commandes */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className={`lg:col-span-2 ${LP_CARD} p-5`}>
-          <div className="flex items-start justify-between gap-3 mb-5">
+          <div className="flex items-start justify-between gap-3 mb-5 pb-3 border-b border-slate-200">
             <div>
               <h2 className="text-sm sm:text-base font-bold text-slate-900">Recettes encaissées (Pressing & Boutique)</h2>
-              <p className="text-xs text-slate-500 mt-0.5">Paiements réellement encaissés, hors créances clients</p>
+              <p className="text-xs text-slate-600 mt-0.5">Paiements réellement encaissés, hors créances clients</p>
             </div>
-            <div className="hidden sm:flex items-center gap-4 text-xs text-slate-500 shrink-0">
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#EA580C] inline-block" />
+            <div className="hidden sm:flex items-center gap-4 text-xs text-slate-600 shrink-0">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <span className="w-2.5 h-2.5 rounded-[2px] bg-[#EA580C] inline-block" />
                 Pressing
               </span>
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#0EA5E9] inline-block" />
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <span className="w-2.5 h-2.5 rounded-[2px] bg-[#0EA5E9] inline-block" />
                 Boutique
               </span>
             </div>
           </div>
 
           {revenueSeries.length === 0 ? (
-            <div className="h-64 flex flex-col items-center justify-center text-center text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200 p-4">
-              <TrendingUp className="w-7 h-7 mb-2 text-slate-300" />
-              <p className="text-sm font-semibold text-slate-600">Aucun encaissement sur cette période</p>
-              <p className="text-xs text-slate-400 mt-1">
+            <div className="h-64 flex flex-col items-center justify-center text-center text-slate-500 bg-slate-50 rounded-md border border-dashed border-slate-300 p-4">
+              <TrendingUp className="w-7 h-7 mb-2 text-slate-400" />
+              <p className="text-sm font-semibold text-slate-700">Aucun encaissement sur cette période</p>
+              <p className="text-xs text-slate-500 mt-1">
                 Enregistrez un dépôt ou une vente boutique pour alimenter ce graphique.
               </p>
             </div>
@@ -368,12 +368,14 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
 
         {/* Donut des statuts avec compteur central */}
         <div className={`${LP_CARD} p-5 flex flex-col`}>
-          <h2 className="text-sm sm:text-base font-bold text-slate-900">Répartition des commandes</h2>
-          <p className="text-xs text-slate-500 mt-0.5 mb-3">Par étape de traitement</p>
+          <div className="pb-3 mb-3 border-b border-slate-200">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">Répartition des commandes</h2>
+            <p className="text-xs text-slate-600 mt-0.5">Par étape de traitement</p>
+          </div>
           {statusBreakdown.length === 0 ? (
-            <div className="flex-1 min-h-[210px] flex flex-col items-center justify-center text-center text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200 p-4">
-              <Package className="w-7 h-7 mb-2 text-slate-300" />
-              <p className="text-xs text-slate-500">Aucune commande enregistrée</p>
+            <div className="flex-1 min-h-[210px] flex flex-col items-center justify-center text-center text-slate-500 bg-slate-50 rounded-md border border-dashed border-slate-300 p-4">
+              <Package className="w-7 h-7 mb-2 text-slate-400" />
+              <p className="text-xs text-slate-600">Aucune commande enregistrée</p>
             </div>
           ) : (
             <>
@@ -389,7 +391,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
                       innerRadius={54}
                       outerRadius={78}
                       paddingAngle={3}
-                      cornerRadius={6}
+                      cornerRadius={3}
                       stroke="none"
                     >
                       {statusBreakdown.map((_: any, i: number) => (
@@ -403,15 +405,15 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
                   <span className="text-2xl font-extrabold text-slate-900 tabular-nums leading-none">
                     {totalStatusCount}
                   </span>
-                  <span className="text-[11px] font-medium text-slate-400 mt-1">Commandes</span>
+                  <span className="text-[11px] font-medium text-slate-500 mt-1">Commandes</span>
                 </div>
               </div>
-              <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+              <div className="mt-3 pt-3 border-t border-slate-200 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
                 {statusBreakdown.map((s: any, i: number) => (
                   <div key={s.name} className="flex items-center justify-between gap-2 min-w-0">
-                    <span className="flex items-center gap-1.5 text-slate-600 truncate">
+                    <span className="flex items-center gap-1.5 text-slate-700 truncate">
                       <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        className="w-2.5 h-2.5 rounded-[2px] shrink-0"
                         style={{ backgroundColor: PIE_COLORS[i % PIE_COLORS.length] }}
                       />
                       <span className="truncate">{s.name}</span>
@@ -426,34 +428,34 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
       </div>
 
       {/* Suivi opérationnel : Alertes + Commandes récentes + Journal */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className={`${LP_CARD} p-5 space-y-3`}>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between pb-2.5 border-b border-slate-200">
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Bell className="w-4 h-4 text-[#EA580C]" />
               Alertes importantes
             </h2>
-            <span className="text-xs font-mono font-semibold text-slate-500 tabular-nums">
+            <span className="text-xs font-mono font-semibold text-slate-600 tabular-nums">
               {totalAlertsCount} alerte{totalAlertsCount > 1 ? 's' : ''}
             </span>
           </div>
 
           {totalAlertsCount === 0 ? (
-            <div className="rounded-xl bg-emerald-50 border border-emerald-200/80 p-3.5 text-xs text-emerald-800 flex items-center gap-2.5">
+            <div className="rounded-md bg-emerald-50 border border-emerald-300 p-3 text-xs text-emerald-900 flex items-center gap-2.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>Aucune alerte critique. Commandes et stocks sont à jour.</span>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+            <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
               {(alerts.delayed_orders || []).map((o: any) => (
                 <button
                   key={o.id}
                   type="button"
                   onClick={() => onNavigate('orders')}
-                  className="w-full text-left py-2.5 hover:bg-slate-50 px-2 rounded-xl transition-colors"
+                  className="w-full text-left py-2.5 hover:bg-slate-50 px-2 rounded-md transition-colors cursor-pointer"
                 >
                   <div className="text-xs font-semibold text-red-700">Retard · {o.order_ref}</div>
-                  <div className="text-xs text-slate-500 mt-0.5">
+                  <div className="text-xs text-slate-600 mt-0.5">
                     {o.first_name} {o.last_name} · Prévu le {formatDateFr(o.expected_ready_at)}
                   </div>
                 </button>
@@ -463,10 +465,10 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
                   key={p.id}
                   type="button"
                   onClick={() => onNavigate('stock')}
-                  className="w-full text-left py-2.5 hover:bg-slate-50 px-2 rounded-xl transition-colors"
+                  className="w-full text-left py-2.5 hover:bg-slate-50 px-2 rounded-md transition-colors cursor-pointer"
                 >
                   <div className="text-xs font-semibold text-amber-800">Stock faible · {p.name}</div>
-                  <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  <div className="text-xs text-slate-600 mt-0.5 tabular-nums">
                     Reste {p.stock_qty} (seuil : {p.alert_threshold})
                   </div>
                 </button>
@@ -476,10 +478,10 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
                   key={o.id}
                   type="button"
                   onClick={() => onNavigate('pickups')}
-                  className="w-full text-left py-2.5 hover:bg-slate-50 px-2 rounded-xl transition-colors"
+                  className="w-full text-left py-2.5 hover:bg-slate-50 px-2 rounded-md transition-colors cursor-pointer"
                 >
                   <div className="text-xs font-semibold text-blue-700">Prêt non retiré · {o.order_ref}</div>
-                  <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  <div className="text-xs text-slate-600 mt-0.5 tabular-nums">
                     {o.first_name} {o.last_name} · Reste {formatFCFA(o.balance_xof, tenant.currency)}
                   </div>
                 </button>
@@ -489,12 +491,12 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
         </div>
 
         <div className={`${LP_CARD} p-5 space-y-3`}>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between pb-2.5 border-b border-slate-200">
             <h2 className="text-sm font-bold text-slate-900">Commandes récentes</h2>
             <button
               type="button"
               onClick={() => onNavigate('orders')}
-              className="text-xs font-semibold text-[#EA580C] hover:underline"
+              className="text-xs font-semibold text-[#EA580C] hover:underline cursor-pointer"
             >
               Tout voir
             </button>
@@ -502,7 +504,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
           {recentOrders.length === 0 ? (
             <p className="text-xs text-slate-500 py-8 text-center">Aucune commande pour le moment.</p>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+            <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
               {recentOrders.map((o: any) => {
                 const st = ORDER_STATUS_META[o.status] || ORDER_STATUS_META.received;
                 const pst = PAYMENT_STATUS_META[o.payment_status] || PAYMENT_STATUS_META.unpaid;
@@ -511,11 +513,11 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
                     key={o.id}
                     type="button"
                     onClick={() => onNavigate('orders')}
-                    className="w-full text-left py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 px-2 rounded-xl transition-colors"
+                    className="w-full text-left py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 px-2 rounded-md transition-colors cursor-pointer"
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-mono font-bold text-slate-900 truncate">{o.order_ref}</div>
-                      <div className="text-xs text-slate-500 truncate mt-0.5">
+                      <div className="text-xs text-slate-600 truncate mt-0.5">
                         {o.customer_first_name} {o.customer_last_name} · {o.items_count} pcs
                       </div>
                     </div>
@@ -525,7 +527,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
                       </div>
                       <div className="text-[11px] font-medium mt-0.5 flex items-center justify-end gap-1.5">
                         <span style={{ color: st.text }}>{st.shortLabel}</span>
-                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="text-slate-400" aria-hidden="true">·</span>
                         <span style={{ color: pst.text }}>{pst.label}</span>
                       </div>
                     </div>
@@ -537,13 +539,15 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
         </div>
 
         <div className={`${LP_CARD} p-5 space-y-3`}>
-          <h2 className="text-sm font-bold text-slate-900">Activité récente</h2>
+          <div className="pb-2.5 border-b border-slate-200">
+            <h2 className="text-sm font-bold text-slate-900">Activité récente</h2>
+          </div>
           {recentActivity.length === 0 ? (
             <p className="text-xs text-slate-500 py-8 text-center">
               Le journal d’activité se remplira dès vos premières opérations.
             </p>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+            <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
               {recentActivity.map((log: any) => (
                 <div key={log.id} className="py-2.5">
                   <div className="text-xs font-medium text-slate-800">{log.summary}</div>

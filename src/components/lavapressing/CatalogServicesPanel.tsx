@@ -202,7 +202,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             <button
               type="button"
               onClick={load}
-              className="p-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
+              className="p-2.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
               title="Actualiser"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -226,7 +226,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
 
       {subTab === 'garments' && (
         <div className={`${LP_CARD} overflow-hidden`}>
-          <div className="p-4 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center gap-3 bg-slate-50/60">
+          <div className="p-4 border-b border-slate-300 flex flex-col sm:flex-row sm:items-center gap-3 bg-slate-50/60">
             <div className="relative flex-1 min-w-[200px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -254,14 +254,14 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200/80 text-xs font-semibold text-slate-500">
+                <tr className="bg-slate-50/80 border-b border-slate-300 text-xs font-semibold text-slate-500">
                   <th className="py-3 px-5">Article</th>
                   <th className="py-3 px-5">Catégorie</th>
                   <th className="py-3 px-5 text-right">Prix par défaut</th>
                   <th className="py-3 px-5 text-right">Statut</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-slate-200 text-sm">
                 {filteredGarments.length === 0 ? (
                   <tr>
                     <td colSpan={4}>
@@ -295,7 +295,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                               await lavaPressingApi.updateGarment(g.id, { is_active: g.is_active ? 0 : 1 });
                               load();
                             }}
-                            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
                               g.is_active
                                 ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                                 : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
@@ -345,7 +345,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                   </p>
                   {s.conditions_text && <p className="text-[11px] text-slate-400 mt-1.5">{s.conditions_text}</p>}
                 </div>
-                <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-slate-500">
+                <div className="flex items-center justify-between pt-3 border-t border-slate-300 text-xs text-slate-500">
                   <span className="tabular-nums font-medium">Délai : {s.duration_hours}h</span>
                   <button
                     type="button"
@@ -353,7 +353,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                       await lavaPressingApi.updateService(s.id, { is_active: s.is_active ? 0 : 1 });
                       load();
                     }}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
                       s.is_active
                         ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                         : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
@@ -370,7 +370,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
 
       {subTab === 'matrix' && (
         <div className={`${LP_CARD} overflow-hidden`}>
-          <div className="px-5 py-4 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
+          <div className="px-5 py-4 border-b border-slate-300 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
             <p className="text-xs text-slate-600">
               Tarifs personnalisés par combinaison vêtement × service ({tenant.currency}). Laissez vide pour appliquer le prix par défaut du vêtement.
             </p>
@@ -383,7 +383,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200/80">
+                <tr className="bg-slate-50 border-b border-slate-300">
                   <th className="py-3 px-4 font-semibold text-slate-700 sticky left-0 bg-slate-50 z-10 min-w-[180px]">
                     Vêtement
                   </th>
@@ -394,10 +394,10 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-200">
                 {garments.map((g) => (
                   <tr key={g.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3 px-4 font-semibold text-slate-900 sticky left-0 bg-white z-10 border-r border-slate-100">
+                    <td className="py-3 px-4 font-semibold text-slate-900 sticky left-0 bg-white z-10 border-r border-slate-300">
                       <div>{g.name}</div>
                       <div className="text-[11px] font-normal text-slate-400 tabular-nums mt-0.5">
                         Défaut : {formatFCFA(g.default_price_xof, tenant.currency)}
@@ -416,13 +416,13 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
                               placeholder={String(g.default_price_xof)}
                               value={curVal}
                               onChange={(e) => setDraftMatrix((prev) => ({ ...prev, [key]: e.target.value }))}
-                              className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 tabular-nums focus:border-[#EA580C] focus:ring-2 focus:ring-orange-500/15 focus:outline-none"
+                              className="w-24 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 tabular-nums focus:border-[#EA580C] focus:ring-2 focus:ring-orange-500/15 focus:outline-none"
                             />
                             <button
                               type="button"
                               disabled={savingCell === key}
                               onClick={() => handleSaveMatrixCell(g.id, s.id)}
-                              className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-[#EA580C] hover:border-[#EA580C] hover:text-white transition-colors disabled:opacity-50"
+                              className="p-1.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-[#EA580C] hover:border-[#EA580C] hover:text-white transition-colors disabled:opacity-50"
                               title="Enregistrer ce tarif"
                             >
                               <Save className="w-3.5 h-3.5" />
@@ -520,14 +520,14 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               Ajouter
             </button>
           </form>
-          <div className="border-t border-slate-100 pt-3">
+          <div className="border-t border-slate-300 pt-3">
             <div className="text-xs font-semibold text-slate-500 mb-2">
               Catégories existantes ({categories.length})
             </div>
             {categories.length === 0 ? (
               <p className="text-xs text-slate-400">Aucune catégorie pour le moment.</p>
             ) : (
-              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 overflow-hidden">
+              <div className="divide-y divide-slate-200 rounded-md border border-slate-300 overflow-hidden">
                 {categories.map((c) => {
                   const count = garments.filter((g) => g.category_id === c.id).length;
                   return (

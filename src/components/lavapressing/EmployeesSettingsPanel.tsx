@@ -201,7 +201,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
           ].map((item) => (
             <div key={item.step} className={`${LP_CARD} p-5 space-y-2.5`}>
               <div className="flex items-center gap-2.5">
-                <span className="w-7 h-7 rounded-lg bg-orange-50 text-[#EA580C] font-mono text-xs font-bold flex items-center justify-center shrink-0">
+                <span className="w-7 h-7 rounded-md bg-orange-50 text-[#EA580C] font-mono text-xs font-bold flex items-center justify-center shrink-0">
                   {item.step}
                 </span>
                 <h2 className="text-sm font-bold text-slate-900">{item.title}</h2>
@@ -211,7 +211,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
           ))}
         </div>
 
-        <div className="rounded-2xl bg-[#0F172A] text-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="rounded-md bg-[#13293D] text-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="text-sm font-bold flex items-center gap-2">
               <HelpCircle className="w-4 h-4 text-[#FB923C]" />
@@ -264,7 +264,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="bg-slate-50/80 border-b border-slate-200/80 text-slate-500 font-semibold">
+                  <tr className="bg-slate-50/80 border-b border-slate-300 text-slate-500 font-semibold">
                     <th className="py-3 px-5">Employé</th>
                     <th className="py-3 px-5">Rôle</th>
                     <th className="py-3 px-5">Identifiant</th>
@@ -272,7 +272,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                     <th className="py-3 px-5 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-200">
                   {employees.length === 0 ? (
                     <tr>
                       <td colSpan={5}>
@@ -342,7 +342,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                 description="Les opérations critiques (encaissements, statuts, créations) sont tracées automatiquement."
               />
             ) : (
-              <div className="divide-y divide-slate-100 max-h-[560px] overflow-y-auto">
+              <div className="divide-y divide-slate-200 max-h-[560px] overflow-y-auto">
                 {logs.map((l: any) => (
                   <div key={l.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs hover:bg-slate-50/60 transition-colors">
                     <span className="font-semibold text-slate-800">{l.summary}</span>
@@ -485,7 +485,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
 
   const renderLivePreviewCard = () => (
     <div className={`${LP_CARD} overflow-hidden`}>
-      <div className="bg-slate-50 border-b border-slate-200/80 px-4 py-3 flex items-center justify-between gap-2">
+      <div className="bg-slate-50 border-b border-slate-300 px-4 py-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
           <Eye className="w-4 h-4 text-[#EA580C]" />
           <span>Aperçu du portail client</span>
@@ -498,7 +498,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
               setCopied(true);
               window.setTimeout(() => setCopied(false), 1800);
             }}
-            className="inline-flex items-center gap-1 rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1 rounded-md bg-white border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
           >
             {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
             {copied ? 'Copié' : 'Copier'}
@@ -507,7 +507,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
             href={publicPortalUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 rounded-lg bg-[#0F172A] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+            className="inline-flex items-center gap-1 rounded-md bg-[#13293D] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
           >
             <ExternalLink className="w-3 h-3" />
             Ouvrir
@@ -516,7 +516,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
       </div>
 
       <div className="p-4" style={{ backgroundColor: cfg.client_bg_color }}>
-        <div className="rounded-2xl overflow-hidden border border-slate-200/80 shadow-sm bg-white">
+        <div className="rounded-md overflow-hidden border border-slate-300 shadow-sm bg-white">
           <div className="relative p-5 text-white" style={{ backgroundColor: cfg.secondary_color }}>
             <img
               src={cfg.cover_url || LP_ASSETS.dashboardHero}
@@ -528,7 +528,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                 <img
                   src={cfg.logo_url || LP_ASSETS.logoCompact}
                   alt={cfg.name}
-                  className="w-9 h-9 rounded-lg object-contain bg-white/10 p-1"
+                  className="w-9 h-9 rounded-md object-contain bg-white/10 p-1"
                 />
                 <div className="min-w-0">
                   <div className="text-base font-extrabold leading-tight truncate">{cfg.name || 'Mon Pressing'}</div>
@@ -540,12 +540,12 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
               <p className="text-xs text-white/85 line-clamp-2">{cfg.description}</p>
               <div className="flex flex-wrap gap-2 pt-1">
                 <span
-                  className="rounded-lg px-3 py-1.5 text-xs font-bold text-white"
+                  className="rounded-md px-3 py-1.5 text-xs font-bold text-white"
                   style={{ backgroundColor: cfg.primary_color }}
                 >
                   Créer mon compte client
                 </span>
-                <span className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold text-white">
+                <span className="rounded-md bg-white/15 px-3 py-1.5 text-xs font-semibold text-white">
                   Se connecter
                 </span>
               </div>
@@ -556,7 +556,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
             <div>Horaires : {cfg.opening_hours || '—'}</div>
             <div>Adresse : {cfg.address || 'À renseigner'}</div>
             <div>Téléphone : {cfg.phone || 'À renseigner'}</div>
-            <div className="pt-2 mt-2 border-t border-slate-100 text-[11px] font-mono text-slate-400 truncate">
+            <div className="pt-2 mt-2 border-t border-slate-300 text-[11px] font-mono text-slate-400 truncate">
               {previewUrl}
             </div>
           </div>
@@ -627,8 +627,8 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
             </div>
             <div>
               <label className={LP_LABEL}>Lien public personnalisé (slug)</label>
-              <div className="flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden focus-within:border-[#EA580C] focus-within:ring-2 focus-within:ring-orange-500/15">
-                <span className="bg-slate-50 px-3 py-2.5 text-xs text-slate-500 border-r border-slate-200 shrink-0">
+              <div className="flex items-center rounded-md border border-slate-300 bg-white overflow-hidden focus-within:border-[#EA580C] focus-within:ring-2 focus-within:ring-orange-500/15">
+                <span className="bg-slate-50 px-3 py-2.5 text-xs text-slate-500 border-r border-slate-300 shrink-0">
                   /pressing/
                 </span>
                 <input
@@ -713,14 +713,14 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                 { key: 'accent_color', label: 'Accent' },
                 { key: 'client_bg_color', label: 'Fond espace client' },
               ].map((c) => (
-                <div key={c.key} className="rounded-xl border border-slate-200/80 p-3 space-y-2 bg-slate-50/40">
+                <div key={c.key} className="rounded-md border border-slate-300 p-3 space-y-2 bg-slate-50/40">
                   <label className="block text-xs font-semibold text-slate-700">{c.label}</label>
                   <div className="flex items-center gap-2.5">
                     <input
                       type="color"
                       value={(cfg as any)[c.key]}
                       onChange={(e) => setCfg({ ...cfg, [c.key]: e.target.value })}
-                      className="w-8 h-8 rounded-lg cursor-pointer border border-slate-200 bg-white"
+                      className="w-8 h-8 rounded-md cursor-pointer border border-slate-300 bg-white"
                     />
                     <span className="text-xs font-mono text-slate-600">{(cfg as any)[c.key]}</span>
                   </div>
@@ -728,10 +728,10 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
               ))}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-300">
               <div>
                 <label className={LP_LABEL}>Logo personnalisé</label>
-                <label className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 py-3 px-3 text-xs font-semibold text-slate-700 cursor-pointer hover:border-[#EA580C] transition-colors">
+                <label className="flex items-center justify-center gap-2 rounded-md border border-dashed border-slate-300 bg-slate-50 py-3 px-3 text-xs font-semibold text-slate-700 cursor-pointer hover:border-[#EA580C] transition-colors">
                   <Upload className="w-4 h-4 text-[#EA580C] shrink-0" />
                   <span className="truncate">{uploading === 'logo' ? 'Téléversement...' : 'Importer mon logo'}</span>
                   <input
@@ -803,7 +803,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
               className={LP_INPUT}
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-300">
             {[
               { k: 'allow_partial_payments', l: 'Autoriser les paiements partiels' },
               { k: 'allow_deferred_payments', l: 'Autoriser le paiement ultérieur (au retrait)' },
@@ -814,7 +814,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
             ].map((opt) => (
               <label
                 key={opt.k}
-                className="flex items-center gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/40 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:bg-slate-50 transition-colors"
+                className="flex items-center gap-2.5 rounded-md border border-slate-300 bg-slate-50/40 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:bg-slate-50 transition-colors"
               >
                 <input
                   type="checkbox"

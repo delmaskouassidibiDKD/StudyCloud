@@ -315,13 +315,13 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Rechercher par référence, client ou téléphone..."
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#EA580C] focus:outline-none transition-colors"
+            className="w-full rounded-md border border-slate-300 bg-slate-50 pl-10 pr-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#EA580C] focus:outline-none transition-colors"
           />
         </div>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#EA580C] focus:outline-none"
+          className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#EA580C] focus:outline-none"
         >
           <option value="">Tous les statuts</option>
           {Object.entries(ORDER_STATUS_META).map(([k, v]) => (
@@ -333,14 +333,14 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
         <select
           value={payFilter}
           onChange={(e) => setPayFilter(e.target.value)}
-          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#EA580C] focus:outline-none"
+          className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#EA580C] focus:outline-none"
         >
           <option value="">Tous paiements</option>
           <option value="paid">Payé</option>
           <option value="partial">Partiel</option>
           <option value="unpaid">Impayé</option>
         </select>
-        <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
+        <label className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
           <input
             type="checkbox"
             checked={delayedOnly}
@@ -369,7 +369,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200/80 text-xs font-semibold text-slate-500">
+                <tr className="bg-slate-50/80 border-b border-slate-300 text-xs font-semibold text-slate-500">
                   <th className="py-3 px-4">Référence</th>
                   <th className="py-3 px-4">Client</th>
                   <th className="py-3 px-4 text-center">Pièces</th>
@@ -379,7 +379,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                   <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-slate-200 text-sm">
                 {loading && orders.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-12 text-center text-xs text-slate-500">
@@ -421,7 +421,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                         </td>
                         <td className="py-3.5 px-4">
                           <span
-                            className="inline-flex items-center rounded-lg px-2.5 py-1 text-xs font-semibold"
+                            className="inline-flex items-center rounded-md px-2.5 py-1 text-xs font-semibold"
                             style={{ backgroundColor: st.bg, color: st.text }}
                           >
                             {st.label}
@@ -469,7 +469,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
       >
         <form onSubmit={handleSubmitOrder} className="space-y-6">
           {formError && (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700 flex items-center gap-2">
+            <div className="rounded-md border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{formError}</span>
             </div>
@@ -532,21 +532,21 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
               <button
                 type="button"
                 onClick={addLine}
-                className="w-full rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/70 py-8 text-sm font-medium text-slate-500 hover:border-[#EA580C] hover:text-[#EA580C] transition-colors"
+                className="w-full rounded-md border-2 border-dashed border-slate-300 bg-slate-50/70 py-8 text-sm font-medium text-slate-500 hover:border-[#EA580C] hover:text-[#EA580C] transition-colors"
               >
                 Cliquez ici pour ajouter le premier vêtement du client
               </button>
             ) : (
               <div className="space-y-3">
                 {lines.map((l, idx) => (
-                  <div key={idx} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                  <div key={idx} className="rounded-md border border-slate-300 bg-slate-50/70 p-4 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                       <div className="sm:col-span-4">
                         <label className="block text-[11px] font-semibold text-slate-500 mb-1">Vêtement</label>
                         <select
                           value={l.garment_id}
                           onChange={(e) => updateLine(idx, { garment_id: e.target.value })}
-                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
                         >
                           {garments.map((g) => (
                             <option key={g.id} value={g.id}>
@@ -560,7 +560,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                         <select
                           value={l.service_id}
                           onChange={(e) => updateLine(idx, { service_id: e.target.value })}
-                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
                         >
                           {services.map((s) => (
                             <option key={s.id} value={s.id}>
@@ -577,7 +577,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                           max={200}
                           value={l.quantity}
                           onChange={(e) => updateLine(idx, { quantity: Math.max(1, Number(e.target.value)) })}
-                          className="w-full rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs text-center font-semibold text-slate-900 tabular-nums focus:border-[#EA580C] focus:outline-none"
+                          className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-xs text-center font-semibold text-slate-900 tabular-nums focus:border-[#EA580C] focus:outline-none"
                         />
                       </div>
                       <div className="sm:col-span-2 text-right">
@@ -590,7 +590,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                          className="p-2 rounded-xl text-red-500 hover:bg-red-50 transition-colors"
+                          className="p-2 rounded-md text-red-500 hover:bg-red-50 transition-colors"
                           aria-label="Supprimer cette ligne"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -603,21 +603,21 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                         value={l.color}
                         onChange={(e) => updateLine(idx, { color: e.target.value })}
                         placeholder="Couleur (ex : Blanc, Bleu marine)"
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
                       />
                       <input
                         type="text"
                         value={l.stains}
                         onChange={(e) => updateLine(idx, { stains: e.target.value })}
                         placeholder="Taches signalées (facultatif)"
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
                       />
                       <input
                         type="text"
                         value={l.defects}
                         onChange={(e) => updateLine(idx, { defects: e.target.value })}
                         placeholder="Défauts constatés (bouton, accro...)"
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
                       />
                     </div>
                   </div>
@@ -627,7 +627,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
           </div>
 
           {/* Étape 3 : Frais, Remise, Mode & Paiement */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-3 border-t border-slate-200">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-3 border-t border-slate-300">
             <div className="space-y-3.5">
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -664,10 +664,10 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                       key={m.id}
                       type="button"
                       onClick={() => setFulfillmentMode(m.id as any)}
-                      className={`rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                      className={`rounded-md border px-3 py-2 text-xs font-semibold transition-colors ${
                         fulfillmentMode === m.id
                           ? 'border-[#EA580C] bg-orange-50 text-[#EA580C]'
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
                       }`}
                     >
                       {m.label}
@@ -688,12 +688,12 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
             </div>
 
             {/* Bloc récapitulatif financier */}
-            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3.5">
+            <div className="rounded-md bg-slate-50 border border-slate-300 p-4 space-y-3.5">
               <div className="flex justify-between text-xs text-slate-600 tabular-nums">
                 <span>Sous-total articles</span>
                 <span className="font-semibold">{formatFCFA(subtotalXof, tenant.currency)}</span>
               </div>
-              <div className="flex justify-between text-base font-extrabold text-slate-900 border-t border-slate-200 pt-2.5 tabular-nums">
+              <div className="flex justify-between text-base font-extrabold text-slate-900 border-t border-slate-300 pt-2.5 tabular-nums">
                 <span>Montant total</span>
                 <span>{formatFCFA(totalXof, tenant.currency)}</span>
               </div>
@@ -710,10 +710,10 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                       key={pm.id}
                       type="button"
                       onClick={() => setPaymentMode(pm.id as any)}
-                      className={`rounded-xl border py-2 text-xs font-semibold transition-colors ${
+                      className={`rounded-md border py-2 text-xs font-semibold transition-colors ${
                         paymentMode === pm.id
                           ? 'border-[#EA580C] bg-[#EA580C] text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                       }`}
                     >
                       {pm.label}
@@ -739,7 +739,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                     <select
                       value={paymentMethod}
                       onChange={(e) => setPaymentMethod(e.target.value)}
-                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                      className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
                     >
                       {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
                         <option key={k} value={k}>
@@ -752,13 +752,13 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                       value={externalRef}
                       onChange={(e) => setExternalRef(e.target.value)}
                       placeholder="Réf. Mobile Money / txn"
-                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                      className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
                     />
                   </div>
                 )}
               </div>
 
-              <div className="flex justify-between text-xs pt-2.5 border-t border-slate-200 tabular-nums">
+              <div className="flex justify-between text-xs pt-2.5 border-t border-slate-300 tabular-nums">
                 <span className="text-emerald-700 font-semibold">
                   Payé : {formatFCFA(initialPaymentXof, tenant.currency)}
                 </span>
@@ -769,7 +769,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200">
+          <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-300">
             <button type="button" onClick={() => setShowNew(false)} className={LP_BTN_SECONDARY}>
               Annuler
             </button>
@@ -796,7 +796,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
       >
         {createdOrderModal && (
           <div className="space-y-4">
-            <div className="rounded-2xl bg-emerald-50 border border-emerald-200/80 p-4 text-center space-y-1">
+            <div className="rounded-md bg-emerald-50 border border-emerald-200/80 p-4 text-center space-y-1">
               <div className="text-xs font-medium text-emerald-700">Référence commande</div>
               <div className="text-lg font-mono font-bold text-slate-900">{createdOrderModal.order.order_ref}</div>
               <div className="text-xs text-slate-600 tabular-nums">
@@ -850,7 +850,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                   href={createdOrderModal.whatsapp_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
                 >
                   <MessageCircle className="w-4 h-4" />
                   WhatsApp
@@ -932,7 +932,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
               <button
                 type="button"
                 onClick={() => printGarmentTags(tenant, detailOrder.order, detailOrder.items)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3.5 py-2 text-xs font-semibold text-[#EA580C] hover:bg-orange-100 transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-md border border-orange-200 bg-orange-50 px-3.5 py-2 text-xs font-semibold text-[#EA580C] hover:bg-orange-100 transition-colors"
               >
                 <Tag className="w-3.5 h-3.5" />
                 Étiquettes
@@ -941,19 +941,19 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
 
             {/* Résumé montants */}
             <div className="grid grid-cols-3 gap-3 text-center">
-              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
+              <div className="rounded-md bg-slate-50 border border-slate-300 p-3.5">
                 <div className="text-xs text-slate-500">Total</div>
                 <div className="text-base font-bold text-slate-900 tabular-nums mt-0.5">
                   {formatFCFA(detailOrder.order.total_xof, tenant.currency)}
                 </div>
               </div>
-              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5">
+              <div className="rounded-md bg-emerald-50 border border-emerald-200 p-3.5">
                 <div className="text-xs text-emerald-700">Payé</div>
                 <div className="text-base font-bold text-emerald-800 tabular-nums mt-0.5">
                   {formatFCFA(detailOrder.order.paid_xof, tenant.currency)}
                 </div>
               </div>
-              <div className="rounded-2xl bg-red-50 border border-red-200 p-3.5">
+              <div className="rounded-md bg-red-50 border border-red-200 p-3.5">
                 <div className="text-xs text-red-700">Solde restant</div>
                 <div className="text-base font-bold text-red-800 tabular-nums mt-0.5">
                   {formatFCFA(detailOrder.order.balance_xof, tenant.currency)}
@@ -962,17 +962,17 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
             </div>
 
             {/* Articles */}
-            <div className="rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="rounded-md border border-slate-300 overflow-hidden">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                  <tr className="bg-slate-50 border-b border-slate-300 text-slate-500 font-semibold">
                     <th className="py-2.5 px-3">Étiquette</th>
                     <th className="py-2.5 px-3">Vêtement & service</th>
                     <th className="py-2.5 px-3">Qté / Remis</th>
                     <th className="py-2.5 px-3 text-right">Total</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-200">
                   {detailOrder.items.map((it: any) => (
                     <tr key={it.id}>
                       <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{it.item_tag_code}</td>
@@ -997,7 +997,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
               <h3 className="text-sm font-bold text-slate-900">Historique des statuts</h3>
               <div className="space-y-2">
                 {(detailOrder.history || []).map((h: any) => (
-                  <div key={h.id} className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs">
+                  <div key={h.id} className="rounded-md bg-slate-50 border border-slate-300 px-3.5 py-2.5 text-xs">
                     <div className="font-semibold text-slate-900">
                       {ORDER_STATUS_META[h.new_status]?.label || h.new_status}
                       {h.comment && <span className="font-normal text-slate-600"> — {h.comment}</span>}
@@ -1012,7 +1012,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
 
             {/* Annulation tracée */}
             {detailOrder.order.status !== 'cancelled' && detailOrder.order.status !== 'picked_up' && (
-              <div className="pt-3 border-t border-slate-200">
+              <div className="pt-3 border-t border-slate-300">
                 {!showCancelBox ? (
                   <button
                     type="button"
@@ -1023,7 +1023,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                     Annuler cette commande (motif obligatoire)
                   </button>
                 ) : (
-                  <div className="rounded-2xl border border-red-200 bg-red-50 p-4 space-y-2.5">
+                  <div className="rounded-md border border-red-200 bg-red-50 p-4 space-y-2.5">
                     <div className="text-xs font-bold text-red-800">Motif d’annulation obligatoire</div>
                     {cancelError && <div className="text-xs font-semibold text-red-700">{cancelError}</div>}
                     <input
@@ -1040,7 +1040,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                       <button
                         type="button"
                         onClick={handleCancelOrder}
-                        className="rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 transition-colors"
+                        className="rounded-md bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 transition-colors"
                       >
                         Confirmer l’annulation
                       </button>

@@ -200,7 +200,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
             <button
               type="button"
               onClick={load}
-              className="p-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
+              className="p-2.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
               title="Actualiser"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -270,12 +270,12 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                         type="button"
                         disabled={outOfStock}
                         onClick={() => addToCart(p)}
-                        className={`text-left rounded-2xl border p-4 bg-white transition-all relative ${
+                        className={`text-left rounded-md border p-4 bg-white transition-all relative ${
                           outOfStock
-                            ? 'opacity-50 border-slate-200 cursor-not-allowed'
+                            ? 'opacity-50 border-slate-300 cursor-not-allowed'
                             : inCart > 0
                             ? 'border-[#EA580C] ring-2 ring-orange-500/15 shadow-xs'
-                            : 'border-slate-200/80 hover:border-[#EA580C]/60 hover:shadow-sm'
+                            : 'border-slate-300 hover:border-[#EA580C]/60 hover:shadow-sm'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -297,7 +297,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                             {formatFCFA(p.sale_price_xof, tenant.currency)}
                           </span>
                           {inCart > 0 && (
-                            <span className="rounded-lg bg-[#EA580C] text-white text-[11px] font-bold px-2 py-0.5 tabular-nums">
+                            <span className="rounded-md bg-[#EA580C] text-white text-[11px] font-bold px-2 py-0.5 tabular-nums">
                               ×{inCart}
                             </span>
                           )}
@@ -310,7 +310,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
             </div>
 
             <form onSubmit={handleCheckout} className={`lg:col-span-4 ${LP_CARD} p-5 space-y-4 lg:sticky lg:top-4`}>
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between border-b border-slate-300 pb-3">
                 <div className="flex items-center gap-2 font-bold text-slate-900 text-sm">
                   <ShoppingCart className="w-4 h-4 text-[#EA580C]" />
                   <span>Panier ({cart.reduce((s, c) => s + c.qty, 0)})</span>
@@ -333,7 +333,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
               ) : (
                 <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
                   {cart.map((c) => (
-                    <div key={c.product.id} className="flex items-center justify-between gap-2 text-xs border-b border-slate-100 pb-2.5">
+                    <div key={c.product.id} className="flex items-center justify-between gap-2 text-xs border-b border-slate-300 pb-2.5">
                       <div className="min-w-0">
                         <div className="font-semibold text-slate-900 truncate">{c.product.name}</div>
                         <div className="text-slate-500 tabular-nums">
@@ -350,7 +350,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                                 .filter((x) => x.qty > 0)
                             )
                           }
-                          className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
+                          className="p-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
@@ -358,7 +358,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                         <button
                           type="button"
                           onClick={() => addToCart(c.product)}
-                          className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
+                          className="p-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
@@ -375,7 +375,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                 </div>
               )}
 
-              <div className="space-y-3 pt-2 border-t border-slate-100">
+              <div className="space-y-3 pt-2 border-t border-slate-300">
                 <div>
                   <label className={LP_LABEL}>Client</label>
                   <input
@@ -425,7 +425,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-base font-extrabold text-slate-900 pt-3 border-t border-slate-200">
+              <div className="flex items-center justify-between text-base font-extrabold text-slate-900 pt-3 border-t border-slate-300">
                 <span>Total à encaisser</span>
                 <span className="tabular-nums text-[#EA580C]">{formatFCFA(cartTotal, tenant.currency)}</span>
               </div>
@@ -440,7 +440,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="bg-slate-50/80 border-b border-slate-200/80 text-slate-500 font-semibold">
+                  <tr className="bg-slate-50/80 border-b border-slate-300 text-slate-500 font-semibold">
                     <th className="py-3 px-5">Référence</th>
                     <th className="py-3 px-5">Client</th>
                     <th className="py-3 px-5">Mode de paiement</th>
@@ -448,7 +448,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                     <th className="py-3 px-5 text-right">Date</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-200">
                   {sales.length === 0 ? (
                     <tr>
                       <td colSpan={5}>
@@ -518,7 +518,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
             <button
               type="button"
               onClick={load}
-              className="p-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
+              className="p-2.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
               title="Actualiser"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -531,7 +531,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
       {actionError && <LpBanner tone="error" message={actionError} onClose={() => setActionError('')} />}
 
       {lowStockProducts.length > 0 && (
-        <div className="rounded-2xl bg-amber-50 border border-amber-200/90 px-4 py-3 flex items-center justify-between gap-3 text-xs font-semibold text-amber-900">
+        <div className="rounded-md bg-amber-50 border border-amber-200/90 px-4 py-3 flex items-center justify-between gap-3 text-xs font-semibold text-amber-900">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
@@ -548,7 +548,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
               setStockTab('movements');
               setMovementModalOpen(true);
             }}
-            className="rounded-lg bg-amber-600 text-white px-3 py-1.5 text-xs font-semibold hover:bg-amber-700 transition-colors shrink-0"
+            className="rounded-md bg-amber-600 text-white px-3 py-1.5 text-xs font-semibold hover:bg-amber-700 transition-colors shrink-0"
           >
             Réapprovisionner
           </button>
@@ -567,7 +567,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
 
       {stockTab === 'inventory' && (
         <div className={`${LP_CARD} overflow-hidden`}>
-          <div className="p-4 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center gap-3 bg-slate-50/60">
+          <div className="p-4 border-b border-slate-300 flex flex-col sm:flex-row sm:items-center gap-3 bg-slate-50/60">
             <div className="relative flex-1 min-w-[200px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -592,7 +592,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200/80 text-slate-500 font-semibold">
+                <tr className="bg-slate-50/80 border-b border-slate-300 text-slate-500 font-semibold">
                   <th className="py-3 px-5">Article</th>
                   <th className="py-3 px-5">Type</th>
                   <th className="py-3 px-5">Prix achat / vente</th>
@@ -600,7 +600,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                   <th className="py-3 px-5 text-right">Seuil d’alerte</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-200">
                 {filteredStock.length === 0 ? (
                   <tr>
                     <td colSpan={5}>
@@ -669,7 +669,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200/80 text-slate-500 font-semibold">
+                <tr className="bg-slate-50/80 border-b border-slate-300 text-slate-500 font-semibold">
                   <th className="py-3 px-5">Article</th>
                   <th className="py-3 px-5">Variation</th>
                   <th className="py-3 px-5">Avant → Après</th>
@@ -677,7 +677,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                   <th className="py-3 px-5 text-right">Date</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-200">
                 {movements.length === 0 ? (
                   <tr>
                     <td colSpan={5}>
@@ -752,7 +752,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                 <div className="text-sm font-bold text-slate-900">{s.name}</div>
                 <div className="text-xs text-slate-600">{s.phone || 'Téléphone non renseigné'}</div>
                 <div className="text-xs text-slate-500">{s.email || 'E-mail non renseigné'}</div>
-                {s.address && <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-100">{s.address}</div>}
+                {s.address && <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-300">{s.address}</div>}
               </div>
             ))}
           </div>

@@ -116,15 +116,15 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ open, onClose, o
     >
       <div className="space-y-4">
         {cameraActive ? (
-          <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-video border border-slate-200">
+          <div className="relative rounded-md overflow-hidden bg-slate-900 aspect-video border border-slate-300">
             <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
             <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-              <div className="w-40 h-40 rounded-2xl border-2 border-[#EA580C] shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
+              <div className="w-40 h-40 rounded-md border-2 border-[#EA580C] shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
             </div>
             <button
               type="button"
               onClick={stopCamera}
-              className="absolute bottom-3 right-3 px-3 py-1.5 rounded-xl bg-slate-900/90 text-white text-xs font-semibold"
+              className="absolute bottom-3 right-3 px-3 py-1.5 rounded-md bg-slate-900/90 text-white text-xs font-semibold"
             >
               Arrêter caméra
             </button>
@@ -134,7 +134,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ open, onClose, o
             <button
               type="button"
               onClick={startCamera}
-              className="w-full flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 py-5 text-sm font-semibold text-slate-700 hover:border-[#EA580C] hover:bg-orange-50/40 transition-colors"
+              className="w-full flex items-center justify-center gap-2 rounded-md border-2 border-dashed border-slate-300 bg-slate-50 py-5 text-sm font-semibold text-slate-700 hover:border-[#EA580C] hover:bg-orange-50/40 transition-colors"
             >
               <Camera className="w-5 h-5 text-[#EA580C]" />
               Activer la caméra pour scanner
@@ -167,13 +167,13 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ open, onClose, o
         </form>
 
         {error && (
-          <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+          <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
         )}
 
-        <div className="flex items-center gap-2 text-xs text-slate-500 pt-2 border-t border-slate-100">
+        <div className="flex items-center gap-2 text-xs text-slate-500 pt-2 border-t border-slate-300">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>Contrôle multi-tenant actif : seuls les codes de votre pressing sont reconnus.</span>
         </div>

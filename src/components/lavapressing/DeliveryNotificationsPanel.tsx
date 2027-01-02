@@ -112,7 +112,7 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
               <button
                 type="button"
                 onClick={load}
-                className="p-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
+                className="p-2.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
                 title="Actualiser"
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -342,7 +342,7 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
             <button
               type="button"
               onClick={load}
-              className="p-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
+              className="p-2.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
               title="Actualiser"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -364,7 +364,7 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
                 href={sentResult.whatsapp}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
               >
                 <MessageCircle className="w-3.5 h-3.5" />
                 Ouvrir dans WhatsApp
@@ -375,7 +375,7 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
       )}
 
       <div className={`${LP_CARD} overflow-hidden`}>
-        <div className="px-5 py-3.5 border-b border-slate-200/80 flex items-center justify-between bg-slate-50/60">
+        <div className="px-5 py-3.5 border-b border-slate-300 flex items-center justify-between bg-slate-50/60">
           <span className="text-sm font-bold text-slate-900 flex items-center gap-2">
             <Bell className="w-4 h-4 text-[#EA580C]" />
             Historique des envois ({notifications.length})
@@ -394,7 +394,7 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
             }
           />
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-slate-200">
             {notifications.map((n: any) => (
               <div key={n.id} className="p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 hover:bg-slate-50/60 transition-colors">
                 <div className="space-y-1 min-w-0">
@@ -414,7 +414,7 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
                     href={n.whatsapp_url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 shrink-0 hover:bg-emerald-100 transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 shrink-0 hover:bg-emerald-100 transition-colors"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
                     WhatsApp
