@@ -192,6 +192,14 @@ export function buildMapsUrl(place: {
 }): string {
   const direct = String(place.maps_url || '').trim();
   if (direct && /^https?:\/\//i.test(direct)) return direct;
+  const rawCoord = direct.match(/^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
+  if (rawCoord) {
+    const lat = Number(rawCoord[1]);
+    const lng = Number(rawCoord[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lng}`)}`;
+    }
+  }
   if (
     place.latitude !== undefined &&
     place.latitude !== null &&

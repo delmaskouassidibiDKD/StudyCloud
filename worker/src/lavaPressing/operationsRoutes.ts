@@ -19,7 +19,7 @@ import {
   requirePerm,
   resolveStaffOrOwnerActor,
 } from './context';
-import { ensureLavaPressingSchema } from './schema';
+import { ensureLavaPressingSchema, seedInitialCatalogForTenant } from './schema';
 import { generateLpId, logLpActivity, safeIntXof, sanitizeMediaUrl } from './security';
 
 const VALID_ORDER_STATUSES = new Set([
@@ -101,6 +101,37 @@ export async function handleLavaPressingOperationsRoutes(
     ]);
 
     return ok(deps, {
+      categories: cats?.results || [],
+      garments: garments?.results || [],
+      services: services?.results || [],
+      prices: prices?.results || [],
+    });
+  }
+
+  // Charger le catalogue standard (vêtements, photos par défaut, services & tarifs de base) à la demande du gérant
+  if (path === '/api/pressing/catalog/load-defaults' && method === 'POST') {
+    const denied = requirePerm(actor, 'manage_catalog', deps);
+    if (denied) return denied;
+    const summary = await seedInitialCatalogForTenant(deps.db, actor.tenantId);
+    await logLpActivity(deps.db, {
+      tenantId: actor.tenantId,
+      actorType: actor.kind,
+      actorId: actor.id,
+      actorName: actor.displayName,
+      action: 'catalog_defaults_loaded',
+      targetType: 'catalog',
+      targetId: actor.tenantId,
+      summary: `Chargement du catalogue standard (${summary.addedGarments} vêtement(s), ${summary.addedServices} service(s), ${summary.updatedPhotos} photo(s) associée(s))`,
+    });
+    const [cats, garments, services, prices] = await Promise.all([
+      deps.db.prepare('SELECT * FROM lp_garment_categories WHERE tenant_id = ? ORDER BY sort_order ASC, name ASC').bind(actor.tenantId).all().catch(() => ({ results: [] })),
+      deps.db.prepare('SELECT * FROM lp_garments WHERE tenant_id = ? ORDER BY sort_order ASC, name ASC').bind(actor.tenantId).all().catch(() => ({ results: [] })),
+      deps.db.prepare('SELECT * FROM lp_services WHERE tenant_id = ? ORDER BY sort_order ASC, name ASC').bind(actor.tenantId).all().catch(() => ({ results: [] })),
+      deps.db.prepare('SELECT * FROM lp_garment_service_prices WHERE tenant_id = ?').bind(actor.tenantId).all().catch(() => ({ results: [] })),
+    ]);
+    return ok(deps, {
+      loaded: true,
+      summary,
       categories: cats?.results || [],
       garments: garments?.results || [],
       services: services?.results || [],
@@ -269,14 +300,15 @@ export async function handleLavaPressingOperationsRoutes(
     const id = generateLpId('lpsvc');
     await deps.db
       .prepare(
-        `INSERT INTO lp_services (id, tenant_id, name, description, default_price_xof, duration_hours, conditions_text, is_active, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
+        `INSERT INTO lp_services (id, tenant_id, name, description, image_url, default_price_xof, duration_hours, conditions_text, is_active, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
       )
       .bind(
         id,
         actor.tenantId,
         name,
         String(body.description || '').trim().slice(0, 320),
+        sanitizeMediaUrl(body.image_url, ''),
         safeIntXof(body.default_price_xof, 0, 10_000_000),
         Math.max(1, Math.min(720, Math.round(Number(body.duration_hours || 48)))),
         String(body.conditions_text || '').trim().slice(0, 300),
@@ -299,16 +331,19 @@ export async function handleLavaPressingOperationsRoutes(
       .catch(() => null);
     if (!existing) return fail(deps, 'Service introuvable.', 404);
     const body: any = await request.json().catch(() => ({}));
+    const nextImageUrl =
+      body.image_url !== undefined ? sanitizeMediaUrl(body.image_url, '') : sanitizeMediaUrl(existing.image_url, '');
     await deps.db
       .prepare(
         `UPDATE lp_services SET
-          name = ?, description = ?, default_price_xof = ?, duration_hours = ?,
+          name = ?, description = ?, image_url = ?, default_price_xof = ?, duration_hours = ?,
           conditions_text = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
          WHERE id = ? AND tenant_id = ?`
       )
       .bind(
         String(body.name ?? existing.name).trim().slice(0, 100),
         String(body.description ?? existing.description ?? '').trim().slice(0, 320),
+        nextImageUrl,
         body.default_price_xof !== undefined
           ? safeIntXof(body.default_price_xof, 0, 10_000_000)
           : existing.default_price_xof,

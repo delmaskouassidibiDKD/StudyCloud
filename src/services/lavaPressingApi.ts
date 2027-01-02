@@ -302,6 +302,7 @@ export const lavaPressingApi = {
 
   // ---- CATALOGUE VÊTEMENTS, SERVICES & TARIFS ----
   getCatalog: () => lpFetch('/api/pressing/catalog'),
+  loadCatalogDefaults: () => lpFetch('/api/pressing/catalog/load-defaults', { method: 'POST' }),
   createCategory: (payload: { name: string; icon_key?: string }) =>
     lpFetch('/api/pressing/catalog/categories', { method: 'POST', body: payload }),
   updateCategory: (id: string, payload: Record<string, any>) =>

@@ -129,6 +129,7 @@ export interface LpService {
   id: string;
   name: string;
   description: string;
+  image_url?: string;
   default_price_xof: number;
   duration_hours: number;
   conditions_text: string;

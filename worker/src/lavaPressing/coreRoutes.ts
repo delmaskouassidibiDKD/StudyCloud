@@ -107,9 +107,73 @@ function getFrontendBaseUrl(deps: LavaPressingDeps): string {
   return 'https://studycloud.dkd-technologies.com';
 }
 
+function toValidCoord(value: unknown, min: number, max: number): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < min || n > max) return null;
+  return Number(n.toFixed(6));
+}
+
+function normalizeMapsLocationInput(rawInput: unknown, fallbackLat?: unknown, fallbackLng?: unknown): {
+  maps_url: string;
+  latitude: number | null;
+  longitude: number | null;
+} {
+  let lat = toValidCoord(fallbackLat, -90, 90);
+  let lng = toValidCoord(fallbackLng, -180, 180);
+  const raw = String(rawInput || '').trim().slice(0, 600);
+
+  if (!raw) {
+    return { maps_url: '', latitude: lat, longitude: lng };
+  }
+
+  // Coordonnées GPS brutes : ex. "5.3600, -4.0083"
+  const rawCoordMatch = raw.match(/^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
+  if (rawCoordMatch) {
+    const parsedLat = toValidCoord(rawCoordMatch[1], -90, 90);
+    const parsedLng = toValidCoord(rawCoordMatch[2], -180, 180);
+    if (parsedLat !== null && parsedLng !== null) {
+      return {
+        maps_url: `https://www.google.com/maps/search/?api=1&query=${parsedLat},${parsedLng}`,
+        latitude: parsedLat,
+        longitude: parsedLng,
+      };
+    }
+    return { maps_url: '', latitude: null, longitude: null };
+  }
+
+  // Lien HTTP(S) uniquement (rejet strict de javascript:, data:, etc.)
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        const atMatch = raw.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/);
+        const qParam = u.searchParams.get('query') || u.searchParams.get('q') || u.searchParams.get('ll') || '';
+        const qMatch = qParam.match(/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+        const coordMatch = atMatch || qMatch;
+        if (coordMatch) {
+          const parsedLat = toValidCoord(coordMatch[1], -90, 90);
+          const parsedLng = toValidCoord(coordMatch[2], -180, 180);
+          if (parsedLat !== null && parsedLng !== null) {
+            lat = parsedLat;
+            lng = parsedLng;
+          }
+        }
+        return { maps_url: u.toString().slice(0, 600), latitude: lat, longitude: lng };
+      }
+    } catch {
+      return { maps_url: '', latitude: lat, longitude: lng };
+    }
+  }
+
+  return { maps_url: '', latitude: lat, longitude: lng };
+}
+
 function sanitizePublicTenant(tenant: any) {
   const settings = tenant?.settings || {};
   const idStr = String(tenant?.id || '');
+  const lat = toValidCoord(settings.latitude, -90, 90);
+  const lng = toValidCoord(settings.longitude, -180, 180);
   return {
     id: tenant.id,
     slug: tenant.slug,
@@ -140,6 +204,8 @@ function sanitizePublicTenant(tenant: any) {
     show_prices: settings.show_prices !== false,
     show_address_map: settings.show_address_map !== false,
     maps_url: String(settings.maps_url || ''),
+    latitude: lat,
+    longitude: lng,
     promo_banner_enabled: Boolean(settings.promo_banner_enabled),
     promo_banner_text: String(settings.promo_banner_text || ''),
   };
@@ -918,7 +984,7 @@ export async function handleLavaPressingCoreRoutes(
         .catch(() => ({ results: [] })),
       deps.db
         .prepare(
-          'SELECT id, name, description, default_price_xof, duration_hours, conditions_text FROM lp_services WHERE tenant_id = ? AND is_active = 1 ORDER BY sort_order ASC, name ASC'
+          'SELECT id, name, description, image_url, default_price_xof, duration_hours, conditions_text FROM lp_services WHERE tenant_id = ? AND is_active = 1 ORDER BY sort_order ASC, name ASC'
         )
         .bind(tenant.id)
         .all()
@@ -1578,10 +1644,31 @@ export async function handleLavaPressingCoreRoutes(
       actor.tenant.currency;
     const nextCurrency = String(rawCurrency || 'FCFA').trim().slice(0, 12) || 'FCFA';
 
-    const mergedSettings = {
+    const rawSettings = body.settings && typeof body.settings === 'object' ? body.settings : {};
+    const mergedRaw = {
       ...actor.tenant.settings,
-      ...(body.settings && typeof body.settings === 'object' ? body.settings : {}),
+      ...rawSettings,
       currency: nextCurrency,
+    };
+    const hasMapsUpdate =
+      rawSettings.maps_url !== undefined ||
+      rawSettings.latitude !== undefined ||
+      rawSettings.longitude !== undefined;
+    const normalizedMap = normalizeMapsLocationInput(
+      mergedRaw.maps_url,
+      rawSettings.maps_url !== undefined && rawSettings.latitude === undefined ? null : mergedRaw.latitude,
+      rawSettings.maps_url !== undefined && rawSettings.longitude === undefined ? null : mergedRaw.longitude
+    );
+    const mergedSettings = {
+      ...mergedRaw,
+      show_address_map: mergedRaw.show_address_map !== false,
+      ...(hasMapsUpdate
+        ? {
+            maps_url: normalizedMap.maps_url,
+            latitude: normalizedMap.latitude,
+            longitude: normalizedMap.longitude,
+          }
+        : {}),
     };
 
     await deps.db
@@ -1650,7 +1737,7 @@ export async function handleLavaPressingCoreRoutes(
       actor.permissions.manage_boutique ||
       actor.permissions.manage_orders;
     if (!canUpload) return fail(deps, 'Permission de téléversement requise.', 403);
-    if (!deps.bucket) return fail(deps, 'Stockage R2 non configuré.', 503);
+    if (!deps.bucket) return fail(deps, 'Stockage des images temporairement indisponible.', 503);
 
     const formData = await request.formData().catch(() => null);
     const file = formData?.get('file') as File | null;
@@ -1659,6 +1746,7 @@ export async function handleLavaPressingCoreRoutes(
       logo: 'logos',
       cover: 'covers',
       garment: 'garments',
+      service: 'services',
       product: 'products',
       deposit: 'deposits',
     };

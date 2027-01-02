@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Clock,
+  Download,
   Edit3,
   Image as ImageIcon,
   Layers,
@@ -12,7 +13,6 @@ import {
   Save,
   Search,
   Shirt,
-  Sparkles,
   Tag,
   Trash2,
   Upload,
@@ -53,6 +53,7 @@ const EMPTY_SERVICE_FORM = {
   default_price_xof: 500,
   duration_hours: 48,
   description: '',
+  image_url: '',
   conditions_text: '',
   is_active: 1,
 };
@@ -88,8 +89,11 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
     | null
   >(null);
   const [submitting, setSubmitting] = useState(false);
+  const [loadingDefaults, setLoadingDefaults] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingServicePhoto, setUploadingServicePhoto] = useState(false);
   const garmentFileRef = useRef<HTMLInputElement | null>(null);
+  const serviceFileRef = useRef<HTMLInputElement | null>(null);
 
   const [newCatName, setNewCatName] = useState('');
   const [garForm, setGarForm] = useState(EMPTY_GARMENT_FORM);
@@ -225,10 +229,30 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
       default_price_xof: Number(s.default_price_xof || 0),
       duration_hours: Number(s.duration_hours || 48),
       description: s.description || '',
+      image_url: s.image_url || '',
       conditions_text: s.conditions_text || '',
       is_active: s.is_active ? 1 : 0,
     });
     setServiceModalOpen(true);
+  };
+
+  const handleLoadDefaults = async () => {
+    setLoadingDefaults(true);
+    setActionError('');
+    try {
+      const res = await lavaPressingApi.loadCatalogDefaults();
+      const s = res?.summary;
+      if (s && (s.addedGarments > 0 || s.addedServices > 0 || s.updatedGarmentImages > 0 || s.updatedServiceImages > 0)) {
+        flashSaved('Catalogue standard et photos par défaut enregistrés et synchronisés avec votre site client.');
+      } else {
+        flashSaved('Votre catalogue standard et ses photos par défaut sont déjà à jour.');
+      }
+      await load();
+    } catch (err: any) {
+      setActionError(err?.message || 'Impossible de charger le catalogue standard pour le moment.');
+    } finally {
+      setLoadingDefaults(false);
+    }
   };
 
   const handleUploadGarmentPhoto = async (file: File) => {
@@ -243,6 +267,21 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
       setActionError(err?.message || 'Impossible d’importer la photo (JPG, PNG ou WebP, max. 5 Mo).');
     } finally {
       setUploadingPhoto(false);
+    }
+  };
+
+  const handleUploadServicePhoto = async (file: File) => {
+    setUploadingServicePhoto(true);
+    setActionError('');
+    try {
+      const res = await lavaPressingApi.uploadMedia(file, 'service');
+      if (res?.url) {
+        setSvcForm((prev) => ({ ...prev, image_url: String(res.url) }));
+      }
+    } catch (err: any) {
+      setActionError(err?.message || 'Impossible d’importer la photo (JPG, PNG ou WebP, max. 5 Mo).');
+    } finally {
+      setUploadingServicePhoto(false);
     }
   };
 
@@ -333,6 +372,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         default_price_xof: Math.max(0, Math.round(Number(svcForm.default_price_xof || 0))),
         duration_hours: Math.max(1, Math.round(Number(svcForm.duration_hours || 48))),
         description: svcForm.description.trim(),
+        image_url: svcForm.image_url.trim(),
         conditions_text: svcForm.conditions_text.trim(),
         is_active: svcForm.is_active ? 1 : 0,
       };
@@ -415,6 +455,16 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         subtitle="Gérez vos vêtements, leurs photos et tous leurs tarifs par prestation au même endroit — synchronisé en direct avec votre site client."
         actions={
           <>
+            <button
+              type="button"
+              disabled={loadingDefaults}
+              onClick={handleLoadDefaults}
+              className={`${LP_BTN_SECONDARY} disabled:opacity-50`}
+              title="Charger les vêtements, services, tarifs indicatifs et photos standards dans votre espace"
+            >
+              <Download className="w-3.5 h-3.5 text-[#EA580C]" />
+              {loadingDefaults ? 'Chargement...' : 'Charger le catalogue standard'}
+            </button>
             {subTab === 'garments' && (
               <>
                 <button
@@ -465,7 +515,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         onChange={setSubTab}
         tabs={[
           { id: 'garments', label: 'Vêtements & tarifs', count: garments.length, icon: Shirt },
-          { id: 'services', label: 'Services & délais', count: services.length, icon: Sparkles },
+          { id: 'services', label: 'Services & délais', count: services.length, icon: Clock },
         ]}
       />
 
@@ -543,13 +593,30 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
           {filteredGarments.length === 0 ? (
             <LpEmptyState
               icon={<Shirt className="w-5 h-5" />}
-              title="Aucun vêtement trouvé"
-              description="Ajoutez les vêtements que votre pressing nettoie et repasse (costumes, robes, boubous, draps...)."
+              title={garments.length === 0 ? 'Votre catalogue est encore vide' : 'Aucun vêtement trouvé'}
+              description={
+                garments.length === 0
+                  ? 'Ajoutez vos propres vêtements ou chargez en un clic le catalogue standard (vêtements, services, photos et tarifs indicatifs modifiables).'
+                  : 'Aucun vêtement ne correspond à votre recherche.'
+              }
               action={
-                <button type="button" onClick={openCreateGarment} className={LP_BTN_PRIMARY}>
-                  <Plus className="w-4 h-4" />
-                  Ajouter un vêtement
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {garments.length === 0 && (
+                    <button
+                      type="button"
+                      disabled={loadingDefaults}
+                      onClick={handleLoadDefaults}
+                      className={LP_BTN_SECONDARY}
+                    >
+                      <Download className="w-4 h-4 text-[#EA580C]" />
+                      {loadingDefaults ? 'Chargement...' : 'Charger le catalogue standard'}
+                    </button>
+                  )}
+                  <button type="button" onClick={openCreateGarment} className={LP_BTN_PRIMARY}>
+                    <Plus className="w-4 h-4" />
+                    Ajouter un vêtement
+                  </button>
+                </div>
               }
             />
           ) : garmentViewMode === 'cards' ? (
@@ -886,14 +953,25 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
         services.length === 0 ? (
           <div className={LP_CARD}>
             <LpEmptyState
-              icon={<Sparkles className="w-5 h-5" />}
+              icon={<Clock className="w-5 h-5" />}
               title="Aucun service configuré"
-              description="Créez vos prestations (Lavage, Repassage, Nettoyage à sec, Express...) et leurs délais."
+              description="Créez vos prestations (Lavage, Repassage, Nettoyage à sec, Express...) ou chargez le catalogue standard avec leurs photos par défaut."
               action={
-                <button type="button" onClick={openCreateService} className={LP_BTN_PRIMARY}>
-                  <Plus className="w-4 h-4" />
-                  Nouveau service
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={loadingDefaults}
+                    onClick={handleLoadDefaults}
+                    className={LP_BTN_SECONDARY}
+                  >
+                    <Download className="w-4 h-4 text-[#EA580C]" />
+                    {loadingDefaults ? 'Chargement...' : 'Charger le catalogue standard'}
+                  </button>
+                  <button type="button" onClick={openCreateService} className={LP_BTN_PRIMARY}>
+                    <Plus className="w-4 h-4" />
+                    Nouveau service
+                  </button>
+                </div>
               }
             />
           </div>
@@ -903,33 +981,57 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               const startingPrice = serviceStartingPrice.get(s.id);
               const customConfiguredCount = prices.filter((p) => p.service_id === s.id).length;
               return (
-                <div key={s.id} className={`${LP_CARD} p-5 flex flex-col justify-between gap-4`}>
+                <div key={s.id} className={`${LP_CARD} overflow-hidden flex flex-col justify-between`}>
                   <div>
-                    <div className="flex items-start justify-between gap-3">
-                      <h3 className="text-sm font-bold text-slate-900 leading-snug">{s.name}</h3>
-                      {startingPrice !== null && startingPrice !== undefined && (
-                        <span className="text-xs font-bold text-[#EA580C] tabular-nums shrink-0">
-                          Dès {formatFCFA(startingPrice, tenant.currency)}
-                        </span>
+                    <div className="relative aspect-[16/9] bg-slate-100 border-b border-slate-200 overflow-hidden flex items-center justify-center">
+                      {s.image_url ? (
+                        <img
+                          src={s.image_url}
+                          alt={s.name}
+                          className="w-full h-full object-cover"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center justify-center text-slate-400 gap-1 p-3">
+                          <ImageIcon className="w-7 h-7 text-slate-300" />
+                          <span className="text-[11px]">Aucune photo</span>
+                        </div>
                       )}
-                    </div>
-                    <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-                      {s.description || 'Aucune description renseignée.'}
-                    </p>
-                    {s.conditions_text && <p className="text-[11px] text-slate-500 mt-1.5 italic">{s.conditions_text}</p>}
-                    <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                      <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-700 tabular-nums">
+                      <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-md bg-white/95 border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700 tabular-nums">
                         <Clock className="w-3 h-3 text-[#EA580C]" />
-                        Délai : {s.duration_hours}h
+                        {s.duration_hours}h
                       </span>
+                      <span
+                        className={`absolute top-2 right-2 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                          s.is_active ? 'bg-emerald-600 text-white' : 'bg-slate-600 text-white'
+                        }`}
+                      >
+                        {s.is_active ? 'Actif' : 'Inactif'}
+                      </span>
+                    </div>
+                    <div className="p-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <h3 className="text-sm font-bold text-slate-900 leading-snug">{s.name}</h3>
+                        {startingPrice !== null && startingPrice !== undefined && (
+                          <span className="text-xs font-bold text-[#EA580C] tabular-nums shrink-0">
+                            Dès {formatFCFA(startingPrice, tenant.currency)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                        {s.description || 'Aucune description renseignée.'}
+                      </p>
+                      {s.conditions_text && <p className="text-[11px] text-slate-500 mt-1.5 italic">{s.conditions_text}</p>}
                       {customConfiguredCount > 0 && (
-                        <span className="rounded bg-orange-50 px-2 py-0.5 font-semibold text-[#C2410C] tabular-nums">
-                          {customConfiguredCount} tarif(s) vêtement
-                        </span>
+                        <div className="mt-2.5">
+                          <span className="rounded bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-[#C2410C] tabular-nums">
+                            {customConfiguredCount} tarif(s) vêtement
+                          </span>
+                        </div>
                       )}
                     </div>
                   </div>
-                  <div className="flex items-center justify-between pt-3 border-t border-slate-200 text-xs gap-2">
+                  <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between text-xs gap-2">
                     <button
                       type="button"
                       onClick={() => openEditService(s)}
@@ -1228,11 +1330,63 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
           setEditingService(null);
         }}
         title={editingService ? 'Modifier le service' : 'Nouveau service'}
-        subtitle="Prestation proposée au comptoir et affichée avec son délai sur votre site client."
-        icon={<Sparkles className="w-5 h-5" />}
+        subtitle="Prestation proposée au comptoir et affichée avec sa photo et son délai sur votre site client."
+        icon={<Clock className="w-5 h-5" />}
         maxWidth="md"
       >
         <form onSubmit={handleSaveService} className="space-y-4">
+          <div>
+            <label className={LP_LABEL}>Photo d’illustration du service</label>
+            <input
+              ref={serviceFileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleUploadServicePhoto(f);
+                e.target.value = '';
+              }}
+            />
+            <div className="flex items-center gap-3 p-3 rounded-md border border-slate-300 bg-slate-50/70">
+              {svcForm.image_url ? (
+                <img
+                  src={svcForm.image_url}
+                  alt="Aperçu service"
+                  className="w-20 h-14 rounded-md object-cover border border-slate-300 shrink-0"
+                />
+              ) : (
+                <div className="w-20 h-14 rounded-md border border-dashed border-slate-300 bg-white flex items-center justify-center text-slate-400 shrink-0">
+                  <ImageIcon className="w-5 h-5" />
+                </div>
+              )}
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={uploadingServicePhoto}
+                    onClick={() => serviceFileRef.current?.click()}
+                    className={LP_BTN_SECONDARY}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadingServicePhoto ? 'Import en cours...' : svcForm.image_url ? 'Changer la photo' : 'Importer une photo'}
+                  </button>
+                  {svcForm.image_url && (
+                    <button
+                      type="button"
+                      onClick={() => setSvcForm((prev) => ({ ...prev, image_url: '' }))}
+                      className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Retirer
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">Formats acceptés : JPG, PNG ou WebP (max. 5 Mo).</p>
+              </div>
+            </div>
+          </div>
+
           <div>
             <label className={LP_LABEL}>Intitulé du service *</label>
             <input
@@ -1300,7 +1454,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
             >
               Annuler
             </button>
-            <button type="submit" disabled={submitting} className={LP_BTN_PRIMARY}>
+            <button type="submit" disabled={submitting || uploadingServicePhoto} className={LP_BTN_PRIMARY}>
               {submitting ? 'Enregistrement...' : editingService ? 'Enregistrer les modifications' : 'Ajouter le service'}
             </button>
           </div>

@@ -62,20 +62,20 @@ export const DEFAULT_TENANT_SETTINGS = {
 };
 
 export const INITIAL_GARMENT_CATEGORIES = [
-  { name: 'Chemises', icon_key: 'shirt', default_price: 500 },
-  { name: 'T-shirts', icon_key: 'shirt', default_price: 400 },
-  { name: 'Pantalons', icon_key: 'layers', default_price: 700 },
-  { name: 'Jeans', icon_key: 'layers', default_price: 800 },
-  { name: 'Costumes', icon_key: 'briefcase', default_price: 2000 },
-  { name: 'Vestes', icon_key: 'briefcase', default_price: 1500 },
-  { name: 'Robes', icon_key: 'sparkles', default_price: 1500 },
-  { name: 'Jupes', icon_key: 'sparkles', default_price: 700 },
-  { name: 'Manteaux', icon_key: 'shield', default_price: 2500 },
-  { name: 'Draps', icon_key: 'bed', default_price: 1500 },
-  { name: 'Couvertures', icon_key: 'bed', default_price: 2500 },
-  { name: 'Serviettes', icon_key: 'wind', default_price: 500 },
-  { name: 'Rideaux', icon_key: 'home', default_price: 2000 },
-  { name: 'Autres', icon_key: 'tag', default_price: 1000 },
+  { name: 'Chemises', icon_key: 'shirt', default_price: 500, image_url: '/assets/lava-pressing/img-07-clothes-hangers.jpg' },
+  { name: 'T-shirts', icon_key: 'shirt', default_price: 400, image_url: '/assets/lava-pressing/img-07-clothes-hangers.jpg' },
+  { name: 'Pantalons', icon_key: 'layers', default_price: 700, image_url: '/assets/lava-pressing/img-06-ironing-pro.jpg' },
+  { name: 'Jeans', icon_key: 'layers', default_price: 800, image_url: '/assets/lava-pressing/img-06-ironing-pro.jpg' },
+  { name: 'Costumes', icon_key: 'briefcase', default_price: 2000, image_url: '/assets/lava-pressing/img-05-dry-cleaning.jpg' },
+  { name: 'Vestes', icon_key: 'briefcase', default_price: 1500, image_url: '/assets/lava-pressing/img-05-dry-cleaning.jpg' },
+  { name: 'Robes', icon_key: 'sparkles', default_price: 1500, image_url: '/assets/lava-pressing/img-07-clothes-hangers.jpg' },
+  { name: 'Jupes', icon_key: 'sparkles', default_price: 700, image_url: '/assets/lava-pressing/img-07-clothes-hangers.jpg' },
+  { name: 'Manteaux', icon_key: 'shield', default_price: 2500, image_url: '/assets/lava-pressing/img-05-dry-cleaning.jpg' },
+  { name: 'Draps', icon_key: 'bed', default_price: 1500, image_url: '/assets/lava-pressing/img-03-folded-clothes.jpg' },
+  { name: 'Couvertures', icon_key: 'bed', default_price: 2500, image_url: '/assets/lava-pressing/img-03-folded-clothes.jpg' },
+  { name: 'Serviettes', icon_key: 'wind', default_price: 500, image_url: '/assets/lava-pressing/img-03-folded-clothes.jpg' },
+  { name: 'Rideaux', icon_key: 'home', default_price: 2000, image_url: '/assets/lava-pressing/img-03-folded-clothes.jpg' },
+  { name: 'Autres', icon_key: 'tag', default_price: 1000, image_url: '/assets/lava-pressing/img-08-laundry-basket.jpg' },
 ];
 
 export const INITIAL_SERVICES = [
@@ -85,6 +85,7 @@ export const INITIAL_SERVICES = [
     default_price_xof: 500,
     duration_hours: 48,
     conditions_text: 'Service standard recommandé pour chemises, pantalons et tenues du quotidien.',
+    image_url: '/assets/lava-pressing/img-03-folded-clothes.jpg',
   },
   {
     name: 'Lavage simple',
@@ -92,6 +93,7 @@ export const INITIAL_SERVICES = [
     default_price_xof: 400,
     duration_hours: 24,
     conditions_text: 'Sans repassage.',
+    image_url: '/assets/lava-pressing/img-08-laundry-basket.jpg',
   },
   {
     name: 'Lavage délicat',
@@ -99,6 +101,7 @@ export const INITIAL_SERVICES = [
     default_price_xof: 1000,
     duration_hours: 48,
     conditions_text: 'Contrôle des étiquettes d’entretien inclus.',
+    image_url: '/assets/lava-pressing/img-07-clothes-hangers.jpg',
   },
   {
     name: 'Nettoyage à sec',
@@ -106,6 +109,7 @@ export const INITIAL_SERVICES = [
     default_price_xof: 2000,
     duration_hours: 72,
     conditions_text: 'Idéal pour les textiles ne supportant pas l’eau.',
+    image_url: '/assets/lava-pressing/img-05-dry-cleaning.jpg',
   },
   {
     name: 'Repassage uniquement',
@@ -113,6 +117,7 @@ export const INITIAL_SERVICES = [
     default_price_xof: 300,
     duration_hours: 24,
     conditions_text: 'Vêtements fournis propres.',
+    image_url: '/assets/lava-pressing/img-06-ironing-pro.jpg',
   },
   {
     name: 'Détachage spécial',
@@ -120,6 +125,7 @@ export const INITIAL_SERVICES = [
     default_price_xof: 800,
     duration_hours: 48,
     conditions_text: 'Selon la nature du textile et l’ancienneté de la tache.',
+    image_url: '/assets/lava-pressing/img-04-employee-pressing.jpg',
   },
   {
     name: 'Traitement express 24h',
@@ -127,8 +133,37 @@ export const INITIAL_SERVICES = [
     default_price_xof: 1500,
     duration_hours: 24,
     conditions_text: 'Sous réserve de dépôt avant 14h.',
+    image_url: '/assets/lava-pressing/img-11-delivery-service.jpg',
   },
 ];
+
+export function resolveDefaultGarmentImageUrl(name?: string | null, category?: string | null): string {
+  const s = `${name || ''} ${category || ''}`.toLowerCase();
+  if (s.includes('costume') || s.includes('veste') || s.includes('blazer') || s.includes('manteau')) {
+    return '/assets/lava-pressing/img-05-dry-cleaning.jpg';
+  }
+  if (s.includes('chemise') || s.includes('polo') || s.includes('t-shirt') || s.includes('robe') || s.includes('jupe') || s.includes('boubou')) {
+    return '/assets/lava-pressing/img-07-clothes-hangers.jpg';
+  }
+  if (s.includes('drap') || s.includes('couette') || s.includes('couverture') || s.includes('rideau') || s.includes('serviette') || s.includes('maison')) {
+    return '/assets/lava-pressing/img-03-folded-clothes.jpg';
+  }
+  if (s.includes('pantalon') || s.includes('jean')) {
+    return '/assets/lava-pressing/img-06-ironing-pro.jpg';
+  }
+  return '/assets/lava-pressing/img-08-laundry-basket.jpg';
+}
+
+export function resolveDefaultServiceImageUrl(name?: string | null): string {
+  const s = String(name || '').toLowerCase();
+  if (s.includes('sec') || s.includes('costume')) return '/assets/lava-pressing/img-05-dry-cleaning.jpg';
+  if (s.includes('repassage') && !s.includes('lavage')) return '/assets/lava-pressing/img-06-ironing-pro.jpg';
+  if (s.includes('délicat') || s.includes('delicat') || s.includes('soie')) return '/assets/lava-pressing/img-07-clothes-hangers.jpg';
+  if (s.includes('détach') || s.includes('detach')) return '/assets/lava-pressing/img-04-employee-pressing.jpg';
+  if (s.includes('express') || s.includes('24h') || s.includes('livr')) return '/assets/lava-pressing/img-11-delivery-service.jpg';
+  if (s.includes('simple') || s.includes('pli')) return '/assets/lava-pressing/img-08-laundry-basket.jpg';
+  return '/assets/lava-pressing/img-03-folded-clothes.jpg';
+}
 
 async function runQuiet(db: any, sql: string): Promise<void> {
   try {
@@ -760,6 +795,7 @@ export async function ensureLavaPressingSchema(db: any): Promise<void> {
     `ALTER TABLE lp_orders ADD COLUMN price_revision_status TEXT DEFAULT ''`,
     `ALTER TABLE lp_orders ADD COLUMN revised_total_xof INTEGER DEFAULT NULL`,
     `ALTER TABLE lp_orders ADD COLUMN price_revision_note TEXT DEFAULT ''`,
+    `ALTER TABLE lp_services ADD COLUMN image_url TEXT DEFAULT ''`,
     `ALTER TABLE lp_products ADD COLUMN compare_at_price_xof INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE lp_shop_sales ADD COLUMN order_status TEXT NOT NULL DEFAULT 'confirmed'`,
     `ALTER TABLE lp_shop_sales ADD COLUMN fulfillment_mode TEXT NOT NULL DEFAULT 'pickup'`,
@@ -774,21 +810,54 @@ export async function ensureLavaPressingSchema(db: any): Promise<void> {
 }
 
 /**
- * Initialise uniquement le catalogue de démarrage (catégories vêtements & services)
- * pour un pressing nouvellement créé. Aucune commande, aucun client ni recette fictive.
+ * Charge le catalogue standard (catégories, vêtements avec leurs photos par défaut,
+ * services avec leurs photos par défaut) à la demande explicite du gérant.
+ * Ne détruit aucune donnée existante : complète uniquement les éléments manquants
+ * et rattache les photos par défaut aux éléments encore sans image.
  */
-export async function seedInitialCatalogForTenant(db: any, tenantId: string): Promise<void> {
-  const existingCat = await db
-    .prepare('SELECT COUNT(*) as cnt FROM lp_garment_categories WHERE tenant_id = ?')
-    .bind(tenantId)
-    .first()
-    .catch(() => ({ cnt: 0 }));
+export async function seedInitialCatalogForTenant(
+  db: any,
+  tenantId: string
+): Promise<{ addedCategories: number; addedGarments: number; addedServices: number; updatedPhotos: number }> {
+  let addedCategories = 0;
+  let addedGarments = 0;
+  let addedServices = 0;
+  let updatedPhotos = 0;
 
-  if (Number(existingCat?.cnt || 0) === 0) {
-    for (let i = 0; i < INITIAL_GARMENT_CATEGORIES.length; i++) {
-      const c = INITIAL_GARMENT_CATEGORIES[i];
-      const catId = `lpcat_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
-      const garmentId = `lpgar_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+  const [catsRes, garsRes, svcsRes] = await Promise.all([
+    db.prepare('SELECT id, name FROM lp_garment_categories WHERE tenant_id = ?').bind(tenantId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT id, name, category_id, image_url FROM lp_garments WHERE tenant_id = ?').bind(tenantId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT id, name, image_url FROM lp_services WHERE tenant_id = ?').bind(tenantId).all().catch(() => ({ results: [] })),
+  ]);
+
+  const catByName = new Map<string, string>();
+  const catNameById = new Map<string, string>();
+  for (const row of catsRes?.results || []) {
+    catByName.set(String(row.name || '').trim().toLowerCase(), String(row.id));
+    catNameById.set(String(row.id), String(row.name || ''));
+  }
+
+  const garByName = new Map<string, any>();
+  for (const row of garsRes?.results || []) {
+    garByName.set(String(row.name || '').trim().toLowerCase(), row);
+    // Complète la photo par défaut si le vêtement existant n'a encore aucune image
+    if (!String(row.image_url || '').trim()) {
+      const catName = catNameById.get(String(row.category_id || '')) || '';
+      const defImg = resolveDefaultGarmentImageUrl(row.name, catName);
+      await db
+        .prepare('UPDATE lp_garments SET image_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ?')
+        .bind(defImg, row.id, tenantId)
+        .run()
+        .catch(() => {});
+      updatedPhotos++;
+    }
+  }
+
+  for (let i = 0; i < INITIAL_GARMENT_CATEGORIES.length; i++) {
+    const c = INITIAL_GARMENT_CATEGORIES[i];
+    let catId = catByName.get(c.name.toLowerCase());
+    if (!catId) {
+      catId = `lpcat_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
       await db
         .prepare(
           `INSERT INTO lp_garment_categories (id, tenant_id, name, icon_key, sort_order, is_active)
@@ -796,15 +865,18 @@ export async function seedInitialCatalogForTenant(db: any, tenantId: string): Pr
         )
         .bind(catId, tenantId, c.name, c.icon_key, i + 1)
         .run();
+      catByName.set(c.name.toLowerCase(), catId);
+      addedCategories++;
+    }
 
-      // Crée un article de base modifiable par catégorie pour prise de commande immédiate
-      const singularName = c.name.endsWith('s') && c.name !== 'Jeans' && c.name !== 'Autres'
-        ? c.name.slice(0, -1)
-        : c.name;
+    const singularName =
+      c.name.endsWith('s') && c.name !== 'Jeans' && c.name !== 'Autres' ? c.name.slice(0, -1) : c.name;
+    if (!garByName.has(singularName.toLowerCase())) {
+      const garmentId = `lpgar_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
       await db
         .prepare(
-          `INSERT INTO lp_garments (id, tenant_id, category_id, name, description, default_price_xof, is_active, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
+          `INSERT INTO lp_garments (id, tenant_id, category_id, name, description, image_url, default_price_xof, is_active, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
         )
         .bind(
           garmentId,
@@ -812,32 +884,47 @@ export async function seedInitialCatalogForTenant(db: any, tenantId: string): Pr
           catId,
           singularName,
           `Entretien professionnel — ${c.name}`,
+          c.image_url,
           c.default_price,
           i + 1
         )
         .run();
+      garByName.set(singularName.toLowerCase(), { id: garmentId, name: singularName });
+      addedGarments++;
     }
   }
 
-  const existingSvc = await db
-    .prepare('SELECT COUNT(*) as cnt FROM lp_services WHERE tenant_id = ?')
-    .bind(tenantId)
-    .first()
-    .catch(() => ({ cnt: 0 }));
+  const svcByName = new Map<string, any>();
+  for (const row of svcsRes?.results || []) {
+    svcByName.set(String(row.name || '').trim().toLowerCase(), row);
+    if (!String(row.image_url || '').trim()) {
+      const defImg = resolveDefaultServiceImageUrl(row.name);
+      await db
+        .prepare('UPDATE lp_services SET image_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ?')
+        .bind(defImg, row.id, tenantId)
+        .run()
+        .catch(() => {});
+      updatedPhotos++;
+    }
+  }
 
-  if (Number(existingSvc?.cnt || 0) === 0) {
-    for (let i = 0; i < INITIAL_SERVICES.length; i++) {
-      const s = INITIAL_SERVICES[i];
+  for (let i = 0; i < INITIAL_SERVICES.length; i++) {
+    const s = INITIAL_SERVICES[i];
+    if (!svcByName.has(s.name.toLowerCase())) {
       const svcId = `lpsvc_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
       await db
         .prepare(
-          `INSERT INTO lp_services (id, tenant_id, name, description, default_price_xof, duration_hours, conditions_text, is_active, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
+          `INSERT INTO lp_services (id, tenant_id, name, description, image_url, default_price_xof, duration_hours, conditions_text, is_active, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
         )
-        .bind(svcId, tenantId, s.name, s.description, s.default_price_xof, s.duration_hours, s.conditions_text, i + 1)
+        .bind(svcId, tenantId, s.name, s.description, s.image_url, s.default_price_xof, s.duration_hours, s.conditions_text, i + 1)
         .run();
+      svcByName.set(s.name.toLowerCase(), { id: svcId, name: s.name });
+      addedServices++;
     }
   }
+
+  return { addedCategories, addedGarments, addedServices, updatedPhotos };
 }
 
 /**

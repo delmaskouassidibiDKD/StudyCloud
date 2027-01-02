@@ -6,6 +6,7 @@ import {
   Eye,
   Globe,
   HelpCircle,
+  MapPin,
   Palette,
   Phone,
   QrCode,
@@ -21,6 +22,7 @@ import {
   lavaPressingApi,
   openOwnerClientPortalPreview,
 } from '../../services/lavaPressingApi';
+import { buildMapsUrl } from './portalThemeHelpers';
 import {
   LP_ASSETS,
   LP_BG_PATTERNS,
@@ -1013,8 +1015,79 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                   type="text"
                   value={cfg.address}
                   onChange={(e) => setCfg({ ...cfg, address: e.target.value })}
+                  placeholder="Ex : Cocody Angré 8e Tranche, Rue des Jardins, face Pharmacie Sainte-Marie"
                   className={LP_INPUT}
                 />
+              </div>
+              <div className="sm:col-span-2 rounded-md border border-slate-300 bg-slate-50/60 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-[#EA580C] shrink-0" />
+                    <span className="text-xs font-bold text-slate-900">
+                      Localisation Google Maps (bouton « Localiser » du site)
+                    </span>
+                  </div>
+                  {(() => {
+                    const testMapsUrl = buildMapsUrl({
+                      maps_url: cfg.settings?.maps_url,
+                      latitude: cfg.settings?.latitude,
+                      longitude: cfg.settings?.longitude,
+                      name: cfg.name,
+                      address: cfg.address,
+                      commune: cfg.commune,
+                    });
+                    if (!testMapsUrl) return null;
+                    return (
+                      <a
+                        href={testMapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-orange-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#C2410C] hover:bg-orange-50 transition-colors"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Tester sur Google Maps
+                      </a>
+                    );
+                  })()}
+                </div>
+                <div>
+                  <label className={LP_LABEL}>Lien Google Maps ou coordonnées GPS</label>
+                  <input
+                    type="text"
+                    value={String(cfg.settings?.maps_url || '')}
+                    onChange={(e) =>
+                      setCfg((prev) => ({
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          maps_url: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="Ex : https://maps.app.goo.gl/abc123  ou  5.3600, -4.0083"
+                    className={LP_INPUT}
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                    Collez votre lien Google Maps (Partager → Copier le lien) ou vos coordonnées GPS (latitude, longitude). Si laissé vide, le bouton « Localiser » ouvrira automatiquement Google Maps avec votre adresse et votre commune.
+                  </p>
+                </div>
+                <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cfg.settings?.show_address_map !== false}
+                    onChange={(e) =>
+                      setCfg((prev) => ({
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          show_address_map: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="rounded border-slate-300 accent-[#EA580C]"
+                  />
+                  <span>Afficher le bouton « Localiser » sur mon site client</span>
+                </label>
               </div>
               <div className="sm:col-span-2">
                 <label className={LP_LABEL}>Description affichée aux clients</label>

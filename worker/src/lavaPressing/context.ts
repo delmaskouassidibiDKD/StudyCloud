@@ -7,7 +7,6 @@ import { checkUserAppAccess } from '../paystackBilling';
 import {
   DEFAULT_TENANT_SETTINGS,
   ensureLavaPressingSchema,
-  seedInitialCatalogForTenant,
 } from './schema';
 import {
   LpEmployeeRole,
@@ -193,7 +192,6 @@ export async function bootstrapOrGetTenantForOwner(db: any, scUser: any): Promis
     .catch(() => null);
 
   if (existing) {
-    await seedInitialCatalogForTenant(db, String(existing.id));
     return parseTenantRow(existing);
   }
 
@@ -238,7 +236,6 @@ export async function bootstrapOrGetTenantForOwner(db: any, scUser: any): Promis
     )
     .run();
 
-  await seedInitialCatalogForTenant(db, tenantId);
   const created = await db.prepare('SELECT * FROM lp_tenants WHERE id = ? LIMIT 1').bind(tenantId).first();
   return parseTenantRow(created);
 }
