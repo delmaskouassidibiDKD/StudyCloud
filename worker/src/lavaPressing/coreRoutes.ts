@@ -824,15 +824,27 @@ export async function handleLavaPressingCoreRoutes(
     });
   }
 
-  // Upload média (logo / image couverture / photo produit) vers R2 avec contrôle magic bytes & quota
+  // Upload média (logo / couverture / vêtement / produit / photos dépôt) vers R2 avec dossiers dédiés, magic bytes & quota
   if (path === '/api/pressing/tenant/media' && method === 'POST') {
-    const denied = requirePerm(actor, 'manage_settings', deps);
-    if (denied) return denied;
+    const canUpload =
+      actor.permissions.manage_settings ||
+      actor.permissions.manage_catalog ||
+      actor.permissions.manage_boutique ||
+      actor.permissions.manage_orders;
+    if (!canUpload) return fail(deps, 'Permission de téléversement requise.', 403);
     if (!deps.bucket) return fail(deps, 'Stockage R2 non configuré.', 503);
 
     const formData = await request.formData().catch(() => null);
     const file = formData?.get('file') as File | null;
-    const slot = String(formData?.get('slot') || 'asset').replace(/[^a-z0-9_-]/gi, '').slice(0, 24);
+    const rawSlot = String(formData?.get('slot') || 'asset').toLowerCase().replace(/[^a-z0-9_-]/gi, '').slice(0, 24);
+    const folderMap: Record<string, string> = {
+      logo: 'logos',
+      cover: 'covers',
+      garment: 'garments',
+      product: 'products',
+      deposit: 'deposits',
+    };
+    const folder = folderMap[rawSlot] || 'assets';
     if (!file || typeof file.arrayBuffer !== 'function') {
       return fail(deps, 'Fichier image requis.', 400);
     }
@@ -851,16 +863,17 @@ export async function handleLavaPressingCoreRoutes(
       }
     }
 
-    const fileName = `${slot}_${Date.now()}_${generateRandomToken(6)}.${magic.ext}`;
-    const r2Key = `pressing/${actor.tenantId}/${fileName}`;
+    const fileName = `${rawSlot}_${Date.now()}_${generateRandomToken(6)}.${magic.ext}`;
+    const r2SubPath = `${folder}/${fileName}`;
+    const r2Key = `pressing/${actor.tenantId}/${r2SubPath}`;
     await deps.bucket.put(r2Key, buf, {
       httpMetadata: { contentType: magic.mime },
     });
     if (deps.recalculateUserStorage && actor.studyCloudUserId) {
       await deps.recalculateUserStorage(actor.studyCloudUserId).catch(() => {});
     }
-    const publicUrl = `${url.origin}/api/pressing/media/${encodeURIComponent(actor.tenantId)}/${encodeURIComponent(fileName)}`;
-    return ok(deps, { url: publicUrl, size_bytes: buf.byteLength, mime: magic.mime }, 201);
+    const publicUrl = `${url.origin}/api/pressing/media/${encodeURIComponent(actor.tenantId)}/${encodeURIComponent(folder)}/${encodeURIComponent(fileName)}`;
+    return ok(deps, { url: publicUrl, folder, size_bytes: buf.byteLength, mime: magic.mime }, 201);
   }
 
   // --------------------------------------------------------------------------

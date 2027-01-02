@@ -21,7 +21,15 @@ import {
   lavaPressingApi,
   openOwnerClientPortalPreview,
 } from '../../services/lavaPressingApi';
-import { LP_ASSETS, LP_COVER_PRESETS, ROLE_LABELS, formatDateFr } from './assets';
+import {
+  LP_ASSETS,
+  LP_BG_PATTERNS,
+  LP_BUTTON_STYLES,
+  LP_COVER_PRESETS,
+  LP_STOREFRONT_THEMES,
+  ROLE_LABELS,
+  formatDateFr,
+} from './assets';
 import { LpModal } from './LpModal';
 import {
   LP_BTN_DARK,
@@ -507,12 +515,66 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
     : window.location.origin;
   const previewUrl = `${portalBase}/pressing/${cfg.slug || tenant.slug}`;
 
+  const storefrontTheme = (cfg.settings?.storefront_theme || {}) as {
+    preset_id?: string;
+    bg_pattern?: 'solid' | 'soft-gradient' | 'subtle-grid' | 'warm-linen';
+    button_style?: 'square' | 'rounded' | 'outline';
+    availability_note?: string;
+    show_prices?: boolean;
+    show_boutique?: boolean;
+    show_tracking?: boolean;
+    show_delivery?: boolean;
+  };
+
+  const updateStorefrontTheme = (patch: Partial<typeof storefrontTheme>) => {
+    setCfg((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        storefront_theme: {
+          ...(prev.settings?.storefront_theme || {}),
+          ...patch,
+        },
+      },
+    }));
+  };
+
+  const getPreviewBackgroundStyle = (): React.CSSProperties => {
+    const base = cfg.client_bg_color || '#F8FAFC';
+    const pat = storefrontTheme.bg_pattern || 'solid';
+    if (pat === 'soft-gradient') {
+      return {
+        backgroundColor: base,
+        backgroundImage: `linear-gradient(135deg, ${base} 0%, ${cfg.primary_color}18 100%)`,
+      };
+    }
+    if (pat === 'subtle-grid') {
+      return {
+        backgroundColor: base,
+        backgroundImage:
+          'linear-gradient(to right, rgba(15,23,42,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(15,23,42,0.06) 1px, transparent 1px)',
+        backgroundSize: '18px 18px',
+      };
+    }
+    if (pat === 'warm-linen') {
+      return {
+        backgroundColor: base,
+        backgroundImage:
+          'repeating-linear-gradient(45deg, rgba(184,137,74,0.06) 0, rgba(184,137,74,0.06) 2px, transparent 2px, transparent 10px)',
+      };
+    }
+    return { backgroundColor: base };
+  };
+
+  const previewBtnRadius =
+    storefrontTheme.button_style === 'rounded' ? 'rounded-xl' : 'rounded-md';
+
   const renderLivePreviewCard = () => (
     <div className={`${LP_CARD} overflow-hidden`}>
       <div className="bg-slate-50 border-b border-slate-300 px-4 py-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
           <Eye className="w-4 h-4 text-[#EA580C]" />
-          <span>Aperçu du portail client</span>
+          <span>Aperçu en direct de votre vitrine</span>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -539,20 +601,20 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
         </div>
       </div>
 
-      <div className="p-4" style={{ backgroundColor: cfg.client_bg_color }}>
+      <div className="p-4" style={getPreviewBackgroundStyle()}>
         <div className="rounded-md overflow-hidden border border-slate-300 shadow-sm bg-white">
           <div className="relative p-5 text-white" style={{ backgroundColor: cfg.secondary_color }}>
             <img
               src={cfg.cover_url || LP_ASSETS.dashboardHero}
               alt={cfg.name}
-              className="absolute inset-0 w-full h-full object-cover opacity-25"
+              className="absolute inset-0 w-full h-full object-cover opacity-30"
             />
             <div className="relative space-y-2.5">
               <div className="flex items-center gap-2.5">
                 <img
                   src={cfg.logo_url || LP_ASSETS.logoCompact}
                   alt={cfg.name}
-                  className="w-9 h-9 rounded-md object-contain bg-white/10 p-1"
+                  className="w-10 h-10 rounded-md object-contain bg-white/15 border border-white/25 p-1"
                 />
                 <div className="min-w-0">
                   <div className="text-base font-extrabold leading-tight truncate">{cfg.name || 'Mon Pressing'}</div>
@@ -561,25 +623,65 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                   </div>
                 </div>
               </div>
-              <p className="text-xs text-white/85 line-clamp-2">{cfg.description}</p>
+              <p className="text-xs text-white/90 line-clamp-2">{cfg.description}</p>
               <div className="flex flex-wrap gap-2 pt-1">
                 <span
-                  className="rounded-md px-3 py-1.5 text-xs font-bold text-white"
-                  style={{ backgroundColor: cfg.primary_color }}
+                  className={`${previewBtnRadius} px-3 py-1.5 text-xs font-bold`}
+                  style={
+                    storefrontTheme.button_style === 'outline'
+                      ? {
+                          border: `2px solid ${cfg.primary_color}`,
+                          color: '#FFFFFF',
+                          backgroundColor: 'rgba(0,0,0,0.25)',
+                        }
+                      : { backgroundColor: cfg.primary_color, color: '#FFFFFF' }
+                  }
                 >
-                  Créer mon compte client
+                  Voir les tarifs & déposer
                 </span>
-                <span className="rounded-md bg-white/15 px-3 py-1.5 text-xs font-semibold text-white">
-                  Se connecter
+                <span className={`${previewBtnRadius} bg-white/15 px-3 py-1.5 text-xs font-semibold text-white`}>
+                  Suivre ma commande
                 </span>
               </div>
             </div>
           </div>
           <div className="p-4 space-y-1.5 text-xs text-slate-600">
-            <div className="font-bold text-slate-900">Informations pratiques</div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-900">Informations & disponibilité</span>
+              {storefrontTheme.availability_note && (
+                <span
+                  className="px-2 py-0.5 rounded-[3px] text-[10px] font-bold text-white"
+                  style={{ backgroundColor: cfg.primary_color }}
+                >
+                  {storefrontTheme.availability_note}
+                </span>
+              )}
+            </div>
             <div>Horaires : {cfg.opening_hours || '—'}</div>
-            <div>Adresse : {cfg.address || 'À renseigner'}</div>
+            <div>Adresse : {cfg.address || 'À renseigner'}{cfg.commune ? ` · ${cfg.commune}` : ''}</div>
             <div>Téléphone : {cfg.phone || 'À renseigner'}</div>
+            <div className="flex flex-wrap gap-1.5 pt-2">
+              {storefrontTheme.show_prices !== false && (
+                <span className="rounded-[3px] border border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                  Tarifs pressing
+                </span>
+              )}
+              {storefrontTheme.show_boutique !== false && (
+                <span className="rounded-[3px] border border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                  Boutique
+                </span>
+              )}
+              {storefrontTheme.show_tracking !== false && (
+                <span className="rounded-[3px] border border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                  Suivi en direct
+                </span>
+              )}
+              {storefrontTheme.show_delivery !== false && (
+                <span className="rounded-[3px] border border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                  Livraison
+                </span>
+              )}
+            </div>
             <div className="pt-2 mt-2 border-t border-slate-300 text-[11px] font-mono text-slate-400 truncate">
               {previewUrl}
             </div>
@@ -738,164 +840,82 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
         value={storefrontTab}
         onChange={setStorefrontTab}
         tabs={[
-          { id: 'identity', label: 'Identité & infos publiques', icon: Store },
-          { id: 'appearance', label: 'Apparence & couverture', icon: Palette },
+          { id: 'identity', label: 'Logo, bannière & infos publiques', icon: Store },
+          { id: 'appearance', label: 'Thème, couleurs & modèle de fond', icon: Palette },
         ]}
       />
 
       {storefrontTab === 'identity' && (
-        <div className={`${LP_CARD} p-6 space-y-5 w-full`}>
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">Identité et coordonnées affichées sur la vitrine</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Ces informations apparaissent sur votre page publique, vos horaires, votre contact WhatsApp et vos factures.
-            </p>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className={LP_LABEL}>Nom commercial *</label>
-              <input
-                type="text"
-                required
-                value={cfg.name}
-                onChange={(e) => setCfg({ ...cfg, name: e.target.value })}
-                className={LP_INPUT}
-              />
-            </div>
-            <div>
-              <label className={LP_LABEL}>Lien public personnalisé (slug)</label>
-              <div className="flex items-center rounded-md border border-slate-300 bg-white overflow-hidden focus-within:border-[#EA580C] focus-within:ring-2 focus-within:ring-orange-500/15">
-                <span className="bg-slate-50 px-3 py-2.5 text-xs text-slate-500 border-r border-slate-300 shrink-0">
-                  pressing.dkd-technologies.com/
-                </span>
-                <input
-                  type="text"
-                  value={cfg.slug}
-                  onChange={(e) => setCfg({ ...cfg, slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })}
-                  className="flex-1 min-w-0 px-3 py-2.5 text-sm font-mono text-slate-900 focus:outline-none bg-transparent"
-                />
-              </div>
-            </div>
-            <div>
-              <label className={LP_LABEL}>Slogan</label>
-              <input
-                type="text"
-                value={cfg.tagline}
-                onChange={(e) => setCfg({ ...cfg, tagline: e.target.value })}
-                className={LP_INPUT}
-              />
-            </div>
-            <div>
-              <label className={LP_LABEL}>Horaires d’ouverture</label>
-              <input
-                type="text"
-                value={cfg.opening_hours}
-                onChange={(e) => setCfg({ ...cfg, opening_hours: e.target.value })}
-                className={LP_INPUT}
-              />
-            </div>
-            <div>
-              <label className={LP_LABEL}>Téléphone</label>
-              <input
-                type="tel"
-                value={cfg.phone}
-                onChange={(e) => setCfg({ ...cfg, phone: e.target.value })}
-                className={LP_INPUT}
-              />
-            </div>
-            <div>
-              <label className={LP_LABEL}>WhatsApp</label>
-              <input
-                type="tel"
-                value={cfg.whatsapp}
-                onChange={(e) => setCfg({ ...cfg, whatsapp: e.target.value })}
-                className={LP_INPUT}
-              />
-            </div>
-            <div>
-              <label className={LP_LABEL}>Commune / Ville (annuaire public)</label>
-              <input
-                type="text"
-                value={cfg.commune}
-                onChange={(e) => setCfg({ ...cfg, commune: e.target.value })}
-                placeholder="Ex: Cocody, Marcory, Plateau..."
-                className={LP_INPUT}
-              />
-            </div>
-            <div>
-              <label className={LP_LABEL}>Adresse physique</label>
-              <input
-                type="text"
-                value={cfg.address}
-                onChange={(e) => setCfg({ ...cfg, address: e.target.value })}
-                className={LP_INPUT}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className={LP_LABEL}>Description affichée aux clients</label>
-              <textarea
-                rows={3}
-                value={cfg.description}
-                onChange={(e) => setCfg({ ...cfg, description: e.target.value })}
-                className={LP_INPUT}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {storefrontTab === 'appearance' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           <div className={`xl:col-span-7 ${LP_CARD} p-6 space-y-5`}>
             <div>
-              <h2 className="text-sm font-bold text-slate-900">Couleurs et visuels du portail client</h2>
+              <h2 className="text-sm font-bold text-slate-900">Logo, photo de vitrine & coordonnées</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Ajustez votre charte graphique et visualisez le rendu en direct ci-contre.
+                Personnalisez votre logo, l’image en haut de votre boutique et vos horaires de disponibilité (enregistrés sur votre espace R2 & base D1).
               </p>
             </div>
-            <div className="grid grid-cols-2 gap-3.5">
-              {[
-                { key: 'primary_color', label: 'Couleur principale' },
-                { key: 'secondary_color', label: 'En-tête / Sombre' },
-                { key: 'accent_color', label: 'Accent' },
-                { key: 'client_bg_color', label: 'Fond espace client' },
-              ].map((c) => (
-                <div key={c.key} className="rounded-md border border-slate-300 p-3 space-y-2 bg-slate-50/40">
-                  <label className="block text-xs font-semibold text-slate-700">{c.label}</label>
-                  <div className="flex items-center gap-2.5">
-                    <input
-                      type="color"
-                      value={(cfg as any)[c.key]}
-                      onChange={(e) => setCfg({ ...cfg, [c.key]: e.target.value })}
-                      className="w-8 h-8 rounded-md cursor-pointer border border-slate-300 bg-white"
-                    />
-                    <span className="text-xs font-mono text-slate-600">{(cfg as any)[c.key]}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-300">
-              <div>
-                <label className={LP_LABEL}>Logo personnalisé</label>
-                <label className="flex items-center justify-center gap-2 rounded-md border border-dashed border-slate-300 bg-slate-50 py-3 px-3 text-xs font-semibold text-slate-700 cursor-pointer hover:border-[#EA580C] transition-colors">
-                  <Upload className="w-4 h-4 text-[#EA580C] shrink-0" />
-                  <span className="truncate">{uploading === 'logo' ? 'Téléversement...' : 'Importer mon logo'}</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className="hidden"
-                    onChange={(e) => handleUploadMedia(e.target.files?.[0], 'logo')}
+            {/* Logo & Bannière R2 directement visibles */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pb-4 border-b border-slate-300">
+              <div className="rounded-md border border-slate-300 bg-slate-50/50 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">Logo du pressing</span>
+                  {cfg.logo_url && (
+                    <button
+                      type="button"
+                      onClick={() => setCfg((prev) => ({ ...prev, logo_url: '' }))}
+                      className="text-[11px] font-semibold text-red-600 hover:underline cursor-pointer"
+                    >
+                      Logo par défaut
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  <img
+                    src={cfg.logo_url || LP_ASSETS.logoCompact}
+                    alt="Logo"
+                    className="w-14 h-14 rounded-md object-contain bg-white border border-slate-300 p-1.5 shrink-0"
                   />
-                </label>
+                  <label className="flex-1 flex items-center justify-center gap-2 rounded-md border border-dashed border-slate-400 bg-white py-2.5 px-3 text-xs font-semibold text-slate-700 cursor-pointer hover:border-[#EA580C] hover:text-[#EA580C] transition-colors">
+                    <Upload className="w-4 h-4 text-[#EA580C] shrink-0" />
+                    <span className="truncate">{uploading === 'logo' ? 'Envoi R2...' : 'Importer mon logo'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => handleUploadMedia(e.target.files?.[0], 'logo')}
+                    />
+                  </label>
+                </div>
               </div>
-              <div>
-                <label className={LP_LABEL}>Image de couverture</label>
+
+              <div className="rounded-md border border-slate-300 bg-slate-50/50 p-3.5 space-y-2.5">
+                <span className="block text-xs font-bold text-slate-800">Image de vitrine (bannière haute)</span>
+                <div className="flex items-center gap-3">
+                  <img
+                    src={cfg.cover_url || LP_ASSETS.dashboardHero}
+                    alt="Bannière"
+                    className="w-20 h-14 rounded-md object-cover border border-slate-300 shrink-0"
+                  />
+                  <label className="flex-1 flex items-center justify-center gap-2 rounded-md border border-dashed border-slate-400 bg-white py-2.5 px-3 text-xs font-semibold text-slate-700 cursor-pointer hover:border-[#EA580C] hover:text-[#EA580C] transition-colors">
+                    <Upload className="w-4 h-4 text-[#EA580C] shrink-0" />
+                    <span className="truncate">{uploading === 'cover' ? 'Envoi R2...' : 'Téléverser ma bannière'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => handleUploadMedia(e.target.files?.[0], 'cover')}
+                    />
+                  </label>
+                </div>
                 <select
-                  value={cfg.cover_url}
-                  onChange={(e) => setCfg({ ...cfg, cover_url: e.target.value })}
-                  className={LP_SELECT}
+                  value={LP_COVER_PRESETS.some((p) => p.url === cfg.cover_url) ? cfg.cover_url : ''}
+                  onChange={(e) => {
+                    if (e.target.value) setCfg({ ...cfg, cover_url: e.target.value });
+                  }}
+                  className={`${LP_SELECT} py-1.5 text-xs`}
                 >
+                  <option value="">Ou choisir un modèle d’image prêt...</option>
                   {LP_COVER_PRESETS.map((p) => (
                     <option key={p.url} value={p.url}>
                       {p.label}
@@ -904,9 +924,275 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                 </select>
               </div>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className={LP_LABEL}>Nom commercial *</label>
+                <input
+                  type="text"
+                  required
+                  value={cfg.name}
+                  onChange={(e) => setCfg({ ...cfg, name: e.target.value })}
+                  className={LP_INPUT}
+                />
+              </div>
+              <div>
+                <label className={LP_LABEL}>Lien public personnalisé (slug)</label>
+                <div className="flex items-center rounded-md border border-slate-300 bg-white overflow-hidden focus-within:border-[#EA580C] focus-within:ring-2 focus-within:ring-orange-500/15">
+                  <span className="bg-slate-50 px-2.5 py-2.5 text-[11px] text-slate-500 border-r border-slate-300 shrink-0">
+                    pressing.dkd-technologies.com/
+                  </span>
+                  <input
+                    type="text"
+                    value={cfg.slug}
+                    onChange={(e) => setCfg({ ...cfg, slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })}
+                    className="flex-1 min-w-0 px-2.5 py-2.5 text-sm font-mono text-slate-900 focus:outline-none bg-transparent"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className={LP_LABEL}>Slogan</label>
+                <input
+                  type="text"
+                  value={cfg.tagline}
+                  onChange={(e) => setCfg({ ...cfg, tagline: e.target.value })}
+                  className={LP_INPUT}
+                />
+              </div>
+              <div>
+                <label className={LP_LABEL}>Horaires & disponibilité *</label>
+                <input
+                  type="text"
+                  value={cfg.opening_hours}
+                  onChange={(e) => setCfg({ ...cfg, opening_hours: e.target.value })}
+                  placeholder="Lun - Sam : 07h30 - 19h30"
+                  className={LP_INPUT}
+                />
+              </div>
+              <div>
+                <label className={LP_LABEL}>Badge disponibilité (optionnel)</label>
+                <input
+                  type="text"
+                  value={storefrontTheme.availability_note || ''}
+                  onChange={(e) => updateStorefrontTheme({ availability_note: e.target.value })}
+                  placeholder="Ex : Ouvert 7j/7 · Express 24h"
+                  className={LP_INPUT}
+                />
+              </div>
+              <div>
+                <label className={LP_LABEL}>Commune / Ville (annuaire public)</label>
+                <input
+                  type="text"
+                  value={cfg.commune}
+                  onChange={(e) => setCfg({ ...cfg, commune: e.target.value })}
+                  placeholder="Ex: Cocody, Marcory, Plateau..."
+                  className={LP_INPUT}
+                />
+              </div>
+              <div>
+                <label className={LP_LABEL}>Téléphone</label>
+                <input
+                  type="tel"
+                  value={cfg.phone}
+                  onChange={(e) => setCfg({ ...cfg, phone: e.target.value })}
+                  className={LP_INPUT}
+                />
+              </div>
+              <div>
+                <label className={LP_LABEL}>WhatsApp</label>
+                <input
+                  type="tel"
+                  value={cfg.whatsapp}
+                  onChange={(e) => setCfg({ ...cfg, whatsapp: e.target.value })}
+                  className={LP_INPUT}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className={LP_LABEL}>Adresse physique</label>
+                <input
+                  type="text"
+                  value={cfg.address}
+                  onChange={(e) => setCfg({ ...cfg, address: e.target.value })}
+                  className={LP_INPUT}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className={LP_LABEL}>Description affichée aux clients</label>
+                <textarea
+                  rows={3}
+                  value={cfg.description}
+                  onChange={(e) => setCfg({ ...cfg, description: e.target.value })}
+                  className={LP_INPUT}
+                />
+              </div>
+            </div>
+
+            {/* Sections affichées sur la vitrine */}
+            <div className="pt-4 border-t border-slate-300 space-y-2.5">
+              <div className="text-xs font-bold text-slate-800">Sections visibles sur votre vitrine publique</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {[
+                  { key: 'show_prices', label: 'Afficher la grille des tarifs pressing' },
+                  { key: 'show_boutique', label: 'Afficher les articles de la boutique' },
+                  { key: 'show_tracking', label: 'Afficher le suivi de commande client' },
+                  { key: 'show_delivery', label: 'Afficher la collecte & livraison' },
+                ].map((sec) => (
+                  <label
+                    key={sec.key}
+                    className="flex items-center gap-2.5 rounded-md border border-slate-300 bg-slate-50/40 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer hover:bg-slate-50"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={(storefrontTheme as any)[sec.key] !== false}
+                      onChange={(e) => updateStorefrontTheme({ [sec.key]: e.target.checked } as any)}
+                      className="rounded border-slate-300 accent-[#EA580C]"
+                    />
+                    <span>{sec.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
           </div>
 
-          <div className="xl:col-span-5">{renderLivePreviewCard()}</div>
+          <div className="xl:col-span-5 xl:sticky xl:top-4">{renderLivePreviewCard()}</div>
+        </div>
+      )}
+
+      {storefrontTab === 'appearance' && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          <div className={`xl:col-span-7 ${LP_CARD} p-6 space-y-5`}>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Thèmes rapides, couleurs & modèle de fond</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Démarquez votre pressing avec une palette unique, un style de boutons et un modèle d’arrière-plan.
+              </p>
+            </div>
+
+            {/* Palettes rapides */}
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-700">Thèmes prêts à l’emploi</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {LP_STOREFRONT_THEMES.map((th) => {
+                  const isActive =
+                    cfg.primary_color.toLowerCase() === th.primary_color.toLowerCase() &&
+                    cfg.secondary_color.toLowerCase() === th.secondary_color.toLowerCase();
+                  return (
+                    <button
+                      key={th.id}
+                      type="button"
+                      onClick={() => {
+                        setCfg((prev) => ({
+                          ...prev,
+                          primary_color: th.primary_color,
+                          secondary_color: th.secondary_color,
+                          accent_color: th.accent_color,
+                          client_bg_color: th.client_bg_color,
+                          settings: {
+                            ...prev.settings,
+                            storefront_theme: {
+                              ...(prev.settings?.storefront_theme || {}),
+                              preset_id: th.id,
+                              bg_pattern: th.bg_pattern,
+                            },
+                          },
+                        }));
+                      }}
+                      className={`text-left rounded-md border p-3 transition-all cursor-pointer ${
+                        isActive
+                          ? 'border-[#EA580C] ring-2 ring-orange-500/20 bg-orange-50/40'
+                          : 'border-slate-300 bg-white hover:border-slate-400'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 mb-2">
+                        <span className="w-5 h-5 rounded-[3px] border border-black/10" style={{ backgroundColor: th.secondary_color }} />
+                        <span className="w-5 h-5 rounded-[3px] border border-black/10" style={{ backgroundColor: th.primary_color }} />
+                        <span className="w-5 h-5 rounded-[3px] border border-black/10" style={{ backgroundColor: th.accent_color }} />
+                        <span className="w-5 h-5 rounded-[3px] border border-slate-300" style={{ backgroundColor: th.client_bg_color }} />
+                      </div>
+                      <div className="text-xs font-bold text-slate-900">{th.label}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">{th.description}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Couleurs sur mesure */}
+            <div className="pt-3 border-t border-slate-300 space-y-2.5">
+              <div className="text-xs font-semibold text-slate-700">Couleurs personnalisées</div>
+              <div className="grid grid-cols-2 gap-3.5">
+                {[
+                  { key: 'primary_color', label: 'Couleur des boutons' },
+                  { key: 'secondary_color', label: 'Bandeau / En-tête' },
+                  { key: 'accent_color', label: 'Couleur d’accent' },
+                  { key: 'client_bg_color', label: 'Couleur du fond' },
+                ].map((c) => (
+                  <div key={c.key} className="rounded-md border border-slate-300 p-3 space-y-2 bg-slate-50/40">
+                    <label className="block text-xs font-semibold text-slate-700">{c.label}</label>
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="color"
+                        value={(cfg as any)[c.key]}
+                        onChange={(e) => setCfg({ ...cfg, [c.key]: e.target.value })}
+                        className="w-8 h-8 rounded-md cursor-pointer border border-slate-300 bg-white"
+                      />
+                      <span className="text-xs font-mono text-slate-600">{(cfg as any)[c.key]}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Modèle du fond & Style des boutons */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-300">
+              <div>
+                <label className={LP_LABEL}>Modèle de l’arrière-plan</label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {LP_BG_PATTERNS.map((pat) => {
+                    const active = (storefrontTheme.bg_pattern || 'solid') === pat.id;
+                    return (
+                      <button
+                        key={pat.id}
+                        type="button"
+                        onClick={() => updateStorefrontTheme({ bg_pattern: pat.id })}
+                        className={`text-left rounded-md border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#EA580C] bg-[#EA580C] text-white'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {pat.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div>
+                <label className={LP_LABEL}>Style des boutons</label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {LP_BUTTON_STYLES.map((bs) => {
+                    const active = (storefrontTheme.button_style || 'square') === bs.id;
+                    return (
+                      <button
+                        key={bs.id}
+                        type="button"
+                        onClick={() => updateStorefrontTheme({ button_style: bs.id })}
+                        className={`text-left rounded-md border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#13293D] bg-[#13293D] text-white'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {bs.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="xl:col-span-5 xl:sticky xl:top-4">{renderLivePreviewCard()}</div>
         </div>
       )}
 

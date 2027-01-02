@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Camera,
   Check,
   Copy,
   Download,
@@ -17,7 +18,7 @@ import {
   UserX,
 } from 'lucide-react';
 import { lavaPressingApi } from '../../services/lavaPressingApi';
-import { buildWhatsAppDirectUrl, formatDateFr, formatFCFA } from './assets';
+import { buildWhatsAppDirectUrl, formatDateFr, formatFCFA, getOrderDepositPhotos } from './assets';
 import { LpDrawer, LpModal } from './LpModal';
 import {
   LP_BTN_DARK,
@@ -68,6 +69,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
   const [showPublicPortalQr, setShowPublicPortalQr] = useState(false);
   const [actionError, setActionError] = useState('');
   const [confirmRegenQrId, setConfirmRegenQrId] = useState<string | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     first_name: '',
@@ -764,28 +766,52 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
                 {selectedDetail.orders.length === 0 ? (
                   <p className="text-xs text-slate-500">Aucune commande enregistrée.</p>
                 ) : (
-                  <div className="space-y-2">
-                    {selectedDetail.orders.map((o: any) => (
-                      <div
-                        key={o.id}
-                        className="rounded-md border border-slate-300 p-3.5 flex items-center justify-between text-xs"
-                      >
-                        <div>
-                          <div className="font-bold font-mono text-slate-900">{o.order_ref}</div>
-                          <div className="text-slate-500 mt-0.5 tabular-nums">
-                            {formatDateFr(o.deposited_at, true)} · {o.items_count} pcs
+                  <div className="space-y-2.5">
+                    {selectedDetail.orders.map((o: any) => {
+                      const photos = getOrderDepositPhotos(o, tenant);
+                      return (
+                        <div
+                          key={o.id}
+                          className="rounded-md border border-slate-300 p-3.5 space-y-2.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <div className="font-bold font-mono text-slate-900">{o.order_ref}</div>
+                              <div className="text-slate-500 mt-0.5 tabular-nums">
+                                {formatDateFr(o.deposited_at, true)} · {o.items_count} pcs
+                              </div>
+                            </div>
+                            <div className="text-right tabular-nums">
+                              <div className="font-bold text-slate-900">{formatFCFA(o.total_xof, tenant.currency)}</div>
+                              {o.balance_xof > 0 && (
+                                <div className="text-red-600 font-semibold">
+                                  Reste {formatFCFA(o.balance_xof, tenant.currency)}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                        <div className="text-right tabular-nums">
-                          <div className="font-bold text-slate-900">{formatFCFA(o.total_xof, tenant.currency)}</div>
-                          {o.balance_xof > 0 && (
-                            <div className="text-red-600 font-semibold">
-                              Reste {formatFCFA(o.balance_xof, tenant.currency)}
+                          {photos.length > 0 && (
+                            <div className="flex items-center gap-2 pt-2 border-t border-slate-200 flex-wrap">
+                              <span className="text-[11px] font-semibold text-slate-500 inline-flex items-center gap-1">
+                                <Camera className="w-3 h-3 text-[#EA580C]" />
+                                Photos ({photos.length}) :
+                              </span>
+                              {photos.map((url, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => setLightboxPhoto(url)}
+                                  className="w-11 h-11 rounded-md overflow-hidden border border-slate-300 hover:border-[#EA580C] transition-colors shrink-0"
+                                  title="Voir la photo du dépôt"
+                                >
+                                  <img src={url} alt={`Dépôt ${idx + 1}`} className="w-full h-full object-cover" />
+                                </button>
+                              ))}
                             </div>
                           )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -793,6 +819,31 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
           )
         )}
       </LpDrawer>
+
+      {/* Lightbox photo dépôt */}
+      <LpModal
+        open={Boolean(lightboxPhoto)}
+        onClose={() => setLightboxPhoto(null)}
+        title="Photo des vêtements déposés"
+        subtitle="Identification visuelle du dépôt client"
+        icon={<Camera className="w-5 h-5 text-[#EA580C]" />}
+        maxWidth="2xl"
+      >
+        {lightboxPhoto && (
+          <div className="flex flex-col items-center gap-3">
+            <img
+              src={lightboxPhoto}
+              alt="Photo du dépôt"
+              className="max-h-[70vh] w-auto rounded-md border border-slate-300 object-contain"
+            />
+            <div className="flex justify-end w-full">
+              <button type="button" onClick={() => setLightboxPhoto(null)} className={LP_BTN_SECONDARY}>
+                Fermer
+              </button>
+            </div>
+          </div>
+        )}
+      </LpModal>
     </div>
   );
 };

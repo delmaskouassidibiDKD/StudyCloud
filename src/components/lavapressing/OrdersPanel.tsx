@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   ClipboardList,
   FileText,
+  Image as ImageIcon,
   MessageCircle,
   Package,
   Plus,
@@ -12,6 +14,8 @@ import {
   Search,
   Tag,
   Trash2,
+  Upload,
+  X,
   XCircle,
 } from 'lucide-react';
 import { lavaPressingApi } from '../../services/lavaPressingApi';
@@ -21,6 +25,7 @@ import {
   PAYMENT_STATUS_META,
   formatDateFr,
   formatFCFA,
+  getOrderDepositPhotos,
 } from './assets';
 import { LpDrawer, LpModal } from './LpModal';
 import {
@@ -53,6 +58,7 @@ interface OrdersPanelProps {
   preselectedCustomer?: LpCustomer | null;
   onClearPreselect?: () => void;
   onRequestCreateCustomer?: () => void;
+  onTenantUpdated?: (tenant: LpTenant) => void;
 }
 
 interface DraftLine {
@@ -74,6 +80,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
   preselectedCustomer = null,
   onClearPreselect,
   onRequestCreateCustomer,
+  onTenantUpdated,
 }) => {
   const [orders, setOrders] = useState<LpOrder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -90,6 +97,14 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
 
   const [customerId, setCustomerId] = useState(preselectedCustomer?.id || '');
   const [lines, setLines] = useState<DraftLine[]>([]);
+  const [draftPhotos, setDraftPhotos] = useState<string[]>([]);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingDetailPhoto, setUploadingDetailPhoto] = useState(false);
+  const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const detailPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
   const [extraFees, setExtraFees] = useState(0);
   const [discount, setDiscount] = useState(0);
   const [priority, setPriority] = useState<'normal' | 'urgent' | 'express'>('normal');
@@ -214,6 +229,68 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
     paymentMode === 'full' ? totalXof : paymentMode === 'partial' ? Math.min(totalXof, Math.max(0, partialAmount)) : 0;
   const remainingXof = Math.max(0, totalXof - initialPaymentXof);
 
+  const handleUploadDraftPhotos = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const remaining = Math.max(0, 4 - draftPhotos.length);
+    if (remaining <= 0) {
+      setFormError('Maximum 4 photos par dépôt.');
+      return;
+    }
+    setUploadingPhoto(true);
+    setFormError('');
+    try {
+      const uploaded: string[] = [];
+      for (const file of Array.from(files).slice(0, remaining)) {
+        const res = await lavaPressingApi.uploadMedia(file, 'deposit');
+        if (res?.url) uploaded.push(String(res.url));
+      }
+      if (uploaded.length > 0) {
+        setDraftPhotos((prev) => [...prev, ...uploaded].slice(0, 4));
+      }
+    } catch (err: any) {
+      setFormError(err?.message || 'Impossible de téléverser la photo (JPG/PNG/WebP, max 5 Mo).');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleAddDetailPhotos = async (order: LpOrder, files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const existing = getOrderDepositPhotos(order, tenant);
+    const remaining = Math.max(0, 4 - existing.length);
+    if (remaining <= 0) return;
+    setUploadingDetailPhoto(true);
+    try {
+      const added: string[] = [];
+      for (const file of Array.from(files).slice(0, remaining)) {
+        const res = await lavaPressingApi.uploadMedia(file, 'deposit');
+        if (res?.url) added.push(String(res.url));
+      }
+      if (added.length > 0) {
+        const nextPhotos = [...existing, ...added].slice(0, 4);
+        const prevMap =
+          tenant.settings?.order_photos && typeof tenant.settings.order_photos === 'object'
+            ? tenant.settings.order_photos
+            : {};
+        const tRes = await lavaPressingApi.updateTenant({
+          settings: {
+            ...(tenant.settings || {}),
+            order_photos: {
+              ...prevMap,
+              [order.id]: nextPhotos,
+            },
+          },
+        });
+        if (tRes?.tenant && onTenantUpdated) {
+          onTenantUpdated(tRes.tenant);
+        }
+      }
+    } catch {
+    } finally {
+      setUploadingDetailPhoto(false);
+    }
+  };
+
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerId) {
@@ -230,6 +307,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
       const res = await lavaPressingApi.createOrder({
         customer_id: customerId,
         items: lines,
+        deposit_photos: draftPhotos,
         extra_fees_xof: extraFees,
         discount_xof: discount,
         priority,
@@ -241,6 +319,28 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
         notes,
         idempotency_key: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       });
+
+      if (draftPhotos.length > 0 && res?.order?.id) {
+        const prevMap =
+          tenant.settings?.order_photos && typeof tenant.settings.order_photos === 'object'
+            ? tenant.settings.order_photos
+            : {};
+        const tRes = await lavaPressingApi
+          .updateTenant({
+            settings: {
+              ...(tenant.settings || {}),
+              order_photos: {
+                ...prevMap,
+                [res.order.id]: draftPhotos,
+              },
+            },
+          })
+          .catch(() => null);
+        if (tRes?.tenant && onTenantUpdated) {
+          onTenantUpdated(tRes.tenant);
+        }
+      }
+
       const cust = customers.find((c) => c.id === customerId);
       setCreatedOrderModal({
         ...res,
@@ -254,6 +354,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
       });
       setShowNew(false);
       setLines([]);
+      setDraftPhotos([]);
       setExtraFees(0);
       setDiscount(0);
       setNotes('');
@@ -410,7 +511,13 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                           <div className="text-xs text-slate-500 tabular-nums">{o.customer_phone}</div>
                         </td>
                         <td className="py-3.5 px-4 text-center font-semibold text-slate-800 tabular-nums">
-                          {o.items_count}
+                          <div>{o.items_count}</div>
+                          {getOrderDepositPhotos(o, tenant).length > 0 && (
+                            <div className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#EA580C] mt-0.5">
+                              <Camera className="w-3 h-3" />
+                              {getOrderDepositPhotos(o, tenant).length}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-4">
                           <div
@@ -638,7 +745,90 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
             )}
           </div>
 
-          {/* Étape 3 : Frais, Remise, Mode & Paiement */}
+          {/* Photos du dépôt (max 4 photos sur R2) */}
+          <div className="space-y-2.5 pt-3 border-t border-slate-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                  <Camera className="w-3.5 h-3.5 text-[#EA580C]" />
+                  3. Photos des vêtements déposés ({draftPhotos.length}/4 max)
+                </label>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Prenez les vêtements en photo pour éviter toute confusion lors du tri ou du retrait client.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={cameraInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleUploadDraftPhotos(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={galleryInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    handleUploadDraftPhotos(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingPhoto || draftPhotos.length >= 4}
+                  onClick={() => cameraInputRef.current?.click()}
+                  className={LP_BTN_SECONDARY}
+                >
+                  <Camera className="w-3.5 h-3.5 text-[#EA580C]" />
+                  {uploadingPhoto ? 'Envoi...' : 'Prendre une photo'}
+                </button>
+                <button
+                  type="button"
+                  disabled={uploadingPhoto || draftPhotos.length >= 4}
+                  onClick={() => galleryInputRef.current?.click()}
+                  className={LP_BTN_SECONDARY}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Importer
+                </button>
+              </div>
+            </div>
+
+            {draftPhotos.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {draftPhotos.map((url, idx) => (
+                  <div
+                    key={idx}
+                    className="relative aspect-[4/3] rounded-md border border-slate-300 overflow-hidden bg-slate-100 group"
+                  >
+                    <img
+                      src={url}
+                      alt={`Photo dépôt ${idx + 1}`}
+                      className="w-full h-full object-cover cursor-pointer"
+                      onClick={() => setLightboxPhoto(url)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDraftPhotos((prev) => prev.filter((_, i) => i !== idx))}
+                      className="absolute top-1.5 right-1.5 w-6 h-6 rounded-md bg-slate-900/80 text-white flex items-center justify-center hover:bg-red-600 transition-colors"
+                      title="Retirer cette photo"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Étape 4 : Frais, Remise, Mode & Paiement */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-3 border-t border-slate-300">
             <div className="space-y-3.5">
               <div className="grid grid-cols-2 gap-3">
@@ -1004,6 +1194,63 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
               </table>
             </div>
 
+            {/* Photos du dépôt (R2 + D1) */}
+            {(() => {
+              const orderPhotos = getOrderDepositPhotos(detailOrder.order, tenant);
+              return (
+                <div className="rounded-md border border-slate-300 bg-slate-50/70 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-[#EA580C]" />
+                      Photos du dépôt ({orderPhotos.length}/4)
+                    </div>
+                    {orderPhotos.length < 4 && (
+                      <>
+                        <input
+                          ref={detailPhotoInputRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => {
+                            handleAddDetailPhotos(detailOrder.order, e.target.files);
+                            e.target.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={uploadingDetailPhoto}
+                          onClick={() => detailPhotoInputRef.current?.click()}
+                          className={LP_BTN_SECONDARY}
+                        >
+                          <Camera className="w-3.5 h-3.5 text-[#EA580C]" />
+                          {uploadingDetailPhoto ? 'Envoi...' : '+ Ajouter photo'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  {orderPhotos.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      Aucune photo jointe à ce dépôt. Ajoutez jusqu’à 4 photos pour identifier rapidement les vêtements.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {orderPhotos.map((url, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setLightboxPhoto(url)}
+                          className="aspect-[4/3] rounded-md overflow-hidden border border-slate-300 hover:border-[#EA580C] bg-white transition-colors"
+                        >
+                          <img src={url} alt={`Dépôt ${idx + 1}`} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Historique des transitions */}
             <div className="space-y-2.5">
               <h3 className="text-sm font-bold text-slate-900">Historique des statuts</h3>
@@ -1074,6 +1321,30 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
           </>
         )}
       </LpDrawer>
+      {/* Lightbox photo dépôt */}
+      <LpModal
+        open={Boolean(lightboxPhoto)}
+        onClose={() => setLightboxPhoto(null)}
+        title="Photo du dépôt"
+        subtitle="Vérification des articles confiés par le client"
+        icon={<Camera className="w-5 h-5 text-[#EA580C]" />}
+        maxWidth="2xl"
+      >
+        {lightboxPhoto && (
+          <div className="flex flex-col items-center gap-3">
+            <img
+              src={lightboxPhoto}
+              alt="Photo du dépôt"
+              className="max-h-[70vh] w-auto rounded-md border border-slate-300 object-contain"
+            />
+            <div className="flex justify-end w-full">
+              <button type="button" onClick={() => setLightboxPhoto(null)} className={LP_BTN_SECONDARY}>
+                Fermer
+              </button>
+            </div>
+          </div>
+        )}
+      </LpModal>
     </div>
   );
 };

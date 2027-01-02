@@ -14,6 +14,7 @@ import {
   Globe,
   HelpCircle,
   LayoutDashboard,
+  ListChecks,
   LogOut,
   Maximize2,
   Menu,
@@ -55,6 +56,7 @@ import { DashboardPanel } from './DashboardPanel';
 import { DeliveryNotificationsPanel } from './DeliveryNotificationsPanel';
 import { EmployeesSettingsPanel } from './EmployeesSettingsPanel';
 import { LpBanner, LpCurrencyProvider } from './LpUi';
+import { OnlineTrackingPanel } from './OnlineTrackingPanel';
 import { OrdersPanel } from './OrdersPanel';
 import { PaymentsDebtsCashPanel } from './PaymentsDebtsCashPanel';
 import { QrScannerModal } from './QrScannerModal';
@@ -103,13 +105,40 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   const { isDark, toggleDark } = useStudyCloudTheme();
   const expandDirectionRef = useRef<'up' | 'down'>('up');
 
-  const [tenant, setTenant] = useState<LpTenant | null>(null);
-  const [actor, setActor] = useState<LpActorInfo | null>(null);
-  const [publicPortalUrl, setPublicPortalUrl] = useState('');
-  const [loading, setLoading] = useState(true);
+  const shellCacheKey = `lp_shell_cache_v1_${standaloneStaffMode ? staffSlug || 'staff' : 'owner'}`;
+  const tabCacheKey = `lp_active_tab_v1_${standaloneStaffMode ? staffSlug || 'staff' : 'owner'}`;
+
+  const readCachedShell = (): { tenant: LpTenant; actor: LpActorInfo; publicPortalUrl: string } | null => {
+    try {
+      const raw = localStorage.getItem(shellCacheKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed?.tenant?.id && parsed?.actor?.permissions) {
+        return {
+          tenant: { ...parsed.tenant, currency: resolveTenantCurrency(parsed.tenant) },
+          actor: parsed.actor,
+          publicPortalUrl: String(parsed.publicPortalUrl || buildPressingPortalUrl(parsed.tenant.slug)),
+        };
+      }
+    } catch {}
+    return null;
+  };
+
+  const initialCache = useMemo(() => readCachedShell(), [shellCacheKey]);
+
+  const [tenant, setTenant] = useState<LpTenant | null>(() => initialCache?.tenant || null);
+  const [actor, setActor] = useState<LpActorInfo | null>(() => initialCache?.actor || null);
+  const [publicPortalUrl, setPublicPortalUrl] = useState(() => initialCache?.publicPortalUrl || '');
+  const [loading, setLoading] = useState(() => !initialCache);
   const [bootError, setBootError] = useState('');
 
-  const [activeTab, setActiveTab] = useState<LpNavTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<LpNavTab>(() => {
+    try {
+      const saved = sessionStorage.getItem(tabCacheKey) as LpNavTab | null;
+      if (saved) return saved;
+    } catch {}
+    return 'dashboard';
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [period, setPeriod] = useState('30d');
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -139,6 +168,21 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     currency: resolveTenantCurrency(raw),
   });
 
+  const persistShellCache = (t: LpTenant, a: LpActorInfo | null, url: string) => {
+    if (!t || !a) return;
+    try {
+      localStorage.setItem(shellCacheKey, JSON.stringify({ tenant: t, actor: a, publicPortalUrl: url }));
+    } catch {}
+  };
+
+  const applyUpdatedTenant = (raw: LpTenant, nextUrl?: string) => {
+    const normalized = normalizeTenant(raw);
+    const resolvedUrl = nextUrl || buildPressingPortalUrl(normalized.slug) || publicPortalUrl;
+    setTenant(normalized);
+    if (nextUrl) setPublicPortalUrl(nextUrl);
+    persistShellCache(normalized, actor, resolvedUrl);
+  };
+
   const handleChangeCurrency = (nextRaw: string) => {
     const nextCurrency = String(nextRaw || '').trim().slice(0, 12);
     if (!nextCurrency || !tenant) return;
@@ -151,6 +195,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
       },
     };
     setTenant(nextTenant);
+    persistShellCache(nextTenant, actor, publicPortalUrl);
 
     if (!actor?.permissions?.manage_settings) return;
     if (currencySaveTimerRef.current) {
@@ -245,22 +290,26 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   };
 
   const loadBootstrap = async () => {
-    setLoading(true);
+    if (!tenant) setLoading(true);
     setBootError('');
     try {
       setActiveLpStaffSlug(standaloneStaffMode && staffSlug ? staffSlug : null);
       const res = await lavaPressingApi.getTenant();
       const normalized = normalizeTenant(res.tenant);
+      const portalUrl = buildPressingPortalUrl(normalized.slug);
       setTenant(normalized);
       setActor(res.actor);
-      setPublicPortalUrl(buildPressingPortalUrl(normalized.slug));
+      setPublicPortalUrl(portalUrl);
+      persistShellCache(normalized, res.actor, portalUrl);
       if (res.actor?.role === 'driver') {
         setActiveTab('delivery');
       } else if (res.actor?.permissions?.view_dashboard) {
         refreshSidebarCounts();
       }
     } catch (err: any) {
-      setBootError(err?.message || 'Impossible de démarrer Lava Pressing.');
+      if (!tenant) {
+        setBootError(err?.message || 'Impossible de démarrer Lava Pressing.');
+      }
     } finally {
       setLoading(false);
     }
@@ -320,6 +369,9 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
 
   const navigate = (tab: LpNavTab, action?: string) => {
     setActiveTab(tab);
+    try {
+      sessionStorage.setItem(tabCacheKey, tab);
+    } catch {}
     setPendingAction(action);
     setMobileMenuOpen(false);
     setSearchOpen(false);
@@ -397,6 +449,13 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             show: Boolean(tenant.settings.enable_boutique) && p.manage_boutique,
           },
           {
+            id: 'online_tracking',
+            label: 'Suivi client en ligne',
+            icon: ListChecks,
+            show: p.manage_orders || p.update_workflow || p.manage_notifications,
+            count: sidebarCounts.ordersInProgress,
+          },
+          {
             id: 'notifications',
             label: 'Notifications clients',
             icon: Bell,
@@ -451,11 +510,41 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     return { groupTitle: 'Espace', label: 'Tableau de bord' };
   }, [navGroups, activeTab]);
 
-  if (loading) {
+  if (loading && (!tenant || !actor)) {
     return (
-      <div className="lavapressing-shell h-full w-full flex flex-col items-center justify-center gap-4 p-6">
-        <img src={LP_ASSETS.logoCompact} alt="Lava Pressing" className="w-12 h-12" />
-        <div className="text-sm font-semibold text-slate-700">Ouverture de votre espace Lava Pressing...</div>
+      <div className="lavapressing-shell h-full w-full flex overflow-hidden">
+        {/* Squelette persistant de la barre latérale (évite toute disparition visuelle des menus) */}
+        <aside className="hidden lg:flex flex-col w-60 shrink-0 h-full bg-[#13293D] border-r border-[#21405C] text-[#E6EEF5]">
+          <div className="px-3.5 h-14 border-b border-[#21405C] flex items-center gap-2.5">
+            <img src={LP_ASSETS.logoCompact} alt="Lava Pressing" className="w-8 h-8 rounded-md bg-white/15 p-1" />
+            <div className="space-y-1.5 flex-1">
+              <div className="h-3 w-28 rounded bg-white/20 animate-pulse" />
+              <div className="h-2 w-16 rounded bg-white/10 animate-pulse" />
+            </div>
+          </div>
+          <div className="flex-1 p-3 space-y-2.5">
+            {Array.from({ length: 10 }).map((_, idx) => (
+              <div key={idx} className="h-8 rounded-md bg-white/10 animate-pulse" />
+            ))}
+          </div>
+        </aside>
+        <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+          <header className="h-14 shrink-0 bg-white border-b border-slate-300 px-4 flex items-center justify-between">
+            <div className="h-7 w-56 rounded-md bg-slate-200 animate-pulse" />
+            <div className="flex items-center gap-2">
+              <div className="h-8 w-24 rounded-md bg-slate-200 animate-pulse" />
+              <div className="h-8 w-8 rounded-md bg-slate-200 animate-pulse" />
+            </div>
+          </header>
+          <main className="flex-1 p-6 space-y-4">
+            <div className="h-8 w-64 rounded-md bg-slate-200 animate-pulse" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div key={idx} className="h-28 rounded-md bg-white border border-slate-200 animate-pulse" />
+              ))}
+            </div>
+          </main>
+        </div>
       </div>
     );
   }
@@ -981,6 +1070,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 preselectedCustomer={preselectedCustomer}
                 onClearPreselect={() => setPreselectedCustomer(null)}
                 onRequestCreateCustomer={() => navigate('customers', 'new')}
+                onTenantUpdated={(t) => applyUpdatedTenant(t)}
               />
             )}
             {activeTab === 'workflow' && (
@@ -991,8 +1081,31 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             )}
             {activeTab === 'payments' && <PaymentsDebtsCashPanel tenant={tenant} actor={actor} mode="payments" />}
             {activeTab === 'cash' && <PaymentsDebtsCashPanel tenant={tenant} actor={actor} mode="cash" />}
-            {activeTab === 'boutique' && <BoutiqueStockPanel tenant={tenant} mode="boutique" />}
-            {activeTab === 'stock' && <BoutiqueStockPanel tenant={tenant} mode="stock" />}
+            {activeTab === 'boutique' && (
+              <BoutiqueStockPanel
+                tenant={tenant}
+                mode="boutique"
+                onTenantUpdated={(t) => applyUpdatedTenant(t)}
+              />
+            )}
+            {activeTab === 'online_tracking' && (
+              <OnlineTrackingPanel
+                tenant={tenant}
+                onTenantUpdated={(t) => applyUpdatedTenant(t)}
+                onRequestCreateCustomer={() => navigate('customers', 'new')}
+                onRequestCreateOrder={(cust) => {
+                  if (cust) setPreselectedCustomer(cust);
+                  navigate('orders', 'new');
+                }}
+              />
+            )}
+            {activeTab === 'stock' && (
+              <BoutiqueStockPanel
+                tenant={tenant}
+                mode="stock"
+                onTenantUpdated={(t) => applyUpdatedTenant(t)}
+              />
+            )}
             {activeTab === 'delivery' && (
               <DeliveryNotificationsPanel
                 tenant={tenant}
@@ -1018,10 +1131,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 mode="employees"
                 isOwner={actor.kind === 'owner'}
                 onOpenStorefront={() => navigate('storefront')}
-                onTenantUpdated={(t, u) => {
-                  setTenant(normalizeTenant(t));
-                  setPublicPortalUrl(u);
-                }}
+                onTenantUpdated={(t, u) => applyUpdatedTenant(t, u)}
               />
             )}
             {activeTab === 'storefront' && (
@@ -1031,10 +1141,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 mode="storefront"
                 isOwner={actor.kind === 'owner'}
                 onOpenStorefront={() => navigate('storefront')}
-                onTenantUpdated={(t, u) => {
-                  setTenant(normalizeTenant(t));
-                  setPublicPortalUrl(u);
-                }}
+                onTenantUpdated={(t, u) => applyUpdatedTenant(t, u)}
               />
             )}
             {activeTab === 'settings' && (
@@ -1044,10 +1151,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 mode="settings"
                 isOwner={actor.kind === 'owner'}
                 onOpenStorefront={() => navigate('storefront')}
-                onTenantUpdated={(t, u) => {
-                  setTenant(normalizeTenant(t));
-                  setPublicPortalUrl(u);
-                }}
+                onTenantUpdated={(t, u) => applyUpdatedTenant(t, u)}
               />
             )}
             {activeTab === 'support' && (
@@ -1057,10 +1161,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 mode="support"
                 isOwner={actor.kind === 'owner'}
                 onOpenStorefront={() => navigate('storefront')}
-                onTenantUpdated={(t, u) => {
-                  setTenant(normalizeTenant(t));
-                  setPublicPortalUrl(u);
-                }}
+                onTenantUpdated={(t, u) => applyUpdatedTenant(t, u)}
               />
             )}
           </div>

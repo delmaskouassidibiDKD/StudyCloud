@@ -244,3 +244,179 @@ export function buildWhatsAppDirectUrl(phone: string, text: string): string {
   if (!digits) return '';
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
 }
+
+export const LP_STOREFRONT_THEMES: ReadonlyArray<{
+  id: string;
+  label: string;
+  description: string;
+  primary_color: string;
+  secondary_color: string;
+  accent_color: string;
+  client_bg_color: string;
+  bg_pattern: 'solid' | 'soft-gradient' | 'subtle-grid' | 'warm-linen';
+}> = [
+  {
+    id: 'ivoire_or',
+    label: 'Ivoire & Or (Signature)',
+    description: 'Chaleureux et haut de gamme',
+    primary_color: '#B8894A',
+    secondary_color: '#1C1612',
+    accent_color: '#E5C48F',
+    client_bg_color: '#FAF6F0',
+    bg_pattern: 'warm-linen',
+  },
+  {
+    id: 'nuit_orange',
+    label: 'Bleu Nuit & Orange',
+    description: 'Moderne et dynamique',
+    primary_color: '#EA580C',
+    secondary_color: '#13293D',
+    accent_color: '#FB923C',
+    client_bg_color: '#F1F5F9',
+    bg_pattern: 'solid',
+  },
+  {
+    id: 'emeraude_atelier',
+    label: 'Émeraude Atelier',
+    description: 'Frais, propre et écologique',
+    primary_color: '#059669',
+    secondary_color: '#0F2A24',
+    accent_color: '#34D399',
+    client_bg_color: '#ECFDF5',
+    bg_pattern: 'soft-gradient',
+  },
+  {
+    id: 'cobalt_pro',
+    label: 'Bleu Cobalt Pro',
+    description: 'Sobre et corporate',
+    primary_color: '#2563EB',
+    secondary_color: '#0F172A',
+    accent_color: '#60A5FA',
+    client_bg_color: '#F8FAFC',
+    bg_pattern: 'subtle-grid',
+  },
+  {
+    id: 'bordeaux_luxe',
+    label: 'Bordeaux Couture',
+    description: 'Élégance et soin textile',
+    primary_color: '#9F1239',
+    secondary_color: '#241019',
+    accent_color: '#FDA4AF',
+    client_bg_color: '#FFF1F2',
+    bg_pattern: 'warm-linen',
+  },
+  {
+    id: 'graphite_cuivre',
+    label: 'Graphite & Cuivre',
+    description: 'Urbain et contrasté',
+    primary_color: '#C2410C',
+    secondary_color: '#18181B',
+    accent_color: '#FDBA74',
+    client_bg_color: '#F4F4F5',
+    bg_pattern: 'subtle-grid',
+  },
+];
+
+export const LP_BG_PATTERNS: ReadonlyArray<{ id: 'solid' | 'soft-gradient' | 'subtle-grid' | 'warm-linen'; label: string }> = [
+  { id: 'solid', label: 'Fond uni épuré' },
+  { id: 'soft-gradient', label: 'Dégradé doux' },
+  { id: 'subtle-grid', label: 'Trame atelier discrète' },
+  { id: 'warm-linen', label: 'Texture lin chaleureux' },
+];
+
+export const LP_BUTTON_STYLES: ReadonlyArray<{ id: 'square' | 'rounded' | 'outline'; label: string }> = [
+  { id: 'square', label: 'Carré professionnel' },
+  { id: 'rounded', label: 'Arrondi doux' },
+  { id: 'outline', label: 'Contour contrasté' },
+];
+
+export const MARKETPLACE_ORDER_STATUS_META: Record<
+  string,
+  { label: string; bg: string; text: string; next?: string; nextLabel?: string }
+> = {
+  pending: { label: 'En attente', bg: '#FEF3C7', text: '#B45309', next: 'confirmed', nextLabel: 'Confirmer' },
+  confirmed: { label: 'Confirmée', bg: '#E0F2FE', text: '#0369A1', next: 'preparing', nextLabel: 'Préparer' },
+  preparing: { label: 'En préparation', bg: '#FFEDD5', text: '#C2410C', next: 'ready', nextLabel: 'Prête / Expédier' },
+  ready: { label: 'Prête / Expédiée', bg: '#EDE9FE', text: '#6D28D9', next: 'delivered', nextLabel: 'Marquer livrée' },
+  delivered: { label: 'Livrée', bg: '#DCFCE7', text: '#15803D' },
+  cancelled: { label: 'Annulée', bg: '#FEE2E2', text: '#B91C1C' },
+};
+
+export function getOrderDepositPhotos(
+  order?: { id?: string; deposit_photos?: string[] | null; deposit_photos_json?: string | null } | null,
+  tenant?: { settings?: Record<string, any> | null } | null
+): string[] {
+  const urls: string[] = [];
+  if (Array.isArray(order?.deposit_photos)) {
+    for (const u of order!.deposit_photos) {
+      if (typeof u === 'string' && u.trim() && !urls.includes(u.trim())) urls.push(u.trim());
+    }
+  }
+  if (order?.deposit_photos_json && typeof order.deposit_photos_json === 'string') {
+    try {
+      const parsed = JSON.parse(order.deposit_photos_json);
+      if (Array.isArray(parsed)) {
+        for (const u of parsed) {
+          if (typeof u === 'string' && u.trim() && !urls.includes(u.trim())) urls.push(u.trim());
+        }
+      }
+    } catch {}
+  }
+  const fromSettings = order?.id ? tenant?.settings?.order_photos?.[order.id] : null;
+  if (Array.isArray(fromSettings)) {
+    for (const u of fromSettings) {
+      if (typeof u === 'string' && u.trim() && !urls.includes(u.trim())) urls.push(u.trim());
+    }
+  }
+  return urls.slice(0, 4);
+}
+
+export interface MarketplaceProductMeta {
+  compare_at_price_xof?: number;
+  promo_badge?: string;
+  featured?: boolean;
+}
+
+export function getProductMarketplaceMeta(
+  product?: { id?: string; compare_at_price_xof?: number } | null,
+  tenant?: { settings?: Record<string, any> | null } | null
+): MarketplaceProductMeta {
+  const fromSettings = product?.id ? tenant?.settings?.marketplace_meta?.[product.id] : null;
+  const compareAt = Number(product?.compare_at_price_xof || fromSettings?.compare_at_price_xof || 0);
+  return {
+    compare_at_price_xof: Number.isFinite(compareAt) && compareAt > 0 ? compareAt : 0,
+    promo_badge: typeof fromSettings?.promo_badge === 'string' ? fromSettings.promo_badge : '',
+    featured: Boolean(fromSettings?.featured),
+  };
+}
+
+export function computeRemainingCountdown(expectedReadyAt?: string | null, status?: string): {
+  label: string;
+  tone: 'done' | 'ok' | 'soon' | 'late';
+} {
+  if (status === 'picked_up') return { label: 'Retiré par le client', tone: 'done' };
+  if (status === 'ready' || status === 'partially_picked_up') return { label: 'Prêt à retirer', tone: 'done' };
+  if (status === 'cancelled') return { label: 'Annulé', tone: 'late' };
+  if (!expectedReadyAt) return { label: 'Délai non défini', tone: 'ok' };
+
+  const normalized = expectedReadyAt.includes('T') ? expectedReadyAt : expectedReadyAt.replace(' ', 'T');
+  const targetMs = Date.parse(normalized);
+  if (Number.isNaN(targetMs)) return { label: formatDateFr(expectedReadyAt), tone: 'ok' };
+
+  const diffMs = targetMs - Date.now();
+  const absHours = Math.floor(Math.abs(diffMs) / 3_600_000);
+  const days = Math.floor(absHours / 24);
+  const hours = absHours % 24;
+
+  if (diffMs < 0) {
+    if (days > 0) return { label: `En retard de ${days} j ${hours}h`, tone: 'late' };
+    return { label: `En retard de ${Math.max(1, hours)}h`, tone: 'late' };
+  }
+  if (days === 0 && hours <= 6) {
+    return { label: hours <= 1 ? 'Prêt dans moins d’1h' : `Reste ${hours}h (aujourd’hui)`, tone: 'soon' };
+  }
+  if (days === 0) {
+    return { label: `Reste ${hours}h (aujourd’hui)`, tone: 'soon' };
+  }
+  return { label: `Reste ${days} jour${days > 1 ? 's' : ''}${hours > 0 ? ` ${hours}h` : ''}`, tone: days <= 1 ? 'soon' : 'ok' };
+}

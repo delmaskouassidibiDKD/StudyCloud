@@ -170,6 +170,7 @@ export interface LpOrder {
   items_count: number;
   notes?: string;
   cancel_reason?: string;
+  deposit_photos?: string[];
   created_by_name?: string;
   is_delayed?: boolean;
   created_at: string;
@@ -227,6 +228,7 @@ export interface LpProduct {
   description?: string;
   purchase_price_xof: number;
   sale_price_xof: number;
+  compare_at_price_xof?: number;
   stock_qty: number;
   alert_threshold: number;
   unit_label: string;
@@ -307,5 +309,6 @@ export type LpNavTab =
   | 'reports'
   | 'employees'
   | 'storefront'
+  | 'online_tracking'
   | 'settings'
   | 'support';

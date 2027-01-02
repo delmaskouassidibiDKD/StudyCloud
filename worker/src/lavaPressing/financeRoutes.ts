@@ -1214,6 +1214,27 @@ export async function handleLavaPressingFinanceRoutes(
     return ok(deps, { sale: created, receipt_number: invNum }, 201);
   }
 
+  const shopSaleStatusMatch = path.match(/^\/api\/pressing\/shop-sales\/([^/]+)\/status$/);
+  if (shopSaleStatusMatch && method === 'PATCH') {
+    const denied = requirePerm(actor, 'manage_boutique', deps);
+    if (denied) return denied;
+    const saleId = decodeURIComponent(shopSaleStatusMatch[1]);
+    const body: any = await request.json().catch(() => ({}));
+    const nextStatus = String(body.order_status || '').trim();
+    if (!['pending', 'confirmed', 'preparing', 'ready', 'delivered', 'cancelled'].includes(nextStatus)) {
+      return fail(deps, 'Statut de commande boutique invalide.', 400);
+    }
+    await deps.db
+      .prepare('UPDATE lp_shop_sales SET order_status = ? WHERE id = ? AND tenant_id = ?')
+      .bind(nextStatus, saleId, actor.tenantId)
+      .run();
+    const updated = await deps.db
+      .prepare('SELECT * FROM lp_shop_sales WHERE id = ? AND tenant_id = ?')
+      .bind(saleId, actor.tenantId)
+      .first();
+    return ok(deps, { sale: updated });
+  }
+
   // ==========================================================================
   // 5. DÉPENSES & RAPPORTS FINANCIERS COMPLETS
   // ==========================================================================

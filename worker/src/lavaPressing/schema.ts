@@ -692,6 +692,9 @@ export async function ensureLavaPressingSchema(db: any): Promise<void> {
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`,
     `CREATE INDEX IF NOT EXISTS idx_lp_cmov_session ON lp_cash_movements(tenant_id, cash_session_id)`,
+    `ALTER TABLE lp_orders ADD COLUMN deposit_photos_json TEXT DEFAULT '[]'`,
+    `ALTER TABLE lp_products ADD COLUMN compare_at_price_xof INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE lp_shop_sales ADD COLUMN order_status TEXT NOT NULL DEFAULT 'confirmed'`,
   ];
 
   for (const sql of statements) {

@@ -470,6 +470,12 @@ export async function handleLavaPressingOperationsRoutes(
     const priority = ['normal', 'urgent', 'express'].includes(body.priority) ? body.priority : 'normal';
     const fulfillmentMode = body.fulfillment_mode === 'delivery' ? 'delivery' : 'pickup';
     const notes = String(body.notes || '').trim().slice(0, 500);
+    const depositPhotos = Array.isArray(body.deposit_photos)
+      ? body.deposit_photos
+          .filter((u: any) => typeof u === 'string' && u.trim().length > 0)
+          .map((u: string) => u.trim().slice(0, 400))
+          .slice(0, 4)
+      : [];
 
     await deps.db
       .prepare(
@@ -477,8 +483,8 @@ export async function handleLavaPressingOperationsRoutes(
           id, tenant_id, order_ref, customer_id, status, priority, fulfillment_mode,
           deposited_at, expected_ready_at, subtotal_xof, extra_fees_xof, discount_xof,
           total_xof, paid_xof, refunded_xof, balance_xof, payment_status, items_count,
-          notes, created_by_id, created_by_name
-        ) VALUES (?, ?, ?, ?, 'received', ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+          notes, deposit_photos_json, created_by_id, created_by_name
+        ) VALUES (?, ?, ?, ?, 'received', ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         orderId,
@@ -497,6 +503,7 @@ export async function handleLavaPressingOperationsRoutes(
         paymentStatus,
         totalPieces,
         notes,
+        JSON.stringify(depositPhotos),
         actor.id,
         actor.displayName
       )
