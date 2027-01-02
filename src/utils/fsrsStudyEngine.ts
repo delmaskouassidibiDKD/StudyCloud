@@ -261,7 +261,10 @@ export function getFsrsDeckStats(
     }
 
     try {
-      const r = FSRS_ENGINE.retrievability(card, now, false);
+      const rawR = (FSRS_ENGINE as unknown as {
+        retrievability: (c: typeof card, d: Date, format?: boolean) => number | string;
+      }).retrievability(card, now, false);
+      const r = typeof rawR === 'string' ? parseFloat(rawR) / 100 : rawR;
       if (typeof r === 'number' && Number.isFinite(r)) {
         retentionSum += Math.max(0, Math.min(1, r));
         retentionSamples++;

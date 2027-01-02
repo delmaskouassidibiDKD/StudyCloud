@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, QrCode, Search, X, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { AlertCircle, Camera, CheckCircle2, QrCode, Search } from 'lucide-react';
 import { lavaPressingApi } from '../../services/lavaPressingApi';
+import { LpModal } from './LpModal';
+import { LP_BTN_PRIMARY, LP_INPUT, LP_LABEL } from './LpUi';
 
 interface QrScannerModalProps {
   open: boolean;
@@ -103,108 +105,79 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ open, onClose, o
     }
   };
 
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-[9998] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={onClose}
+    <LpModal
+      open={open}
+      onClose={onClose}
+      title="Scanner un QR Code ou une étiquette"
+      subtitle="Client, commande ou étiquette vêtement"
+      icon={<QrCode className="w-5 h-5" />}
+      maxWidth="md"
     >
-      <div
-        className="bg-white rounded-2xl border border-slate-200 max-w-md w-full shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="bg-[#111827] px-5 py-4 flex items-center justify-between text-white">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-[#F97316]/20 text-[#FB923C] flex items-center justify-center">
-              <QrCode className="w-5 h-5" />
+      <div className="space-y-4">
+        {cameraActive ? (
+          <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-video border border-slate-200">
+            <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
+            <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+              <div className="w-40 h-40 rounded-2xl border-2 border-[#EA580C] shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
             </div>
-            <div>
-              <h3 className="text-sm font-bold">Scanner un QR Code ou une étiquette</h3>
-              <p className="text-xs text-slate-400">Client, commande ou étiquette vêtement</p>
-            </div>
+            <button
+              type="button"
+              onClick={stopCamera}
+              className="absolute bottom-3 right-3 px-3 py-1.5 rounded-xl bg-slate-900/90 text-white text-xs font-semibold"
+            >
+              Arrêter caméra
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
-            aria-label="Fermer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+        ) : (
+          cameraSupported && (
+            <button
+              type="button"
+              onClick={startCamera}
+              className="w-full flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 py-5 text-sm font-semibold text-slate-700 hover:border-[#EA580C] hover:bg-orange-50/40 transition-colors"
+            >
+              <Camera className="w-5 h-5 text-[#EA580C]" />
+              Activer la caméra pour scanner
+            </button>
+          )
+        )}
 
-        <div className="p-5 space-y-4">
-          {cameraActive ? (
-            <div className="relative rounded-xl overflow-hidden bg-slate-900 aspect-video border border-slate-200">
-              <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
-              <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                <div className="w-40 h-40 rounded-2xl border-2 border-[#F97316] shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
-              </div>
-              <button
-                type="button"
-                onClick={stopCamera}
-                className="absolute bottom-2.5 right-2.5 px-3 py-1.5 rounded-lg bg-slate-900/85 text-white text-xs font-medium"
-              >
-                Arrêter caméra
-              </button>
-            </div>
-          ) : (
-            cameraSupported && (
-              <button
-                type="button"
-                onClick={startCamera}
-                className="w-full flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 py-5 text-sm font-semibold text-slate-700 hover:border-[#F97316] hover:bg-orange-50/40 transition"
-              >
-                <Camera className="w-5 h-5 text-[#F97316]" />
-                Activer la caméra pour scanner
-              </button>
-            )
-          )}
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              resolveCode(manualCode);
-            }}
-            className="space-y-2.5"
-          >
-            <label className="block text-xs font-semibold text-slate-700">
-              Saisie manuelle ou lecteur douchette USB
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                autoFocus
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value)}
-                placeholder="Ex : LPQR_... ou LP-202612-0001"
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-100"
-              />
-              <button
-                type="submit"
-                disabled={loading || !manualCode.trim()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#F97316] px-4 py-2 text-sm font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
-              >
-                <Search className="w-4 h-4" />
-                {loading ? '...' : 'Identifier'}
-              </button>
-            </div>
-          </form>
-
-          {error && (
-            <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <div className="flex items-center gap-2 text-xs text-slate-500 pt-1 border-t border-slate-100">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Contrôle multi-tenant actif : seuls les codes de votre pressing sont reconnus.</span>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            resolveCode(manualCode);
+          }}
+          className="space-y-2"
+        >
+          <label className={LP_LABEL}>Saisie manuelle ou lecteur douchette USB</label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              autoFocus
+              value={manualCode}
+              onChange={(e) => setManualCode(e.target.value)}
+              placeholder="Ex : LPQR_... ou LP-202612-0001"
+              className={LP_INPUT}
+            />
+            <button type="submit" disabled={loading || !manualCode.trim()} className={LP_BTN_PRIMARY}>
+              <Search className="w-4 h-4" />
+              {loading ? '...' : 'Identifier'}
+            </button>
           </div>
+        </form>
+
+        {error && (
+          <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="flex items-center gap-2 text-xs text-slate-500 pt-2 border-t border-slate-100">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>Contrôle multi-tenant actif : seuls les codes de votre pressing sont reconnus.</span>
         </div>
       </div>
-    </div>
+    </LpModal>
   );
 };

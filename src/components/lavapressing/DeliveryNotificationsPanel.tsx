@@ -1,7 +1,20 @@
-import React, { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, MapPin, MessageCircle, Phone, RefreshCw, Send, Truck } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Bell, MapPin, MessageCircle, Phone, Plus, RefreshCw, Send, Truck } from 'lucide-react';
 import { lavaPressingApi } from '../../services/lavaPressingApi';
-import { DELIVERY_STATUS_LABELS, LP_ASSETS, formatDateFr, formatFCFA } from './assets';
+import { DELIVERY_STATUS_LABELS, formatDateFr, formatFCFA } from './assets';
+import { LpModal } from './LpModal';
+import {
+  LP_BTN_PRIMARY,
+  LP_BTN_SECONDARY,
+  LP_CARD,
+  LP_INPUT,
+  LP_LABEL,
+  LP_SELECT,
+  LpBanner,
+  LpEmptyState,
+  LpPageHeader,
+  LpSegmentedTabs,
+} from './LpUi';
 import { LpActorInfo, LpCustomer, LpDelivery, LpEmployee, LpOrder, LpTenant } from './types';
 
 interface DeliveryNotificationsPanelProps {
@@ -18,7 +31,19 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
   const [customers, setCustomers] = useState<LpCustomer[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [delivForm, setDelivForm] = useState({ order_id: '', address: '', phone: '', fee_xof: 1000, driver_employee_id: '' });
+  const [deliveryFilter, setDeliveryFilter] = useState<'all' | 'active' | 'delivered'>('all');
+  const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
+  const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState('');
+
+  const [delivForm, setDelivForm] = useState({
+    order_id: '',
+    address: '',
+    phone: '',
+    fee_xof: 1000,
+    driver_employee_id: '',
+  });
   const [notifForm, setNotifForm] = useState({
     customer_id: '',
     title: 'Vos vêtements sont prêts',
@@ -57,51 +82,167 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
     load();
   }, [mode]);
 
-  if (mode === 'delivery') {
-    return (
-      <div className="space-y-5">
-        {/* Bannière livraison IMG-11 */}
-        <div className="relative overflow-hidden rounded-2xl bg-[#111827] text-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <img
-            src={LP_ASSETS.deliveryService}
-            alt="Service de livraison Lava Pressing"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).src = LP_ASSETS.deliveryFallback;
-            }}
-            className="absolute inset-0 w-full h-full object-cover opacity-25"
-          />
-          <div className="relative">
-            <h1 className="text-2xl font-bold flex items-center gap-2">
-              <Truck className="w-6 h-6 text-[#FB923C]" />
-              Gestion des livraisons
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-300 mt-1">
-              {actor.role === 'driver'
-                ? 'Vue livreur dédiée : uniquement les courses qui vous sont assignées.'
-                : 'Planifiez les livraisons à domicile, assignez un livreur et confirmez la remise.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={load}
-            className="relative p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white self-start"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
+  const filteredDeliveries = useMemo(() => {
+    if (deliveryFilter === 'delivered') return deliveries.filter((d) => d.status === 'delivered');
+    if (deliveryFilter === 'active') return deliveries.filter((d) => d.status !== 'delivered' && d.status !== 'cancelled');
+    return deliveries;
+  }, [deliveries, deliveryFilter]);
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {actor.role !== 'driver' && (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
+  if (mode === 'delivery') {
+    const activeCount = deliveries.filter((d) => d.status !== 'delivered' && d.status !== 'cancelled').length;
+    const deliveredCount = deliveries.filter((d) => d.status === 'delivered').length;
+
+    return (
+      <div className="space-y-6">
+        <LpPageHeader
+          title="Gestion des livraisons"
+          subtitle={
+            actor.role === 'driver'
+              ? 'Vue livreur dédiée : uniquement les courses qui vous sont assignées.'
+              : 'Planifiez les livraisons à domicile, assignez un livreur et suivez la remise au client.'
+          }
+          actions={
+            <>
+              {actor.role !== 'driver' && (
+                <button type="button" onClick={() => setDeliveryModalOpen(true)} className={LP_BTN_PRIMARY}>
+                  <Plus className="w-4 h-4" />
+                  Planifier une livraison
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={load}
+                className="p-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
+                title="Actualiser"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </>
+          }
+        />
+
+        {actionError && <LpBanner tone="error" message={actionError} onClose={() => setActionError('')} />}
+
+        <LpSegmentedTabs
+          value={deliveryFilter}
+          onChange={setDeliveryFilter}
+          tabs={[
+            { id: 'all', label: 'Toutes', count: deliveries.length },
+            { id: 'active', label: 'En cours', count: activeCount },
+            { id: 'delivered', label: 'Livrées', count: deliveredCount },
+          ]}
+        />
+
+        {filteredDeliveries.length === 0 ? (
+          <div className={LP_CARD}>
+            <LpEmptyState
+              icon={<Truck className="w-5 h-5" />}
+              title="Aucune livraison dans cette vue"
+              description={
+                actor.role === 'driver'
+                  ? 'Aucune course ne vous est assignée pour le moment.'
+                  : 'Planifiez une livraison pour une commande prête ou en cours de traitement.'
+              }
+              action={
+                actor.role !== 'driver' ? (
+                  <button type="button" onClick={() => setDeliveryModalOpen(true)} className={LP_BTN_PRIMARY}>
+                    <Plus className="w-4 h-4" />
+                    Planifier une livraison
+                  </button>
+                ) : undefined
+              }
+            />
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredDeliveries.map((d) => {
+              const st = DELIVERY_STATUS_LABELS[d.status] || DELIVERY_STATUS_LABELS.to_prepare;
+              return (
+                <div
+                  key={d.id}
+                  className={`${LP_CARD} p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4`}
+                >
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-[#EA580C]">{d.order_ref}</span>
+                      <span
+                        className="rounded-md px-2 py-0.5 text-[11px] font-semibold"
+                        style={{ backgroundColor: st.bg, color: st.text }}
+                      >
+                        {st.label}
+                      </span>
+                    </div>
+                    <div className="text-sm font-bold text-slate-900">
+                      {d.customer_first_name} {d.customer_last_name}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                      <span className="inline-flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span>{d.address}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="tabular-nums">{d.phone}</span>
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500 pt-0.5 tabular-nums">
+                      Livreur : <strong className="text-slate-700">{d.driver_name || 'Non assigné'}</strong> · Frais :{' '}
+                      <span className="font-semibold text-slate-700">{formatFCFA(d.fee_xof, tenant.currency)}</span> · Solde commande :{' '}
+                      <strong className={Number(d.balance_xof || 0) > 0 ? 'text-red-600' : 'text-emerald-600'}>
+                        {formatFCFA(d.balance_xof || 0, tenant.currency)}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="shrink-0 sm:w-48">
+                    <select
+                      value={d.status}
+                      onChange={async (e) => {
+                        await lavaPressingApi.updateDelivery(d.id, { status: e.target.value });
+                        load();
+                      }}
+                      className={`${LP_SELECT} py-2 text-xs font-semibold`}
+                    >
+                      {Object.entries(DELIVERY_STATUS_LABELS).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <LpModal
+          open={deliveryModalOpen}
+          onClose={() => setDeliveryModalOpen(false)}
+          title="Planifier une livraison"
+          subtitle="Associez une commande, son adresse de remise et un livreur."
+          icon={<Truck className="w-5 h-5" />}
+          maxWidth="md"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSubmitting(true);
+              setActionError('');
+              try {
                 await lavaPressingApi.createDelivery(delivForm);
                 setDelivForm({ order_id: '', address: '', phone: '', fee_xof: 1000, driver_employee_id: '' });
-                load();
-              }}
-              className="rounded-xl bg-white border border-slate-200 p-4 space-y-3 h-fit"
-            >
-              <h3 className="text-sm font-bold text-slate-900">Planifier une livraison</h3>
+                setDeliveryModalOpen(false);
+                await load();
+              } catch (err: any) {
+                setActionError(err?.message || 'Erreur lors de la planification de la livraison.');
+              } finally {
+                setSubmitting(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div>
+              <label className={LP_LABEL}>Commande à livrer *</label>
               <select
                 required
                 value={delivForm.order_id}
@@ -113,7 +254,7 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
                     phone: o?.customer_phone || delivForm.phone,
                   });
                 }}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                className={LP_SELECT}
               >
                 <option value="">— Choisir une commande —</option>
                 {orders.map((o) => (
@@ -122,37 +263,48 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <label className={LP_LABEL}>Adresse de livraison *</label>
               <input
                 required
                 type="text"
                 value={delivForm.address}
                 onChange={(e) => setDelivForm({ ...delivForm, address: e.target.value })}
-                placeholder="Adresse exacte de livraison"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                placeholder="Quartier, rue, repère..."
+                className={LP_INPUT}
               />
+            </div>
+            <div>
+              <label className={LP_LABEL}>Téléphone destinataire *</label>
               <input
                 required
                 type="tel"
                 value={delivForm.phone}
                 onChange={(e) => setDelivForm({ ...delivForm, phone: e.target.value })}
-                placeholder="Téléphone destinataire"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                placeholder="+225..."
+                className={LP_INPUT}
               />
-              <div className="grid grid-cols-2 gap-2">
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={LP_LABEL}>Frais ({tenant.currency})</label>
                 <input
                   type="number"
                   min={0}
                   value={delivForm.fee_xof}
                   onChange={(e) => setDelivForm({ ...delivForm, fee_xof: Number(e.target.value) })}
-                  placeholder="Frais"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  className={`${LP_INPUT} tabular-nums`}
                 />
+              </div>
+              <div>
+                <label className={LP_LABEL}>Livreur</label>
                 <select
                   value={delivForm.driver_employee_id}
                   onChange={(e) => setDelivForm({ ...delivForm, driver_employee_id: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                  className={LP_SELECT}
                 >
-                  <option value="">Livreur (optionnel)</option>
+                  <option value="">Non assigné</option>
                   {drivers.map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.first_name} {d.last_name}
@@ -160,194 +312,101 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
                   ))}
                 </select>
               </div>
-              <button type="submit" className="w-full rounded-lg bg-[#F97316] py-2 text-xs font-semibold text-white">
-                Créer la livraison
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setDeliveryModalOpen(false)} className={LP_BTN_SECONDARY}>
+                Annuler
               </button>
-            </form>
-          )}
-
-          <div className={`${actor.role === 'driver' ? 'lg:col-span-3' : 'lg:col-span-2'} space-y-3`}>
-            {deliveries.length === 0 ? (
-              <div className="rounded-xl bg-white border border-slate-200 p-10 text-center text-xs text-slate-500">
-                Aucune livraison planifiée.
-              </div>
-            ) : (
-              deliveries.map((d) => {
-                const st = DELIVERY_STATUS_LABELS[d.status] || DELIVERY_STATUS_LABELS.to_prepare;
-                return (
-                  <div key={d.id} className="rounded-xl bg-white border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-[#F97316]">{d.order_ref}</span>
-                        <span
-                          className="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
-                          style={{ backgroundColor: st.bg, color: st.text }}
-                        >
-                          {st.label}
-                        </span>
-                      </div>
-                      <div className="text-sm font-bold text-slate-900">
-                        {d.customer_first_name} {d.customer_last_name}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                          {d.address}
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <Phone className="w-3.5 h-3.5 text-slate-400" />
-                          {d.phone}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        Livreur : <strong>{d.driver_name || 'Non assigné'}</strong> • Frais :{' '}
-                        {formatFCFA(d.fee_xof, tenant.currency)} • Solde commande :{' '}
-                        <strong className={Number(d.balance_xof || 0) > 0 ? 'text-red-600' : 'text-emerald-600'}>
-                          {formatFCFA(d.balance_xof || 0, tenant.currency)}
-                        </strong>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        value={d.status}
-                        onChange={async (e) => {
-                          await lavaPressingApi.updateDelivery(d.id, { status: e.target.value });
-                          load();
-                        }}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white font-semibold"
-                      >
-                        {Object.entries(DELIVERY_STATUS_LABELS).map(([k, v]) => (
-                          <option key={k} value={k}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
+              <button type="submit" disabled={submitting} className={LP_BTN_PRIMARY}>
+                {submitting ? 'Création...' : 'Créer la livraison'}
+              </button>
+            </div>
+          </form>
+        </LpModal>
       </div>
     );
   }
 
   // MODE CENTRE DE NOTIFICATIONS
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold text-[#172033]">Centre de notifications</h1>
-        <p className="text-sm text-slate-500">
-          Notifications automatiques espace client + e-mail, avec bouton WhatsApp en 1 clic pour prévenir instantanément vos clients.
-        </p>
-      </div>
+    <div className="space-y-6">
+      <LpPageHeader
+        title="Centre de notifications"
+        subtitle="Prévenez vos clients par espace client, e-mail et lien WhatsApp en un clic."
+        actions={
+          <>
+            <button type="button" onClick={() => setNotifModalOpen(true)} className={LP_BTN_PRIMARY}>
+              <Send className="w-4 h-4" />
+              Nouveau message
+            </button>
+            <button
+              type="button"
+              onClick={load}
+              className="p-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors"
+              title="Actualiser"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </>
+        }
+      />
+
+      {actionError && <LpBanner tone="error" message={actionError} onClose={() => setActionError('')} />}
 
       {sentResult && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-800">
-          <div className="flex items-center gap-2 font-semibold">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>{sentResult.msg}</span>
-          </div>
-          {sentResult.whatsapp && (
-            <a
-              href={sentResult.whatsapp}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-3 py-1.5 text-xs font-semibold text-white"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              Ouvrir dans WhatsApp
-            </a>
-          )}
-        </div>
+        <LpBanner
+          tone="success"
+          message={sentResult.msg}
+          onClose={() => setSentResult(null)}
+          action={
+            sentResult.whatsapp ? (
+              <a
+                href={sentResult.whatsapp}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                Ouvrir dans WhatsApp
+              </a>
+            ) : undefined
+          }
+        />
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const res = await lavaPressingApi.sendNotification(notifForm);
-            setSentResult({
-              msg: `Notification enregistrée${res.emailSent ? ' et envoyée par e-mail' : ''}.`,
-              whatsapp: res.whatsappUrl,
-            });
-            setNotifForm((prev) => ({ ...prev, message: '' }));
-            load();
-          }}
-          className="rounded-xl bg-white border border-slate-200 p-5 space-y-3 h-fit"
-        >
-          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <Send className="w-4 h-4 text-[#F97316]" />
-            Envoyer un message à un client
-          </h3>
-          <select
-            required
-            value={notifForm.customer_id}
-            onChange={(e) => setNotifForm({ ...notifForm, customer_id: e.target.value })}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
-          >
-            <option value="">— Sélectionner un client —</option>
-            {customers.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.first_name} {c.last_name} ({c.phone})
-              </option>
-            ))}
-          </select>
-          <input
-            required
-            type="text"
-            value={notifForm.title}
-            onChange={(e) => setNotifForm({ ...notifForm, title: e.target.value })}
-            placeholder="Objet du message"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+      <div className={`${LP_CARD} overflow-hidden`}>
+        <div className="px-5 py-3.5 border-b border-slate-200/80 flex items-center justify-between bg-slate-50/60">
+          <span className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Bell className="w-4 h-4 text-[#EA580C]" />
+            Historique des envois ({notifications.length})
+          </span>
+        </div>
+        {notifications.length === 0 ? (
+          <LpEmptyState
+            icon={<Bell className="w-5 h-5" />}
+            title="Aucune notification envoyée"
+            description="Envoyez un message manuel à un client ou attendez les notifications automatiques de commandes prêtes."
+            action={
+              <button type="button" onClick={() => setNotifModalOpen(true)} className={LP_BTN_PRIMARY}>
+                <Send className="w-4 h-4" />
+                Envoyer un message
+              </button>
+            }
           />
-          <textarea
-            required
-            rows={4}
-            value={notifForm.message}
-            onChange={(e) => setNotifForm({ ...notifForm, message: e.target.value })}
-            placeholder="Bonjour {first_name}, vos vêtements sont prêts chez {pressing_name}..."
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-          />
-          <label className="flex items-center gap-2 text-xs text-slate-700">
-            <input
-              type="checkbox"
-              checked={notifForm.send_email}
-              onChange={(e) => setNotifForm({ ...notifForm, send_email: e.target.checked })}
-            />
-            Envoyer aussi par e-mail (si adresse enregistrée)
-          </label>
-          <button type="submit" className="w-full rounded-xl bg-[#F97316] py-2.5 text-xs font-semibold text-white">
-            Envoyer la notification
-          </button>
-        </form>
-
-        <div className="lg:col-span-2 rounded-xl bg-white border border-slate-200 divide-y divide-slate-100">
-          <div className="px-4 py-3 flex items-center justify-between">
-            <span className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Bell className="w-4 h-4 text-[#F97316]" />
-              Historique des envois ({notifications.length})
-            </span>
-            <button type="button" onClick={load} className="p-1.5 rounded-lg hover:bg-slate-100">
-              <RefreshCw className={`w-4 h-4 text-slate-500 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-          {notifications.length === 0 ? (
-            <div className="p-10 text-center text-xs text-slate-500">Aucune notification envoyée pour le moment.</div>
-          ) : (
-            notifications.map((n: any) => (
-              <div key={n.id} className="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-slate-900">{n.title}</span>
-                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {notifications.map((n: any) => (
+              <div key={n.id} className="p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 hover:bg-slate-50/60 transition-colors">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-slate-900">{n.title}</span>
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
                       {n.channel}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600">{n.message}</p>
-                  <div className="text-[11px] text-slate-400">
-                    Pour : {n.customer_first_name} {n.customer_last_name} • {formatDateFr(n.created_at, true)}
+                  <p className="text-xs text-slate-600 leading-relaxed">{n.message}</p>
+                  <div className="text-[11px] text-slate-400 tabular-nums pt-0.5">
+                    Destinataire : {n.customer_first_name} {n.customer_last_name} · {formatDateFr(n.created_at, true)}
                   </div>
                 </div>
                 {n.whatsapp_url && (
@@ -355,17 +414,105 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
                     href={n.whatsapp_url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 shrink-0 hover:bg-emerald-100"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 shrink-0 hover:bg-emerald-100 transition-colors"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
                     WhatsApp
                   </a>
                 )}
               </div>
-            ))
-          )}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
+
+      <LpModal
+        open={notifModalOpen}
+        onClose={() => setNotifModalOpen(false)}
+        title="Envoyer un message à un client"
+        subtitle="La notification s’affiche dans l’espace client et génère un lien WhatsApp prêt à envoyer."
+        icon={<Send className="w-5 h-5" />}
+        maxWidth="md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSubmitting(true);
+            setActionError('');
+            try {
+              const res = await lavaPressingApi.sendNotification(notifForm);
+              setSentResult({
+                msg: `Notification enregistrée${res.emailSent ? ' et envoyée par e-mail' : ''}.`,
+                whatsapp: res.whatsappUrl,
+              });
+              setNotifForm((prev) => ({ ...prev, message: '' }));
+              setNotifModalOpen(false);
+              await load();
+            } catch (err: any) {
+              setActionError(err?.message || 'Impossible d’envoyer la notification.');
+            } finally {
+              setSubmitting(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className={LP_LABEL}>Client destinataire *</label>
+            <select
+              required
+              value={notifForm.customer_id}
+              onChange={(e) => setNotifForm({ ...notifForm, customer_id: e.target.value })}
+              className={LP_SELECT}
+            >
+              <option value="">— Sélectionner un client —</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.first_name} {c.last_name} ({c.phone})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={LP_LABEL}>Objet *</label>
+            <input
+              required
+              type="text"
+              value={notifForm.title}
+              onChange={(e) => setNotifForm({ ...notifForm, title: e.target.value })}
+              placeholder="Objet du message"
+              className={LP_INPUT}
+            />
+          </div>
+          <div>
+            <label className={LP_LABEL}>Message *</label>
+            <textarea
+              required
+              rows={4}
+              value={notifForm.message}
+              onChange={(e) => setNotifForm({ ...notifForm, message: e.target.value })}
+              placeholder="Bonjour, vos vêtements sont prêts pour le retrait..."
+              className={LP_INPUT}
+            />
+          </div>
+          <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={notifForm.send_email}
+              onChange={(e) => setNotifForm({ ...notifForm, send_email: e.target.checked })}
+              className="rounded border-slate-300 text-[#EA580C] focus:ring-[#EA580C]"
+            />
+            <span>Envoyer également par e-mail (si le client dispose d’une adresse)</span>
+          </label>
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setNotifModalOpen(false)} className={LP_BTN_SECONDARY}>
+              Annuler
+            </button>
+            <button type="submit" disabled={submitting} className={LP_BTN_PRIMARY}>
+              {submitting ? 'Envoi...' : 'Envoyer la notification'}
+            </button>
+          </div>
+        </form>
+      </LpModal>
     </div>
   );
 };

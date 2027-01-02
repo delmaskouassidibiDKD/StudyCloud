@@ -2302,6 +2302,155 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
   animation-delay: 420ms;
 }
 
+/* ==========================================================================
+   LAVA PRESSING — Isolation de thème & surfaces opaques (Light & Dark)
+   Empêche les overrides globaux .dark de StudyCloud de casser les modales,
+   inputs et cartes du tableau de bord gestionnaire Lava Pressing.
+   ========================================================================== */
+.lavapressing-shell {
+  isolation: isolate;
+  background-color: #f5f7fa;
+  color: #0f172a;
+}
+
+.lavapressing-shell .lp-sidebar {
+  background-color: #0f172a !important;
+  color: #e2e8f0 !important;
+}
+
+.lavapressing-shell header.lp-topbar {
+  background-color: #ffffff !important;
+  border-color: rgba(226, 232, 240, 0.9) !important;
+  color: #0f172a !important;
+}
+
+.lp-portal {
+  isolation: isolate;
+  font-family: inherit;
+}
+
+.lp-portal .lp-modal-card {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+.lp-portal input:not([type='checkbox']):not([type='radio']):not([type='color']),
+.lp-portal select,
+.lp-portal textarea,
+.lavapressing-shell input:not([type='checkbox']):not([type='radio']):not([type='color']),
+.lavapressing-shell select,
+.lavapressing-shell textarea {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+.lavapressing-shell .lp-preserve-white,
+.lp-portal .lp-preserve-white {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+/* Dark mode StudyCloud propre & contrasté pour Lava Pressing */
+.dark .lavapressing-shell {
+  background-color: #0b1120 !important;
+  color: #f1f5f9 !important;
+}
+
+.dark .lavapressing-shell header.lp-topbar {
+  background-color: #111827 !important;
+  border-color: rgba(51, 65, 85, 0.75) !important;
+  color: #f8fafc !important;
+}
+
+.dark .lavapressing-shell .bg-white:not(.lp-preserve-white),
+.dark .lp-portal .lp-modal-card,
+.dark .lp-portal .bg-white:not(.lp-preserve-white) {
+  background-color: #131c31 !important;
+  color: #f1f5f9 !important;
+}
+
+.dark .lavapressing-shell .bg-slate-50,
+.dark .lavapressing-shell .bg-slate-50\/60,
+.dark .lavapressing-shell .bg-slate-50\/70,
+.dark .lavapressing-shell .bg-slate-50\/80,
+.dark .lavapressing-shell .bg-slate-50\/40,
+.dark .lp-portal .bg-slate-50,
+.dark .lp-portal .bg-slate-50\/80 {
+  background-color: #0f172a !important;
+}
+
+.dark .lavapressing-shell .bg-slate-100,
+.dark .lp-portal .bg-slate-100 {
+  background-color: #1e293b !important;
+}
+
+.dark .lavapressing-shell .border-slate-200,
+.dark .lavapressing-shell .border-slate-200\/80,
+.dark .lavapressing-shell .border-slate-200\/90,
+.dark .lavapressing-shell .border-slate-200\/70,
+.dark .lavapressing-shell .border-slate-100,
+.dark .lavapressing-shell .border-slate-300,
+.dark .lp-portal .border-slate-200,
+.dark .lp-portal .border-slate-200\/80,
+.dark .lp-portal .border-slate-200\/90,
+.dark .lp-portal .border-slate-100,
+.dark .lp-portal .border-slate-300 {
+  border-color: rgba(51, 65, 85, 0.85) !important;
+}
+
+.dark .lavapressing-shell .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.dark .lp-portal .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(51, 65, 85, 0.65) !important;
+}
+
+.dark .lavapressing-shell .text-slate-900,
+.dark .lavapressing-shell .text-slate-800,
+.dark .lp-portal .text-slate-900,
+.dark .lp-portal .text-slate-800 {
+  color: #f8fafc !important;
+}
+
+.dark .lavapressing-shell .text-slate-700,
+.dark .lavapressing-shell .text-slate-600,
+.dark .lp-portal .text-slate-700,
+.dark .lp-portal .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+
+.dark .lavapressing-shell .text-slate-500,
+.dark .lavapressing-shell .text-slate-400,
+.dark .lp-portal .text-slate-500,
+.dark .lp-portal .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+.dark .lavapressing-shell input:not([type='checkbox']):not([type='radio']):not([type='color']),
+.dark .lavapressing-shell select,
+.dark .lavapressing-shell textarea,
+.dark .lp-portal input:not([type='checkbox']):not([type='radio']):not([type='color']),
+.dark .lp-portal select,
+.dark .lp-portal textarea {
+  background-color: #0f172a !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
+}
+
+.dark .lavapressing-shell input::placeholder,
+.dark .lavapressing-shell textarea::placeholder,
+.dark .lp-portal input::placeholder,
+.dark .lp-portal textarea::placeholder {
+  color: #64748b !important;
+}
+
+.dark .lavapressing-shell .hover\:bg-slate-50:hover,
+.dark .lavapressing-shell .hover\:bg-slate-50\/70:hover,
+.dark .lavapressing-shell .hover\:bg-slate-50\/60:hover,
+.dark .lp-portal .hover\:bg-slate-50:hover,
+.dark .lp-portal .hover\:bg-slate-100:hover {
+  background-color: rgba(30, 41, 59, 0.85) !important;
+}
+
+
 
 
 

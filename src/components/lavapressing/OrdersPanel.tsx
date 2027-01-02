@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardList,
   FileText,
   MessageCircle,
   Package,
@@ -11,7 +12,6 @@ import {
   Search,
   Tag,
   Trash2,
-  X,
   XCircle,
 } from 'lucide-react';
 import { lavaPressingApi } from '../../services/lavaPressingApi';
@@ -22,6 +22,18 @@ import {
   formatDateFr,
   formatFCFA,
 } from './assets';
+import { LpDrawer, LpModal } from './LpModal';
+import {
+  LP_BTN_DARK,
+  LP_BTN_PRIMARY,
+  LP_BTN_SECONDARY,
+  LP_CARD,
+  LP_INPUT,
+  LP_LABEL,
+  LP_SELECT,
+  LpEmptyState,
+  LpPageHeader,
+} from './LpUi';
 import { printGarmentTags, printOrderDocument } from './printDocuments';
 import {
   LpCustomer,
@@ -256,6 +268,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
       setDetailOrder(res);
       setShowCancelBox(false);
       setCancelReason('');
+      setCancelError('');
     } catch {}
   };
 
@@ -277,39 +290,38 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-[#172033]">Commandes & dépôts</h1>
-          <p className="text-sm text-slate-500">
-            Enregistrez les dépôts, calculez automatiquement en {tenant.currency}, imprimez reçus et étiquettes QR.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowNew(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#F97316] px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-600 shadow-sm"
-        >
-          <Plus className="w-4 h-4" />
-          Nouvelle commande
-        </button>
-      </div>
+      <LpPageHeader
+        title="Commandes & dépôts"
+        subtitle={`Enregistrez vos dépôts en ${tenant.currency}, imprimez les reçus 80mm / A4 et suivez les soldes.`}
+        actions={
+          <>
+            <button type="button" onClick={loadOrders} className={LP_BTN_SECONDARY} title="Actualiser">
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button type="button" onClick={() => setShowNew(true)} className={LP_BTN_PRIMARY}>
+              <Plus className="w-4 h-4" />
+              Nouvelle commande
+            </button>
+          </>
+        }
+      />
 
-      {/* Filtres */}
-      <div className="rounded-xl bg-white border border-slate-200 p-4 flex flex-wrap items-center gap-3">
+      {/* Barre de filtres épurée */}
+      <div className={`${LP_CARD} p-3.5 flex flex-wrap items-center gap-2.5`}>
         <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Référence, client, téléphone..."
-            className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm"
+            placeholder="Rechercher par référence, client ou téléphone..."
+            className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#EA580C] focus:outline-none transition-colors"
           />
         </div>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#EA580C] focus:outline-none"
         >
           <option value="">Tous les statuts</option>
           {Object.entries(ORDER_STATUS_META).map(([k, v]) => (
@@ -321,492 +333,478 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
         <select
           value={payFilter}
           onChange={(e) => setPayFilter(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#EA580C] focus:outline-none"
         >
           <option value="">Tous paiements</option>
           <option value="paid">Payé</option>
           <option value="partial">Partiel</option>
           <option value="unpaid">Impayé</option>
         </select>
-        <label className="inline-flex items-center gap-2 text-xs font-semibold text-red-700 cursor-pointer">
+        <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
           <input
             type="checkbox"
             checked={delayedOnly}
             onChange={(e) => setDelayedOnly(e.target.checked)}
+            className="rounded border-slate-300 accent-[#EA580C]"
           />
           En retard
         </label>
-        <button
-          type="button"
-          onClick={loadOrders}
-          className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-        </button>
       </div>
 
       {/* Tableau commandes */}
-      <div className="rounded-xl bg-white border border-slate-200 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
-                <th className="py-3 px-4">Référence</th>
-                <th className="py-3 px-4">Client</th>
-                <th className="py-3 px-4">Pièces</th>
-                <th className="py-3 px-4">Retrait prévu</th>
-                <th className="py-3 px-4">Statut</th>
-                <th className="py-3 px-4">Montant / Solde</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              {orders.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-500">
-                    {loading ? 'Chargement des commandes...' : 'Aucune commande trouvée.'}
-                  </td>
+      <div className={`${LP_CARD} overflow-hidden`}>
+        {orders.length === 0 && !loading ? (
+          <LpEmptyState
+            icon={<ClipboardList className="w-5 h-5" />}
+            title="Aucune commande trouvée"
+            description="Créez un premier dépôt pour générer automatiquement le ticket client et les étiquettes QR."
+            action={
+              <button type="button" onClick={() => setShowNew(true)} className={LP_BTN_PRIMARY}>
+                <Plus className="w-4 h-4" />
+                Enregistrer un dépôt
+              </button>
+            }
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50/80 border-b border-slate-200/80 text-xs font-semibold text-slate-500">
+                  <th className="py-3 px-4">Référence</th>
+                  <th className="py-3 px-4">Client</th>
+                  <th className="py-3 px-4 text-center">Pièces</th>
+                  <th className="py-3 px-4">Retrait prévu</th>
+                  <th className="py-3 px-4">Statut</th>
+                  <th className="py-3 px-4 text-right">Montant & solde</th>
+                  <th className="py-3 px-4 text-right">Action</th>
                 </tr>
-              ) : (
-                orders.map((o) => {
-                  const st = ORDER_STATUS_META[o.status] || ORDER_STATUS_META.received;
-                  const pst = PAYMENT_STATUS_META[o.payment_status] || PAYMENT_STATUS_META.unpaid;
-                  return (
-                    <tr key={o.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <div className="font-bold font-mono text-slate-900">{o.order_ref}</div>
-                        <div className="text-[11px] text-slate-400">{formatDateFr(o.deposited_at, true)}</div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-900">
-                          {o.customer_first_name} {o.customer_last_name}
-                        </div>
-                        <div className="text-xs text-slate-500">{o.customer_phone}</div>
-                      </td>
-                      <td className="py-3 px-4 font-semibold text-slate-800 tabular-nums">{o.items_count}</td>
-                      <td className="py-3 px-4">
-                        <div className={`text-xs font-semibold tabular-nums ${o.is_delayed ? 'text-red-600' : 'text-slate-700'}`}>
-                          {formatDateFr(o.expected_ready_at)}
-                        </div>
-                        {o.is_delayed && (
-                          <span className="inline-block rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 mt-0.5">
-                            En retard
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className="inline-flex rounded-md px-2 py-0.5 text-xs font-semibold"
-                          style={{ backgroundColor: st.bg, color: st.text }}
-                        >
-                          {st.label}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 tabular-nums">
-                        <div className="font-bold text-slate-900">{formatFCFA(o.total_xof, tenant.currency)}</div>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <span
-                            className="rounded px-1.5 py-0.5 text-[10px] font-bold"
-                            style={{ backgroundColor: pst.bg, color: pst.text }}
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {loading && orders.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-xs text-slate-500">
+                      Chargement des commandes...
+                    </td>
+                  </tr>
+                ) : (
+                  orders.map((o) => {
+                    const st = ORDER_STATUS_META[o.status] || ORDER_STATUS_META.received;
+                    const pst = PAYMENT_STATUS_META[o.payment_status] || PAYMENT_STATUS_META.unpaid;
+                    return (
+                      <tr key={o.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3.5 px-4">
+                          <div className="font-bold font-mono text-slate-900">{o.order_ref}</div>
+                          <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+                            {formatDateFr(o.deposited_at, true)}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <div className="font-semibold text-slate-900">
+                            {o.customer_first_name} {o.customer_last_name}
+                          </div>
+                          <div className="text-xs text-slate-500 tabular-nums">{o.customer_phone}</div>
+                        </td>
+                        <td className="py-3.5 px-4 text-center font-semibold text-slate-800 tabular-nums">
+                          {o.items_count}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <div
+                            className={`text-xs font-semibold tabular-nums ${
+                              o.is_delayed ? 'text-red-600' : 'text-slate-700'
+                            }`}
                           >
-                            {pst.label}
-                          </span>
-                          {o.balance_xof > 0 && (
-                            <span className="text-[11px] font-semibold text-red-600">
-                              Reste {formatFCFA(o.balance_xof, tenant.currency)}
-                            </span>
+                            {formatDateFr(o.expected_ready_at)}
+                          </div>
+                          {o.is_delayed && (
+                            <div className="text-[11px] font-semibold text-red-600 mt-0.5">En retard</div>
                           )}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openDetail(o.id)}
-                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          Détails & Reçu
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span
+                            className="inline-flex items-center rounded-lg px-2.5 py-1 text-xs font-semibold"
+                            style={{ backgroundColor: st.bg, color: st.text }}
+                          >
+                            {st.label}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right tabular-nums">
+                          <div className="font-bold text-slate-900">{formatFCFA(o.total_xof, tenant.currency)}</div>
+                          <div className="text-[11px] mt-0.5 flex items-center justify-end gap-1.5">
+                            <span className="font-semibold" style={{ color: pst.text }}>
+                              {pst.label}
+                            </span>
+                            {o.balance_xof > 0 && (
+                              <>
+                                <span className="text-slate-300">·</span>
+                                <span className="font-semibold text-red-600">
+                                  Reste {formatFCFA(o.balance_xof, tenant.currency)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <button type="button" onClick={() => openDetail(o.id)} className={LP_BTN_SECONDARY}>
+                            Détails & reçu
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
-      {/* Modal Nouvelle Commande */}
-      {showNew && (
-        <div
-          className="fixed inset-0 z-[9990] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowNew(false)}
-        >
-          <div
-            className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto shadow-2xl border border-slate-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="bg-[#111827] px-6 py-4 flex items-center justify-between text-white sticky top-0 z-10">
-              <div className="flex items-center gap-2.5">
-                <Package className="w-5 h-5 text-[#F97316]" />
-                <div>
-                  <h2 className="text-base font-bold">Enregistrer un dépôt / Nouvelle commande</h2>
-                  <p className="text-xs text-slate-400">Calcul automatique vérifié côté serveur en {tenant.currency}</p>
-                </div>
+      {/* Modal Nouvelle Commande (Portal opaque) */}
+      <LpModal
+        open={showNew}
+        onClose={() => setShowNew(false)}
+        title="Enregistrer un nouveau dépôt"
+        subtitle={`Calcul automatique vérifié en ${tenant.currency}`}
+        icon={<Package className="w-5 h-5" />}
+        maxWidth="4xl"
+      >
+        <form onSubmit={handleSubmitOrder} className="space-y-6">
+          {formError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          {/* Étape 1 : Client & échéance */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className={LP_LABEL}>1. Client *</label>
+              <select
+                required
+                value={customerId}
+                onChange={(e) => setCustomerId(e.target.value)}
+                className={LP_SELECT}
+              >
+                <option value="">— Sélectionner un client —</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.first_name} {c.last_name} ({c.phone}) — {c.customer_code}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={LP_LABEL}>Retrait prévu</label>
+                <input
+                  type="date"
+                  value={expectedDate}
+                  onChange={(e) => setExpectedDate(e.target.value)}
+                  className={LP_INPUT}
+                />
               </div>
-              <button type="button" onClick={() => setShowNew(false)} className="p-1.5 rounded-lg hover:bg-white/10">
-                <X className="w-5 h-5" />
+              <div>
+                <label className={LP_LABEL}>Priorité</label>
+                <select
+                  value={priority}
+                  onChange={(e) => setPriority(e.target.value as any)}
+                  className={LP_SELECT}
+                >
+                  <option value="normal">Normale</option>
+                  <option value="urgent">Urgente</option>
+                  <option value="express">Express 24h</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Étape 2 : Articles & Services */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-700">2. Vêtements & prestations</label>
+              <button type="button" onClick={addLine} className={LP_BTN_DARK}>
+                <Plus className="w-3.5 h-3.5" />
+                Ajouter un vêtement
               </button>
             </div>
 
-            <form onSubmit={handleSubmitOrder} className="p-6 space-y-6">
-              {formError && (
-                <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{formError}</span>
-                </div>
-              )}
-
-              {/* Étape 1 : Client */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold uppercase text-slate-600 mb-1.5">1. Client *</label>
-                  <select
-                    required
-                    value={customerId}
-                    onChange={(e) => setCustomerId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm bg-white"
-                  >
-                    <option value="">— Sélectionner un client —</option>
-                    {customers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.first_name} {c.last_name} ({c.phone}) — {c.customer_code}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-bold uppercase text-slate-600 mb-1.5">Retrait prévu</label>
-                    <input
-                      type="date"
-                      value={expectedDate}
-                      onChange={(e) => setExpectedDate(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold uppercase text-slate-600 mb-1.5">Priorité</label>
-                    <select
-                      value={priority}
-                      onChange={(e) => setPriority(e.target.value as any)}
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white"
-                    >
-                      <option value="normal">Normale</option>
-                      <option value="urgent">Urgente</option>
-                      <option value="express">Express 24h</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* Étape 2 : Articles & Services */}
+            {lines.length === 0 ? (
+              <button
+                type="button"
+                onClick={addLine}
+                className="w-full rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/70 py-8 text-sm font-medium text-slate-500 hover:border-[#EA580C] hover:text-[#EA580C] transition-colors"
+              >
+                Cliquez ici pour ajouter le premier vêtement du client
+              </button>
+            ) : (
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase text-slate-600">2. Vêtements & prestations</label>
-                  <button
-                    type="button"
-                    onClick={addLine}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#111827] px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Ajouter un vêtement
-                  </button>
-                </div>
-
-                {lines.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={addLine}
-                    className="w-full rounded-xl border-2 border-dashed border-slate-300 py-8 text-sm font-medium text-slate-500 hover:border-[#F97316] hover:text-[#F97316] transition"
-                  >
-                    Cliquez ici pour ajouter le premier vêtement du client
-                  </button>
-                ) : (
-                  <div className="space-y-3">
-                    {lines.map((l, idx) => (
-                      <div key={idx} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                          <div className="sm:col-span-4">
-                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">Vêtement</label>
-                            <select
-                              value={l.garment_id}
-                              onChange={(e) => updateLine(idx, { garment_id: e.target.value })}
-                              className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
-                            >
-                              {garments.map((g) => (
-                                <option key={g.id} value={g.id}>
-                                  {g.name} ({g.default_price_xof} {tenant.currency})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="sm:col-span-4">
-                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">Service</label>
-                            <select
-                              value={l.service_id}
-                              onChange={(e) => updateLine(idx, { service_id: e.target.value })}
-                              className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
-                            >
-                              {services.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="sm:col-span-1">
-                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">Qté</label>
-                            <input
-                              type="number"
-                              min={1}
-                              max={200}
-                              value={l.quantity}
-                              onChange={(e) => updateLine(idx, { quantity: Math.max(1, Number(e.target.value)) })}
-                              className="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs text-center bg-white"
-                            />
-                          </div>
-                          <div className="sm:col-span-2 text-right">
-                            <div className="text-[11px] text-slate-500">Sous-total</div>
-                            <div className="text-sm font-bold text-slate-900">
-                              {formatFCFA(l.quantity * l.unit_price_xof, tenant.currency)}
-                            </div>
-                          </div>
-                          <div className="sm:col-span-1 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                              className="p-2 rounded-lg text-red-500 hover:bg-red-50"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <input
-                            type="text"
-                            value={l.color}
-                            onChange={(e) => updateLine(idx, { color: e.target.value })}
-                            placeholder="Couleur (ex : Blanc, Bleu marine)"
-                            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs bg-white"
-                          />
-                          <input
-                            type="text"
-                            value={l.stains}
-                            onChange={(e) => updateLine(idx, { stains: e.target.value })}
-                            placeholder="Taches signalées (facultatif)"
-                            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs bg-white"
-                          />
-                          <input
-                            type="text"
-                            value={l.defects}
-                            onChange={(e) => updateLine(idx, { defects: e.target.value })}
-                            placeholder="Défauts constatés (bouton, accro...)"
-                            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs bg-white"
-                          />
+                {lines.map((l, idx) => (
+                  <div key={idx} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">Vêtement</label>
+                        <select
+                          value={l.garment_id}
+                          onChange={(e) => updateLine(idx, { garment_id: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                        >
+                          {garments.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.name} ({g.default_price_xof} {tenant.currency})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">Service</label>
+                        <select
+                          value={l.service_id}
+                          onChange={(e) => updateLine(idx, { service_id: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                        >
+                          {services.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-1">
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">Qté</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={200}
+                          value={l.quantity}
+                          onChange={(e) => updateLine(idx, { quantity: Math.max(1, Number(e.target.value)) })}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs text-center font-semibold text-slate-900 tabular-nums focus:border-[#EA580C] focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-2 text-right">
+                        <div className="text-[11px] text-slate-500">Sous-total</div>
+                        <div className="text-sm font-bold text-slate-900 tabular-nums">
+                          {formatFCFA(l.quantity * l.unit_price_xof, tenant.currency)}
                         </div>
                       </div>
-                    ))}
+                      <div className="sm:col-span-1 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                          className="p-2 rounded-xl text-red-500 hover:bg-red-50 transition-colors"
+                          aria-label="Supprimer cette ligne"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        value={l.color}
+                        onChange={(e) => updateLine(idx, { color: e.target.value })}
+                        placeholder="Couleur (ex : Blanc, Bleu marine)"
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={l.stains}
+                        onChange={(e) => updateLine(idx, { stains: e.target.value })}
+                        placeholder="Taches signalées (facultatif)"
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={l.defects}
+                        onChange={(e) => updateLine(idx, { defects: e.target.value })}
+                        placeholder="Défauts constatés (bouton, accro...)"
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Étape 3 : Frais, Remise, Mode & Paiement */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-3 border-t border-slate-200">
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={LP_LABEL}>Frais suppl. ({tenant.currency})</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={100}
+                    value={extraFees}
+                    onChange={(e) => setExtraFees(Math.max(0, Number(e.target.value)))}
+                    className={`${LP_INPUT} tabular-nums`}
+                  />
+                </div>
+                <div>
+                  <label className={LP_LABEL}>Remise ({tenant.currency})</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={100}
+                    value={discount}
+                    onChange={(e) => setDiscount(Math.max(0, Number(e.target.value)))}
+                    className={`${LP_INPUT} tabular-nums`}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className={LP_LABEL}>Mode de remise</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'pickup', label: 'Retrait au comptoir' },
+                    { id: 'delivery', label: 'Livraison à domicile' },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setFulfillmentMode(m.id as any)}
+                      className={`rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                        fulfillmentMode === m.id
+                          ? 'border-[#EA580C] bg-orange-50 text-[#EA580C]'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className={LP_LABEL}>Notes spéciales</label>
+                <textarea
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Consignes particulières du client..."
+                  className={LP_INPUT}
+                />
+              </div>
+            </div>
+
+            {/* Bloc récapitulatif financier */}
+            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3.5">
+              <div className="flex justify-between text-xs text-slate-600 tabular-nums">
+                <span>Sous-total articles</span>
+                <span className="font-semibold">{formatFCFA(subtotalXof, tenant.currency)}</span>
+              </div>
+              <div className="flex justify-between text-base font-extrabold text-slate-900 border-t border-slate-200 pt-2.5 tabular-nums">
+                <span>Montant total</span>
+                <span>{formatFCFA(totalXof, tenant.currency)}</span>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <label className="block text-xs font-semibold text-slate-700">Paiement au dépôt</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'full', label: 'Intégral' },
+                    { id: 'partial', label: 'Partiel' },
+                    { id: 'later', label: 'Au retrait' },
+                  ].map((pm) => (
+                    <button
+                      key={pm.id}
+                      type="button"
+                      onClick={() => setPaymentMode(pm.id as any)}
+                      className={`rounded-xl border py-2 text-xs font-semibold transition-colors ${
+                        paymentMode === pm.id
+                          ? 'border-[#EA580C] bg-[#EA580C] text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {pm.label}
+                    </button>
+                  ))}
+                </div>
+
+                {paymentMode === 'partial' && (
+                  <input
+                    type="number"
+                    min={0}
+                    max={totalXof}
+                    step={100}
+                    value={partialAmount}
+                    onChange={(e) => setPartialAmount(Math.max(0, Number(e.target.value)))}
+                    placeholder={`Avance versée (${tenant.currency})`}
+                    className={`${LP_INPUT} tabular-nums`}
+                  />
+                )}
+
+                {paymentMode !== 'later' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={paymentMethod}
+                      onChange={(e) => setPaymentMethod(e.target.value)}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                    >
+                      {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
+                        <option key={k} value={k}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={externalRef}
+                      onChange={(e) => setExternalRef(e.target.value)}
+                      placeholder="Réf. Mobile Money / txn"
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                    />
                   </div>
                 )}
               </div>
 
-              {/* Étape 3 : Frais, Remise, Livraison & Paiement */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-slate-200">
-                <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1">Frais suppl. ({tenant.currency})</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={100}
-                        value={extraFees}
-                        onChange={(e) => setExtraFees(Math.max(0, Number(e.target.value)))}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1">Remise ({tenant.currency})</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={100}
-                        value={discount}
-                        onChange={(e) => setDiscount(Math.max(0, Number(e.target.value)))}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">Mode de remise</label>
-                    <div className="flex gap-2">
-                      {[
-                        { id: 'pickup', label: 'Retrait au comptoir' },
-                        { id: 'delivery', label: 'Livraison à domicile' },
-                      ].map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => setFulfillmentMode(m.id as any)}
-                          className={`flex-1 rounded-lg border px-3 py-2 text-xs font-semibold ${
-                            fulfillmentMode === m.id
-                              ? 'border-[#F97316] bg-orange-50 text-[#F97316]'
-                              : 'border-slate-200 text-slate-600'
-                          }`}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">Notes spéciales</label>
-                    <textarea
-                      rows={2}
-                      value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                      placeholder="Consignes particulières du client..."
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                </div>
-
-                {/* Bloc récapitulatif financier & encaissement */}
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
-                  <div className="flex justify-between text-xs text-slate-600">
-                    <span>Sous-total articles</span>
-                    <span>{formatFCFA(subtotalXof, tenant.currency)}</span>
-                  </div>
-                  <div className="flex justify-between text-base font-extrabold text-[#111827] border-t border-slate-200 pt-2">
-                    <span>Montant total</span>
-                    <span>{formatFCFA(totalXof, tenant.currency)}</span>
-                  </div>
-
-                  <div className="space-y-2 pt-1">
-                    <label className="block text-xs font-bold text-slate-700">Paiement au dépôt</label>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {[
-                        { id: 'full', label: 'Intégral' },
-                        { id: 'partial', label: 'Partiel' },
-                        { id: 'later', label: 'Au retrait' },
-                      ].map((pm) => (
-                        <button
-                          key={pm.id}
-                          type="button"
-                          onClick={() => setPaymentMode(pm.id as any)}
-                          className={`rounded-lg border py-1.5 text-xs font-semibold ${
-                            paymentMode === pm.id
-                              ? 'border-[#F97316] bg-[#F97316] text-white'
-                              : 'border-slate-300 bg-white text-slate-700'
-                          }`}
-                        >
-                          {pm.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {paymentMode === 'partial' && (
-                      <input
-                        type="number"
-                        min={0}
-                        max={totalXof}
-                        step={100}
-                        value={partialAmount}
-                        onChange={(e) => setPartialAmount(Math.max(0, Number(e.target.value)))}
-                        placeholder={`Avance versée (${tenant.currency})`}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                      />
-                    )}
-
-                    {paymentMode !== 'later' && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <select
-                          value={paymentMethod}
-                          onChange={(e) => setPaymentMethod(e.target.value)}
-                          className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
-                        >
-                          {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
-                            <option key={k} value={k}>
-                              {lbl}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="text"
-                          value={externalRef}
-                          onChange={(e) => setExternalRef(e.target.value)}
-                          placeholder="Réf. Mobile Money / txn"
-                          className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex justify-between text-xs pt-2 border-t border-slate-200">
-                    <span className="text-emerald-700 font-semibold">
-                      Payé : {formatFCFA(initialPaymentXof, tenant.currency)}
-                    </span>
-                    <span className="text-red-600 font-bold">
-                      Reste : {formatFCFA(remainingXof, tenant.currency)}
-                    </span>
-                  </div>
-                </div>
+              <div className="flex justify-between text-xs pt-2.5 border-t border-slate-200 tabular-nums">
+                <span className="text-emerald-700 font-semibold">
+                  Payé : {formatFCFA(initialPaymentXof, tenant.currency)}
+                </span>
+                <span className="text-red-600 font-bold">
+                  Reste : {formatFCFA(remainingXof, tenant.currency)}
+                </span>
               </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setShowNew(false)}
-                  className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-semibold text-slate-700"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting || lines.length === 0}
-                  className="rounded-xl bg-[#F97316] px-6 py-2.5 text-sm font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
-                >
-                  {submitting ? 'Enregistrement...' : 'Valider le dépôt & générer le reçu'}
-                </button>
-              </div>
-            </form>
+            </div>
           </div>
-        </div>
-      )}
+
+          <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200">
+            <button type="button" onClick={() => setShowNew(false)} className={LP_BTN_SECONDARY}>
+              Annuler
+            </button>
+            <button type="submit" disabled={submitting || lines.length === 0} className={LP_BTN_PRIMARY}>
+              {submitting ? 'Enregistrement...' : 'Valider le dépôt & générer le reçu'}
+            </button>
+          </div>
+        </form>
+      </LpModal>
 
       {/* Modal Confirmation + Impression Reçu / Ticket / Étiquettes */}
-      {createdOrderModal && (
-        <div
-          className="fixed inset-0 z-[9996] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setCreatedOrderModal(null)}
-        >
-          <div
-            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl text-center space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-7 h-7" />
-            </div>
-            <div>
-              <h3 className="text-lg font-bold text-slate-900">Commande enregistrée</h3>
-              <p className="text-sm font-mono font-bold text-[#F97316] mt-0.5">{createdOrderModal.order.order_ref}</p>
-              <p className="text-xs text-slate-500 mt-1">
-                Total : {formatFCFA(createdOrderModal.order.total_xof, tenant.currency)} • Solde restant :{' '}
+      <LpModal
+        open={Boolean(createdOrderModal)}
+        onClose={() => setCreatedOrderModal(null)}
+        title="Commande enregistrée"
+        subtitle={createdOrderModal?.order?.order_ref}
+        icon={<CheckCircle2 className="w-5 h-5 text-emerald-600" />}
+        maxWidth="md"
+        footer={
+          <button type="button" onClick={() => setCreatedOrderModal(null)} className={LP_BTN_SECONDARY}>
+            Fermer
+          </button>
+        }
+      >
+        {createdOrderModal && (
+          <div className="space-y-4">
+            <div className="rounded-2xl bg-emerald-50 border border-emerald-200/80 p-4 text-center space-y-1">
+              <div className="text-xs font-medium text-emerald-700">Référence commande</div>
+              <div className="text-lg font-mono font-bold text-slate-900">{createdOrderModal.order.order_ref}</div>
+              <div className="text-xs text-slate-600 tabular-nums">
+                Total : {formatFCFA(createdOrderModal.order.total_xof, tenant.currency)} · Reste :{' '}
                 {formatFCFA(createdOrderModal.order.balance_xof, tenant.currency)}
-              </p>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-2 pt-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() =>
@@ -818,7 +816,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                     format: 'thermal80',
                   })
                 }
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#111827] py-2.5 text-xs font-semibold text-white"
+                className={LP_BTN_DARK}
               >
                 <Printer className="w-4 h-4" />
                 Ticket 80mm
@@ -834,7 +832,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                     format: 'a4',
                   })
                 }
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-semibold text-slate-700"
+                className={LP_BTN_SECONDARY}
               >
                 <FileText className="w-4 h-4" />
                 Facture A4
@@ -842,9 +840,9 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
               <button
                 type="button"
                 onClick={() => printGarmentTags(tenant, createdOrderModal.order, createdOrderModal.items)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-semibold text-slate-700"
+                className={LP_BTN_SECONDARY}
               >
-                <Tag className="w-4 h-4 text-[#F97316]" />
+                <Tag className="w-4 h-4 text-[#EA580C]" />
                 Étiquettes QR
               </button>
               {createdOrderModal.whatsapp_url && (
@@ -852,50 +850,35 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                   href={createdOrderModal.whatsapp_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] py-2.5 text-xs font-semibold text-white"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
                 >
                   <MessageCircle className="w-4 h-4" />
                   WhatsApp
                 </a>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setCreatedOrderModal(null)}
-              className="w-full rounded-xl bg-slate-100 py-2 text-xs font-semibold text-slate-700"
-            >
-              Fermer
-            </button>
           </div>
-        </div>
-      )}
+        )}
+      </LpModal>
 
-      {/* Drawer Détail Commande */}
-      {detailOrder && (
-        <div
-          className="fixed inset-0 z-[9990] bg-slate-950/60 backdrop-blur-sm flex justify-end"
-          onClick={() => setDetailOrder(null)}
-        >
-          <div
-            className="bg-white w-full max-w-2xl h-full overflow-y-auto p-6 space-y-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between border-b border-slate-200 pb-4">
-              <div>
-                <div className="font-mono text-xs font-bold text-[#F97316]">{detailOrder.order.order_ref}</div>
-                <h2 className="text-xl font-bold text-slate-900">
-                  {detailOrder.order.customer_first_name} {detailOrder.order.customer_last_name}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Déposé le {formatDateFr(detailOrder.order.deposited_at, true)} • Retrait prévu le{' '}
-                  {formatDateFr(detailOrder.order.expected_ready_at)}
-                </p>
-              </div>
-              <button type="button" onClick={() => setDetailOrder(null)} className="p-2 rounded-lg hover:bg-slate-100">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
+      {/* Drawer Détail Commande (Portal opaque) */}
+      <LpDrawer
+        open={Boolean(detailOrder)}
+        onClose={() => setDetailOrder(null)}
+        eyebrow={detailOrder?.order?.order_ref}
+        title={
+          detailOrder
+            ? `${detailOrder.order.customer_first_name || ''} ${detailOrder.order.customer_last_name || ''}`.trim()
+            : ''
+        }
+        subtitle={
+          detailOrder
+            ? `Déposé le ${formatDateFr(detailOrder.order.deposited_at, true)} · Retrait prévu le ${formatDateFr(detailOrder.order.expected_ready_at)}`
+            : ''
+        }
+      >
+        {detailOrder && (
+          <>
             {/* Impression rapide */}
             <div className="flex flex-wrap gap-2">
               <button
@@ -909,7 +892,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                     format: 'a4',
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#111827] px-3 py-2 text-xs font-semibold text-white"
+                className={LP_BTN_DARK}
               >
                 <FileText className="w-3.5 h-3.5" />
                 Facture A4 / PDF
@@ -925,7 +908,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                     format: 'thermal80',
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700"
+                className={LP_BTN_SECONDARY}
               >
                 <Printer className="w-3.5 h-3.5" />
                 Ticket 80mm
@@ -941,7 +924,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                     format: 'thermal58',
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700"
+                className={LP_BTN_SECONDARY}
               >
                 <Printer className="w-3.5 h-3.5" />
                 Ticket 58mm
@@ -949,18 +932,40 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
               <button
                 type="button"
                 onClick={() => printGarmentTags(tenant, detailOrder.order, detailOrder.items)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-3 py-2 text-xs font-semibold text-[#F97316]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3.5 py-2 text-xs font-semibold text-[#EA580C] hover:bg-orange-100 transition-colors"
               >
                 <Tag className="w-3.5 h-3.5" />
-                Étiquettes vêtements
+                Étiquettes
               </button>
             </div>
 
+            {/* Résumé montants */}
+            <div className="grid grid-cols-3 gap-3 text-center">
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
+                <div className="text-xs text-slate-500">Total</div>
+                <div className="text-base font-bold text-slate-900 tabular-nums mt-0.5">
+                  {formatFCFA(detailOrder.order.total_xof, tenant.currency)}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5">
+                <div className="text-xs text-emerald-700">Payé</div>
+                <div className="text-base font-bold text-emerald-800 tabular-nums mt-0.5">
+                  {formatFCFA(detailOrder.order.paid_xof, tenant.currency)}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-red-50 border border-red-200 p-3.5">
+                <div className="text-xs text-red-700">Solde restant</div>
+                <div className="text-base font-bold text-red-800 tabular-nums mt-0.5">
+                  {formatFCFA(detailOrder.order.balance_xof, tenant.currency)}
+                </div>
+              </div>
+            </div>
+
             {/* Articles */}
-            <div className="rounded-xl border border-slate-200 overflow-hidden">
+            <div className="rounded-2xl border border-slate-200 overflow-hidden">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
                     <th className="py-2.5 px-3">Étiquette</th>
                     <th className="py-2.5 px-3">Vêtement & service</th>
                     <th className="py-2.5 px-3">Qté / Remis</th>
@@ -970,15 +975,15 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {detailOrder.items.map((it: any) => (
                     <tr key={it.id}>
-                      <td className="py-2.5 px-3 font-mono text-[11px]">{it.item_tag_code}</td>
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{it.item_tag_code}</td>
                       <td className="py-2.5 px-3">
                         <div className="font-semibold text-slate-900">{it.garment_name}</div>
                         <div className="text-slate-500">{it.service_name}</div>
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-3 tabular-nums">
                         {it.quantity} ({it.picked_up_qty} remis)
                       </td>
-                      <td className="py-2.5 px-3 text-right font-bold">
+                      <td className="py-2.5 px-3 text-right font-bold tabular-nums">
                         {formatFCFA(it.line_total_xof, tenant.currency)}
                       </td>
                     </tr>
@@ -987,40 +992,18 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
               </table>
             </div>
 
-            {/* Résumé montants */}
-            <div className="grid grid-cols-3 gap-3 text-center">
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <div className="text-xs text-slate-500">Total</div>
-                <div className="text-base font-bold text-slate-900">
-                  {formatFCFA(detailOrder.order.total_xof, tenant.currency)}
-                </div>
-              </div>
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
-                <div className="text-xs text-emerald-700">Payé</div>
-                <div className="text-base font-bold text-emerald-800">
-                  {formatFCFA(detailOrder.order.paid_xof, tenant.currency)}
-                </div>
-              </div>
-              <div className="rounded-xl bg-red-50 border border-red-200 p-3">
-                <div className="text-xs text-red-700">Solde restant</div>
-                <div className="text-base font-bold text-red-800">
-                  {formatFCFA(detailOrder.order.balance_xof, tenant.currency)}
-                </div>
-              </div>
-            </div>
-
             {/* Historique des transitions */}
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <h3 className="text-sm font-bold text-slate-900">Historique des statuts</h3>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {(detailOrder.history || []).map((h: any) => (
-                  <div key={h.id} className="text-xs border-l-2 border-[#F97316] pl-3 py-1">
-                    <span className="font-bold text-slate-800">
+                  <div key={h.id} className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs">
+                    <div className="font-semibold text-slate-900">
                       {ORDER_STATUS_META[h.new_status]?.label || h.new_status}
-                    </span>
-                    {h.comment && <span className="text-slate-600"> — {h.comment}</span>}
-                    <div className="text-[11px] text-slate-400">
-                      {h.actor_name} • {formatDateFr(h.created_at, true)}
+                      {h.comment && <span className="font-normal text-slate-600"> — {h.comment}</span>}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                      {h.actor_name} · {formatDateFr(h.created_at, true)}
                     </div>
                   </div>
                 ))}
@@ -1040,7 +1023,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                     Annuler cette commande (motif obligatoire)
                   </button>
                 ) : (
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 space-y-2.5">
+                  <div className="rounded-2xl border border-red-200 bg-red-50 p-4 space-y-2.5">
                     <div className="text-xs font-bold text-red-800">Motif d’annulation obligatoire</div>
                     {cancelError && <div className="text-xs font-semibold text-red-700">{cancelError}</div>}
                     <input
@@ -1051,13 +1034,13 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                         if (cancelError) setCancelError('');
                       }}
                       placeholder="Ex : Erreur de saisie, demande du client..."
-                      className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-xs"
+                      className={LP_INPUT}
                     />
                     <div className="flex gap-2">
                       <button
                         type="button"
                         onClick={handleCancelOrder}
-                        className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                        className="rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 transition-colors"
                       >
                         Confirmer l’annulation
                       </button>
@@ -1067,7 +1050,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                           setShowCancelBox(false);
                           setCancelError('');
                         }}
-                        className="rounded-lg bg-white border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        className={LP_BTN_SECONDARY}
                       >
                         Fermer
                       </button>
@@ -1076,9 +1059,9 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                 )}
               </div>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </LpDrawer>
     </div>
   );
 };

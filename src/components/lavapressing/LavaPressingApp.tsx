@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   BarChart3,
@@ -36,6 +37,7 @@ import { CustomersPanel } from './CustomersPanel';
 import { DashboardPanel } from './DashboardPanel';
 import { DeliveryNotificationsPanel } from './DeliveryNotificationsPanel';
 import { EmployeesSettingsPanel } from './EmployeesSettingsPanel';
+import { LpBanner } from './LpUi';
 import { OrdersPanel } from './OrdersPanel';
 import { PaymentsDebtsCashPanel } from './PaymentsDebtsCashPanel';
 import { QrScannerModal } from './QrScannerModal';
@@ -317,7 +319,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
 
   if (loading) {
     return (
-      <div className="h-full w-full bg-[#F8FAFC] flex flex-col items-center justify-center gap-4 p-6">
+      <div className="lavapressing-shell h-full w-full flex flex-col items-center justify-center gap-4 p-6">
         <img src={LP_ASSETS.logoCompact} alt="Lava Pressing" className="w-12 h-12" />
         <div className="text-sm font-semibold text-slate-700">Ouverture de votre espace Lava Pressing...</div>
       </div>
@@ -326,15 +328,15 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
 
   if (bootError || !tenant || !actor) {
     return (
-      <div className="h-full w-full bg-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 text-center space-y-4">
+      <div className="lavapressing-shell h-full w-full flex items-center justify-center p-6">
+        <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 text-center space-y-4 shadow-sm">
           <img src={LP_ASSETS.logoLight} alt="Lava Pressing" className="h-9 mx-auto" />
           <div className="text-sm font-semibold text-red-700">{bootError || 'Accès indisponible.'}</div>
           <div className="flex justify-center gap-2">
             <button
               type="button"
               onClick={loadBootstrap}
-              className="rounded-lg bg-[#EA580C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors"
+              className="rounded-xl bg-[#EA580C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors"
             >
               Réessayer
             </button>
@@ -342,7 +344,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
               >
                 Retour StudyCloud
               </button>
@@ -354,14 +356,14 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   }
 
   const SidebarContent = (
-    <div className="flex flex-col h-full bg-[#0F172A] text-slate-200 select-none">
+    <div className="lp-sidebar flex flex-col h-full bg-[#0F172A] text-slate-200 select-none">
       {/* Identité du pressing */}
       <div className="px-4 h-16 border-b border-slate-800/90 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <img
             src={tenant.logo_url || LP_ASSETS.logoCompact}
             alt={tenant.name}
-            className="w-8 h-8 rounded-lg object-contain bg-white/10 p-1 shrink-0"
+            className="w-8 h-8 rounded-xl object-contain bg-white/10 p-1 shrink-0"
           />
           <div className="min-w-0">
             <div className="text-sm font-bold text-white truncate leading-tight">{tenant.name}</div>
@@ -373,7 +375,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+          className="lg:hidden p-1.5 rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
           aria-label="Fermer le menu"
         >
           <X className="w-5 h-5" />
@@ -384,7 +386,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Navigation Lava Pressing">
         {navGroups.map((group) => (
           <div key={group.title} className="space-y-1">
-            <div className="px-2.5 pb-1 text-[11px] font-medium text-slate-400 tracking-wide">
+            <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400 tracking-wide">
               {group.title}
             </div>
             {group.items.map((item) => {
@@ -396,9 +398,9 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => navigate(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-[#EA580C] text-white'
+                      ? 'bg-[#EA580C] text-white shadow-[0_2px_8px_rgba(234,88,12,0.3)]'
                       : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
                   }`}
                 >
@@ -410,7 +412,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                     <span
                       className={`text-[11px] font-mono tabular-nums shrink-0 ${
                         active
-                          ? 'text-white/90 font-semibold'
+                          ? 'text-white font-bold'
                           : item.countTone === 'warning'
                           ? 'text-amber-400 font-semibold'
                           : 'text-slate-400'
@@ -433,7 +435,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             href={publicPortalUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex-1 min-w-0 flex items-center justify-center gap-1.5 rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700 transition-colors whitespace-nowrap"
+            className="flex-1 min-w-0 flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700 transition-colors whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
             <span className="truncate">Site client</span>
@@ -443,7 +445,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             onClick={handleCopyPortalUrl}
             title="Copier le lien du site client"
             aria-label="Copier le lien du site client"
-            className="p-2 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors shrink-0"
+            className="p-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors shrink-0"
           >
             {copiedPortal ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
           </button>
@@ -457,7 +459,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
               setLpStaffToken(null);
               onStaffLogout?.();
             }}
-            className="w-full flex items-center justify-center gap-2 rounded-lg border border-slate-700/80 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap"
+            className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-700/80 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
             Déconnexion employé
@@ -467,7 +469,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             <button
               type="button"
               onClick={onBack}
-              className="w-full flex items-center justify-center gap-2 rounded-lg border border-slate-700/80 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap"
+              className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-700/80 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Retour à StudyCloud
@@ -484,32 +486,34 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     Boolean(searchResults?.products?.length);
 
   return (
-    <div className="h-full w-full flex bg-[#F8FAFC] text-[#0F172A] overflow-hidden">
+    <div className="lavapressing-shell h-full w-full flex overflow-hidden">
       {/* Sidebar Desktop */}
-      <aside className="hidden lg:block w-64 shrink-0 h-full border-r border-slate-800">{SidebarContent}</aside>
+      <aside className="hidden lg:block w-60 shrink-0 h-full border-r border-slate-800">{SidebarContent}</aside>
 
-      {/* Drawer Mobile */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-[9980] bg-slate-950/60 lg:hidden flex"
-          onClick={() => setMobileMenuOpen(false)}
-        >
-          <div className="w-72 max-w-[85vw] h-full shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            {SidebarContent}
-          </div>
-        </div>
-      )}
+      {/* Drawer Mobile via Portal (évite tout découpage z-index) */}
+      {mobileMenuOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="lp-portal fixed inset-0 z-[99985] bg-slate-950/60 lg:hidden flex"
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <div className="w-72 max-w-[85vw] h-full shadow-2xl" onClick={(e) => e.stopPropagation()}>
+              {SidebarContent}
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Zone de travail principale */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Barre supérieure sobre et cohérente */}
-        <header className="h-16 shrink-0 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 z-20">
-          {/* Gauche : Menu mobile + Fil d'Ariane */}
+        {/* Barre supérieure sobre et 100% opaque */}
+        <header className="lp-topbar h-16 shrink-0 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 z-20">
           <div className="flex items-center gap-3 min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors"
+              className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors"
               aria-label="Ouvrir le menu"
             >
               <Menu className="w-5 h-5" />
@@ -523,7 +527,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
 
           {/* Centre : Recherche globale */}
           <div ref={searchBoxRef} className="relative flex-1 max-w-md min-w-0">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={globalQuery}
@@ -532,7 +536,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
               }}
               onChange={(e) => setGlobalQuery(e.target.value)}
               placeholder="Rechercher un client, une commande ou un produit..."
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-8 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#EA580C] focus:outline-none transition-colors"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-8 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#EA580C] focus:ring-2 focus:ring-orange-500/15 focus:outline-none transition-colors"
             />
             {globalQuery && (
               <button
@@ -549,7 +553,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
               </button>
             )}
             {searchOpen && searchResults && (
-              <div className="absolute left-0 right-0 top-full mt-1.5 rounded-xl bg-white border border-slate-200 shadow-lg p-3 space-y-3 z-50 max-h-80 overflow-y-auto text-xs">
+              <div className="absolute left-0 right-0 top-full mt-2 rounded-2xl bg-white border border-slate-200 shadow-[0_16px_40px_-8px_rgba(15,23,42,0.22)] p-3 space-y-3 z-50 max-h-80 overflow-y-auto text-xs">
                 {searchResults.customers?.length > 0 && (
                   <div>
                     <div className="text-[11px] font-semibold text-slate-400 px-2 pb-1">Clients</div>
@@ -561,7 +565,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                           setGlobalQuery('');
                           navigate('customers');
                         }}
-                        className="w-full text-left py-1.5 px-2 rounded-lg hover:bg-slate-50 flex items-center justify-between gap-2"
+                        className="w-full text-left py-2 px-2.5 rounded-xl hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors"
                       >
                         <span className="font-semibold text-slate-900 truncate">
                           {c.first_name} {c.last_name}
@@ -582,7 +586,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                           setGlobalQuery('');
                           navigate('orders');
                         }}
-                        className="w-full text-left py-1.5 px-2 rounded-lg hover:bg-slate-50 flex items-center justify-between gap-2"
+                        className="w-full text-left py-2 px-2.5 rounded-xl hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors"
                       >
                         <span className="font-mono font-semibold text-[#EA580C]">{o.order_ref}</span>
                         <span className="font-medium text-slate-700 tabular-nums">
@@ -603,7 +607,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                           setGlobalQuery('');
                           navigate(prod.item_kind === 'boutique' && tenant.settings.enable_boutique ? 'boutique' : 'stock');
                         }}
-                        className="w-full text-left py-1.5 px-2 rounded-lg hover:bg-slate-50 flex items-center justify-between gap-2"
+                        className="w-full text-left py-2 px-2.5 rounded-xl hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors"
                       >
                         <span className="font-semibold text-slate-900 truncate">{prod.name}</span>
                         <span className="text-slate-500 tabular-nums shrink-0">
@@ -620,14 +624,14 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             )}
           </div>
 
-          {/* Droite : Période (si utile) + Scanner + Action principale */}
+          {/* Droite : Période + Scanner + Action principale */}
           <div className="flex items-center gap-2 shrink-0">
             {(activeTab === 'dashboard' || activeTab === 'reports') && (
               <select
                 value={period}
                 onChange={(e) => setPeriod(e.target.value)}
                 aria-label="Période d’analyse"
-                className="hidden md:block rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#EA580C] focus:outline-none"
+                className="hidden md:block rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 focus:border-[#EA580C] focus:outline-none"
               >
                 <option value="today">Aujourd’hui</option>
                 <option value="7d">7 derniers jours</option>
@@ -639,7 +643,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             <button
               type="button"
               onClick={() => setScannerOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-300 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-300 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
               title="Scanner un QR Code"
             >
               <QrCode className="w-4 h-4 text-[#EA580C]" />
@@ -649,7 +653,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
               <button
                 type="button"
                 onClick={() => navigate('orders', 'new')}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#EA580C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#EA580C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#C2410C] transition-colors shadow-[0_1px_2px_rgba(234,88,12,0.28)] whitespace-nowrap shrink-0"
               >
                 <Plus className="w-4 h-4" />
                 <span className="hidden sm:inline">Nouveau dépôt</span>
@@ -660,19 +664,9 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
 
         {/* Contenu scrollable isolé */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-          <div className="max-w-7xl mx-auto space-y-5">
+          <div className="max-w-7xl mx-auto space-y-6">
             {scanBanner && (
-              <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 flex items-center justify-between gap-2 text-xs font-semibold text-orange-900">
-                <span>{scanBanner}</span>
-                <button
-                  type="button"
-                  onClick={() => setScanBanner('')}
-                  className="p-1 text-orange-700 hover:text-orange-950"
-                  aria-label="Fermer la notification"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              <LpBanner tone="info" message={scanBanner} onClose={() => setScanBanner('')} />
             )}
 
             {activeTab === 'dashboard' && (
@@ -680,7 +674,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 tenant={tenant}
                 actor={actor}
                 period={period}
-                publicPortalUrl={publicPortalUrl}
+                onPeriodChange={setPeriod}
                 onNavigate={navigate}
               />
             )}
