@@ -39,7 +39,13 @@ import {
   useViewerExpandLevel,
 } from '../../utils/viewerExpandManager';
 import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
-import { lavaPressingApi, setLpStaffToken } from '../../services/lavaPressingApi';
+import {
+  buildPressingPortalUrl,
+  lavaPressingApi,
+  openOwnerClientPortalPreview,
+  setActiveLpStaffSlug,
+  setLpStaffToken,
+} from '../../services/lavaPressingApi';
 import { LP_ASSETS, ROLE_LABELS, formatFCFA } from './assets';
 import { BoutiqueStockPanel } from './BoutiqueStockPanel';
 import { CatalogServicesPanel } from './CatalogServicesPanel';
@@ -59,6 +65,7 @@ interface LavaPressingAppProps {
   onBack?: () => void;
   onStaffLogout?: () => void;
   standaloneStaffMode?: boolean;
+  staffSlug?: string;
 }
 
 interface NavItemConfig {
@@ -87,6 +94,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   onBack,
   onStaffLogout,
   standaloneStaffMode = false,
+  staffSlug,
 }) => {
   const viewerExpandLevel = useViewerExpandLevel();
   const { isDark, toggleDark } = useStudyCloudTheme();
@@ -188,14 +196,11 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     setLoading(true);
     setBootError('');
     try {
+      setActiveLpStaffSlug(standaloneStaffMode && staffSlug ? staffSlug : null);
       const res = await lavaPressingApi.getTenant();
       setTenant(res.tenant);
       setActor(res.actor);
-      const frontendOrigin =
-        typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('api-worker.')
-          ? window.location.origin
-          : 'https://studycloud.dkd-technologies.com';
-      setPublicPortalUrl(`${frontendOrigin}/pressing/${res.tenant.slug}`);
+      setPublicPortalUrl(buildPressingPortalUrl(res.tenant.slug));
       if (res.actor?.role === 'driver') {
         setActiveTab('delivery');
       } else if (res.actor?.permissions?.view_dashboard) {
@@ -209,8 +214,12 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   };
 
   useEffect(() => {
+    setActiveLpStaffSlug(standaloneStaffMode && staffSlug ? staffSlug : null);
     loadBootstrap();
-  }, []);
+    return () => {
+      if (standaloneStaffMode) setActiveLpStaffSlug(null);
+    };
+  }, [standaloneStaffMode, staffSlug]);
 
   useEffect(() => {
     if (!tenant || !actor?.permissions?.view_dashboard) return;
@@ -512,6 +521,12 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             href={publicPortalUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => {
+              if (!standaloneStaffMode && actor?.kind === 'owner' && publicPortalUrl) {
+                e.preventDefault();
+                openOwnerClientPortalPreview(publicPortalUrl);
+              }
+            }}
             className="flex-1 min-w-0 h-8 flex items-center justify-center gap-1.5 rounded-md bg-[#1C3A54] border border-[#2C5273] px-2.5 text-xs font-semibold text-white hover:bg-[#244868] transition-colors whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />

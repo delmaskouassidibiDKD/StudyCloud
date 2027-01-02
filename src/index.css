@@ -2492,6 +2492,85 @@ html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
   background-color: rgba(30, 46, 66, 0.9) !important;
 }
 
+/* ==========================================================================
+   PORTAIL CLIENT LAVA PRESSING (pressing.dkd-technologies.com) — SHIMMER & REVEAL
+   ========================================================================== */
+@keyframes lpShimmerWave {
+  0% {
+    transform: translate(-100%);
+  }
+  to {
+    transform: translate(100%);
+  }
+}
+
+.lp-shimmer {
+  border-radius: 0.5rem;
+  position: relative;
+  overflow: hidden;
+}
+
+.lp-shimmer:after {
+  content: '';
+  pointer-events: none;
+  animation: 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite lpShimmerWave;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  transform: translate(-100%);
+}
+
+.lp-shimmer-cream {
+  background: #d7c8b447;
+}
+
+.lp-shimmer-cream:after {
+  background: linear-gradient(95deg, #0000 12%, #fffcf6a6, #0000 84%);
+}
+
+.lp-shimmer-storefront {
+  background: #b9c8c44d;
+}
+
+.lp-shimmer-storefront:after {
+  background: linear-gradient(95deg, #0000 12%, #ffffff94, #0000 84%);
+}
+
+.lp-shimmer-dark {
+  background: #ffffff14;
+}
+
+.lp-shimmer-dark:after {
+  background: linear-gradient(95deg, #0000 12%, #fff4e438, #0000 84%);
+}
+
+.lp-reveal {
+  opacity: 0;
+  will-change: opacity, transform;
+  transition:
+    opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translateY(16px) scale(0.985);
+}
+
+.lp-reveal-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-shimmer:after {
+    animation: none;
+  }
+  .lp-reveal {
+    opacity: 1;
+    transition: none;
+    transform: none;
+  }
+}
+
 
 
 

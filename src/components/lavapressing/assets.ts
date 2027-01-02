@@ -37,6 +37,14 @@ export const ORDER_STATUS_META: Record<
   string,
   { label: string; shortLabel: string; bg: string; text: string; border: string; stepIndex: number }
 > = {
+  requested: {
+    label: 'Demande envoyée',
+    shortLabel: 'Demandée',
+    bg: '#FFF7ED',
+    text: '#C2410C',
+    border: '#FED7AA',
+    stepIndex: 0,
+  },
   received: {
     label: 'Reçu',
     shortLabel: 'Reçu',
