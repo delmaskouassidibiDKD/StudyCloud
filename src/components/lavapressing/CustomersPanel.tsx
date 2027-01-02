@@ -185,6 +185,7 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
   };
 
   const handleExportCsv = () => {
+    const curKey = (tenant.currency || 'Devise').replace(/[^A-Za-z0-9€$£]/g, '_') || 'Devise';
     exportRowsToSpreadsheet(
       customers.map((c) => ({
         Code: c.customer_code,
@@ -193,8 +194,8 @@ export const CustomersPanel: React.FC<CustomersPanelProps> = ({
         Email: c.email || '',
         Commune: c.commune || '',
         Commandes: c.orders_count || 0,
-        Total_Depense_FCFA: c.total_spent_xof || 0,
-        Solde_Restant_FCFA: c.debt_xof || 0,
+        [`Total_Depense_${curKey}`]: c.total_spent_xof || 0,
+        [`Solde_Restant_${curKey}`]: c.debt_xof || 0,
         Statut: c.status === 'active' ? 'Actif' : 'Désactivé',
         Compte_Portail: c.account_status === 'active' ? 'Activé' : 'En attente activation',
       })),

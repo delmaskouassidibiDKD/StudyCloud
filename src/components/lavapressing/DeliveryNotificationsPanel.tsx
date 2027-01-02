@@ -11,6 +11,8 @@ import {
   LP_LABEL,
   LP_SELECT,
   LpBanner,
+  LpCurrencySelector,
+  LpCustomerSearchSelect,
   LpEmptyState,
   LpPageHeader,
   LpSegmentedTabs,
@@ -21,9 +23,15 @@ interface DeliveryNotificationsPanelProps {
   tenant: LpTenant;
   actor: LpActorInfo;
   mode: 'delivery' | 'notifications';
+  onRequestCreateCustomer?: () => void;
 }
 
-export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProps> = ({ tenant, actor, mode }) => {
+export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProps> = ({
+  tenant,
+  actor,
+  mode,
+  onRequestCreateCustomer,
+}) => {
   const [deliveries, setDeliveries] = useState<LpDelivery[]>([]);
   const [orders, setOrders] = useState<LpOrder[]>([]);
   const [drivers, setDrivers] = useState<LpEmployee[]>([]);
@@ -286,6 +294,9 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
                 className={LP_INPUT}
               />
             </div>
+            <div className="flex justify-end">
+              <LpCurrencySelector variant="compact" />
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className={LP_LABEL}>Frais ({tenant.currency})</label>
@@ -458,19 +469,20 @@ export const DeliveryNotificationsPanel: React.FC<DeliveryNotificationsPanelProp
         >
           <div>
             <label className={LP_LABEL}>Client destinataire *</label>
-            <select
-              required
+            <LpCustomerSearchSelect
+              customers={customers}
               value={notifForm.customer_id}
-              onChange={(e) => setNotifForm({ ...notifForm, customer_id: e.target.value })}
-              className={LP_SELECT}
-            >
-              <option value="">— Sélectionner un client —</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.first_name} {c.last_name} ({c.phone})
-                </option>
-              ))}
-            </select>
+              onChange={(cid) => setNotifForm({ ...notifForm, customer_id: cid })}
+              required
+              onAddCustomer={
+                onRequestCreateCustomer
+                  ? () => {
+                      setNotifModalOpen(false);
+                      onRequestCreateCustomer();
+                    }
+                  : undefined
+              }
+            />
           </div>
           <div>
             <label className={LP_LABEL}>Objet *</label>

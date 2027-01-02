@@ -23,6 +23,7 @@ import {
   LP_LABEL,
   LP_SELECT,
   LpBanner,
+  LpCurrencySelector,
   LpEmptyState,
   LpPageHeader,
   LpSegmentedTabs,
@@ -228,35 +229,38 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
             </div>
           </div>
         ) : (
-          <div className={`${LP_CARD} p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4`}>
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Aucune session de caisse ouverte</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Indiquez votre fond de caisse de départ pour démarrer la journée et tracer chaque encaissement.
-              </p>
+          <div className={`${LP_CARD} p-6 space-y-4`}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Aucune session de caisse ouverte</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Indiquez votre fond de caisse de départ ({tenant.currency}) pour démarrer la journée et tracer chaque encaissement.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={openFloat}
+                  onChange={(e) => setOpenFloat(Math.max(0, Number(e.target.value)))}
+                  placeholder={`Fond (${tenant.currency})`}
+                  className="w-40 rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold tabular-nums focus:border-[#EA580C] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await lavaPressingApi.openCashSession(openFloat);
+                    load();
+                  }}
+                  className={LP_BTN_PRIMARY}
+                >
+                  <Plus className="w-4 h-4" />
+                  Ouvrir la caisse
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <input
-                type="number"
-                min={0}
-                step={500}
-                value={openFloat}
-                onChange={(e) => setOpenFloat(Math.max(0, Number(e.target.value)))}
-                placeholder="Fond de caisse"
-                className="w-40 rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold tabular-nums focus:border-[#EA580C] focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  await lavaPressingApi.openCashSession(openFloat);
-                  load();
-                }}
-                className={LP_BTN_PRIMARY}
-              >
-                <Plus className="w-4 h-4" />
-                Ouvrir la caisse
-              </button>
-            </div>
+            <LpCurrencySelector variant="compact" />
           </div>
         )}
 
@@ -404,6 +408,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                   <option value="out">Sortie de caisse (-)</option>
                 </select>
               </div>
+              <LpCurrencySelector variant="compact" />
               <div>
                 <label className={LP_LABEL}>Montant ({tenant.currency}) *</label>
                 <input
@@ -472,6 +477,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
                   <strong>{formatFCFA(closeModalSess.digital_payments_xof, tenant.currency)}</strong>
                 </div>
               </div>
+              <LpCurrencySelector variant="compact" />
               <div>
                 <label className={LP_LABEL}>Espèces réellement comptées ({tenant.currency})</label>
                 <input
@@ -749,6 +755,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
       >
         {payModalOrder && (
           <form onSubmit={handleRecordPayment} className="space-y-4">
+            <LpCurrencySelector variant="compact" />
             <div>
               <label className={LP_LABEL}>Montant à encaisser ({tenant.currency}) *</label>
               <input
@@ -809,6 +816,7 @@ export const PaymentsDebtsCashPanel: React.FC<PaymentsDebtsCashPanelProps> = ({ 
       >
         {refundModal && (
           <form onSubmit={handleRefund} className="space-y-4">
+            <LpCurrencySelector variant="compact" />
             <div>
               <label className={LP_LABEL}>Montant ({tenant.currency}) *</label>
               <input

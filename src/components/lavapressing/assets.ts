@@ -189,10 +189,41 @@ export const EXPENSE_CATEGORIES = [
   'Autres',
 ];
 
-export function formatFCFA(amount: number | string | null | undefined, currency = 'FCFA'): string {
+export const LP_CURRENCY_PRESETS: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'FCFA', label: 'Franc CFA (FCFA / XOF)' },
+  { code: 'XAF', label: 'Franc CFA CEMAC (XAF)' },
+  { code: '€', label: 'Euro (€ / EUR)' },
+  { code: '$', label: 'Dollar américain ($ / USD)' },
+  { code: '$CA', label: 'Dollar canadien ($CA / CAD)' },
+  { code: '£', label: 'Livre sterling (£ / GBP)' },
+  { code: 'CHF', label: 'Franc suisse (CHF)' },
+  { code: 'DH', label: 'Dirham marocain (DH / MAD)' },
+  { code: 'DT', label: 'Dinar tunisien (DT / TND)' },
+  { code: 'DA', label: 'Dinar algérien (DA / DZD)' },
+  { code: 'FG', label: 'Franc guinéen (FG / GNF)' },
+  { code: 'FC', label: 'Franc congolais (FC / CDF)' },
+  { code: '₦', label: 'Naira nigérian (₦ / NGN)' },
+  { code: '₵', label: 'Cedi ghanéen (₵ / GHS)' },
+  { code: 'Ar', label: 'Ariary malgache (Ar / MGA)' },
+  { code: 'FRw', label: 'Franc rwandais (FRw / RWF)' },
+  { code: 'KES', label: 'Shilling kényan (KES)' },
+  { code: 'ZAR', label: 'Rand sud-africain (ZAR)' },
+];
+
+export function resolveTenantCurrency(
+  tenant?: { currency?: string | null; settings?: Record<string, any> | null } | null
+): string {
+  const fromSettings = String(tenant?.settings?.currency || '').trim();
+  if (fromSettings) return fromSettings;
+  const fromCol = String(tenant?.currency || '').trim();
+  return fromCol || 'FCFA';
+}
+
+export function formatFCFA(amount: number | string | null | undefined, currency?: string | null): string {
   const n = Math.round(Number(amount || 0));
   const safe = Number.isFinite(n) ? n : 0;
-  return `${safe.toLocaleString('fr-FR')} ${currency}`;
+  const cur = String(currency ?? 'FCFA').trim();
+  return cur ? `${safe.toLocaleString('fr-FR')} ${cur}` : safe.toLocaleString('fr-FR');
 }
 
 export function formatDateFr(iso?: string | null, withTime = false): string {

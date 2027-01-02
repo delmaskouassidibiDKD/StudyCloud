@@ -31,6 +31,9 @@ import {
   LP_INPUT,
   LP_LABEL,
   LP_SELECT,
+  LpCurrencySelector,
+  LpCustomerSearchSelect,
+  LpDateInput,
   LpEmptyState,
   LpPageHeader,
 } from './LpUi';
@@ -49,6 +52,7 @@ interface OrdersPanelProps {
   initialOpenNew?: boolean;
   preselectedCustomer?: LpCustomer | null;
   onClearPreselect?: () => void;
+  onRequestCreateCustomer?: () => void;
 }
 
 interface DraftLine {
@@ -69,6 +73,7 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
   initialOpenNew = false,
   preselectedCustomer = null,
   onClearPreselect,
+  onRequestCreateCustomer,
 }) => {
   const [orders, setOrders] = useState<LpOrder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -475,32 +480,39 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
             </div>
           )}
 
-          {/* Étape 1 : Client & échéance */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* Sélecteur de devise rapide + Étape 1 : Client & échéance */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+            <span className="text-xs font-medium text-slate-600">
+              Choisissez ou saisissez la devise utilisée pour ce dépôt :
+            </span>
+            <LpCurrencySelector variant="compact" />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
             <div>
               <label className={LP_LABEL}>1. Client *</label>
-              <select
-                required
+              <LpCustomerSearchSelect
+                customers={customers}
                 value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
-                className={LP_SELECT}
-              >
-                <option value="">— Sélectionner un client —</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.first_name} {c.last_name} ({c.phone}) — {c.customer_code}
-                  </option>
-                ))}
-              </select>
+                onChange={setCustomerId}
+                required
+                onAddCustomer={
+                  onRequestCreateCustomer
+                    ? () => {
+                        setShowNew(false);
+                        onRequestCreateCustomer();
+                      }
+                    : undefined
+                }
+              />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className={LP_LABEL}>Retrait prévu</label>
-                <input
-                  type="date"
+                <label className={LP_LABEL}>Retrait prévu (saisie ou calendrier)</label>
+                <LpDateInput
                   value={expectedDate}
-                  onChange={(e) => setExpectedDate(e.target.value)}
-                  className={LP_INPUT}
+                  onChange={setExpectedDate}
+                  ariaLabel="Date de retrait prévu"
                 />
               </div>
               <div>

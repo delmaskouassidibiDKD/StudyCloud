@@ -32,6 +32,7 @@ import {
   LP_LABEL,
   LP_SELECT,
   LpBanner,
+  LpCurrencySelector,
   LpEmptyState,
   LpPageHeader,
   LpSegmentedTabs,
@@ -93,6 +94,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
     address: tenant.address,
     commune: tenant.commune,
     opening_hours: tenant.opening_hours,
+    currency: tenant.currency || 'FCFA',
     order_prefix: tenant.order_prefix,
     default_turnaround_hours: tenant.default_turnaround_hours,
     receipt_footer: tenant.receipt_footer,
@@ -122,6 +124,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
       address: tenant.address,
       commune: tenant.commune,
       opening_hours: tenant.opening_hours,
+      currency: tenant.currency || 'FCFA',
       order_prefix: tenant.order_prefix,
       default_turnaround_hours: tenant.default_turnaround_hours,
       receipt_footer: tenant.receipt_footer,
@@ -165,7 +168,16 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
     setSavedMsg('');
     setActionError('');
     try {
-      const res = await lavaPressingApi.updateTenant(cfg);
+      const nextCurrency = String(cfg.currency || 'FCFA').trim().slice(0, 12) || 'FCFA';
+      const payload = {
+        ...cfg,
+        currency: nextCurrency,
+        settings: {
+          ...cfg.settings,
+          currency: nextCurrency,
+        },
+      };
+      const res = await lavaPressingApi.updateTenant(payload);
       onTenantUpdated(res.tenant, buildPressingPortalUrl(res.tenant.slug));
       setSavedMsg(
         mode === 'storefront'
@@ -608,6 +620,20 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
             <p className="text-xs text-slate-500 mt-0.5">
               Adaptez les règles de paiement, de retrait et les fonctionnalités activées pour votre pressing.
             </p>
+          </div>
+          <div className="pt-1 pb-3 border-b border-slate-200">
+            <LpCurrencySelector
+              variant="full"
+              label="Devise principale du pressing (choix ou saisie libre)"
+              value={cfg.currency}
+              onChange={(nextCur) =>
+                setCfg((prev) => ({
+                  ...prev,
+                  currency: nextCur,
+                  settings: { ...prev.settings, currency: nextCur },
+                }))
+              }
+            />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

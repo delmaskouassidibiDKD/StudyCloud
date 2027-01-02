@@ -12,6 +12,7 @@ import {
   LP_LABEL,
   LP_SELECT,
   LpBanner,
+  LpCurrencySelector,
   LpEmptyState,
   LpPageHeader,
   LpSegmentedTabs,
@@ -370,15 +371,18 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
 
       {subTab === 'matrix' && (
         <div className={`${LP_CARD} overflow-hidden`}>
-          <div className="px-5 py-4 border-b border-slate-300 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
-            <p className="text-xs text-slate-600">
-              Tarifs personnalisés par combinaison vêtement × service ({tenant.currency}). Laissez vide pour appliquer le prix par défaut du vêtement.
-            </p>
-            {prices.length > 0 && (
-              <span className="text-xs font-semibold text-[#EA580C] tabular-nums">
-                {prices.length} tarif(s) personnalisé(s)
-              </span>
-            )}
+          <div className="px-5 py-4 border-b border-slate-300 space-y-3 bg-slate-50/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-600">
+                Tarifs personnalisés par combinaison vêtement × service ({tenant.currency}). Laissez vide pour appliquer le prix par défaut du vêtement.
+              </p>
+              {prices.length > 0 && (
+                <span className="text-xs font-semibold text-[#EA580C] tabular-nums">
+                  {prices.length} tarif(s) personnalisé(s)
+                </span>
+              )}
+            </div>
+            <LpCurrencySelector variant="compact" />
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -475,6 +479,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               ))}
             </select>
           </div>
+          <LpCurrencySelector variant="compact" />
           <div>
             <label className={LP_LABEL}>Tarif par défaut ({tenant.currency})</label>
             <input
@@ -564,6 +569,7 @@ export const CatalogServicesPanel: React.FC<CatalogServicesPanelProps> = ({ tena
               className={LP_INPUT}
             />
           </div>
+          <LpCurrencySelector variant="compact" />
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className={LP_LABEL}>Prix de base ({tenant.currency})</label>

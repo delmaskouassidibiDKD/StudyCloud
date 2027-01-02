@@ -13,6 +13,8 @@ import {
   LP_SELECT,
   LpBanner,
   LpChartTooltip,
+  LpCurrencySelector,
+  LpDateInput,
   LpEmptyState,
   LpPageHeader,
 } from './LpUi';
@@ -259,7 +261,8 @@ export const ReportsExpensesPanel: React.FC<ReportsExpensesPanelProps> = ({ tena
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <LpCurrencySelector variant="compact" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className={LP_LABEL}>Montant ({tenant.currency}) *</label>
                 <input
@@ -274,11 +277,9 @@ export const ReportsExpensesPanel: React.FC<ReportsExpensesPanelProps> = ({ tena
               </div>
               <div>
                 <label className={LP_LABEL}>Date</label>
-                <input
-                  type="date"
+                <LpDateInput
                   value={expForm.expense_date}
-                  onChange={(e) => setExpForm({ ...expForm, expense_date: e.target.value })}
-                  className={LP_INPUT}
+                  onChange={(val) => setExpForm({ ...expForm, expense_date: val })}
                 />
               </div>
             </div>

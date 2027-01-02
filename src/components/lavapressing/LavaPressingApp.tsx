@@ -47,14 +47,14 @@ import {
   setActiveLpStaffSlug,
   setLpStaffToken,
 } from '../../services/lavaPressingApi';
-import { LP_ASSETS, ROLE_LABELS, formatFCFA } from './assets';
+import { LP_ASSETS, ROLE_LABELS, formatFCFA, resolveTenantCurrency } from './assets';
 import { BoutiqueStockPanel } from './BoutiqueStockPanel';
 import { CatalogServicesPanel } from './CatalogServicesPanel';
 import { CustomersPanel } from './CustomersPanel';
 import { DashboardPanel } from './DashboardPanel';
 import { DeliveryNotificationsPanel } from './DeliveryNotificationsPanel';
 import { EmployeesSettingsPanel } from './EmployeesSettingsPanel';
-import { LpBanner } from './LpUi';
+import { LpBanner, LpCurrencyProvider } from './LpUi';
 import { OrdersPanel } from './OrdersPanel';
 import { PaymentsDebtsCashPanel } from './PaymentsDebtsCashPanel';
 import { QrScannerModal } from './QrScannerModal';
@@ -130,7 +130,56 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   const [searchResults, setSearchResults] = useState<any>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [scanBanner, setScanBanner] = useState<string>('');
+  const [savingCurrency, setSavingCurrency] = useState(false);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const currencySaveTimerRef = useRef<number | null>(null);
+
+  const normalizeTenant = (raw: LpTenant): LpTenant => ({
+    ...raw,
+    currency: resolveTenantCurrency(raw),
+  });
+
+  const handleChangeCurrency = (nextRaw: string) => {
+    const nextCurrency = String(nextRaw || '').trim().slice(0, 12);
+    if (!nextCurrency || !tenant) return;
+    const nextTenant: LpTenant = {
+      ...tenant,
+      currency: nextCurrency,
+      settings: {
+        ...tenant.settings,
+        currency: nextCurrency,
+      },
+    };
+    setTenant(nextTenant);
+
+    if (!actor?.permissions?.manage_settings) return;
+    if (currencySaveTimerRef.current) {
+      window.clearTimeout(currencySaveTimerRef.current);
+    }
+    currencySaveTimerRef.current = window.setTimeout(async () => {
+      setSavingCurrency(true);
+      try {
+        await lavaPressingApi.updateTenant({
+          currency: nextCurrency,
+          settings: {
+            ...nextTenant.settings,
+            currency: nextCurrency,
+          },
+        });
+      } catch {}
+      finally {
+        setSavingCurrency(false);
+      }
+    }, 550);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (currencySaveTimerRef.current) {
+        window.clearTimeout(currencySaveTimerRef.current);
+      }
+    };
+  }, []);
 
   // Restaure l'affichage normal StudyCloud à la fermeture du module
   useEffect(() => {
@@ -201,9 +250,10 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     try {
       setActiveLpStaffSlug(standaloneStaffMode && staffSlug ? staffSlug : null);
       const res = await lavaPressingApi.getTenant();
-      setTenant(res.tenant);
+      const normalized = normalizeTenant(res.tenant);
+      setTenant(normalized);
       setActor(res.actor);
-      setPublicPortalUrl(buildPressingPortalUrl(res.tenant.slug));
+      setPublicPortalUrl(buildPressingPortalUrl(normalized.slug));
       if (res.actor?.role === 'driver') {
         setActiveTab('delivery');
       } else if (res.actor?.permissions?.view_dashboard) {
@@ -335,8 +385,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
         ],
       },
       {
-        title: 'Site extérieur & Vitrine',
-        badge: 'EN LIGNE',
+        title: 'Votre pressing en ligne',
         highlightTone: 'public',
         items: [
           { id: 'storefront', label: 'Vitrine & infos site', icon: Globe, show: p.manage_settings },
@@ -614,7 +663,15 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     Boolean(searchResults?.products?.length);
 
   return (
-    <div className="lavapressing-shell h-full w-full flex overflow-hidden">
+    <LpCurrencyProvider
+      value={{
+        currency: tenant.currency,
+        setCurrency: handleChangeCurrency,
+        canEditCurrency: Boolean(actor.permissions.manage_settings),
+        savingCurrency,
+      }}
+    >
+      <div className="lavapressing-shell h-full w-full flex overflow-hidden">
       {/* Sidebar Desktop */}
       <aside className="hidden lg:block w-60 shrink-0 h-full border-r border-[#21405C]">{SidebarContent}</aside>
 
@@ -923,6 +980,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 initialOpenNew={pendingAction === 'new'}
                 preselectedCustomer={preselectedCustomer}
                 onClearPreselect={() => setPreselectedCustomer(null)}
+                onRequestCreateCustomer={() => navigate('customers', 'new')}
               />
             )}
             {activeTab === 'workflow' && (
@@ -936,10 +994,20 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             {activeTab === 'boutique' && <BoutiqueStockPanel tenant={tenant} mode="boutique" />}
             {activeTab === 'stock' && <BoutiqueStockPanel tenant={tenant} mode="stock" />}
             {activeTab === 'delivery' && (
-              <DeliveryNotificationsPanel tenant={tenant} actor={actor} mode="delivery" />
+              <DeliveryNotificationsPanel
+                tenant={tenant}
+                actor={actor}
+                mode="delivery"
+                onRequestCreateCustomer={() => navigate('customers', 'new')}
+              />
             )}
             {activeTab === 'notifications' && (
-              <DeliveryNotificationsPanel tenant={tenant} actor={actor} mode="notifications" />
+              <DeliveryNotificationsPanel
+                tenant={tenant}
+                actor={actor}
+                mode="notifications"
+                onRequestCreateCustomer={() => navigate('customers', 'new')}
+              />
             )}
             {activeTab === 'expenses' && <ReportsExpensesPanel tenant={tenant} period={period} mode="expenses" />}
             {activeTab === 'reports' && <ReportsExpensesPanel tenant={tenant} period={period} mode="reports" />}
@@ -951,7 +1019,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 isOwner={actor.kind === 'owner'}
                 onOpenStorefront={() => navigate('storefront')}
                 onTenantUpdated={(t, u) => {
-                  setTenant(t);
+                  setTenant(normalizeTenant(t));
                   setPublicPortalUrl(u);
                 }}
               />
@@ -964,7 +1032,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 isOwner={actor.kind === 'owner'}
                 onOpenStorefront={() => navigate('storefront')}
                 onTenantUpdated={(t, u) => {
-                  setTenant(t);
+                  setTenant(normalizeTenant(t));
                   setPublicPortalUrl(u);
                 }}
               />
@@ -977,7 +1045,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 isOwner={actor.kind === 'owner'}
                 onOpenStorefront={() => navigate('storefront')}
                 onTenantUpdated={(t, u) => {
-                  setTenant(t);
+                  setTenant(normalizeTenant(t));
                   setPublicPortalUrl(u);
                 }}
               />
@@ -990,7 +1058,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 isOwner={actor.kind === 'owner'}
                 onOpenStorefront={() => navigate('storefront')}
                 onTenantUpdated={(t, u) => {
-                  setTenant(t);
+                  setTenant(normalizeTenant(t));
                   setPublicPortalUrl(u);
                 }}
               />
@@ -1001,5 +1069,6 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
 
       <QrScannerModal open={scannerOpen} onClose={() => setScannerOpen(false)} onDetected={handleQrDetected} />
     </div>
+    </LpCurrencyProvider>
   );
 };

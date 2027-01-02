@@ -27,6 +27,7 @@ import {
   LP_LABEL,
   LP_SELECT,
   LpBanner,
+  LpCurrencySelector,
   LpEmptyState,
   LpPageHeader,
   LpSegmentedTabs,
@@ -386,9 +387,10 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
                     className={`${LP_INPUT} py-2`}
                   />
                 </div>
+                <LpCurrencySelector variant="compact" />
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className={LP_LABEL}>Remise</label>
+                    <label className={LP_LABEL}>Remise ({tenant.currency})</label>
                     <input
                       type="number"
                       min={0}
@@ -842,6 +844,7 @@ export const BoutiqueStockPanel: React.FC<BoutiqueStockPanelProps> = ({ tenant, 
               />
             </div>
           </div>
+          <LpCurrencySelector variant="compact" />
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className={LP_LABEL}>Prix d’achat ({tenant.currency})</label>
