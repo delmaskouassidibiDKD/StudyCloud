@@ -417,23 +417,27 @@ export async function handleLavaPressingOperationsRoutes(
       const qty = safeIntXof(raw.quantity ?? 1, 1, 500);
       const gar = raw.garment_id ? garMap.get(String(raw.garment_id)) : null;
       const svc = raw.service_id ? svcMap.get(String(raw.service_id)) : null;
+      const customName = String(raw.garment_name || '').trim().slice(0, 100);
+      if (!gar && !customName) {
+        return fail(deps, 'Chaque ligne doit référencer un vêtement ou un nom saisi.', 400);
+      }
 
-      // Détermination autoritaire du prix unitaire côté serveur :
-      // 1. Tarif spécifique matrice vêtement × service si défini
-      // 2. Sinon tarif catalogue du vêtement (ou du service)
-      // 3. Un prix personnalisé n'est autorisé que si l'article est hors-catalogue (custom_name sans garment_id)
+      // Prix unitaire : le gérant/comptoir authentifié (manage_orders) peut saisir librement son prix (y compris 0/facultatif).
+      // Si aucun prix explicite n'est envoyé, on applique automatiquement le tarif matrice / catalogue.
+      const hasExplicitPrice =
+        raw.unit_price_xof !== undefined &&
+        raw.unit_price_xof !== null &&
+        String(raw.unit_price_xof).trim() !== '';
+
       let unitPrice = 0;
-      if (gar && svc && matrixMap.has(`${gar.id}::${svc.id}`)) {
+      if (hasExplicitPrice) {
+        unitPrice = safeIntXof(raw.unit_price_xof, 0, 5_000_000);
+      } else if (gar && svc && matrixMap.has(`${gar.id}::${svc.id}`)) {
         unitPrice = safeIntXof(matrixMap.get(`${gar.id}::${svc.id}`), 0);
       } else if (gar) {
         unitPrice = safeIntXof(gar.default_price_xof, 0);
       } else if (svc) {
         unitPrice = safeIntXof(svc.default_price_xof, 0);
-      } else {
-        // Article libre uniquement si le nom est précisé explicitement
-        const customName = String(raw.garment_name || '').trim();
-        if (!customName) return fail(deps, 'Chaque ligne doit référencer un vêtement valide.', 400);
-        unitPrice = safeIntXof(raw.unit_price_xof, 0, 5_000_000);
       }
 
       const lineTotal = qty * unitPrice;
@@ -443,7 +447,7 @@ export async function handleLavaPressingOperationsRoutes(
       resolvedItems.push({
         id: generateLpId('oit'),
         garment_id: gar ? String(gar.id) : '',
-        garment_name: gar ? String(gar.name) : String(raw.garment_name || 'Article').trim().slice(0, 100),
+        garment_name: gar ? String(gar.name) : customName,
         service_id: svc ? String(svc.id) : '',
         service_name: svc ? String(svc.name) : String(raw.service_name || 'Lavage standard').trim().slice(0, 100),
         quantity: qty,
@@ -452,7 +456,7 @@ export async function handleLavaPressingOperationsRoutes(
         color: String(raw.color || '').trim().slice(0, 40),
         brand: String(raw.brand || '').trim().slice(0, 60),
         description: String(raw.description || '').trim().slice(0, 200),
-        defects: String(raw.defects || '').trim().slice(0, 200),
+        defects: String(raw.defects || '').trim().slice(0, 600),
         stains: String(raw.stains || '').trim().slice(0, 200),
         accessories: String(raw.accessories || '').trim().slice(0, 140),
         special_instructions: String(raw.special_instructions || '').trim().slice(0, 240),

@@ -64,10 +64,13 @@ interface OrdersPanelProps {
 interface DraftLine {
   garment_id: string;
   garment_name: string;
+  is_custom_garment: boolean;
   service_id: string;
   service_name: string;
   quantity: number;
   unit_price_xof: number;
+  unit_price_input: string;
+  price_edited: boolean;
   color: string;
   stains: string;
   defects: string;
@@ -181,20 +184,23 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
     return s ? Number(s.default_price_xof) : 500;
   };
 
-  const addLine = () => {
-    const g = garments[0];
+  const addLine = (customGarment = false) => {
+    const g = !customGarment ? garments[0] : undefined;
     const s = services[0];
-    if (!g) return;
-    const unit = priceLookup(g.id, s?.id || '');
+    const unit = g ? priceLookup(g.id, s?.id || '') : 0;
+    const useCustom = customGarment || !g;
     setLines((prev) => [
       ...prev,
       {
-        garment_id: g.id,
-        garment_name: g.name,
+        garment_id: useCustom ? '' : g.id,
+        garment_name: useCustom ? '' : g.name,
+        is_custom_garment: useCustom,
         service_id: s?.id || '',
         service_name: s?.name || 'Lavage et repassage',
         quantity: 1,
-        unit_price_xof: unit,
+        unit_price_xof: useCustom ? 0 : unit,
+        unit_price_input: useCustom ? '' : String(unit),
+        price_edited: false,
         color: '',
         stains: '',
         defects: '',
@@ -209,11 +215,24 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
         if (i !== idx) return l;
         const next = { ...l, ...patch };
         if (patch.garment_id !== undefined || patch.service_id !== undefined) {
-          const g = garments.find((x) => x.id === next.garment_id);
-          const s = services.find((x) => x.id === next.service_id);
-          if (g) next.garment_name = g.name;
+          const g = next.garment_id ? garments.find((x) => x.id === next.garment_id) : undefined;
+          const s = next.service_id ? services.find((x) => x.id === next.service_id) : undefined;
+          if (g) {
+            next.garment_name = g.name;
+            next.is_custom_garment = false;
+          }
           if (s) next.service_name = s.name;
-          next.unit_price_xof = priceLookup(next.garment_id, next.service_id);
+          if (!next.price_edited) {
+            if (g) {
+              const suggested = priceLookup(g.id, next.service_id);
+              next.unit_price_xof = suggested;
+              next.unit_price_input = String(suggested);
+            } else if (!next.is_custom_garment && s) {
+              const suggested = Number(s.default_price_xof || 0);
+              next.unit_price_xof = suggested;
+              next.unit_price_input = suggested > 0 ? String(suggested) : '';
+            }
+          }
         }
         return next;
       })
@@ -301,12 +320,30 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
       setFormError('Ajoutez au moins un vêtement à la commande.');
       return;
     }
+    const missingName = lines.find((l) => !l.garment_id && !l.garment_name.trim());
+    if (missingName) {
+      setFormError('Veuillez choisir un vêtement ou saisir son nom pour chaque ligne.');
+      return;
+    }
     setSubmitting(true);
     setFormError('');
     try {
+      const payloadItems = lines.map((l) => ({
+        garment_id: l.is_custom_garment ? '' : l.garment_id,
+        garment_name: l.garment_name.trim(),
+        service_id: l.service_id,
+        service_name: l.service_name,
+        quantity: Math.max(1, l.quantity),
+        unit_price_xof: Math.max(0, Math.round(Number(l.unit_price_xof) || 0)),
+        custom_price: true,
+        color: l.color,
+        stains: l.stains,
+        defects: l.defects,
+        special_instructions: l.special_instructions,
+      }));
       const res = await lavaPressingApi.createOrder({
         customer_id: customerId,
-        items: lines,
+        items: payloadItems,
         deposit_photos: draftPhotos,
         extra_fees_xof: extraFees,
         discount_xof: discount,
@@ -639,19 +676,30 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
 
           {/* Étape 2 : Articles & Services */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-slate-700">2. Vêtements & prestations</label>
-              <button type="button" onClick={addLine} className={LP_BTN_DARK}>
-                <Plus className="w-3.5 h-3.5" />
-                Ajouter un vêtement
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <label className="text-xs font-semibold text-slate-700">2. Vêtements & prestations</label>
+                <p className="text-[11px] text-slate-500">
+                  Choisissez un vêtement enregistré ou écrivez-le librement, avec un prix libre ou facultatif.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => addLine(true)} className={LP_BTN_SECONDARY}>
+                  <Plus className="w-3.5 h-3.5 text-[#EA580C]" />
+                  Vêtement libre
+                </button>
+                <button type="button" onClick={() => addLine(false)} className={LP_BTN_DARK}>
+                  <Plus className="w-3.5 h-3.5" />
+                  Ajouter un vêtement
+                </button>
+              </div>
             </div>
 
             {lines.length === 0 ? (
               <button
                 type="button"
-                onClick={addLine}
-                className="w-full rounded-md border-2 border-dashed border-slate-300 bg-slate-50/70 py-8 text-sm font-medium text-slate-500 hover:border-[#EA580C] hover:text-[#EA580C] transition-colors"
+                onClick={() => addLine(false)}
+                className="w-full rounded-md border-2 border-dashed border-slate-300 bg-slate-50/70 py-8 text-sm font-medium text-slate-500 hover:border-[#EA580C] hover:text-[#EA580C] transition-colors cursor-pointer"
               >
                 Cliquez ici pour ajouter le premier vêtement du client
               </button>
@@ -660,27 +708,82 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                 {lines.map((l, idx) => (
                   <div key={idx} className="rounded-md border border-slate-300 bg-slate-50/70 p-4 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                      <div className="sm:col-span-4">
-                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">Vêtement</label>
-                        <select
-                          value={l.garment_id}
-                          onChange={(e) => updateLine(idx, { garment_id: e.target.value })}
-                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
-                        >
-                          {garments.map((g) => (
-                            <option key={g.id} value={g.id}>
-                              {g.name} ({g.default_price_xof} {tenant.currency})
-                            </option>
-                          ))}
-                        </select>
+                      <div className="sm:col-span-4 space-y-1.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <label className="block text-[11px] font-semibold text-slate-600">Vêtement *</label>
+                          {garments.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (l.is_custom_garment) {
+                                  const first = garments[0];
+                                  updateLine(idx, {
+                                    is_custom_garment: false,
+                                    garment_id: first.id,
+                                    garment_name: first.name,
+                                  });
+                                } else {
+                                  updateLine(idx, {
+                                    is_custom_garment: true,
+                                    garment_id: '',
+                                    garment_name: '',
+                                  });
+                                }
+                              }}
+                              className="text-[11px] font-semibold text-[#EA580C] hover:underline cursor-pointer"
+                            >
+                              {l.is_custom_garment ? 'Choisir dans la liste' : 'Écrire soi-même'}
+                            </button>
+                          )}
+                        </div>
+                        {l.is_custom_garment || garments.length === 0 ? (
+                          <input
+                            type="text"
+                            value={l.garment_name}
+                            onChange={(e) =>
+                              updateLine(idx, {
+                                is_custom_garment: true,
+                                garment_id: '',
+                                garment_name: e.target.value,
+                              })
+                            }
+                            placeholder="Ex : T-shirt oversize, Robe bazin, Boubou..."
+                            className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#EA580C] focus:outline-none"
+                          />
+                        ) : (
+                          <select
+                            value={l.garment_id}
+                            onChange={(e) => {
+                              if (e.target.value === '__custom__') {
+                                updateLine(idx, {
+                                  is_custom_garment: true,
+                                  garment_id: '',
+                                  garment_name: '',
+                                });
+                              } else {
+                                updateLine(idx, { is_custom_garment: false, garment_id: e.target.value });
+                              }
+                            }}
+                            className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                          >
+                            {garments.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.name} ({g.default_price_xof} {tenant.currency})
+                              </option>
+                            ))}
+                            <option value="__custom__">+ Autre vêtement (écrire soi-même)...</option>
+                          </select>
+                        )}
                       </div>
-                      <div className="sm:col-span-4">
-                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">Service</label>
+
+                      <div className="sm:col-span-3">
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">Service</label>
                         <select
                           value={l.service_id}
                           onChange={(e) => updateLine(idx, { service_id: e.target.value })}
                           className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
                         >
+                          <option value="">Standard / Libre</option>
                           {services.map((s) => (
                             <option key={s.id} value={s.id}>
                               {s.name}
@@ -688,55 +791,94 @@ export const OrdersPanel: React.FC<OrdersPanelProps> = ({
                           ))}
                         </select>
                       </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Prix ({tenant.currency}) <span className="font-normal text-slate-400">facult.</span>
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={l.unit_price_input}
+                          onChange={(e) => {
+                            const rawVal = e.target.value;
+                            const num = rawVal.trim() === '' ? 0 : Math.max(0, Math.round(Number(rawVal) || 0));
+                            updateLine(idx, {
+                              unit_price_input: rawVal,
+                              unit_price_xof: num,
+                              price_edited: true,
+                            });
+                          }}
+                          placeholder="Libre"
+                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-900 tabular-nums placeholder:font-normal placeholder:text-slate-400 focus:border-[#EA580C] focus:outline-none"
+                        />
+                      </div>
+
                       <div className="sm:col-span-1">
-                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">Qté</label>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">Qté</label>
                         <input
                           type="number"
                           min={1}
                           max={200}
                           value={l.quantity}
-                          onChange={(e) => updateLine(idx, { quantity: Math.max(1, Number(e.target.value)) })}
+                          onChange={(e) => updateLine(idx, { quantity: Math.max(1, Number(e.target.value) || 1) })}
                           className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-xs text-center font-semibold text-slate-900 tabular-nums focus:border-[#EA580C] focus:outline-none"
                         />
                       </div>
-                      <div className="sm:col-span-2 text-right">
-                        <div className="text-[11px] text-slate-500">Sous-total</div>
-                        <div className="text-sm font-bold text-slate-900 tabular-nums">
+
+                      <div className="sm:col-span-1 text-right">
+                        <div className="text-[10px] text-slate-500">Total</div>
+                        <div className="text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
                           {formatFCFA(l.quantity * l.unit_price_xof, tenant.currency)}
                         </div>
                       </div>
+
                       <div className="sm:col-span-1 text-right">
                         <button
                           type="button"
                           onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                          className="p-2 rounded-md text-red-500 hover:bg-red-50 transition-colors"
+                          className="p-2 rounded-md text-red-500 hover:bg-red-50 transition-colors cursor-pointer"
                           aria-label="Supprimer cette ligne"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <input
-                        type="text"
-                        value={l.color}
-                        onChange={(e) => updateLine(idx, { color: e.target.value })}
-                        placeholder="Couleur (ex : Blanc, Bleu marine)"
-                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
-                      />
-                      <input
-                        type="text"
-                        value={l.stains}
-                        onChange={(e) => updateLine(idx, { stains: e.target.value })}
-                        placeholder="Taches signalées (facultatif)"
-                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
-                      />
-                      <input
-                        type="text"
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">Couleur</label>
+                        <input
+                          type="text"
+                          value={l.color}
+                          onChange={(e) => updateLine(idx, { color: e.target.value })}
+                          placeholder="Couleur (ex : Blanc, Bleu marine)"
+                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">Taches signalées</label>
+                        <input
+                          type="text"
+                          value={l.stains}
+                          onChange={(e) => updateLine(idx, { stains: e.target.value })}
+                          placeholder="Taches signalées (huile, encre, vin...)"
+                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Défauts constatés au dépôt
+                      </label>
+                      <textarea
+                        rows={3}
                         value={l.defects}
                         onChange={(e) => updateLine(idx, { defects: e.target.value })}
-                        placeholder="Défauts constatés (bouton, accro...)"
-                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#EA580C] focus:outline-none"
+                        placeholder="Décrivez précisément les défauts constatés (bouton manquant, accroc, fermeture abîmée, décoloration, tissu fragile...)"
+                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-2.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#EA580C] focus:ring-2 focus:ring-orange-500/20 focus:outline-none resize-y min-h-[76px]"
                       />
                     </div>
                   </div>
