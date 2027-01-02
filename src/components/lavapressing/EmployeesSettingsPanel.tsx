@@ -4,19 +4,23 @@ import {
   Copy,
   ExternalLink,
   Eye,
+  Globe,
   HelpCircle,
   Palette,
   Phone,
   QrCode,
   Save,
   Shield,
-  SlidersHorizontal,
   Store,
   Upload,
   UserPlus,
   Users,
 } from 'lucide-react';
-import { lavaPressingApi } from '../../services/lavaPressingApi';
+import {
+  buildPressingPortalUrl,
+  lavaPressingApi,
+  openOwnerClientPortalPreview,
+} from '../../services/lavaPressingApi';
 import { LP_ASSETS, LP_COVER_PRESETS, ROLE_LABELS, formatDateFr } from './assets';
 import { LpModal } from './LpModal';
 import {
@@ -38,7 +42,9 @@ import { LpEmployee, LpTenant } from './types';
 interface EmployeesSettingsPanelProps {
   tenant: LpTenant;
   publicPortalUrl: string;
-  mode: 'employees' | 'settings' | 'support';
+  mode: 'employees' | 'storefront' | 'settings' | 'support';
+  isOwner?: boolean;
+  onOpenStorefront?: () => void;
   onTenantUpdated: (tenant: LpTenant, newPublicUrl: string) => void;
 }
 
@@ -46,6 +52,8 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
   tenant,
   publicPortalUrl,
   mode,
+  isOwner = false,
+  onOpenStorefront,
   onTenantUpdated,
 }) => {
   const [employees, setEmployees] = useState<LpEmployee[]>([]);
@@ -54,7 +62,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
   const [empModalOpen, setEmpModalOpen] = useState(false);
   const [submittingEmp, setSubmittingEmp] = useState(false);
 
-  const [settingsTab, setSettingsTab] = useState<'identity' | 'appearance' | 'rules'>('identity');
+  const [storefrontTab, setStorefrontTab] = useState<'identity' | 'appearance'>('identity');
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
 
   const [empForm, setEmpForm] = useState({
@@ -158,8 +166,12 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
     setActionError('');
     try {
       const res = await lavaPressingApi.updateTenant(cfg);
-      onTenantUpdated(res.tenant, res.public_portal_url);
-      setSavedMsg('Modifications enregistrées et publiées sur votre site client.');
+      onTenantUpdated(res.tenant, buildPressingPortalUrl(res.tenant.slug));
+      setSavedMsg(
+        mode === 'storefront'
+          ? 'Vitrine mise à jour et publiée sur votre site client.'
+          : 'Paramètres internes enregistrés avec succès.'
+      );
       window.setTimeout(() => setSavedMsg(''), 3500);
     } catch (err: any) {
       setActionError(err?.message || 'Erreur lors de la sauvegarde des paramètres.');
@@ -565,11 +577,105 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
     </div>
   );
 
+  if (mode === 'settings') {
+    return (
+      <form onSubmit={handleSaveSettings} className="space-y-6">
+        <LpPageHeader
+          title="Paramètres internes"
+          subtitle="Définissez vos règles d’exploitation internes, la numérotation des tickets et les modules actifs."
+          actions={
+            <>
+              {onOpenStorefront && (
+                <button type="button" onClick={onOpenStorefront} className={LP_BTN_SECONDARY}>
+                  <Globe className="w-3.5 h-3.5 text-[#EA580C]" />
+                  Vitrine & site extérieur
+                </button>
+              )}
+              <button type="submit" disabled={saving} className={LP_BTN_PRIMARY}>
+                <Save className="w-4 h-4" />
+                {saving ? 'Enregistrement...' : 'Enregistrer les paramètres'}
+              </button>
+            </>
+          }
+        />
+
+        {savedMsg && <LpBanner tone="success" message={savedMsg} onClose={() => setSavedMsg('')} />}
+        {actionError && <LpBanner tone="error" message={actionError} onClose={() => setActionError('')} />}
+
+        <div className={`${LP_CARD} p-6 space-y-5 w-full`}>
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Règles métier, tickets et modules actifs</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Adaptez les règles de paiement, de retrait et les fonctionnalités activées pour votre pressing.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className={LP_LABEL}>Préfixe commandes</label>
+              <input
+                type="text"
+                maxLength={6}
+                value={cfg.order_prefix}
+                onChange={(e) => setCfg({ ...cfg, order_prefix: e.target.value.toUpperCase() })}
+                className={`${LP_INPUT} font-mono`}
+              />
+            </div>
+            <div>
+              <label className={LP_LABEL}>Délai standard (heures)</label>
+              <input
+                type="number"
+                min={4}
+                max={360}
+                value={cfg.default_turnaround_hours}
+                onChange={(e) => setCfg({ ...cfg, default_turnaround_hours: Number(e.target.value) })}
+                className={`${LP_INPUT} tabular-nums`}
+              />
+            </div>
+          </div>
+          <div>
+            <label className={LP_LABEL}>Mentions en pied de ticket / facture</label>
+            <textarea
+              rows={2}
+              value={cfg.receipt_footer}
+              onChange={(e) => setCfg({ ...cfg, receipt_footer: e.target.value })}
+              className={LP_INPUT}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-300">
+            {[
+              { k: 'allow_partial_payments', l: 'Autoriser les paiements partiels' },
+              { k: 'allow_deferred_payments', l: 'Autoriser le paiement ultérieur (au retrait)' },
+              { k: 'allow_partial_pickups', l: 'Autoriser le retrait partiel des vêtements' },
+              { k: 'enable_delivery', l: 'Activer le module Livraison' },
+              { k: 'enable_boutique', l: 'Activer le module Boutique Marketplace' },
+              { k: 'enable_email_notifications', l: 'Notifications automatiques par e-mail' },
+            ].map((opt) => (
+              <label
+                key={opt.k}
+                className="flex items-center gap-2.5 rounded-md border border-slate-300 bg-slate-50/40 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:bg-slate-50 transition-colors"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean((cfg.settings as any)[opt.k])}
+                  onChange={(e) =>
+                    setCfg({ ...cfg, settings: { ...cfg.settings, [opt.k]: e.target.checked } })
+                  }
+                  className="rounded border-slate-300 text-[#EA580C] focus:ring-[#EA580C]"
+                />
+                <span>{opt.l}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </form>
+    );
+  }
+
   return (
     <form onSubmit={handleSaveSettings} className="space-y-6">
       <LpPageHeader
-        title="Site client et réglages"
-        subtitle="Configurez votre identité, personnalisez votre portail public et définissez vos règles d’exploitation."
+        title="Vitrine & infos site"
+        subtitle="Personnalisez tout ce que vos clients voient sur votre site public (pressing.dkd-technologies.com)."
         actions={
           <>
             <button type="button" onClick={() => setPreviewModalOpen(true)} className={LP_BTN_SECONDARY}>
@@ -580,6 +686,12 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
               href={publicPortalUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => {
+                if (isOwner && publicPortalUrl) {
+                  e.preventDefault();
+                  openOwnerClientPortalPreview(publicPortalUrl);
+                }
+              }}
               className={LP_BTN_DARK}
             >
               <ExternalLink className="w-3.5 h-3.5" />
@@ -597,21 +709,20 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
       {actionError && <LpBanner tone="error" message={actionError} onClose={() => setActionError('')} />}
 
       <LpSegmentedTabs
-        value={settingsTab}
-        onChange={setSettingsTab}
+        value={storefrontTab}
+        onChange={setStorefrontTab}
         tabs={[
-          { id: 'identity', label: 'Identité & contact', icon: Store },
-          { id: 'appearance', label: 'Apparence & site client', icon: Palette },
-          { id: 'rules', label: 'Règles & modules', icon: SlidersHorizontal },
+          { id: 'identity', label: 'Identité & infos publiques', icon: Store },
+          { id: 'appearance', label: 'Apparence & couverture', icon: Palette },
         ]}
       />
 
-      {settingsTab === 'identity' && (
+      {storefrontTab === 'identity' && (
         <div className={`${LP_CARD} p-6 space-y-5 w-full`}>
           <div>
-            <h2 className="text-sm font-bold text-slate-900">Identité et coordonnées du pressing</h2>
+            <h2 className="text-sm font-bold text-slate-900">Identité et coordonnées affichées sur la vitrine</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Ces informations apparaissent sur vos tickets, vos factures et votre portail client.
+              Ces informations apparaissent sur votre page publique, vos horaires, votre contact WhatsApp et vos factures.
             </p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -629,7 +740,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
               <label className={LP_LABEL}>Lien public personnalisé (slug)</label>
               <div className="flex items-center rounded-md border border-slate-300 bg-white overflow-hidden focus-within:border-[#EA580C] focus-within:ring-2 focus-within:ring-orange-500/15">
                 <span className="bg-slate-50 px-3 py-2.5 text-xs text-slate-500 border-r border-slate-300 shrink-0">
-                  /pressing/
+                  pressing.dkd-technologies.com/
                 </span>
                 <input
                   type="text"
@@ -675,7 +786,17 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
                 className={LP_INPUT}
               />
             </div>
-            <div className="sm:col-span-2">
+            <div>
+              <label className={LP_LABEL}>Commune / Ville (annuaire public)</label>
+              <input
+                type="text"
+                value={cfg.commune}
+                onChange={(e) => setCfg({ ...cfg, commune: e.target.value })}
+                placeholder="Ex: Cocody, Marcory, Plateau..."
+                className={LP_INPUT}
+              />
+            </div>
+            <div>
               <label className={LP_LABEL}>Adresse physique</label>
               <input
                 type="text"
@@ -697,7 +818,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
         </div>
       )}
 
-      {settingsTab === 'appearance' && (
+      {storefrontTab === 'appearance' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           <div className={`xl:col-span-7 ${LP_CARD} p-6 space-y-5`}>
             <div>
@@ -760,74 +881,6 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
           </div>
 
           <div className="xl:col-span-5">{renderLivePreviewCard()}</div>
-        </div>
-      )}
-
-      {settingsTab === 'rules' && (
-        <div className={`${LP_CARD} p-6 space-y-5 w-full`}>
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">Règles métier, tickets et modules actifs</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Adaptez les règles de paiement, de retrait et les fonctionnalités activées pour votre pressing.
-            </p>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className={LP_LABEL}>Préfixe commandes</label>
-              <input
-                type="text"
-                maxLength={6}
-                value={cfg.order_prefix}
-                onChange={(e) => setCfg({ ...cfg, order_prefix: e.target.value.toUpperCase() })}
-                className={`${LP_INPUT} font-mono`}
-              />
-            </div>
-            <div>
-              <label className={LP_LABEL}>Délai standard (heures)</label>
-              <input
-                type="number"
-                min={4}
-                max={360}
-                value={cfg.default_turnaround_hours}
-                onChange={(e) => setCfg({ ...cfg, default_turnaround_hours: Number(e.target.value) })}
-                className={`${LP_INPUT} tabular-nums`}
-              />
-            </div>
-          </div>
-          <div>
-            <label className={LP_LABEL}>Mentions en pied de ticket / facture</label>
-            <textarea
-              rows={2}
-              value={cfg.receipt_footer}
-              onChange={(e) => setCfg({ ...cfg, receipt_footer: e.target.value })}
-              className={LP_INPUT}
-            />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-300">
-            {[
-              { k: 'allow_partial_payments', l: 'Autoriser les paiements partiels' },
-              { k: 'allow_deferred_payments', l: 'Autoriser le paiement ultérieur (au retrait)' },
-              { k: 'allow_partial_pickups', l: 'Autoriser le retrait partiel des vêtements' },
-              { k: 'enable_delivery', l: 'Activer le module Livraison' },
-              { k: 'enable_boutique', l: 'Activer le module Boutique' },
-              { k: 'enable_email_notifications', l: 'Notifications automatiques par e-mail' },
-            ].map((opt) => (
-              <label
-                key={opt.k}
-                className="flex items-center gap-2.5 rounded-md border border-slate-300 bg-slate-50/40 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:bg-slate-50 transition-colors"
-              >
-                <input
-                  type="checkbox"
-                  checked={Boolean((cfg.settings as any)[opt.k])}
-                  onChange={(e) =>
-                    setCfg({ ...cfg, settings: { ...cfg.settings, [opt.k]: e.target.checked } })
-                  }
-                  className="rounded border-slate-300 text-[#EA580C] focus:ring-[#EA580C]"
-                />
-                <span>{opt.l}</span>
-              </label>
-            ))}
-          </div>
         </div>
       )}
 

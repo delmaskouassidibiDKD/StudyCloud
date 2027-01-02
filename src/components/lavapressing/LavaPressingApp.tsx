@@ -11,6 +11,7 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  Globe,
   HelpCircle,
   LayoutDashboard,
   LogOut,
@@ -79,6 +80,8 @@ interface NavItemConfig {
 
 interface NavGroupConfig {
   title: string;
+  badge?: string;
+  highlightTone?: 'public';
   items: NavItemConfig[];
 }
 
@@ -304,7 +307,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     const p = actor.permissions;
     const rawGroups: NavGroupConfig[] = [
       {
-        title: 'Comptoir et atelier',
+        title: 'Activité & Comptoir',
         items: [
           { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard, show: p.view_dashboard },
           {
@@ -314,7 +317,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             show: p.manage_orders || p.view_dashboard,
             count: sidebarCounts.ordersInProgress,
           },
-          { id: 'workflow', label: 'Suivi traitement', icon: CheckCircle2, show: p.update_workflow },
+          { id: 'workflow', label: 'Suivi atelier', icon: CheckCircle2, show: p.update_workflow },
           {
             id: 'pickups',
             label: 'Retraits',
@@ -322,45 +325,54 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
             show: p.manage_pickups,
             count: sidebarCounts.ordersReady,
           },
-          { id: 'customers', label: 'Clients', icon: Users, show: p.manage_customers || p.manage_orders },
           {
             id: 'delivery',
-            label: 'Livraison',
+            label: 'Livraisons',
             icon: Truck,
             show: Boolean(tenant.settings.enable_delivery) && p.manage_deliveries,
           },
+          { id: 'customers', label: 'Clients', icon: Users, show: p.manage_customers || p.manage_orders },
         ],
       },
       {
-        title: 'Catalogue et stock',
+        title: 'Site extérieur & Vitrine',
+        badge: 'EN LIGNE',
+        highlightTone: 'public',
         items: [
-          { id: 'garments', label: 'Vêtements et tarifs', icon: Shirt, show: p.manage_catalog || p.manage_orders },
+          { id: 'storefront', label: 'Vitrine & infos site', icon: Globe, show: p.manage_settings },
+          { id: 'garments', label: 'Services & tarifs', icon: Shirt, show: p.manage_catalog || p.manage_orders },
           {
             id: 'boutique',
-            label: 'Boutique et ventes',
+            label: 'Boutique Marketplace',
             icon: ShoppingBag,
             show: Boolean(tenant.settings.enable_boutique) && p.manage_boutique,
           },
           {
-            id: 'stock',
-            label: 'Stock',
-            icon: Boxes,
-            show: p.manage_stock || p.manage_boutique,
-            count: sidebarCounts.lowStockCount,
-            countTone: 'warning',
+            id: 'notifications',
+            label: 'Notifications clients',
+            icon: Bell,
+            show: p.manage_notifications || p.manage_customers,
           },
         ],
       },
       {
-        title: 'Finances et caisse',
+        title: 'Finances, Factures & Stocks',
         items: [
-          { id: 'cash', label: 'Caisse et clôture', icon: Wallet, show: p.manage_cash || p.view_finances },
+          { id: 'cash', label: 'Caisse & clôture', icon: Wallet, show: p.manage_cash || p.view_finances },
           {
             id: 'payments',
-            label: 'Paiements et dettes',
+            label: 'Factures & paiements',
             icon: CreditCard,
             show: p.manage_payments || p.view_finances,
             count: sidebarCounts.debtsCount,
+            countTone: 'warning',
+          },
+          {
+            id: 'stock',
+            label: 'Stocks & fournisseurs',
+            icon: Boxes,
+            show: p.manage_stock || p.manage_boutique,
+            count: sidebarCounts.lowStockCount,
             countTone: 'warning',
           },
           { id: 'expenses', label: 'Dépenses', icon: Receipt, show: p.manage_expenses || p.view_finances },
@@ -368,11 +380,10 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
         ],
       },
       {
-        title: 'Portail et équipe',
+        title: 'Administration',
         items: [
-          { id: 'notifications', label: 'Notifications', icon: Bell, show: p.manage_notifications || p.manage_customers },
-          { id: 'employees', label: 'Employés et audit', icon: UserCog, show: p.manage_employees || p.view_audit },
-          { id: 'settings', label: 'Site client et réglages', icon: Settings, show: p.manage_settings },
+          { id: 'employees', label: 'Employés & audit', icon: UserCog, show: p.manage_employees || p.view_audit },
+          { id: 'settings', label: 'Paramètres internes', icon: Settings, show: p.manage_settings },
           { id: 'support', label: 'Guide rapide', icon: HelpCircle, show: true },
         ],
       },
@@ -469,49 +480,74 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
       </div>
 
       {/* Navigation structurée par pôles métiers */}
-      <nav className="flex-1 overflow-y-auto px-2.5 py-3.5 space-y-4" aria-label="Navigation Lava Pressing">
-        {navGroups.map((group, gIdx) => (
-          <div key={group.title} className={`space-y-1 ${gIdx > 0 ? 'pt-3 border-t border-[#21405C]/80' : ''}`}>
-            <div className="px-2.5 pb-1 text-[11px] font-semibold text-[#8FB1CC] tracking-wide">
-              {group.title}
-            </div>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              const showCount = typeof item.count === 'number' && item.count > 0;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => navigate(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap border cursor-pointer ${
-                    active
-                      ? 'bg-[#EA580C] text-white border-[#FB923C]/70 shadow-[0_1px_4px_rgba(234,88,12,0.35)]'
-                      : 'border-transparent text-[#D6E3EE] hover:bg-[#1C3A54] hover:border-[#2C5273] hover:text-white'
+      <nav className="flex-1 overflow-y-auto px-2.5 py-3.5 space-y-3.5" aria-label="Navigation Lava Pressing">
+        {navGroups.map((group, gIdx) => {
+          const isPublicGroup = group.highlightTone === 'public';
+          return (
+            <div
+              key={group.title}
+              className={
+                isPublicGroup
+                  ? 'rounded-md border border-[#C9A26B]/35 bg-[#19354E]/75 p-1.5 space-y-1'
+                  : `space-y-1 ${gIdx > 0 ? 'pt-3 border-t border-[#21405C]/80' : ''}`
+              }
+            >
+              <div className="px-2 pb-1 flex items-center justify-between gap-1.5">
+                <span
+                  className={`text-[11px] font-semibold tracking-wide truncate ${
+                    isPublicGroup ? 'text-[#E7C692]' : 'text-[#8FB1CC]'
                   }`}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-[#8FB1CC]'}`} />
-                    <span className="truncate">{item.label}</span>
+                  {group.title}
+                </span>
+                {group.badge && (
+                  <span className="px-1.5 py-0.5 rounded-[3px] text-[9.5px] font-bold tracking-wider bg-[#C9A26B]/20 text-[#F0D3A1] border border-[#C9A26B]/45 shrink-0 leading-none">
+                    {group.badge}
                   </span>
-                  {showCount && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded-[3px] text-[10.5px] font-mono tabular-nums shrink-0 leading-none ${
-                        active
-                          ? 'bg-white/20 text-white font-bold'
-                          : item.countTone === 'warning'
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-400/35 font-semibold'
-                          : 'bg-[#1D3B56] text-[#C5D9EA] border border-[#2C5273]'
-                      }`}
-                    >
-                      {item.count}
+                )}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                const showCount = typeof item.count === 'number' && item.count > 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigate(item.id)}
+                    className={`w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap border cursor-pointer ${
+                      active
+                        ? 'bg-[#EA580C] text-white border-[#FB923C]/70 shadow-[0_1px_4px_rgba(234,88,12,0.35)]'
+                        : 'border-transparent text-[#D6E3EE] hover:bg-[#1C3A54] hover:border-[#2C5273] hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          active ? 'text-white' : isPublicGroup ? 'text-[#E7C692]' : 'text-[#8FB1CC]'
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        ))}
+                    {showCount && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-[3px] text-[10.5px] font-mono tabular-nums shrink-0 leading-none ${
+                          active
+                            ? 'bg-white/20 text-white font-bold'
+                            : item.countTone === 'warning'
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-400/35 font-semibold'
+                            : 'bg-[#1D3B56] text-[#C5D9EA] border border-[#2C5273]'
+                        }`}
+                      >
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })}
       </nav>
 
       {/* Portail client et sortie */}
@@ -912,6 +948,21 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 tenant={tenant}
                 publicPortalUrl={publicPortalUrl}
                 mode="employees"
+                isOwner={actor.kind === 'owner'}
+                onOpenStorefront={() => navigate('storefront')}
+                onTenantUpdated={(t, u) => {
+                  setTenant(t);
+                  setPublicPortalUrl(u);
+                }}
+              />
+            )}
+            {activeTab === 'storefront' && (
+              <EmployeesSettingsPanel
+                tenant={tenant}
+                publicPortalUrl={publicPortalUrl}
+                mode="storefront"
+                isOwner={actor.kind === 'owner'}
+                onOpenStorefront={() => navigate('storefront')}
                 onTenantUpdated={(t, u) => {
                   setTenant(t);
                   setPublicPortalUrl(u);
@@ -923,6 +974,8 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 tenant={tenant}
                 publicPortalUrl={publicPortalUrl}
                 mode="settings"
+                isOwner={actor.kind === 'owner'}
+                onOpenStorefront={() => navigate('storefront')}
                 onTenantUpdated={(t, u) => {
                   setTenant(t);
                   setPublicPortalUrl(u);
@@ -934,6 +987,8 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 tenant={tenant}
                 publicPortalUrl={publicPortalUrl}
                 mode="support"
+                isOwner={actor.kind === 'owner'}
+                onOpenStorefront={() => navigate('storefront')}
                 onTenantUpdated={(t, u) => {
                   setTenant(t);
                   setPublicPortalUrl(u);

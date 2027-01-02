@@ -306,5 +306,6 @@ export type LpNavTab =
   | 'expenses'
   | 'reports'
   | 'employees'
+  | 'storefront'
   | 'settings'
   | 'support';
