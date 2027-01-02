@@ -853,9 +853,9 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
           </div>
         </header>
 
-        {/* Contenu scrollable isolé */}
+        {/* Contenu scrollable isolé — occupe 100% de la largeur disponible (y compris en plein écran zoomé) */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-          <div className="max-w-7xl mx-auto space-y-6">
+          <div className="w-full space-y-6">
             {scanBanner && (
               <LpBanner tone="info" message={scanBanner} onClose={() => setScanBanner('')} />
             )}

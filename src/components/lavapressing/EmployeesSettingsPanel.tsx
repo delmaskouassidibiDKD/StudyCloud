@@ -170,7 +170,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
 
   if (mode === 'support') {
     return (
-      <div className="space-y-6 max-w-4xl">
+      <div className="w-full space-y-6">
         <LpPageHeader
           title="Assistance & guide rapide"
           subtitle="Les 4 étapes clés pour exploiter votre pressing efficacement au quotidien."
@@ -607,7 +607,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
       />
 
       {settingsTab === 'identity' && (
-        <div className={`${LP_CARD} p-6 space-y-5 max-w-4xl`}>
+        <div className={`${LP_CARD} p-6 space-y-5 w-full`}>
           <div>
             <h2 className="text-sm font-bold text-slate-900">Identité et coordonnées du pressing</h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -764,7 +764,7 @@ export const EmployeesSettingsPanel: React.FC<EmployeesSettingsPanelProps> = ({
       )}
 
       {settingsTab === 'rules' && (
-        <div className={`${LP_CARD} p-6 space-y-5 max-w-4xl`}>
+        <div className={`${LP_CARD} p-6 space-y-5 w-full`}>
           <div>
             <h2 className="text-sm font-bold text-slate-900">Règles métier, tickets et modules actifs</h2>
             <p className="text-xs text-slate-500 mt-0.5">
