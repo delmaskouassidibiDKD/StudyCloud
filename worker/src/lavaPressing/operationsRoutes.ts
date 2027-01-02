@@ -20,7 +20,7 @@ import {
   resolveStaffOrOwnerActor,
 } from './context';
 import { ensureLavaPressingSchema } from './schema';
-import { generateLpId, logLpActivity, safeIntXof } from './security';
+import { generateLpId, logLpActivity, safeIntXof, sanitizeMediaUrl } from './security';
 
 const VALID_ORDER_STATUSES = new Set([
   'received',
@@ -133,6 +133,12 @@ export async function handleLavaPressingOperationsRoutes(
     const name = String(body.name || '').trim().slice(0, 100);
     const categoryId = String(body.category_id || '').trim();
     if (!name || !categoryId) return fail(deps, 'Nom du vêtement et catégorie requis.', 400);
+    const validCat = await deps.db
+      .prepare('SELECT id FROM lp_garment_categories WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .bind(categoryId, actor.tenantId)
+      .first()
+      .catch(() => null);
+    if (!validCat) return fail(deps, 'Catégorie introuvable dans votre pressing.', 404);
     const id = generateLpId('lpgar');
     await deps.db
       .prepare(
@@ -145,7 +151,7 @@ export async function handleLavaPressingOperationsRoutes(
         categoryId,
         name,
         String(body.description || '').trim().slice(0, 300),
-        String(body.image_url || '').trim().slice(0, 400),
+        sanitizeMediaUrl(body.image_url, ''),
         safeIntXof(body.default_price_xof, 0, 10_000_000),
         JSON.stringify(Array.isArray(body.allowed_service_ids) ? body.allowed_service_ids : []),
         safeIntXof(body.sort_order, 0, 999)
@@ -167,6 +173,17 @@ export async function handleLavaPressingOperationsRoutes(
       .catch(() => null);
     if (!existing) return fail(deps, 'Vêtement introuvable.', 404);
     const body: any = await request.json().catch(() => ({}));
+    const nextCategoryId = String(body.category_id ?? existing.category_id).trim();
+    if (nextCategoryId !== existing.category_id) {
+      const validCat = await deps.db
+        .prepare('SELECT id FROM lp_garment_categories WHERE id = ? AND tenant_id = ? LIMIT 1')
+        .bind(nextCategoryId, actor.tenantId)
+        .first()
+        .catch(() => null);
+      if (!validCat) return fail(deps, 'Catégorie introuvable dans votre pressing.', 404);
+    }
+    const nextImageUrl =
+      body.image_url !== undefined ? sanitizeMediaUrl(body.image_url, '') : sanitizeMediaUrl(existing.image_url, '');
     await deps.db
       .prepare(
         `UPDATE lp_garments SET
@@ -175,10 +192,10 @@ export async function handleLavaPressingOperationsRoutes(
          WHERE id = ? AND tenant_id = ?`
       )
       .bind(
-        String(body.category_id ?? existing.category_id),
+        nextCategoryId,
         String(body.name ?? existing.name).trim().slice(0, 100),
         String(body.description ?? existing.description ?? '').trim().slice(0, 300),
-        String(body.image_url ?? existing.image_url ?? '').trim().slice(0, 400),
+        nextImageUrl,
         body.default_price_xof !== undefined
           ? safeIntXof(body.default_price_xof, 0, 10_000_000)
           : existing.default_price_xof,
@@ -266,6 +283,11 @@ export async function handleLavaPressingOperationsRoutes(
     const serviceId = String(body.service_id || '').trim();
     const priceXof = safeIntXof(body.price_xof, 0, 10_000_000);
     if (!garmentId || !serviceId) return fail(deps, 'Vêtement et service requis.', 400);
+    const [garRow, svcRow] = await Promise.all([
+      deps.db.prepare('SELECT id FROM lp_garments WHERE id = ? AND tenant_id = ? LIMIT 1').bind(garmentId, actor.tenantId).first().catch(() => null),
+      deps.db.prepare('SELECT id FROM lp_services WHERE id = ? AND tenant_id = ? LIMIT 1').bind(serviceId, actor.tenantId).first().catch(() => null),
+    ]);
+    if (!garRow || !svcRow) return fail(deps, 'Vêtement ou service introuvable dans votre pressing.', 404);
 
     await deps.db
       .prepare(
@@ -472,8 +494,8 @@ export async function handleLavaPressingOperationsRoutes(
     const notes = String(body.notes || '').trim().slice(0, 500);
     const depositPhotos = Array.isArray(body.deposit_photos)
       ? body.deposit_photos
-          .filter((u: any) => typeof u === 'string' && u.trim().length > 0)
-          .map((u: string) => u.trim().slice(0, 400))
+          .map((u: any) => sanitizeMediaUrl(u, ''))
+          .filter((u: string) => u.length > 0)
           .slice(0, 4)
       : [];
 
@@ -686,6 +708,24 @@ export async function handleLavaPressingOperationsRoutes(
   const orderDetail = path.match(/^\/api\/pressing\/orders\/([^/]+)$/);
   if (orderDetail && method === 'GET') {
     const orderId = decodeURIComponent(orderDetail[1]);
+    const canSeeOrder =
+      actor.permissions.manage_orders ||
+      actor.permissions.update_workflow ||
+      actor.permissions.manage_pickups ||
+      actor.permissions.manage_payments ||
+      actor.permissions.view_dashboard;
+    if (!canSeeOrder) {
+      if (actor.role === 'driver') {
+        const assignedDeliv = await deps.db
+          .prepare('SELECT id FROM lp_deliveries WHERE tenant_id = ? AND order_id = ? AND driver_employee_id = ? LIMIT 1')
+          .bind(actor.tenantId, orderId, actor.id)
+          .first()
+          .catch(() => null);
+        if (!assignedDeliv) return fail(deps, 'Accès refusé à cette commande.', 403);
+      } else {
+        return fail(deps, 'Accès commandes non autorisé pour votre rôle.', 403);
+      }
+    }
     const order = await deps.db
       .prepare(
         `SELECT o.*, c.first_name as customer_first_name, c.last_name as customer_last_name,
@@ -1247,14 +1287,15 @@ export async function handleLavaPressingOperationsRoutes(
 
     const id = generateLpId('del');
     const driverId = String(body.driver_employee_id || '').trim();
-    let driverName = String(body.driver_name || '').trim();
-    if (driverId && !driverName) {
+    let driverName = String(body.driver_name || '').trim().slice(0, 120);
+    if (driverId) {
       const drv = await deps.db
-        .prepare('SELECT first_name, last_name FROM lp_employees WHERE id = ? AND tenant_id = ? LIMIT 1')
+        .prepare('SELECT id, first_name, last_name FROM lp_employees WHERE id = ? AND tenant_id = ? LIMIT 1')
         .bind(driverId, actor.tenantId)
         .first()
         .catch(() => null);
-      if (drv) driverName = `${drv.first_name || ''} ${drv.last_name || ''}`.trim();
+      if (!drv) return fail(deps, 'Livreur introuvable dans votre pressing.', 404);
+      if (!driverName) driverName = `${drv.first_name || ''} ${drv.last_name || ''}`.trim();
     }
 
     await deps.db
@@ -1300,15 +1341,16 @@ export async function handleLavaPressingOperationsRoutes(
 
     const body: any = await request.json().catch(() => ({}));
     const nextStatus = VALID_DELIVERY_STATUSES.has(body.status) ? body.status : existing.status;
-    const nextDriverId = actor.role === 'driver' ? existing.driver_employee_id : String(body.driver_employee_id ?? existing.driver_employee_id);
-    let nextDriverName = actor.role === 'driver' ? existing.driver_name : String(body.driver_name ?? existing.driver_name);
-    if (nextDriverId && nextDriverId !== existing.driver_employee_id && !body.driver_name) {
+    const nextDriverId = actor.role === 'driver' ? existing.driver_employee_id : String(body.driver_employee_id ?? existing.driver_employee_id).trim();
+    let nextDriverName = actor.role === 'driver' ? existing.driver_name : String(body.driver_name ?? existing.driver_name).trim().slice(0, 120);
+    if (nextDriverId && nextDriverId !== existing.driver_employee_id) {
       const drv = await deps.db
-        .prepare('SELECT first_name, last_name FROM lp_employees WHERE id = ? AND tenant_id = ? LIMIT 1')
+        .prepare('SELECT id, first_name, last_name FROM lp_employees WHERE id = ? AND tenant_id = ? LIMIT 1')
         .bind(nextDriverId, actor.tenantId)
         .first()
         .catch(() => null);
-      if (drv) nextDriverName = `${drv.first_name || ''} ${drv.last_name || ''}`.trim();
+      if (!drv) return fail(deps, 'Livreur introuvable dans votre pressing.', 404);
+      if (!body.driver_name) nextDriverName = `${drv.first_name || ''} ${drv.last_name || ''}`.trim();
     }
 
     await deps.db

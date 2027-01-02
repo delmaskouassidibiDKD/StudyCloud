@@ -14,7 +14,35 @@ function escapeHtml(s: unknown): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safePrintImageUrl(raw: unknown, fallback: string): string {
+  const s = String(raw ?? '').trim();
+  if (!s || /[\u0000-\u001f\u007f\s<>"'`]/.test(s)) return fallback;
+  if (s.startsWith('/assets/') || s.startsWith('/api/pressing/media/')) {
+    return s.includes('..') || s.includes('\\') ? fallback : s;
+  }
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'https:') return u.toString();
+  } catch {}
+  return fallback;
+}
+
+function safeHexColor(raw: unknown, fallback: string): string {
+  const s = String(raw ?? '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : fallback;
+}
+
+function sanitizeSpreadsheetCell(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmedStart = value.replace(/^[\u0000-\u001f]+/, '');
+  if (/^[=+\-@\t\r]/.test(trimmedStart)) {
+    return `'${value}`;
+  }
+  return value;
 }
 
 function maskPhone(phone?: string): string {
@@ -66,7 +94,7 @@ export async function printOrderDocument(params: {
 }) {
   const { tenant, order, items, invoiceNumber, format } = params;
   const qrDataUrl = await QRCode.toDataURL(order.order_ref, { width: 160, margin: 1 }).catch(() => '');
-  const logoSrc = tenant.logo_url || LP_ASSETS.logoMono;
+  const logoSrc = safePrintImageUrl(tenant.logo_url, LP_ASSETS.logoMono);
   const custName = `${order.customer_first_name || ''} ${order.customer_last_name || ''}`.trim() || 'Client';
 
   if (format === 'thermal80' || format === 'thermal58') {
@@ -128,7 +156,7 @@ export async function printOrderDocument(params: {
   // Format A4 Professionnel
   const html = `
     <div style="max-width:760px;margin:0 auto;border:1px solid #E2E8F0;border-radius:14px;overflow:hidden;">
-      <div style="background:${escapeHtml(tenant.secondary_color || '#111827')};color:#fff;padding:24px 28px;display:flex;justify-content:space-between;align-items:center;">
+      <div style="background:${safeHexColor(tenant.secondary_color, '#111827')};color:#fff;padding:24px 28px;display:flex;justify-content:space-between;align-items:center;">
         <div>
           <div style="font-size:22px;font-weight:800;letter-spacing:-0.3px;">${escapeHtml(tenant.name)}</div>
           <div style="font-size:12px;color:#FB923C;margin-top:2px;">${escapeHtml(tenant.tagline)}</div>
@@ -290,7 +318,14 @@ export function printBoutiqueReceipt(tenant: LpTenant, sale: any, items: any[], 
  * Export réel CSV ou Excel (.xlsx) avec la bibliothèque `xlsx`
  */
 export function exportRowsToSpreadsheet(rows: Record<string, any>[], fileBaseName: string, format: 'csv' | 'xlsx') {
-  const safeRows = rows.length > 0 ? rows : [{ Information: 'Aucune donnée sur la période sélectionnée' }];
+  const baseRows = rows.length > 0 ? rows : [{ Information: 'Aucune donnée sur la période sélectionnée' }];
+  const safeRows = baseRows.map((row) => {
+    const cleanRow: Record<string, any> = {};
+    for (const [k, v] of Object.entries(row)) {
+      cleanRow[k] = sanitizeSpreadsheetCell(v);
+    }
+    return cleanRow;
+  });
   const ws = XLSX.utils.json_to_sheet(safeRows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'LavaPressing');

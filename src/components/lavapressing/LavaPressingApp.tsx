@@ -7,7 +7,9 @@ import {
   Boxes,
   Check,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
+  Coins,
   Copy,
   CreditCard,
   ExternalLink,
@@ -48,7 +50,7 @@ import {
   setActiveLpStaffSlug,
   setLpStaffToken,
 } from '../../services/lavaPressingApi';
-import { LP_ASSETS, ROLE_LABELS, formatFCFA, resolveTenantCurrency } from './assets';
+import { LP_ASSETS, LP_CURRENCY_PRESETS, ROLE_LABELS, formatFCFA, resolveTenantCurrency } from './assets';
 import { BoutiqueStockPanel } from './BoutiqueStockPanel';
 import { CatalogServicesPanel } from './CatalogServicesPanel';
 import { CustomersPanel } from './CustomersPanel';
@@ -160,7 +162,10 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [scanBanner, setScanBanner] = useState<string>('');
   const [savingCurrency, setSavingCurrency] = useState(false);
+  const [currencyMenuOpen, setCurrencyMenuOpen] = useState(false);
+  const [customCurrencyInput, setCustomCurrencyInput] = useState('');
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const currencyBoxRef = useRef<HTMLDivElement | null>(null);
   const currencySaveTimerRef = useRef<number | null>(null);
 
   const normalizeTenant = (raw: LpTenant): LpTenant => ({
@@ -183,7 +188,7 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     persistShellCache(normalized, actor, resolvedUrl);
   };
 
-  const handleChangeCurrency = (nextRaw: string) => {
+  const handleChangeCurrency = (nextRaw: string, immediate = false) => {
     const nextCurrency = String(nextRaw || '').trim().slice(0, 12);
     if (!nextCurrency || !tenant) return;
     const nextTenant: LpTenant = {
@@ -200,22 +205,31 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
     if (!actor?.permissions?.manage_settings) return;
     if (currencySaveTimerRef.current) {
       window.clearTimeout(currencySaveTimerRef.current);
+      currencySaveTimerRef.current = null;
     }
-    currencySaveTimerRef.current = window.setTimeout(async () => {
+    const persistToDb = async () => {
       setSavingCurrency(true);
       try {
-        await lavaPressingApi.updateTenant({
+        const res = await lavaPressingApi.updateTenant({
           currency: nextCurrency,
           settings: {
             ...nextTenant.settings,
             currency: nextCurrency,
           },
         });
+        if (res?.tenant) {
+          applyUpdatedTenant(res.tenant, res.public_portal_url);
+        }
       } catch {}
       finally {
         setSavingCurrency(false);
       }
-    }, 550);
+    };
+    if (immediate) {
+      void persistToDb();
+    } else {
+      currencySaveTimerRef.current = window.setTimeout(persistToDb, 450);
+    }
   };
 
   useEffect(() => {
@@ -352,10 +366,14 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
       if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
         setSearchOpen(false);
       }
+      if (currencyBoxRef.current && !currencyBoxRef.current.contains(e.target as Node)) {
+        setCurrencyMenuOpen(false);
+      }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSearchOpen(false);
+        setCurrencyMenuOpen(false);
         setMobileMenuOpen(false);
       }
     };
@@ -938,6 +956,103 @@ export const LavaPressingApp: React.FC<LavaPressingAppProps> = ({
                 <span className="hidden sm:inline">Nouveau dépôt</span>
               </button>
             )}
+
+            {/* Sélecteur global de devise par défaut (s'applique immédiatement dans tous les menus) */}
+            <div ref={currencyBoxRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomCurrencyInput(tenant.currency || 'FCFA');
+                  setCurrencyMenuOpen((prev) => !prev);
+                }}
+                title="Changer la devise par défaut dans tous les menus"
+                aria-label="Changer la devise par défaut"
+                className={`h-8 inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  currencyMenuOpen
+                    ? 'bg-[#13293D] text-white border-[#13293D]'
+                    : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100 hover:border-slate-400'
+                }`}
+              >
+                <Coins className={`w-3.5 h-3.5 shrink-0 ${currencyMenuOpen ? 'text-[#FB923C]' : 'text-[#EA580C]'}`} />
+                <span className="max-w-[54px] truncate">{tenant.currency || 'FCFA'}</span>
+                <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+              </button>
+
+              {currencyMenuOpen && (
+                <div className="absolute right-0 top-full mt-1.5 w-80 max-w-[92vw] rounded-md bg-white border border-slate-300 shadow-[0_16px_40px_-8px_rgba(15,23,42,0.24)] p-3 z-50 space-y-3 text-xs">
+                  <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-200">
+                    <div>
+                      <div className="font-bold text-slate-900">Devise par défaut</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        S’applique aussitôt à tous les menus et au site client.
+                      </div>
+                    </div>
+                    {savingCurrency && (
+                      <span className="text-[10px] font-semibold text-[#EA580C] whitespace-nowrap">
+                        Enregistrement…
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5 max-h-48 overflow-y-auto pr-0.5">
+                    {LP_CURRENCY_PRESETS.map((preset) => {
+                      const active = (tenant.currency || 'FCFA') === preset.code;
+                      return (
+                        <button
+                          key={preset.code}
+                          type="button"
+                          onClick={() => {
+                            handleChangeCurrency(preset.code, true);
+                            setCurrencyMenuOpen(false);
+                          }}
+                          title={preset.label}
+                          className={`h-8 px-2 rounded-md border text-xs font-semibold truncate transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#EA580C] text-white border-[#C2410C]'
+                              : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100 hover:border-slate-400'
+                          }`}
+                        >
+                          {preset.code}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = customCurrencyInput.trim().slice(0, 12);
+                      if (clean) {
+                        handleChangeCurrency(clean, true);
+                        setCurrencyMenuOpen(false);
+                      }
+                    }}
+                    className="pt-2 border-t border-slate-200 space-y-1.5"
+                  >
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Autre devise (écrire soi-même)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={12}
+                        value={customCurrencyInput}
+                        onChange={(e) => setCustomCurrencyInput(e.target.value)}
+                        placeholder="Ex : €, $, F, USD, MAD..."
+                        className="flex-1 min-w-0 h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:border-[#EA580C] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!customCurrencyInput.trim()}
+                        className="h-8 px-3 rounded-md border border-[#C2410C] bg-[#EA580C] text-white text-xs font-semibold hover:bg-[#C2410C] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        Appliquer
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+            </div>
 
             {/* Séparateur vertical */}
             <div className="hidden sm:block h-5 w-px bg-slate-300 mx-0.5 shrink-0" aria-hidden="true" />

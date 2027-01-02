@@ -55,16 +55,28 @@ export const QrCodeDisplay: React.FC<QrCodeDisplayProps> = ({
     a.click();
   };
 
+  const escapeHtml = (s: unknown) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
   const handlePrint = () => {
-    if (!dataUrl) return;
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) return;
+    const safeTitle = escapeHtml(label || 'QR Code');
+    const safeLabel = escapeHtml(label || '');
+    const safeSublabel = escapeHtml(sublabel || '');
+    const safeDataUrl = escapeHtml(dataUrl);
     const w = window.open('', '_blank', 'width=420,height=520');
     if (!w) return;
     w.document.write(`
-      <!doctype html><html><head><title>${label || 'QR Code'}</title>
+      <!doctype html><html lang="fr"><head><meta charset="utf-8" /><title>${safeTitle}</title>
       <style>body{font-family:Inter,Arial,sans-serif;text-align:center;padding:28px;color:#0F172A}
       img{width:240px;height:240px;border:1px solid #E5E7EB;border-radius:14px;padding:10px}
       h2{margin:14px 0 4px;font-size:18px}p{margin:0;font-size:13px;color:#64748B}</style></head>
-      <body><img src="${dataUrl}" alt="QR Code" /><h2>${label || ''}</h2><p>${sublabel || ''}</p>
+      <body><img src="${safeDataUrl}" alt="QR Code" /><h2>${safeLabel}</h2><p>${safeSublabel}</p>
       <script>window.onload=function(){setTimeout(function(){window.print()},250)}</script></body></html>
     `);
     w.document.close();

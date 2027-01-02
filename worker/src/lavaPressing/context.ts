@@ -13,9 +13,11 @@ import {
   LpEmployeeRole,
   LpPermissions,
   ROLE_DEFAULT_PERMISSIONS,
+  escapeHtmlSafe,
   generateLpId,
   interpolateTemplate,
   resolveEffectivePermissions,
+  sanitizeHexColor,
   sanitizeSlug,
   sendLpEmailSafe,
   verifyLpSession,
@@ -104,9 +106,14 @@ export function parseTenantRow(row: any): LpTenant {
       storedSettings = {};
     }
   }
+  const resolvedCurrency =
+    String(storedSettings?.currency || row.currency || 'FCFA')
+      .trim()
+      .slice(0, 12) || 'FCFA';
   const mergedSettings = {
     ...DEFAULT_TENANT_SETTINGS,
     ...storedSettings,
+    currency: resolvedCurrency,
     notification_templates: {
       ...DEFAULT_TENANT_SETTINGS.notification_templates,
       ...(storedSettings?.notification_templates || {}),
@@ -119,7 +126,7 @@ export function parseTenantRow(row: any): LpTenant {
       Array.isArray(storedSettings?.workflow_steps) && storedSettings.workflow_steps.length > 0
         ? storedSettings.workflow_steps
         : DEFAULT_TENANT_SETTINGS.workflow_steps,
-  };
+  } as LpTenant['settings'];
 
   return {
     id: String(row.id),
@@ -140,7 +147,7 @@ export function parseTenantRow(row: any): LpTenant {
     address: String(row.address || ''),
     commune: String(row.commune || ''),
     opening_hours: String(row.opening_hours || 'Lun - Sam : 07h30 - 19h30'),
-    currency: String(row.currency || 'FCFA'),
+    currency: resolvedCurrency,
     order_prefix: String(row.order_prefix || 'LP'),
     default_turnaround_hours: Number(row.default_turnaround_hours || 48),
     receipt_footer: String(row.receipt_footer || ''),
@@ -402,6 +409,16 @@ export function requirePerm(
   return null;
 }
 
+const SEQUENTIAL_CODE_TABLES = new Set([
+  'lp_customers',
+  'lp_orders',
+  'lp_payments',
+  'lp_invoices',
+  'lp_refunds',
+  'lp_shop_sales',
+  'lp_products',
+]);
+
 export async function generateSequentialCode(
   db: any,
   tenantId: string,
@@ -409,6 +426,9 @@ export async function generateSequentialCode(
   prefix: string,
   includeYearMonth = true
 ): Promise<string> {
+  if (!SEQUENTIAL_CODE_TABLES.has(table)) {
+    throw new Error('Table de séquence non autorisée');
+  }
   const row = await db
     .prepare(`SELECT COUNT(*) as cnt FROM ${table} WHERE tenant_id = ?`)
     .bind(tenantId)
@@ -484,16 +504,23 @@ export async function dispatchLpNotification(
     Boolean(String(customer?.email || '').trim());
 
   if (wantsEmail) {
+    const safeSecondary = sanitizeHexColor(tenant.secondary_color, '#111827');
+    const safeName = escapeHtmlSafe(tenant.name);
+    const safeTagline = escapeHtmlSafe(tenant.tagline || '');
+    const safeTitle = escapeHtmlSafe(opts.title);
+    const safeMsg = escapeHtmlSafe(finalMessage).replace(/\n/g, '<br/>');
+    const safePhone = escapeHtmlSafe(tenant.phone || '');
+    const safeAddress = escapeHtmlSafe(tenant.address || '');
     const html = `
       <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;">
-        <div style="background:${tenant.secondary_color || '#111827'};padding:20px 24px;color:#FFFFFF;">
-          <strong style="font-size:18px;letter-spacing:0.2px;">${tenant.name}</strong>
-          <div style="font-size:12px;color:#FB923C;margin-top:4px;">${tenant.tagline || ''}</div>
+        <div style="background:${safeSecondary};padding:20px 24px;color:#FFFFFF;">
+          <strong style="font-size:18px;letter-spacing:0.2px;">${safeName}</strong>
+          <div style="font-size:12px;color:#FB923C;margin-top:4px;">${safeTagline}</div>
         </div>
         <div style="padding:24px;background:#FFFFFF;color:#172033;line-height:1.6;">
-          <h2 style="margin:0 0 12px 0;font-size:17px;color:#111827;">${opts.title}</h2>
-          <p style="margin:0 0 16px 0;font-size:14px;">${finalMessage}</p>
-          ${tenant.phone ? `<p style="margin:0;font-size:12px;color:#64748B;">Contact pressing : ${tenant.phone}${tenant.address ? ' — ' + tenant.address : ''}</p>` : ''}
+          <h2 style="margin:0 0 12px 0;font-size:17px;color:#111827;">${safeTitle}</h2>
+          <p style="margin:0 0 16px 0;font-size:14px;">${safeMsg}</p>
+          ${safePhone ? `<p style="margin:0;font-size:12px;color:#64748B;">Contact pressing : ${safePhone}${safeAddress ? ' — ' + safeAddress : ''}</p>` : ''}
         </div>
       </div>
     `;

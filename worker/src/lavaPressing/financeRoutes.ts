@@ -25,7 +25,7 @@ import {
   resolveStaffOrOwnerActor,
 } from './context';
 import { ensureLavaPressingSchema } from './schema';
-import { generateLpId, logLpActivity, safeIntXof } from './security';
+import { generateLpId, logLpActivity, safeIntXof, sanitizeMediaUrl } from './security';
 
 function parseDateRange(url: URL): { fromIso: string; toIso: string; prevFromIso: string; prevToIso: string; period: string } {
   const period = String(url.searchParams.get('period') || '30d').trim();
@@ -451,8 +451,8 @@ export async function handleLavaPressingFinanceRoutes(
       summary: `Encaissement ${amountXof} FCFA (${methodKey}) sur ${order.order_ref}`,
     });
 
-    const payment = await deps.db.prepare('SELECT * FROM lp_payments WHERE id = ?').bind(payId).first();
-    const updatedOrder = await deps.db.prepare('SELECT * FROM lp_orders WHERE id = ?').bind(orderId).first();
+    const payment = await deps.db.prepare('SELECT * FROM lp_payments WHERE id = ? AND tenant_id = ?').bind(payId, actor.tenantId).first();
+    const updatedOrder = await deps.db.prepare('SELECT * FROM lp_orders WHERE id = ? AND tenant_id = ?').bind(orderId, actor.tenantId).first();
     return ok(deps, { payment, order: updatedOrder, whatsapp_url: whatsappUrl }, 201);
   }
 
@@ -582,7 +582,7 @@ export async function handleLavaPressingFinanceRoutes(
       summary: `Remboursement ${amountXof} FCFA sur ${order.order_ref} — ${reason}`,
     });
 
-    const created = await deps.db.prepare('SELECT * FROM lp_refunds WHERE id = ?').bind(refundId).first();
+    const created = await deps.db.prepare('SELECT * FROM lp_refunds WHERE id = ? AND tenant_id = ?').bind(refundId, actor.tenantId).first();
     return ok(deps, { refund: created }, 201);
   }
 
@@ -669,7 +669,7 @@ export async function handleLavaPressingFinanceRoutes(
       )
       .bind(id, actor.tenantId, actor.id, actor.displayName, openingFloat, openingFloat)
       .run();
-    const created = await deps.db.prepare('SELECT * FROM lp_cash_sessions WHERE id = ?').bind(id).first();
+    const created = await deps.db.prepare('SELECT * FROM lp_cash_sessions WHERE id = ? AND tenant_id = ?').bind(id, actor.tenantId).first();
     return ok(deps, { session: created }, 201);
   }
 
@@ -685,6 +685,9 @@ export async function handleLavaPressingFinanceRoutes(
       .first()
       .catch(() => null);
     if (!sess) return fail(deps, 'Session de caisse ouverte introuvable.', 404);
+    if (actor.kind !== 'owner' && !actor.permissions.validate_cash_close && sess.cashier_id !== actor.id) {
+      return fail(deps, 'Vous ne pouvez enregistrer un mouvement que sur votre propre caisse ouverte.', 403);
+    }
 
     const body: any = await request.json().catch(() => ({}));
     const movType = body.movement_type === 'out' ? 'out' : 'in';
@@ -715,6 +718,9 @@ export async function handleLavaPressingFinanceRoutes(
       .first()
       .catch(() => null);
     if (!sess) return fail(deps, 'Session de caisse ouverte introuvable.', 404);
+    if (actor.kind !== 'owner' && !actor.permissions.validate_cash_close && sess.cashier_id !== actor.id) {
+      return fail(deps, 'Seul le caissier ayant ouvert cette caisse ou le responsable peut la clôturer.', 403);
+    }
 
     const body: any = await request.json().catch(() => ({}));
     const countedCash = safeIntXof(body.counted_cash_xof ?? 0, 0, 500_000_000);
@@ -777,7 +783,7 @@ export async function handleLavaPressingFinanceRoutes(
       summary: `Clôture caisse — Théorique : ${theoretical} FCFA, Compté : ${countedCash} FCFA, Écart : ${discrepancy} FCFA, Numérique : ${digitalPay} FCFA`,
     });
 
-    const closed = await deps.db.prepare('SELECT * FROM lp_cash_sessions WHERE id = ?').bind(sessId).first();
+    const closed = await deps.db.prepare('SELECT * FROM lp_cash_sessions WHERE id = ? AND tenant_id = ?').bind(sessId, actor.tenantId).first();
     return ok(deps, { session: closed });
   }
 
@@ -800,6 +806,12 @@ export async function handleLavaPressingFinanceRoutes(
   // 4. PRODUITS BOUTIQUE, STOCKS CONSOMMABLES, FOURNISSEURS & VENTES POS
   // ==========================================================================
   if (path === '/api/pressing/products' && method === 'GET') {
+    const canViewProducts =
+      actor.permissions.manage_boutique ||
+      actor.permissions.manage_stock ||
+      actor.permissions.view_finances ||
+      actor.permissions.view_dashboard;
+    if (!canViewProducts) return fail(deps, 'Accès produits non autorisé.', 403);
     const res = await deps.db
       .prepare(
         `SELECT p.*, s.name as supplier_name
@@ -841,7 +853,7 @@ export async function handleLavaPressingFinanceRoutes(
         name,
         String(body.category || (itemKind === 'consumable' ? 'Consommables' : 'Vêtements')).trim().slice(0, 60),
         itemKind,
-        String(body.image_url || '').trim().slice(0, 400),
+        sanitizeMediaUrl(body.image_url, ''),
         String(body.description || '').trim().slice(0, 300),
         safeIntXof(body.purchase_price_xof ?? 0, 0, 50_000_000),
         safeIntXof(body.sale_price_xof ?? 0, 0, 50_000_000),
@@ -862,7 +874,7 @@ export async function handleLavaPressingFinanceRoutes(
         .run();
     }
 
-    const created = await deps.db.prepare('SELECT * FROM lp_products WHERE id = ?').bind(id).first();
+    const created = await deps.db.prepare('SELECT * FROM lp_products WHERE id = ? AND tenant_id = ?').bind(id, actor.tenantId).first();
     return ok(deps, { product: created }, 201);
   }
 
@@ -878,6 +890,8 @@ export async function handleLavaPressingFinanceRoutes(
       .catch(() => null);
     if (!existing) return fail(deps, 'Produit introuvable.', 404);
     const body: any = await request.json().catch(() => ({}));
+    const nextImageUrl =
+      body.image_url !== undefined ? sanitizeMediaUrl(body.image_url, '') : sanitizeMediaUrl(existing.image_url, '');
     await deps.db
       .prepare(
         `UPDATE lp_products SET
@@ -890,7 +904,7 @@ export async function handleLavaPressingFinanceRoutes(
         String(body.name ?? existing.name).trim().slice(0, 120),
         String(body.category ?? existing.category).trim().slice(0, 60),
         body.item_kind === 'consumable' ? 'consumable' : body.item_kind === 'boutique' ? 'boutique' : existing.item_kind,
-        String(body.image_url ?? existing.image_url ?? '').trim().slice(0, 400),
+        nextImageUrl,
         String(body.description ?? existing.description ?? '').trim().slice(0, 300),
         body.purchase_price_xof !== undefined ? safeIntXof(body.purchase_price_xof) : existing.purchase_price_xof,
         body.sale_price_xof !== undefined ? safeIntXof(body.sale_price_xof) : existing.sale_price_xof,
@@ -902,12 +916,14 @@ export async function handleLavaPressingFinanceRoutes(
         actor.tenantId
       )
       .run();
-    const updated = await deps.db.prepare('SELECT * FROM lp_products WHERE id = ?').bind(prodId).first();
+    const updated = await deps.db.prepare('SELECT * FROM lp_products WHERE id = ? AND tenant_id = ?').bind(prodId, actor.tenantId).first();
     return ok(deps, { product: updated });
   }
 
   // Fournisseurs
   if (path === '/api/pressing/suppliers' && method === 'GET') {
+    const canViewStock = actor.permissions.manage_stock || actor.permissions.manage_boutique || actor.permissions.view_finances;
+    if (!canViewStock) return fail(deps, 'Accès fournisseurs non autorisé.', 403);
     const res = await deps.db
       .prepare('SELECT * FROM lp_suppliers WHERE tenant_id = ? ORDER BY name ASC')
       .bind(actor.tenantId)
@@ -935,12 +951,14 @@ export async function handleLavaPressingFinanceRoutes(
         String(body.notes || '').trim().slice(0, 300)
       )
       .run();
-    const created = await deps.db.prepare('SELECT * FROM lp_suppliers WHERE id = ?').bind(id).first();
+    const created = await deps.db.prepare('SELECT * FROM lp_suppliers WHERE id = ? AND tenant_id = ?').bind(id, actor.tenantId).first();
     return ok(deps, { supplier: created }, 201);
   }
 
   // Mouvements de stock (entrée, sortie interne, ajustement, inventaire)
   if (path === '/api/pressing/stock-movements' && method === 'GET') {
+    const canViewMov = actor.permissions.manage_stock || actor.permissions.manage_boutique || actor.permissions.view_finances;
+    if (!canViewMov) return fail(deps, 'Accès mouvements de stock non autorisé.', 403);
     const res = await deps.db
       .prepare(
         `SELECT m.*, p.name as product_name, p.sku
@@ -1034,6 +1052,15 @@ export async function handleLavaPressingFinanceRoutes(
     const rawItems = Array.isArray(body.items) ? body.items : [];
     if (rawItems.length === 0) return fail(deps, 'Le panier boutique est vide.', 400);
 
+    // Agréger les quantités par produit (évite le contournement de stock via product_id dupliqué)
+    const qtyByProductId = new Map<string, number>();
+    for (const r of rawItems) {
+      const pid = String(r.product_id || '').trim();
+      if (!pid) return fail(deps, 'Un produit du panier est invalide.', 400);
+      const qty = safeIntXof(r.quantity ?? 1, 1, 10_000);
+      qtyByProductId.set(pid, Math.min(10_000, (qtyByProductId.get(pid) || 0) + qty));
+    }
+
     let subtotalXof = 0;
     let costTotalXof = 0;
     const lines: Array<{
@@ -1043,9 +1070,7 @@ export async function handleLavaPressingFinanceRoutes(
       line_total: number;
     }> = [];
 
-    for (const r of rawItems) {
-      const pid = String(r.product_id || '').trim();
-      const qty = safeIntXof(r.quantity ?? 1, 1, 10_000);
+    for (const [pid, qty] of qtyByProductId.entries()) {
       const prod = await deps.db
         .prepare("SELECT * FROM lp_products WHERE id = ? AND tenant_id = ? AND is_active = 1 LIMIT 1")
         .bind(pid, actor.tenantId)
@@ -1073,7 +1098,8 @@ export async function handleLavaPressingFinanceRoutes(
     const saleRef = await generateSequentialCode(deps.db, actor.tenantId, 'lp_shop_sales', 'VTE', true);
     const openCash = await findOpenCashSession(deps.db, actor.tenantId, actor.id);
 
-    // Décrémentation atomique du stock avec garde stock_qty >= qty
+    // Décrémentation atomique du stock avec garde stock_qty >= qty + compensation si conflit concurrent
+    const decremented: Array<{ productId: string; qty: number }> = [];
     for (const l of lines) {
       const dec = await deps.db
         .prepare(
@@ -1082,8 +1108,16 @@ export async function handleLavaPressingFinanceRoutes(
         .bind(l.qty, l.product.id, actor.tenantId, l.qty)
         .run();
       if (Number(dec?.meta?.changes || 0) === 0) {
+        for (const prev of decremented) {
+          await deps.db
+            .prepare('UPDATE lp_products SET stock_qty = stock_qty + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ?')
+            .bind(prev.qty, prev.productId, actor.tenantId)
+            .run()
+            .catch(() => {});
+        }
         return fail(deps, `Conflit de stock concurrent pour ${l.product.name}. Réessayez.`, 409);
       }
+      decremented.push({ productId: String(l.product.id), qty: l.qty });
     }
 
     await deps.db
@@ -1210,7 +1244,7 @@ export async function handleLavaPressingFinanceRoutes(
       summary: `Vente boutique ${saleRef} — ${totalXof} FCFA`,
     });
 
-    const created = await deps.db.prepare('SELECT * FROM lp_shop_sales WHERE id = ?').bind(saleId).first();
+    const created = await deps.db.prepare('SELECT * FROM lp_shop_sales WHERE id = ? AND tenant_id = ?').bind(saleId, actor.tenantId).first();
     return ok(deps, { sale: created, receipt_number: invNum }, 201);
   }
 
@@ -1279,7 +1313,7 @@ export async function handleLavaPressingFinanceRoutes(
       )
       .run();
 
-    const created = await deps.db.prepare('SELECT * FROM lp_expenses WHERE id = ?').bind(id).first();
+    const created = await deps.db.prepare('SELECT * FROM lp_expenses WHERE id = ? AND tenant_id = ?').bind(id, actor.tenantId).first();
     return ok(deps, { expense: created }, 201);
   }
 
@@ -1441,6 +1475,11 @@ export async function handleLavaPressingFinanceRoutes(
   // 6. NOTIFICATIONS (HISTORIQUE, ENVOI MANUEL & LIEN WHATSAPP 1 CLIC)
   // ==========================================================================
   if (path === '/api/pressing/notifications' && method === 'GET') {
+    const canViewNotifs =
+      actor.permissions.manage_notifications ||
+      actor.permissions.manage_orders ||
+      actor.permissions.view_dashboard;
+    if (!canViewNotifs) return fail(deps, 'Accès notifications non autorisé.', 403);
     const res = await deps.db
       .prepare(
         `SELECT n.*, c.first_name as customer_first_name, c.last_name as customer_last_name, c.phone as customer_phone

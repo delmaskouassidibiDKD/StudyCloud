@@ -13,10 +13,14 @@ import {
 } from './context';
 import { ensureLavaPressingSchema } from './schema';
 import {
+  checkAuthRateLimit,
+  clearAuthFailures,
   generateLpId,
   generateRandomToken,
+  getClientIp,
   hashPasswordPbkdf2,
   logLpActivity,
+  recordAuthFailure,
   verifyPasswordPbkdf2,
 } from './security';
 
@@ -234,6 +238,12 @@ export async function handleLavaPressingClientRoutes(
 
   // 7. Changement de mot de passe client
   if (path === '/api/pressing/client/password' && method === 'POST') {
+    const ip = getClientIp(request);
+    const rateKey = `cust_pwd:${actor.tenantId}:${actor.id}:${ip}`;
+    const rl = await checkAuthRateLimit(deps.db, rateKey);
+    if (!rl.allowed) {
+      return fail(deps, `Trop de tentatives. Réessayez dans ${Math.ceil(rl.retryAfterSec / 60)} min.`, 429);
+    }
     const body: any = await request.json().catch(() => ({}));
     const currentPassword = String(body.current_password || '');
     const newPassword = String(body.new_password || '');
@@ -242,8 +252,12 @@ export async function handleLavaPressingClientRoutes(
     }
     if (actor.customer.password_hash) {
       const okPwd = await verifyPasswordPbkdf2(currentPassword, String(actor.customer.password_hash));
-      if (!okPwd) return fail(deps, 'Mot de passe actuel incorrect.', 401);
+      if (!okPwd) {
+        await recordAuthFailure(deps.db, rateKey);
+        return fail(deps, 'Mot de passe actuel incorrect.', 401);
+      }
     }
+    await clearAuthFailures(deps.db, rateKey);
     const nextHash = await hashPasswordPbkdf2(newPassword);
     await deps.db
       .prepare('UPDATE lp_customers SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ?')

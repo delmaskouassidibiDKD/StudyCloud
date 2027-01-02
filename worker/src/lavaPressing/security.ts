@@ -253,6 +253,36 @@ export function sanitizeHexColor(raw: string, fallback: string): string {
   return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : fallback;
 }
 
+export function escapeHtmlSafe(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Valide une URL d'image/média pour bloquer toute injection de schéma (javascript:, data:, vbscript:, etc.).
+ * N'autorise que les chemins internes sûrs (/assets/..., /api/pressing/media/...) ou des URL https:// valides.
+ */
+export function sanitizeMediaUrl(raw: unknown, fallback = ''): string {
+  const s = String(raw ?? '').trim().slice(0, 400);
+  if (!s) return fallback;
+  if (/[\u0000-\u001f\u007f\s<>"'`]/.test(s)) return fallback;
+  if (s.startsWith('/assets/') || s.startsWith('/api/pressing/media/')) {
+    if (s.includes('..') || s.includes('\\')) return fallback;
+    return s;
+  }
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === 'https:') {
+      return parsed.toString().slice(0, 400);
+    }
+  } catch {}
+  return fallback;
+}
+
 export function safeIntXof(raw: unknown, min = 0, max = 500_000_000): number {
   const n = Math.round(Number(raw));
   if (!Number.isFinite(n)) return min;
@@ -359,8 +389,15 @@ export async function checkAuthRateLimit(
   return { allowed: true, retryAfterSec: 0 };
 }
 
-export async function recordAuthFailure(db: any, rateKey: string): Promise<void> {
+export async function recordAuthFailure(
+  db: any,
+  rateKey: string,
+  maxAttempts = 5,
+  lockMinutes = 15
+): Promise<void> {
   if (!db) return;
+  const threshold = Math.max(2, Math.min(50, Math.round(maxAttempts)));
+  const lockMs = Math.max(1, Math.min(120, Math.round(lockMinutes))) * 60 * 1000;
   const now = Date.now();
   const row = await db
     .prepare('SELECT fail_count, locked_until_ms FROM lp_auth_rate_limits WHERE rate_key = ? LIMIT 1')
@@ -369,14 +406,14 @@ export async function recordAuthFailure(db: any, rateKey: string): Promise<void>
     .catch(() => null);
   const prev = row && Number(row.locked_until_ms || 0) <= now ? Number(row.fail_count || 0) : 0;
   const next = prev + 1;
-  const lockUntil = next >= 5 ? now + 15 * 60 * 1000 : 0;
+  const lockUntil = next >= threshold ? now + lockMs : 0;
   await db
     .prepare(
       `INSERT INTO lp_auth_rate_limits (rate_key, fail_count, locked_until_ms, updated_at)
        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
        ON CONFLICT(rate_key) DO UPDATE SET fail_count = excluded.fail_count, locked_until_ms = excluded.locked_until_ms, updated_at = CURRENT_TIMESTAMP`
     )
-    .bind(rateKey, next >= 5 ? 0 : next, lockUntil)
+    .bind(rateKey, next >= threshold ? 0 : next, lockUntil)
     .run()
     .catch(() => {});
 }

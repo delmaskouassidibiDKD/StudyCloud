@@ -20,6 +20,8 @@ import {
 } from './context';
 import { ensureLavaPressingSchema } from './schema';
 import {
+  LpPermissions,
+  ROLE_DEFAULT_PERMISSIONS,
   checkAuthRateLimit,
   clearAuthFailures,
   createLpSession,
@@ -33,10 +35,34 @@ import {
   recordAuthFailure,
   revokeLpSession,
   sanitizeHexColor,
+  sanitizeMediaUrl,
   sanitizeSlug,
   sha256Hex,
   verifyPasswordPbkdf2,
 } from './security';
+
+const ALLOWED_SERVED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const VALID_PERM_KEYS = new Set<string>(Object.keys(ROLE_DEFAULT_PERMISSIONS.owner));
+
+function sanitizeEmployeePermissionsForActor(
+  actor: LpStaffActor,
+  rawPermissions: unknown
+): Record<string, boolean> {
+  if (!rawPermissions || typeof rawPermissions !== 'object' || Array.isArray(rawPermissions)) {
+    return {};
+  }
+  const clean: Record<string, boolean> = {};
+  for (const [key, val] of Object.entries(rawPermissions as Record<string, unknown>)) {
+    if (!VALID_PERM_KEYS.has(key) || typeof val !== 'boolean') continue;
+    const permKey = key as keyof LpPermissions;
+    // Un employé ne peut jamais accorder une permission qu'il ne possède pas lui-même
+    if (val === true && actor.kind !== 'owner' && !actor.permissions[permKey]) {
+      continue;
+    }
+    clean[key] = val;
+  }
+  return clean;
+}
 
 const ALLOWED_IMAGE_MAGIC = (bytes: Uint8Array): { ext: string; mime: string } | null => {
   if (bytes.length < 12) return null;
@@ -175,18 +201,38 @@ export async function handleLavaPressingCoreRoutes(
   // ==========================================================================
   const mediaMatch = path.match(/^\/api\/pressing\/media\/([^/]+)\/(.+)$/);
   if (mediaMatch && method === 'GET') {
-    const tenantId = decodeURIComponent(mediaMatch[1]);
-    const fileName = decodeURIComponent(mediaMatch[2]).replace(/\.\./g, '');
-    if (!deps.bucket || !tenantId || !fileName) {
+    let tenantId = '';
+    let rawRelPath = '';
+    try {
+      tenantId = decodeURIComponent(mediaMatch[1]);
+      rawRelPath = decodeURIComponent(mediaMatch[2]);
+    } catch {
+      return fail(deps, 'Chemin média invalide.', 400);
+    }
+    if (!deps.bucket || !/^[a-zA-Z0-9_-]{3,64}$/.test(tenantId)) {
       return fail(deps, 'Média introuvable.', 404);
     }
-    const r2Key = `pressing/${tenantId}/${fileName}`;
+    if (rawRelPath.includes('\\') || rawRelPath.includes('\0')) {
+      return fail(deps, 'Média introuvable.', 404);
+    }
+    const segments = rawRelPath.split('/');
+    if (
+      segments.length < 1 ||
+      segments.length > 2 ||
+      segments.some((seg) => !seg || seg === '.' || seg === '..' || !/^[a-zA-Z0-9_.-]{1,120}$/.test(seg))
+    ) {
+      return fail(deps, 'Média introuvable.', 404);
+    }
+    const r2Key = `pressing/${tenantId}/${segments.join('/')}`;
     const obj = await deps.bucket.get(r2Key).catch(() => null);
     if (!obj) return fail(deps, 'Média introuvable.', 404);
+    const storedType = String(obj.httpMetadata?.contentType || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    const safeContentType = ALLOWED_SERVED_IMAGE_TYPES.has(storedType) ? storedType : 'application/octet-stream';
     const headers = new Headers(deps.corsHeaders(deps.origin));
-    headers.set('Content-Type', obj.httpMetadata?.contentType || 'image/jpeg');
+    headers.set('Content-Type', safeContentType);
     headers.set('Cache-Control', 'public, max-age=86400');
     headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
     return new Response(obj.body, { status: 200, headers });
   }
 
@@ -346,6 +392,12 @@ export async function handleLavaPressingCoreRoutes(
     if (!tenant || tenant.status !== 'active') {
       return fail(deps, 'Pressing introuvable ou indisponible.', 404);
     }
+    const ip = getClientIp(request);
+    const actRateKey = `pub_act:${tenant.id}:${ip}`;
+    const actRl = await checkAuthRateLimit(deps.db, actRateKey);
+    if (!actRl.allowed) {
+      return fail(deps, `Trop de tentatives. Réessayez dans ${Math.ceil(actRl.retryAfterSec / 60)} min.`, 429);
+    }
     const rawToken = decodeURIComponent(pubActMatch[2]);
     const tokenHash = await sha256Hex(rawToken);
     const act = await deps.db
@@ -357,6 +409,7 @@ export async function handleLavaPressingCoreRoutes(
       .catch(() => null);
 
     if (!act) {
+      await recordAuthFailure(deps.db, actRateKey, 10, 15);
       return fail(deps, 'Lien d’activation invalide ou introuvable.', 404);
     }
     if (act.used_at !== null && act.used_at !== undefined) {
@@ -399,6 +452,12 @@ export async function handleLavaPressingCoreRoutes(
     if (!tenant || tenant.status !== 'active') {
       return fail(deps, 'Pressing introuvable ou indisponible.', 404);
     }
+    const ip = getClientIp(request);
+    const actRateKey = `pub_act:${tenant.id}:${ip}`;
+    const actRl = await checkAuthRateLimit(deps.db, actRateKey);
+    if (!actRl.allowed) {
+      return fail(deps, `Trop de tentatives. Réessayez dans ${Math.ceil(actRl.retryAfterSec / 60)} min.`, 429);
+    }
     const rawToken = decodeURIComponent(pubActMatch[2]);
     const tokenHash = await sha256Hex(rawToken);
     const body: any = await request.json().catch(() => ({}));
@@ -412,13 +471,17 @@ export async function handleLavaPressingCoreRoutes(
       .bind(tenant.id, tokenHash)
       .first()
       .catch(() => null);
-    if (!act) return fail(deps, 'Lien d’activation invalide.', 404);
+    if (!act) {
+      await recordAuthFailure(deps.db, actRateKey, 10, 15);
+      return fail(deps, 'Lien d’activation invalide.', 404);
+    }
     if (act.used_at !== null && act.used_at !== undefined) {
       return fail(deps, 'Ce lien d’activation a déjà été utilisé.', 410);
     }
     if (Number(act.expires_at || 0) <= Date.now()) {
       return fail(deps, 'Ce lien d’activation a expiré. Demandez un nouveau lien au pressing.', 410);
     }
+    await clearAuthFailures(deps.db, actRateKey);
 
     // Consommation atomique du jeton à usage unique
     const consumeRes = await deps.db
@@ -485,11 +548,16 @@ export async function handleLavaPressingCoreRoutes(
     const password = String(body.password || '');
     const ip = getClientIp(request);
     const rateKey = `cust_login:${tenant.id}:${ip}:${identifier.toLowerCase().slice(0, 48)}`;
-    const rl = await checkAuthRateLimit(deps.db, rateKey);
-    if (!rl.allowed) {
+    const ipRateKey = `ip_cust_login:${tenant.id}:${ip}`;
+    const [rl, ipRl] = await Promise.all([
+      checkAuthRateLimit(deps.db, rateKey),
+      checkAuthRateLimit(deps.db, ipRateKey),
+    ]);
+    if (!rl.allowed || !ipRl.allowed) {
+      const waitSec = Math.max(rl.retryAfterSec, ipRl.retryAfterSec);
       return fail(
         deps,
-        `Trop de tentatives échouées. Compte temporairement verrouillé (${Math.ceil(rl.retryAfterSec / 60)} min).`,
+        `Trop de tentatives échouées. Compte temporairement verrouillé (${Math.ceil(waitSec / 60)} min).`,
         429
       );
     }
@@ -514,7 +582,10 @@ export async function handleLavaPressingCoreRoutes(
       .catch(() => null);
 
     if (!customer || !customer.password_hash) {
-      await recordAuthFailure(deps.db, rateKey);
+      await Promise.all([
+        recordAuthFailure(deps.db, rateKey, 5, 15),
+        recordAuthFailure(deps.db, ipRateKey, 15, 15),
+      ]);
       return fail(deps, 'Identifiants incorrects ou compte non encore activé.', 401);
     }
     if (customer.status !== 'active') {
@@ -522,7 +593,10 @@ export async function handleLavaPressingCoreRoutes(
     }
     const valid = await verifyPasswordPbkdf2(password, String(customer.password_hash));
     if (!valid) {
-      await recordAuthFailure(deps.db, rateKey);
+      await Promise.all([
+        recordAuthFailure(deps.db, rateKey, 5, 15),
+        recordAuthFailure(deps.db, ipRateKey, 15, 15),
+      ]);
       return fail(deps, 'Identifiants incorrects.', 401);
     }
 
@@ -561,11 +635,16 @@ export async function handleLavaPressingCoreRoutes(
     const password = String(body.password || '');
     const ip = getClientIp(request);
     const rateKey = `staff_login:${tenant.id}:${ip}:${identifier.slice(0, 48)}`;
-    const rl = await checkAuthRateLimit(deps.db, rateKey);
-    if (!rl.allowed) {
+    const ipRateKey = `ip_staff_login:${tenant.id}:${ip}`;
+    const [rl, ipRl] = await Promise.all([
+      checkAuthRateLimit(deps.db, rateKey),
+      checkAuthRateLimit(deps.db, ipRateKey),
+    ]);
+    if (!rl.allowed || !ipRl.allowed) {
+      const waitSec = Math.max(rl.retryAfterSec, ipRl.retryAfterSec);
       return fail(
         deps,
-        `Trop de tentatives échouées. Réessayez dans ${Math.ceil(rl.retryAfterSec / 60)} min.`,
+        `Trop de tentatives échouées. Réessayez dans ${Math.ceil(waitSec / 60)} min.`,
         429
       );
     }
@@ -588,7 +667,10 @@ export async function handleLavaPressingCoreRoutes(
       .catch(() => null);
 
     if (!emp || !emp.password_hash) {
-      await recordAuthFailure(deps.db, rateKey);
+      await Promise.all([
+        recordAuthFailure(deps.db, rateKey, 5, 15),
+        recordAuthFailure(deps.db, ipRateKey, 15, 15),
+      ]);
       return fail(deps, 'Identifiant ou mot de passe employé invalide.', 401);
     }
     if (emp.status !== 'active') {
@@ -596,7 +678,10 @@ export async function handleLavaPressingCoreRoutes(
     }
     const valid = await verifyPasswordPbkdf2(password, String(emp.password_hash));
     if (!valid) {
-      await recordAuthFailure(deps.db, rateKey);
+      await Promise.all([
+        recordAuthFailure(deps.db, rateKey, 5, 15),
+        recordAuthFailure(deps.db, ipRateKey, 15, 15),
+      ]);
       return fail(deps, 'Identifiant ou mot de passe employé invalide.', 401);
     }
     await clearAuthFailures(deps.db, rateKey);
@@ -728,8 +813,12 @@ export async function handleLavaPressingCoreRoutes(
     const name = String(body.name ?? actor.tenant.name).trim().slice(0, 100) || 'Lava Pressing';
     const tagline = String(body.tagline ?? actor.tenant.tagline).trim().slice(0, 140);
     const description = String(body.description ?? actor.tenant.description).trim().slice(0, 600);
-    const logoUrl = String(body.logo_url ?? actor.tenant.logo_url).trim().slice(0, 400);
-    const coverUrl = String(body.cover_url ?? actor.tenant.cover_url).trim().slice(0, 400);
+    const logoUrl =
+      body.logo_url !== undefined ? sanitizeMediaUrl(body.logo_url, '') : sanitizeMediaUrl(actor.tenant.logo_url, '');
+    const coverUrl =
+      body.cover_url !== undefined
+        ? sanitizeMediaUrl(body.cover_url, '/assets/lava-pressing/img-02-dashboard-hero.jpg')
+        : sanitizeMediaUrl(actor.tenant.cover_url, '/assets/lava-pressing/img-02-dashboard-hero.jpg');
     const primaryColor = sanitizeHexColor(body.primary_color, actor.tenant.primary_color || '#F97316');
     const secondaryColor = sanitizeHexColor(body.secondary_color, actor.tenant.secondary_color || '#111827');
     const accentColor = sanitizeHexColor(body.accent_color, actor.tenant.accent_color || '#FB923C');
@@ -762,9 +851,16 @@ export async function handleLavaPressingCoreRoutes(
       nextSlug = candidate;
     }
 
+    const rawCurrency =
+      body.currency ??
+      (body.settings && typeof body.settings === 'object' ? body.settings.currency : undefined) ??
+      actor.tenant.currency;
+    const nextCurrency = String(rawCurrency || 'FCFA').trim().slice(0, 12) || 'FCFA';
+
     const mergedSettings = {
       ...actor.tenant.settings,
       ...(body.settings && typeof body.settings === 'object' ? body.settings : {}),
+      currency: nextCurrency,
     };
 
     await deps.db
@@ -773,7 +869,7 @@ export async function handleLavaPressingCoreRoutes(
           slug = ?, name = ?, tagline = ?, description = ?, logo_url = ?, cover_url = ?,
           primary_color = ?, secondary_color = ?, accent_color = ?, client_bg_color = ?,
           phone = ?, whatsapp = ?, email = ?, address = ?, commune = ?, opening_hours = ?,
-          order_prefix = ?, default_turnaround_hours = ?, receipt_footer = ?, settings_json = ?,
+          currency = ?, order_prefix = ?, default_turnaround_hours = ?, receipt_footer = ?, settings_json = ?,
           updated_at = CURRENT_TIMESTAMP
          WHERE id = ?`
       )
@@ -794,6 +890,7 @@ export async function handleLavaPressingCoreRoutes(
         address,
         commune,
         openingHours,
+        nextCurrency,
         orderPrefix,
         defaultTurnaround,
         receiptFooter,
@@ -1320,6 +1417,10 @@ export async function handleLavaPressingCoreRoutes(
     const role = ['admin', 'receptionist', 'technician', 'cashier', 'driver'].includes(body.role)
       ? body.role
       : 'receptionist';
+    if (role === 'admin' && actor.kind !== 'owner') {
+      return fail(deps, 'Seul le propriétaire du pressing peut créer un compte administrateur.', 403);
+    }
+    const safePerms = sanitizeEmployeePermissionsForActor(actor, body.permissions);
     const loginIdentifier = String(body.login_identifier || body.email || body.phone || '')
       .trim()
       .toLowerCase()
@@ -1360,7 +1461,7 @@ export async function handleLavaPressingCoreRoutes(
         role,
         loginIdentifier,
         passwordHash,
-        JSON.stringify(body.permissions || {}),
+        JSON.stringify(safePerms),
         String(body.hired_at || new Date().toISOString().slice(0, 10))
       )
       .run();
@@ -1396,15 +1497,31 @@ export async function handleLavaPressingCoreRoutes(
       .catch(() => null);
     if (!existing) return fail(deps, 'Employé introuvable.', 404);
 
+    if (actor.kind !== 'owner' && existing.role === 'admin') {
+      return fail(deps, 'Seul le propriétaire peut modifier un compte administrateur.', 403);
+    }
+
     const body: any = await request.json().catch(() => ({}));
+    const isSelfEdit = actor.kind === 'employee' && actor.id === empId;
+    if (isSelfEdit && (body.role !== undefined || body.permissions !== undefined || body.status !== undefined)) {
+      return fail(deps, 'Vous ne pouvez pas modifier votre propre rôle, statut ou vos permissions.', 403);
+    }
+
     const nextRole = ['admin', 'receptionist', 'technician', 'cashier', 'driver'].includes(body.role)
       ? body.role
       : existing.role;
+    if (nextRole === 'admin' && actor.kind !== 'owner') {
+      return fail(deps, 'Seul le propriétaire du pressing peut attribuer le rôle administrateur.', 403);
+    }
     const nextStatus = ['active', 'suspended', 'inactive'].includes(body.status) ? body.status : existing.status;
     let nextPasswordHash = existing.password_hash;
     if (body.password && String(body.password).length >= 6) {
       nextPasswordHash = await hashPasswordPbkdf2(String(body.password));
     }
+    const nextPermissionsJson =
+      body.permissions !== undefined
+        ? JSON.stringify(sanitizeEmployeePermissionsForActor(actor, body.permissions))
+        : existing.permissions_json;
 
     await deps.db
       .prepare(
@@ -1421,7 +1538,7 @@ export async function handleLavaPressingCoreRoutes(
         String(body.job_title ?? existing.job_title ?? '').trim().slice(0, 80),
         nextRole,
         nextStatus,
-        body.permissions ? JSON.stringify(body.permissions) : existing.permissions_json,
+        nextPermissionsJson,
         nextPasswordHash,
         empId,
         actor.tenantId
@@ -1463,34 +1580,51 @@ export async function handleLavaPressingCoreRoutes(
     const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
     if (!q || q.length < 2) return ok(deps, { customers: [], orders: [], products: [] });
     const like = `%${q}%`;
+    const canSearchCustomers =
+      actor.permissions.manage_customers || actor.permissions.manage_orders || actor.permissions.view_dashboard;
+    const canSearchOrders =
+      actor.permissions.manage_orders ||
+      actor.permissions.update_workflow ||
+      actor.permissions.manage_pickups ||
+      actor.permissions.manage_payments ||
+      actor.permissions.view_dashboard;
+    const canSearchProducts =
+      actor.permissions.manage_boutique || actor.permissions.manage_stock || actor.permissions.view_dashboard;
+
     const [custs, orders, products] = await Promise.all([
-      deps.db
-        .prepare(
-          `SELECT id, customer_code, first_name, last_name, phone, status FROM lp_customers
-           WHERE tenant_id = ? AND (LOWER(first_name) LIKE ? OR LOWER(last_name) LIKE ? OR phone LIKE ? OR LOWER(customer_code) LIKE ?)
-           LIMIT 8`
-        )
-        .bind(actor.tenantId, like, like, like, like)
-        .all()
-        .catch(() => ({ results: [] })),
-      deps.db
-        .prepare(
-          `SELECT o.id, o.order_ref, o.status, o.total_xof, o.balance_xof, c.first_name, c.last_name
-           FROM lp_orders o LEFT JOIN lp_customers c ON c.id = o.customer_id AND c.tenant_id = o.tenant_id
-           WHERE o.tenant_id = ? AND (LOWER(o.order_ref) LIKE ? OR LOWER(c.first_name) LIKE ? OR LOWER(c.last_name) LIKE ?)
-           ORDER BY o.created_at DESC LIMIT 8`
-        )
-        .bind(actor.tenantId, like, like, like)
-        .all()
-        .catch(() => ({ results: [] })),
-      deps.db
-        .prepare(
-          `SELECT id, sku, name, sale_price_xof, stock_qty, item_kind FROM lp_products
-           WHERE tenant_id = ? AND (LOWER(name) LIKE ? OR LOWER(sku) LIKE ?) LIMIT 8`
-        )
-        .bind(actor.tenantId, like, like)
-        .all()
-        .catch(() => ({ results: [] })),
+      canSearchCustomers
+        ? deps.db
+            .prepare(
+              `SELECT id, customer_code, first_name, last_name, phone, status FROM lp_customers
+               WHERE tenant_id = ? AND (LOWER(first_name) LIKE ? OR LOWER(last_name) LIKE ? OR phone LIKE ? OR LOWER(customer_code) LIKE ?)
+               LIMIT 8`
+            )
+            .bind(actor.tenantId, like, like, like, like)
+            .all()
+            .catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] }),
+      canSearchOrders
+        ? deps.db
+            .prepare(
+              `SELECT o.id, o.order_ref, o.status, o.total_xof, o.balance_xof, c.first_name, c.last_name
+               FROM lp_orders o LEFT JOIN lp_customers c ON c.id = o.customer_id AND c.tenant_id = o.tenant_id
+               WHERE o.tenant_id = ? AND (LOWER(o.order_ref) LIKE ? OR LOWER(c.first_name) LIKE ? OR LOWER(c.last_name) LIKE ?)
+               ORDER BY o.created_at DESC LIMIT 8`
+            )
+            .bind(actor.tenantId, like, like, like)
+            .all()
+            .catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] }),
+      canSearchProducts
+        ? deps.db
+            .prepare(
+              `SELECT id, sku, name, sale_price_xof, stock_qty, item_kind FROM lp_products
+               WHERE tenant_id = ? AND (LOWER(name) LIKE ? OR LOWER(sku) LIKE ?) LIMIT 8`
+            )
+            .bind(actor.tenantId, like, like)
+            .all()
+            .catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] }),
     ]);
 
     return ok(deps, {
